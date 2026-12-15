@@ -241,7 +241,7 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
-- **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
+- **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default), `openai-realtime:<model>`, or `mistral:<model>`: Mistral has no realtime speech model, so this one is a cascade, Voxtral speech-to-text, then one chat call with the newest frame and the tools per step. The default, `mistral-large-latest`, thinks briefly before each step: in a spoken test it took about 2.7 s from the end of a sentence to the first action, and asked which apps or files were meant when a request to quit or delete left that open; `mistral-medium-latest` took about 2.0 s and never asked. The app uses `mistral:mistral-large-latest` for Live when Mistral is the planner, so one key is enough. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. The headless client sends no microphone audio: Live sees the screen but does not hear you, so it is for tests and benchmarks, and its optional overlay never shows Listening. To talk to Live, use the app. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`. It reports the runs, success rate, and median and p95 latencies. For the first action it also splits the time into capture to model response, model response to input posted, and posted to result back. Add `--clients headless,overlay` to run the same requests with the companion overlay the app shows. Every run, failures included, goes to `results.json`.
 
@@ -393,7 +393,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `gemini-computer-use:<model>` | Gemini Computer Use, actions converted to commands |
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
-| `mistral:<model>` | Mistral La Plateforme (api.mistral.ai), e.g. `mistral:mistral-5-flash` (the app's default, a preview model), `mistral:mistral-small-latest` (fast, reads images), `mistral:mistral-medium-latest` |
+| `mistral:<model>` | Mistral La Plateforme (api.mistral.ai); as `live_provider`, a Voxtral and chat cascade. E.g. `mistral:mistral-5-flash` (the app's default, a preview model), `mistral:mistral-small-latest` (fast, reads images), `mistral:mistral-medium-latest` |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
@@ -509,7 +509,7 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 | Who gets it | What | How often |
 |---|---|---|
 | Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek, Mistral) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
-| Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
+| Live model (Google by default, OpenAI, or Mistral when it is your model) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek or Mistral, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
 

@@ -1407,3 +1407,420 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def _feed(backend, *chunks):
+    """Send PCM16 at 24 kHz in 40 ms chunks, like the app's microphone."""
+
+    async def run():
+        for chunk in chunks:
+            for i in range(0, len(chunk), 1920):
+                await backend.send_audio(chunk[i : i + 1920], 24000)
+
+    return run()
+
+
+def test_mistral_live_cascade_turn_with_tools(monkeypatch):
+    """VAD -> Voxtral -> chat with the screen and the live tools -> tool
+    results back -> a text answer shown through `say`."""
+    from unittest.mock import patch
+
+    import httpx
+
+    from freefall.audio.stt import FakeSTT
+    from freefall.live import TOOLS
+    from freefall.live import mistral as ml
+    from freefall.providers.base import ProviderError
+
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    with pytest.raises(ProviderError):
+        make_backend("mistral:mistral-medium-latest", Config())
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    bodies = []
+    act = {
+        "id": "abc123XYZ",
+        "type": "function",
+        "function": {"name": "act", "arguments": '{"lines": ["scroll down 3"]}'},
+    }
+    # mistral-medium-latest sometimes adds a junk-named call to a real one (verbatim name)
+    junk = {"id": "junk0001Q", "type": "function", "function": {"name": "asterxmlact", "arguments": "{}"}}
+    replies = [
+        {"choices": [{"message": {"content": "", "tool_calls": [act, junk]}}], "usage": {"prompt_tokens": 1500}},
+        {"choices": [{"message": {"content": "**Done.**"}}], "usage": {"prompt_tokens": 2500}},
+    ]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content))
+        assert req.headers["authorization"] == "Bearer test-key"
+        return httpx.Response(200, json=replies[len(bodies) - 1])
+
+    async def run():
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        stt = FakeSTT("scroll down please")
+        with patch.object(ml, "client", return_value=http):
+            b = make_backend("mistral:mistral-medium-latest", Config(), stt=stt)
+            fronts = iter(["Safari", "Notes"])  # the app in front changes after the action
+            b.front_app = lambda: next(fronts)
+            await b.connect("You are Freefall.", TOOLS)
+            await b.send_frame(Frame(jpeg(), 1280, 831, 0.0))
+            await _feed(b, tone(0.6), silence(0.9))
+            events = []
+
+            async def drain(until):
+                async for ev in b.events():
+                    events.append(ev)
+                    if until(ev):
+                        return
+
+            await asyncio.wait_for(drain(lambda e: e.kind == "tool_call"), 5)
+            call = events[-1]
+            await b.send_tool_result(call.call_id, call.name, {"ok": True, "done": ["scroll down 3"]})
+            await asyncio.wait_for(drain(lambda e: e.kind == "turn_complete"), 5)
+            await b.close()
+        await http.aclose()
+        return b, events, stt.calls
+
+    b, events, transcriptions = asyncio.run(run())
+    kinds = [e.kind for e in events]
+    assert kinds[:2] == ["activity", "activity"]
+    heard = next(e for e in events if e.kind == "transcript_in")
+    assert heard.text.startswith("scroll")
+    # transcribed once, early in the pause, and that transcript was kept
+    assert transcriptions == 1
+    tool = next(e for e in events if e.kind == "tool_call")
+    assert tool.name == "act" and tool.args == {"lines": ["scroll down 3"]} and tool.call_id == "abc123XYZ"
+    assert [e.name for e in events if e.kind == "tool_call"] == ["act", "say"]  # the junk call is dropped
+    said = [e for e in events if e.kind == "tool_call" and e.name == "say"]
+    assert said and said[-1].args["text"] == "Done." and said[-1].call_id.startswith("local-")
+    first = bodies[0]
+    assert "reasoning_effort" not in first  # mistral-medium answers without thinking
+    assert first["model"] == "mistral-medium-latest" and {t["function"]["name"] for t in first["tools"]} >= {
+        "act",
+        "say",
+    }
+    assert first["messages"][0]["role"] == "system"
+    said_by_user, front, screen = first["messages"][1]["content"]
+    assert said_by_user["text"] == heard.text and front["text"] == '(In front: "Safari")'
+    assert screen["type"] == "image_url"
+    # the tool answer goes back, and only the newest screen image is sent
+    second = bodies[1]["messages"]
+    assert any(m["role"] == "tool" and m["tool_call_id"] == "abc123XYZ" for m in second)
+    assert [c["id"] for m in second for c in m.get("tool_calls") or []] == ["abc123XYZ"]
+    assert sum(isinstance(m.get("content"), list) for m in second) == 1
+    # an older screen keeps its words and the app that was in front
+    assert second[1]["content"] == f'{heard.text} (In front: "Safari") (earlier screen omitted)'
+    assert second[-1]["content"][1]["text"] == '(In front: "Notes")'
+    assert b.name == "mistral:mistral-medium-latest"
+
+
+def _call(name, arguments="{}", call_id="call00001"):
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"content": "", "tool_calls": [_call("ignore")]},
+        {"content": "Ignore."},  # the word written as the reply ...
+        {"content": "", "tool_calls": [_call("say", '{"text": "ignore"}')]},  # ... or said
+        {"content": "", "tool_calls": [_call("say", '{"text": "ignore{} | 12:12:00 This is a conversation."}')]},
+        # verbatim from mistral-medium-latest: its reasoning as a tool name, then the call
+        {"content": "", "tool_calls": [_call("{} | This is a conversation, not a request to me."), _call("ignore")]},
+        # ... or only its reasoning as a tool name, with the word as the reply (verbatim)
+        {
+            "content": "ignore",
+            "tool_calls": [_call("{} | 13:12:00 UTC) Convo continues. No action. | Final answer: ignore.")],
+        },
+    ],
+)
+def test_mistral_live_ignores_speech_that_is_not_a_request(monkeypatch, message):
+    """The microphone also hears videos and people talking to each other: the
+    model calls `ignore`, nothing reaches the LiveAgent and nothing is shown."""
+    from unittest.mock import patch
+
+    import httpx
+
+    from freefall.audio.stt import FakeSTT
+    from freefall.live import TOOLS
+    from freefall.live import mistral as ml
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    bodies = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    async def run():
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with patch.object(ml, "client", return_value=http):
+            b = make_backend("mistral:mistral-medium-latest", Config(), stt=FakeSTT("so he just clicked it"))
+            await b.connect("You are Freefall.", TOOLS)
+            await b.send_frame(Frame(jpeg(), 1280, 831, 0.0))
+            await _feed(b, tone(0.6), silence(0.9))
+            events = []
+            async with asyncio.timeout(5):
+                async for ev in b.events():
+                    events.append(ev)
+                    if ev.kind == "turn_complete":
+                        break
+            await b.close()
+        await http.aclose()
+        return b, events
+
+    b, events = asyncio.run(run())
+    assert not [e for e in events if e.kind in ("tool_call", "transcript_out")]
+    assert "ignore" in {t["function"]["name"] for t in bodies[0]["tools"]}
+    assert b.history[-1] == {"role": "assistant", "content": "(not a request to me)"} and not b.busy()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        # verbatim from mistral-large-latest: a point to click, or the call written out
+        '{"point2d": [21, 46], "label": "quit slack"}',
+        'act(lines=["click @\\"Calculator icon in the Dock\\""])',
+    ],
+)
+def test_mistral_live_large_thinks_briefly_and_never_shows_a_data_reply(monkeypatch, reply):
+    """mistral-large (the default) thinks before every answer (up to 20 s a
+    turn): it asks for its lowest level. It sometimes writes data as its
+    reply; that is never shown, and it is asked again for a tool or words."""
+    from unittest.mock import patch
+
+    import httpx
+
+    from freefall.audio.stt import FakeSTT
+    from freefall.live import TOOLS
+    from freefall.live import mistral as ml
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    bodies = []
+    replies = [
+        {"content": [{"type": "thinking", "thinking": []}, {"type": "text", "text": reply}]},
+        {"content": "", "tool_calls": [_call("act", '{"lines": ["open \\"Slack\\"", "press cmd+q"]}')]},
+    ]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json={"choices": [{"message": replies[len(bodies) - 1]}]})
+
+    async def run():
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with patch.object(ml, "client", return_value=http):
+            b = make_backend("mistral", Config(), stt=FakeSTT("quit slack"))
+            await b.connect("You are Freefall.", TOOLS)
+            await b.send_frame(Frame(jpeg(), 1280, 831, 0.0))
+            await _feed(b, tone(0.6), silence(0.9))
+            events = []
+            async with asyncio.timeout(5):
+                async for ev in b.events():
+                    events.append(ev)
+                    if ev.kind == "tool_call":
+                        break
+            await b.close()
+        await http.aclose()
+        return events
+
+    events = asyncio.run(run())
+    assert not [e for e in events if e.kind == "transcript_out"]
+    assert [(e.name, e.args) for e in events if e.kind == "tool_call"] == [
+        ("act", {"lines": ['open "Slack"', "press cmd+q"]})
+    ]
+    assert bodies[0]["model"] == "mistral-large-latest"
+    assert bodies[0]["reasoning_effort"] == "low" and bodies[0]["max_tokens"] == 2000
+    assert bodies[1]["messages"][-1] == {"role": "user", "content": ml.NOT_WORDS}
+
+
+def test_mistral_live_drops_an_early_transcript_when_speech_goes_on(monkeypatch):
+    from freefall.audio.stt import FakeSTT
+    from freefall.live.mistral import MistralLiveBackend
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    b = MistralLiveBackend("", Config(), stt=FakeSTT("open the notes app and make a new note please"))
+    heard = []
+
+    async def user_turn(text):
+        heard.append(text)
+
+    b._user_turn = user_turn
+
+    async def run():
+        # a 0.4 s pause starts an early transcript; the sentence goes on after it
+        await _feed(b, tone(0.6), silence(0.4), tone(0.8), silence(0.9))
+        await asyncio.wait_for(b.task, 5)
+
+    asyncio.run(run())
+    assert len(heard) == 1 and heard[0].startswith("open the notes app")  # all of it, not the first words
+
+
+def test_mistral_live_keeps_words_still_being_transcribed_when_speech_goes_on(monkeypatch):
+    """A pause between two sentences ends a turn. When the next sentence starts
+    before the first is transcribed, both go to Voxtral as one request: the
+    barge-in that stops a running turn never loses what the user said."""
+    from freefall.live.mistral import MistralLiveBackend
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+
+    class SlowSTT:
+        def __init__(self):
+            self.seconds: list[float] = []
+            self.ready = asyncio.Event()
+
+        async def transcribe(self, pcm, rate):
+            self.seconds.append(len(pcm) / 2 / rate)
+            await self.ready.wait()
+            return f"{len(pcm) / 2 / rate:.1f} s of speech"
+
+    stt = SlowSTT()
+    b = MistralLiveBackend("", Config(), stt=stt)
+    heard = []
+
+    async def user_turn(text):
+        heard.append(text)
+
+    b._user_turn = user_turn
+
+    async def run():
+        await _feed(b, tone(1.0), silence(0.9))  # "Search for Jev." and a pause: that turn ends
+        assert b.task is not None and not b.task.done()  # ... and waits for its transcript
+        await _feed(b, tone(1.2))  # "Then open the second result."
+        stt.ready.set()
+        await _feed(b, silence(0.9))
+        await asyncio.wait_for(b.task, 5)
+        events = []
+        while not b.q.empty():
+            events.append(b.q.get_nowait().kind)
+        return events
+
+    events = asyncio.run(run())
+    assert len(heard) == 1 and float(heard[0].split()[0]) > 2.9  # both sentences, one request
+    assert "interrupted" not in events  # the agent had not started: nothing to interrupt
+
+
+def test_mistral_live_vad_ends_turns_over_steady_background(monkeypatch):
+    """A video playing in the background must not keep the turn open: the
+    noise floor follows it, and speech louder than it still ends."""
+    from freefall.audio.stt import FakeSTT
+    from freefall.live.mistral import MistralLiveBackend
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    b = MistralLiveBackend("", Config(), stt=FakeSTT("hello"))
+    turns = []
+
+    async def utterance(pcm, early):
+        if early is not None:
+            early.cancel()
+        turns.append(len(pcm) / 2 / 24000)
+
+    b._utterance = utterance
+
+    def mix(seconds, *amps):
+        n = int(seconds * 24000)
+        a = array.array(
+            "h",
+            (
+                int(sum(amp * 32767 * math.sin(2 * math.pi * f * i / 24000) for amp, f in zip(amps, (180, 440))))
+                for i in range(n)
+            ),
+        )
+        return a.tobytes()
+
+    async def run():
+        await _feed(b, mix(10, 0.03))  # steady background, louder than the fixed start level
+        before = len(turns)
+        await _feed(b, mix(1.2, 0.03, 0.3), mix(2, 0.03))  # the user speaks over it
+        await asyncio.sleep(0)
+        return before
+
+    before = asyncio.run(run())
+    assert b.floor > 0.012  # the floor learned the background
+    assert not b._speaking
+    assert len(turns) == before + 1 and turns[-1] < 4
+
+
+def test_mistral_live_brings_a_vision_decider_for_check(monkeypatch):
+    """With the offline 'local' decider the live `check` tool cannot see the
+    screen; the Mistral backend brings Mistral vision for it."""
+    from freefall.decide import Question
+    from freefall.decide.structured import answers
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+
+    async def run():
+        s, _ = local_session()
+        s.cfg.live_provider = "mistral:mistral-medium-latest"
+        await s.live_start()
+        name = s.live.decider.name
+        # the cascade names the app keys go to: the reported one, else none yet
+        front = s.live.backend.front_app
+        fronts = [front()]
+        s.state["frontmost_app"] = "Safari"
+        fronts.append(front())
+        s.target_app = "Notes"  # Private mode: keys go only to the shared app
+        fronts.append(front())
+        await s.live_stop()
+        return name, fronts
+
+    name, fronts = asyncio.run(run())
+    assert name == "structured:mistral:mistral-small-latest"
+    assert fronts == [None, "Safari", "Notes"]
+    # mistral-small answers {"predicate": 1.0} instead of {"probability": 1.0}
+    q = Question(name="check", kind="predicate", instructions="Is it open?")
+    got = answers([q], [{"name": "check", "type": "predicate", "predicate": 1.0}], "test", 0.0)
+    assert got[0].probability == 1.0
+
+
+def test_mistral_live_stops_after_the_same_failure_twice(monkeypatch):
+    from unittest.mock import patch
+
+    import httpx
+
+    from freefall.audio.stt import FakeSTT
+    from freefall.live import TOOLS
+    from freefall.live import mistral as ml
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    calls = []
+
+    def handler(req):
+        calls.append(1)
+        fn = {"name": "act", "arguments": '{"lines": ["click @\\"YouTube tab\\""]}'}
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "", "tool_calls": [{"id": f"id{len(calls)}", "function": fn}]}}]},
+        )
+
+    async def run():
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with patch.object(ml, "client", return_value=http):
+            b = ml.MistralLiveBackend("", Config(), stt=FakeSTT(""))
+            await b.connect("sys", TOOLS)
+            await b.send_text("open the youtube tab")
+            said = None
+            async for ev in b.events():
+                if ev.kind == "tool_call" and ev.name == "act":
+                    await b.send_tool_result(ev.call_id, "act", {"ok": False, "error": "could not find 'YouTube tab'"})
+                elif ev.kind == "tool_call" and ev.name == "say":
+                    said = ev.args["text"]
+                    break
+        await http.aclose()
+        return said
+
+    said = asyncio.run(asyncio.wait_for(run(), 5))
+    assert len(calls) == 2 and "could not find 'YouTube tab'" in said
+
+
+def test_mistral_live_repairs_a_line_left_open_after_an_escaped_quote():
+    from freefall.live.mistral import tool_args
+
+    # mistral-medium-latest, verbatim: the string never closes and an imagined result follows
+    broken = '{"lines": ["double @\\"Jev result 2\\"]}```json\\n{\\"ok\\": true, \\"done\\": [\\"double 360 280 (ok)\\"]}\\n```"]}'
+    assert tool_args(broken) == {"lines": ['double @"Jev result 2"']}
+    good = '{"lines": ["click @\\"Search\\"", "type \\"Jev\\"", "press enter"]}'
+    assert tool_args(good) == {"lines": ['click @"Search"', 'type "Jev"', "press enter"]}
+    late = '{"lines": ["click @\\"Search\\",", "type \\"Jev\\",", "press enter"]}'
+    assert tool_args(late) == {"lines": ['click @"Search"', 'type "Jev"', "press enter"]}
+    assert tool_args("not json") == {} and tool_args(None) == {} and tool_args('{"target": "t1"}') == {"target": "t1"}
+    # numbers split off a line: ["scroll @\"page\"", 0, 5]
+    assert tool_args('{"lines": ["scroll @\\"page\\"", 0, 5]}') == {"lines": ['scroll @"page" 0 5']}

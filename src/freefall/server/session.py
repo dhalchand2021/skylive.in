@@ -1473,9 +1473,20 @@ class Session:
                     except Exception:
                         grounder = None
                 ax = self.ax_query if "ax.query" in self.capabilities else None
-                decider = get_decider(cfg.decider, cfg)
+                decider_spec = cfg.decider
+                if split_spec(decider_spec)[0] in ("local", "heuristic", "none") and getattr(
+                    backend, "decider_spec", None
+                ):
+                    # A live backend that brings its own eyes (Mistral): the offline
+                    # decider cannot see the screen for `check` and choosing.
+                    decider_spec = backend.decider_spec
+                decider = get_decider(decider_spec, cfg)
                 elements = self.elements if self.target_app and not self.local else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
+                if hasattr(backend, "front_app"):
+                    # A cascade (Mistral) sees one still image per call: name the
+                    # app keys go to, as the client last reported it.
+                    backend.front_app = self.keys_app
                 agent = LiveAgent(self, backend, resolver, decider, speak=speak)
                 await agent.start()
                 break
@@ -1502,6 +1513,12 @@ class Session:
         # Listening tells clients to drop pending commands and release held input.
         if not self.turn_busy():
             await self.label("Listening")
+
+    def keys_app(self) -> str | None:
+        """The app keys go to: the target app (Private mode), else the app the
+        client last reported in front (None before its first report)."""
+        front = self.state.get("frontmost_app")
+        return self.target_app or (front if isinstance(front, str) else None)
 
     async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None

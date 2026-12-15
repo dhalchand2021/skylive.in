@@ -66,7 +66,9 @@ def answers(questions, rows, backend, start):
             raise ValueError(f"Refusal or wrong type for {q.name}")
         answer = Answer(q.name, q.kind, backend=backend, latency_ms=elapsed)
         if q.kind == "predicate":
-            answer.probability = number(_field(row, "probability"))
+            # Some models (mistral-small) put the number under the type name.
+            key = "probability" if "probability" in row or "predicate" not in row else "predicate"
+            answer.probability = number(_field(row, key))
         elif q.kind == "choice":
             choice = _field(row, "choice")
             if choice not in q.options:
