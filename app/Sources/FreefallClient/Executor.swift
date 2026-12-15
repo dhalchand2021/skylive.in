@@ -458,6 +458,8 @@ public final class Executor {
             }
         case .press(let keys) where keys.count == 1:
             if let out = axPress(keys[0], app: app, planned: planned) { return out }
+        case .press(let keys):
+            if let out = axMenuShortcut(keys, app: app, planned: planned) { return out }
         default:
             break
         }
@@ -685,6 +687,32 @@ public final class Executor {
         let t = clock.now()
         guard f.perform(action) else { return nil }
         return ExecOutcome(ok: true, via: "ax-confirm", postedAt: t, observed: f.summary, planned: planned)
+    }
+
+    /// A shortcut that is also a menu item (cmd+shift+n in Chrome is File >
+    /// New Incognito Window): press that item through Accessibility. Apps
+    /// ignore key equivalents posted to a process that is not frontmost, so
+    /// the keys alone would be reported sent and do nothing.
+    func axMenuShortcut(_ keys: [String], app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
+        let modifierNames: Set<String> = ["cmd", "shift", "option", "control"]
+        let mods = Set(keys.filter { modifierNames.contains($0) })
+        let rest = keys.filter { !modifierNames.contains($0) }
+        guard mods.contains("cmd"), rest.count == 1, rest[0].count == 1 else { return nil }
+        let want = rest[0].uppercased()
+        // AXMenuItemCmdModifiers: shift 1, option 2, control 4 (cmd implied).
+        var mask = 0
+        if mods.contains("shift") { mask |= 1 }
+        if mods.contains("option") { mask |= 2 }
+        if mods.contains("control") { mask |= 4 }
+        guard let bar = app.node(kAXMenuBarAttribute) else { return nil }
+        let hit = bar.first(maxNodes: 8000) { n in
+            n.role == "AXMenuItem" && n.enabled
+                && n.string("AXMenuItemCmdChar")?.uppercased() == want
+                && (n.attr("AXMenuItemCmdModifiers") as? Int) == mask
+        }
+        let t = clock.now()
+        guard let item = hit, item.perform(kAXPressAction) else { return nil }
+        return ExecOutcome(ok: true, via: "ax-menu", postedAt: t, observed: ["menu_item": item.title], planned: planned)
     }
 
     // MARK: - open "name"
