@@ -141,13 +141,25 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// the offline fake stay reachable from `freefall-client` for development only.
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-live-1"
-    public static let appVendors: Set<String> = ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai"]
+    public static let appVendors: Set<String> = ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai", "mistral"]
+    /// Planner vendors that also run Live with the same key, and their Live
+    /// model (Mistral: the brain's Voxtral and chat cascade, on mistral-large,
+    /// which asks back on an unclear request where the planner's default acts).
+    public static let plannerLive: [String: String] = ["mistral": "mistral:mistral-large-latest"]
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {
         guard let s = spec, let vendor = s.split(separator: ":").first.map(String.init),
               appVendors.contains(vendor.lowercased()) else { return appDefault }
         return s
+    }
+
+    /// The Live model: a stored choice the app may use, else the planner
+    /// vendor's when it runs Live too (one key is enough), else the default.
+    public static func forApp(_ spec: String?, planner: String) -> String {
+        if let s = spec, let vendor = s.split(separator: ":").first, appVendors.contains(vendor.lowercased()) { return s }
+        if let vendor = planner.split(separator: ":").first, let live = plannerLive[vendor.lowercased()] { return live }
+        return appDefault
     }
 }
 

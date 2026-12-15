@@ -52,6 +52,21 @@ import Testing
             == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
     }
 
+    @Test func mistralPlannerRunsLiveWithItsOwnKey() {
+        let planner = "mistral:mistral-medium-latest"
+        let live = "mistral:mistral-large-latest"  // Live has its own model, whatever the planner's
+        #expect(LiveProviders.forApp(nil, planner: planner) == live)
+        #expect(LiveProviders.forApp(nil, planner: "Mistral:mistral-small-latest") == live)
+        #expect(LiveProviders.forApp("gemini-live:gemini-4-live", planner: planner) == "gemini-live:gemini-4-live")
+        #expect(LiveProviders.forApp("mistral:mistral-medium-latest", planner: planner) == "mistral:mistral-medium-latest")
+        #expect(LiveProviders.forApp("qwen:x", planner: planner) == live)
+        #expect(LiveProviders.forApp(nil, planner: "openrouter:google/gemini-3.1-flash-lite") == LiveProviders.appDefault)
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Mistral", liveProvider: live) == ["MISTRAL_API_KEY", "OPENAI_API_KEY"])
+        let r = Disclosure.recipients(provider: "Mistral", model: "mistral-medium-latest", liveProvider: live,
+                                      openAIKey: false, localBaseURL: "")
+        #expect(r == ["Mistral"])
+    }
+
     @Test func readsTheSpeechModelTool() {
         let s = LocalSpeechModel.status(line: "whisper:turbo missing")
         #expect(s?.id == "whisper:turbo" && s?.state == .missing)
