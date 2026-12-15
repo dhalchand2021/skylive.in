@@ -48,6 +48,7 @@ def _clear_keys(monkeypatch):
         "GOOGLE_API_KEY",
         "OPENROUTER_API_KEY",
         "DEEPSEEK_API_KEY",
+        "MISTRAL_API_KEY",
         "TYPESAFE_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -134,6 +135,21 @@ def test_serve_dictates_with_deepseek_only_when_it_is_the_planner(monkeypatch):
     assert other.stt == "off"  # no OpenAI key: off, not DeepSeek (public #1250)
     monkeypatch.setenv("OPENAI_API_KEY", "x")
     cfg = Config(provider="deepseek:deepseek-flash", decider="local")
+    serve_notes(cfg)
+    assert cfg.stt == Config().stt
+
+
+def test_serve_dictates_with_voxtral_only_when_mistral_is_the_planner(monkeypatch):
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("MISTRAL_API_KEY", "x")
+    cfg = Config(provider="mistral:mistral-small-latest", decider="local")
+    assert any("mistral:voxtral-mini-latest" in n for n in serve_notes(cfg))
+    assert cfg.stt == "mistral:voxtral-mini-latest"
+    other = Config(provider="fake:demo", decider="local")  # voice never goes to a vendor the app did not name
+    serve_notes(other)
+    assert other.stt == "off"  # no OpenAI key: off, not Mistral (public #1250)
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    cfg = Config(provider="mistral:mistral-small-latest", decider="local")
     serve_notes(cfg)
     assert cfg.stt == Config().stt
 

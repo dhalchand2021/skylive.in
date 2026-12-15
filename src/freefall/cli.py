@@ -389,6 +389,10 @@ KEY_ENV_FOR = {
     "vercel": "AI_GATEWAY_API_KEY",
 }
 
+# Push to talk with the planner's own key when the default speech-to-text has
+# none (serve_notes): planner vendor -> speech-to-text spec.
+PLANNER_STT = {"deepseek": "deepseek:asr", "mistral": "mistral:voxtral-mini-latest"}
+
 # Freefall.app: provider names in Settings -> brain vendor. Keys live in the
 # login Keychain (service ai.freefall.app, account = env var name) and reach
 # only the brain the app starts, as that process's environment.
@@ -1707,15 +1711,12 @@ def serve_notes(cfg: Config) -> list[str]:
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
-    if (
-        not _vendor_has_key(cfg, cfg.stt)
-        and _key_vendor(cfg.provider) == "deepseek"
-        and _vendor_has_key(cfg, cfg.provider)
-    ):
-        # Only when DeepSeek is the planner: it already gets the screen, so
+    own_stt = PLANNER_STT.get(_key_vendor(cfg.provider) or "")
+    if own_stt and not _vendor_has_key(cfg, cfg.stt) and _vendor_has_key(cfg, cfg.provider):
+        # Only the planner's own company: it already gets the screen, so
         # voice never goes to a company the app did not name.
-        notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
-        cfg.stt = "deepseek:asr"
+        notes.append(f"speech-to-text {cfg.stt} has no key, using {own_stt}")
+        cfg.stt = own_stt
     if not _vendor_has_key(cfg, cfg.stt):
         # As the checker above: a speech-to-text without its key is never
         # reported in session.created as a company the app must name (public

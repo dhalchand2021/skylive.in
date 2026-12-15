@@ -360,6 +360,52 @@ def test_hosted_openai_stt_still_needs_a_key(monkeypatch):
         _stt_capture(monkeypatch, "openai:gpt-4o-mini-transcribe")
 
 
+def test_mistral_stt_posts_to_voxtral(monkeypatch):
+    text, seen = _stt_capture(monkeypatch, "mistral:voxtral-mini-latest", {"MISTRAL_API_KEY": "test-key"})
+    assert text == "open notes"
+    assert seen["url"] == "https://api.mistral.ai/v1/audio/transcriptions"
+    assert seen["auth"] == "Bearer test-key"
+
+
+def test_mistral_stt_takes_a_language_voxtral_refuses_through_chat(monkeypatch):
+    """Voxtral's transcription endpoint refuses `language=pl` (it takes 13);
+    voxtral-small then transcribes through chat, told the language."""
+    from unittest.mock import patch
+
+    import httpx
+
+    from freefall.audio import stt as stt_mod
+    from freefall.config import Config
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    sent = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(req.url.path)
+        if req.url.path.endswith("/audio/transcriptions"):
+            # Mistral's answer, verbatim
+            detail = "Model 'voxtral-mini-transcribe-2602' does not support language 'pl', should be one of: ['en']"
+            return httpx.Response(400, json={"detail": detail})
+        body = json.loads(req.content)
+        assert body["model"] == "voxtral-small-latest"
+        system, user = body["messages"]
+        assert system["role"] == "system" and "Never answer" in system["content"]  # it once answered a request
+        audio, prompt = user["content"]
+        assert audio["type"] == "input_audio" and audio["input_audio"]
+        assert prompt["text"].startswith("The speaker uses Polish. Transcribe the audio verbatim in Polish")
+        return httpx.Response(200, json={"choices": [{"message": {"content": " Otwórz notatki. "}}]})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            with patch.object(stt_mod, "client", return_value=c):
+                rec = stt_mod.make_stt("mistral:voxtral-mini-latest", Config(stt_language="pl"))
+                return [await rec.transcribe(tone(0.1), RATE) for _ in range(2)]
+
+    assert asyncio.run(run()) == ["Otwórz notatki.", "Otwórz notatki."]
+    # refused once, then straight to chat
+    assert sent == ["/v1/audio/transcriptions", "/v1/chat/completions", "/v1/chat/completions"]
+
+
 def test_deepseek_stt_mocked(monkeypatch):
     from unittest.mock import patch
 
