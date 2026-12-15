@@ -279,6 +279,7 @@ def test_repeated_draw_feedback_is_dropped():
 
 
 # ----------------------------------------------------------------- prompts
+@pytest.mark.usefixtures("mac_brain")
 def test_prompts_offer_drawing_only_to_clients_that_draw():
     assert DRAW_SECTION in system_prompt() and DRAW_SECTION not in system_prompt(draw=False)
     # The Mac wording: the guide prompts name the client's OS (None: the brain's own).
@@ -360,6 +361,7 @@ def test_guide_answers_in_writing_and_draws(monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("mac_brain")
 def test_a_client_without_draw_gets_only_v1_lines(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     planner = FakeProvider(script=['box 4 10 80 16 "Here"\ncircle 40 18 12\nsay "done"\n'])

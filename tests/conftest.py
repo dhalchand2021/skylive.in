@@ -9,8 +9,11 @@ and Linux: help wanted) on the public repo. Fix the cause, then delete the line.
 from __future__ import annotations
 
 import sys
+from types import SimpleNamespace
 
 import pytest
+
+from freefall import platforms
 
 ISSUE = "issue #63"
 
@@ -174,3 +177,11 @@ def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch
     yield
     if problems:
         pytest.fail("this test depends on the OS it runs on:\n  " + "\n  ".join(sorted(set(problems))))
+
+
+@pytest.fixture
+def mac_brain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For a test written for a Mac brain whose client names no platform: a
+    Linux brain plans for Linux then, so pin the brain's own OS to macOS."""
+    if sys.platform.startswith("linux"):
+        monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="darwin"))
