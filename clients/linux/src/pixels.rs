@@ -187,6 +187,22 @@ pub fn to_canvas(rect: [f64; 4], region: [f64; 4], size: [u32; 2]) -> [i64; 4] {
     [x, y, (rect[2] * sx).round() as i64, (rect[3] * sy).round() as i64]
 }
 
+/// The end of `len` bytes at `start` in a file of `file_len` bytes, if they
+/// are all inside it (mapping past the end faults on the first read).
+pub fn span_in(start: usize, len: usize, file_len: u64) -> Option<usize> {
+    let end = start.checked_add(len)?;
+    (len > 0 && end as u64 <= file_len).then_some(end)
+}
+
+/// The file offset of `len` bytes at `offset` in one buffer of a memfd that
+/// starts at `mapoffset` and holds `maxsize` bytes, if they are all inside
+/// that buffer. One memfd can hold several buffers, so a chunk that runs
+/// past `maxsize` is refused instead of read from the next buffer.
+pub fn buffer_start(mapoffset: u32, maxsize: u32, offset: usize, len: usize) -> Option<usize> {
+    span_in(offset, len, u64::from(maxsize))?;
+    (mapoffset as usize).checked_add(offset)
+}
+
 /// Frames wider than this are scaled down before encoding, unless
 /// `--max-width` says otherwise (`set_frame_width`).
 pub const MAX_FRAME_WIDTH: u32 = 1920;
@@ -233,6 +249,21 @@ mod tests {
             ..PixelFormat::BGRX
         };
         assert_eq!(to_rgb(&[1, 2, 3, 4, 5, 6], 2, 1, 6, bgr).unwrap(), [3, 2, 1, 6, 5, 4]);
+    }
+
+    #[test]
+    fn spans_and_buffer_starts_stay_inside() {
+        assert_eq!(span_in(10, 5, 100), Some(15));
+        assert_eq!(span_in(95, 5, 100), Some(100));
+        assert_eq!(span_in(98, 5, 100), None, "past the end of the file");
+        assert_eq!(span_in(0, 0, 100), None);
+        assert_eq!(span_in(usize::MAX, 1, u64::MAX), None);
+        assert_eq!(buffer_start(4096, 100, 10, 90), Some(4106));
+        assert_eq!(buffer_start(0, 100, 0, 100), Some(0));
+        assert_eq!(buffer_start(4096, 100, 10, 91), None, "runs into the next buffer");
+        assert_eq!(buffer_start(4096, 100, 100, 1), None, "starts past the buffer");
+        assert_eq!(buffer_start(0, 100, 0, 0), None);
+        assert_eq!(buffer_start(u32::MAX, u32::MAX, usize::MAX, 1), None);
     }
 
     #[test]

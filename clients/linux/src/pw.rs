@@ -10,6 +10,12 @@
 //! cannot read them as rows of pixels. If no format matches, the stream's
 //! error stops capture at once.
 //!
+//! PipeWire does not map buffers for us (no `PW_STREAM_FLAG_MAP_BUFFERS`):
+//! it would map a memfd with the protection the producer's flags give, and
+//! xdg-desktop-portal-wlr (Sway and other wlroots compositors) leaves out
+//! READABLE, so the first copy faults with SIGSEGV. Each memfd is mapped
+//! read-only here instead ([`read_memfd`]); MemPtr buffers are read as given.
+//!
 //! Building this feature requires libpipewire-0.3 and clang.
 
 use std::cell::RefCell;
@@ -22,7 +28,7 @@ use pw::spa;
 use pw::spa::param::video::VideoFormat;
 use pw::spa::pod::Pod;
 
-use crate::pixels::PixelFormat;
+use crate::pixels::{self, PixelFormat};
 use crate::portal::{
     FIRST_FRAME_TIMEOUT, Link, RemoteNode, Stream, link_target, publish_frame, stream_failed, wait_for_first_frame,
 };
@@ -70,44 +76,44 @@ fn layout(f: VideoFormat) -> Option<PixelFormat> {
     }
 }
 
-/// Copies `len` bytes at `offset` out of a DMA-BUF, mapped read-only and
-/// bracketed by `DMA_BUF_IOCTL_SYNC` so the GPU's writes are visible.
-/// `PW_STREAM_FLAG_MAP_BUFFERS` maps no DMA-BUF, so `Data::data` is `None`
-/// for them. `max` is the buffer's size as PipeWire gives it (0: unknown).
-/// From public #1496 by pdl-clay.
-fn read_dmabuf(fd: i32, offset: usize, len: usize, max: usize) -> Option<Vec<u8>> {
-    const PROT_READ: i32 = 1;
-    const MAP_SHARED: i32 = 1;
-    const MAP_FAILED: *mut std::ffi::c_void = !0usize as *mut std::ffi::c_void;
-    const DMA_BUF_IOCTL_SYNC: std::ffi::c_ulong = 0x4008_6200;
-    const DMA_BUF_SYNC_READ: u64 = 1 << 0;
-    const DMA_BUF_SYNC_END: u64 = 1 << 2;
+const PROT_READ: i32 = 1;
+const MAP_SHARED: i32 = 1;
+const MAP_FAILED: *mut std::ffi::c_void = !0usize as *mut std::ffi::c_void;
+const DMA_BUF_IOCTL_SYNC: std::ffi::c_ulong = 0x4008_6200;
+const DMA_BUF_SYNC_READ: u64 = 1 << 0;
+const DMA_BUF_SYNC_END: u64 = 1 << 2;
 
-    #[repr(C)]
-    struct DmaBufSync {
-        flags: u64,
-    }
+#[repr(C)]
+struct DmaBufSync {
+    flags: u64,
+}
 
-    unsafe extern "C" {
-        fn mmap(
-            addr: *mut std::ffi::c_void,
-            length: usize,
-            prot: i32,
-            flags: i32,
-            fd: i32,
-            offset: i64,
-        ) -> *mut std::ffi::c_void;
-        fn munmap(addr: *mut std::ffi::c_void, length: usize) -> i32;
-        fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
-    }
+unsafe extern "C" {
+    fn mmap(
+        addr: *mut std::ffi::c_void,
+        length: usize,
+        prot: i32,
+        flags: i32,
+        fd: i32,
+        offset: i64,
+    ) -> *mut std::ffi::c_void;
+    fn munmap(addr: *mut std::ffi::c_void, length: usize) -> i32;
+    fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
+}
 
+/// Copies `len` bytes at `offset` of `fd`, mapped read-only from its start
+/// for the copy. With `dma_buf_sync` the copy is bracketed by
+/// `DMA_BUF_IOCTL_SYNC` so the GPU's writes are visible.
+///
+/// SAFETY: `fd` must be a buffer's descriptor, valid for the call, holding
+/// at least `offset + len` bytes.
+unsafe fn copy_mapped(fd: i32, offset: usize, len: usize, dma_buf_sync: bool) -> Option<Vec<u8>> {
     let map_len = offset.checked_add(len)?;
-    if fd < 0 || len == 0 || (max > 0 && map_len > max) {
+    if fd < 0 || len == 0 {
         return None;
     }
-    // SAFETY: fd is the buffer's descriptor, valid while process() runs.
-    // The mapping is read-only, at most the buffer's size (the kernel
-    // refuses a longer DMA-BUF mapping), and unmapped before returning.
+    // SAFETY: the mapping is read-only, inside the file (the caller's
+    // promise), and unmapped before returning.
     unsafe {
         let ptr = mmap(std::ptr::null_mut(), map_len, PROT_READ, MAP_SHARED, fd, 0);
         if ptr == MAP_FAILED {
@@ -116,13 +122,47 @@ fn read_dmabuf(fd: i32, offset: usize, len: usize, max: usize) -> Option<Vec<u8>
         let mut sync = DmaBufSync {
             flags: DMA_BUF_SYNC_READ,
         };
-        let _ = ioctl(fd, DMA_BUF_IOCTL_SYNC, &mut sync);
+        if dma_buf_sync {
+            let _ = ioctl(fd, DMA_BUF_IOCTL_SYNC, &mut sync);
+        }
         let bytes = std::slice::from_raw_parts((ptr as *const u8).add(offset), len).to_vec();
-        sync.flags = DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END;
-        let _ = ioctl(fd, DMA_BUF_IOCTL_SYNC, &mut sync);
+        if dma_buf_sync {
+            sync.flags = DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END;
+            let _ = ioctl(fd, DMA_BUF_IOCTL_SYNC, &mut sync);
+        }
         munmap(ptr, map_len);
         Some(bytes)
     }
+}
+
+/// Copies `len` bytes at `offset` out of a DMA-BUF, mapped read-only and
+/// bracketed by `DMA_BUF_IOCTL_SYNC` so the GPU's writes are visible.
+/// PipeWire maps no buffer for this stream, so `Data::data` is `None` for
+/// them. `max` is the buffer's size as PipeWire gives it (0: unknown).
+/// From public #1496 by pdl-clay.
+fn read_dmabuf(fd: i32, offset: usize, len: usize, max: usize) -> Option<Vec<u8>> {
+    let map_len = offset.checked_add(len)?;
+    if max > 0 && map_len > max {
+        return None;
+    }
+    // SAFETY: fd is the buffer's descriptor, valid while process() runs;
+    // the kernel refuses a DMA-BUF mapping longer than the buffer.
+    unsafe { copy_mapped(fd, offset, len, true) }
+}
+
+/// Copies `len` bytes at file offset `start` out of a memfd, mapped
+/// read-only for the copy. A range past the end of the file is refused
+/// (checked through /proc/self/fd), so a short buffer is skipped instead of
+/// faulting with SIGBUS.
+fn read_memfd(fd: i32, start: usize, len: usize) -> Option<Vec<u8>> {
+    if fd < 0 {
+        return None;
+    }
+    let file_len = std::fs::metadata(format!("/proc/self/fd/{fd}")).ok()?.len();
+    pixels::span_in(start, len, file_len)?;
+    // SAFETY: fd is the buffer's descriptor, valid while process() runs,
+    // and the file holds `start + len` bytes.
+    unsafe { copy_mapped(fd, start, len, false) }
 }
 
 /// One `EnumFormat` pod: 32-bit RGB at any size, and with `linear` the
@@ -311,7 +351,19 @@ impl PipeWireFrames {
                         }
                         let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
                         let needed = stride * (h as usize - 1) + w as usize * 4;
-                        let data = if let Some(bytes) = d.data() {
+                        let data = if d.type_() == spa::buffer::DataType::MemFd {
+                            if size < needed {
+                                return;
+                            }
+                            let raw = d.as_raw();
+                            let Some(start) = pixels::buffer_start(raw.mapoffset, raw.maxsize, offset, needed) else {
+                                return;
+                            };
+                            let Some(bytes) = read_memfd(d.fd(), start, needed) else {
+                                return;
+                            };
+                            bytes
+                        } else if let Some(bytes) = d.data() {
                             let end = offset.saturating_add(size).min(bytes.len());
                             if end <= offset || end - offset < needed {
                                 return;
@@ -355,7 +407,7 @@ impl PipeWireFrames {
                 if let Err(e) = stream.connect(
                     spa::utils::Direction::Input,
                     target,
-                    pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+                    pw::stream::StreamFlags::AUTOCONNECT,
                     &mut params,
                 ) {
                     return fail(&ready_tx, e);
@@ -532,6 +584,26 @@ mod tests {
         assert_eq!(read_dmabuf(fd, 0, 0, 8192), None);
         assert_eq!(read_dmabuf(-1, 0, 4, 8192), None);
         assert_eq!(read_dmabuf(fd, usize::MAX, 2, 0), None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_memfd_copy_stays_inside_the_file() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        let path = std::env::temp_dir().join(format!("freefall-memfd-{}", std::process::id()));
+        std::fs::File::create(&path)
+            .unwrap()
+            .write_all(&(0u8..100).collect::<Vec<_>>())
+            .unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let fd = file.as_raw_fd();
+        assert_eq!(read_memfd(fd, 10, 5), Some(vec![10, 11, 12, 13, 14]));
+        assert_eq!(read_memfd(fd, 95, 5), Some(vec![95, 96, 97, 98, 99]));
+        // Past the end of the file: skipped, not a SIGBUS.
+        assert_eq!(read_memfd(fd, 98, 5), None);
+        assert_eq!(read_memfd(fd, 0, 0), None);
+        assert_eq!(read_memfd(-1, 0, 5), None);
         let _ = std::fs::remove_file(&path);
     }
 }
