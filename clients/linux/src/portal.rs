@@ -4,12 +4,19 @@
 //! - ScreenCast: full screen is a monitor source; Private mode a window
 //!   source, so the compositor streams that one window and nothing else.
 //!   The user picks the source in the compositor's dialog.
+//! - Private mode does not trust that pick. Wayland names no pid for a
+//!   window stream, and the user can pick any app's window. Before the dialog
+//!   opens the client names the target ([`pick_notice`]); a [`WindowCheck`]
+//!   must pass on the first frame before it is used, and again every
+//!   [`RECHECK_EVERY`] and whenever the frame size changes. The first failed
+//!   check stops the stream for good ([`PrivateStream`]). Where no check is
+//!   possible, Private mode is refused ([`NO_WINDOW_CHECK`]).
 //! - RemoteDesktop (drive mode): keyboard and pointer, in the same session
 //!   as the screencast so absolute pointer positions map to the stream.
 //! - GlobalShortcuts: the stop shortcut (see `monitor`).
 
 use std::sync::{Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::privacy::{TargetBinding, WindowInfo};
 
@@ -111,7 +118,8 @@ impl Stream {
 
 /// The window list a Wayland session can offer: in Private mode the one
 /// window the user picked for the target, filling the stream. Wayland does
-/// not say which process owns that window; the binding is the user's pick.
+/// not say which process owns that window, so the caller lists it only while
+/// the stream's [`PrivateStream`] is trusted.
 pub fn private_window(stream: &Stream, target: TargetBinding, frame: Option<[u32; 2]>) -> Vec<WindowInfo> {
     match (stream.source_type, stream.bounds(frame)) {
         (Some(SOURCE_WINDOW), Some(b)) => vec![WindowInfo {
@@ -204,6 +212,116 @@ pub fn wait_for_first_frame(ready: &mpsc::Receiver<Result<(), String>>, timeout:
             timeout.as_secs()
         )),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err("pipewire thread ended".into()),
+    }
+}
+
+/// How often a Private-mode stream is checked again while it runs.
+pub const RECHECK_EVERY: Duration = Duration::from_secs(5);
+/// Rounding slack, in pixels, between a frame and a window size.
+pub const SIZE_SLACK: i32 = 2;
+/// Largest width and height a server-side decoration may add to a window
+/// stream: KWin streams a window with its title bar (a 320 x 200 GTK window
+/// streams as 320 x 228), which the app's AT-SPI extents leave out.
+pub const MAX_DECORATION: [i32; 2] = [16, 48];
+
+/// Why Private mode does not start where no [`WindowCheck`] is possible.
+pub const NO_WINDOW_CHECK: &str = "Private mode is not available on this Wayland desktop: \
+     Freefall cannot check that the window picked in the screen-sharing dialog belongs to the target";
+
+/// Shown before the Private-mode dialog opens.
+pub fn pick_notice(name: &str) -> String {
+    format!("Pick the window of {name} in the screen-sharing dialog")
+}
+
+/// Proves that a Private-mode stream shows the target's window, given the
+/// size in pixels of its latest frame: Ok, or Err with a plain reason.
+///
+/// The AT-SPI check matches sizes ([`check_window_size`]): it catches a wrong
+/// pick of a window of another size, not one of exactly the target's size.
+/// A compositor that names a window's pid is stronger: on Hyprland the IPC
+/// client list (PR #207) gives each window its pid and size, and a check for
+/// a window of the target's pid with the frame's size fits this same slot.
+pub type WindowCheck = Box<dyn FnMut([u32; 2]) -> Result<(), String>>;
+
+/// Whether a frame of `frame` pixels can show a window of `window` pixels:
+/// the same size within [`SIZE_SLACK`], or larger by at most a server-side
+/// decoration ([`MAX_DECORATION`]).
+pub fn window_matches(frame: [u32; 2], window: [i32; 2]) -> bool {
+    let d = |i: usize| i64::from(frame[i]) - i64::from(window[i]);
+    let fits = |i: usize| (-i64::from(SIZE_SLACK)..=i64::from(MAX_DECORATION[i] + SIZE_SLACK)).contains(&d(i));
+    fits(0) && fits(1)
+}
+
+/// Ok when one of the target's window sizes (`sizes`, from
+/// `atspi::window_sizes`) matches a frame of `frame` pixels.
+pub fn check_window_size(name: &str, frame: [u32; 2], sizes: &[[i32; 2]]) -> Result<(), String> {
+    if sizes.is_empty() {
+        return Err(format!(
+            "{name} shows no window that accessibility (AT-SPI) can see, so the picked window cannot be checked"
+        ));
+    }
+    if sizes.iter().any(|s| window_matches(frame, *s)) {
+        return Ok(());
+    }
+    let seen: Vec<String> = sizes.iter().map(|s| format!("{} x {}", s[0], s[1])).collect();
+    Err(format!(
+        "the picked window ({} x {}) is not a window of {name} (its windows: {}); pick the window of {name}",
+        frame[0],
+        frame[1],
+        seen.join(", ")
+    ))
+}
+
+/// A Private-mode stream and the check it must keep passing. The first
+/// failure latches: no frame is used after it, and the window list is empty.
+pub struct PrivateStream {
+    pub target: TargetBinding,
+    check: WindowCheck,
+    /// Frame size and time of the last check that passed.
+    checked: Option<([u32; 2], Instant)>,
+    /// Set by the first failed check.
+    failed: Option<String>,
+}
+
+impl PrivateStream {
+    pub fn new(target: TargetBinding, check: WindowCheck) -> Self {
+        PrivateStream {
+            target,
+            check,
+            checked: None,
+            failed: None,
+        }
+    }
+
+    /// Check a frame of `frame` pixels when it is the first, its size
+    /// changed, or [`RECHECK_EVERY`] passed since the last pass.
+    pub fn verify(&mut self, frame: [u32; 2]) -> Result<(), String> {
+        if let Some(why) = &self.failed {
+            return Err(why.clone());
+        }
+        if let Some((size, at)) = self.checked
+            && size == frame
+            && at.elapsed() < RECHECK_EVERY
+        {
+            return Ok(());
+        }
+        match (self.check)(frame) {
+            Ok(()) => {
+                self.checked = Some((frame, Instant::now()));
+                Ok(())
+            }
+            Err(e) => {
+                let why = format!("Private mode stopped, no frame was sent: {e}");
+                self.failed = Some(why.clone());
+                self.checked = None;
+                Err(why)
+            }
+        }
+    }
+
+    /// A check passed and none failed.
+    pub fn trusted(&self) -> bool {
+        self.failed.is_none() && self.checked.is_some()
     }
 }
 
@@ -476,5 +594,70 @@ mod tests {
                 on_screen: true
             }]
         );
+    }
+
+    #[test]
+    fn matches_window_streams_with_target_windows() {
+        // GTK on GNOME: the window's extents count its shadow; the crop
+        // streams about the children's union.
+        let gtk = [[372, 289], [320, 237]];
+        assert!(check_window_size("Mail", [320, 237], &gtk).is_ok());
+        assert!(check_window_size("Mail", [372, 289], &gtk).is_ok());
+        // KDE: KWin's title bar on top of a 320 x 200 window.
+        assert!(check_window_size("Mail", [320, 228], &[[320, 200]]).is_ok());
+        // A wrong pick: a full-screen window, or one a bit smaller.
+        let e = check_window_size("Mail", [1280, 800], &gtk).unwrap_err();
+        assert!(
+            e.contains("1280 x 800") && e.contains("not a window of Mail") && e.contains("320 x 237"),
+            "{e}"
+        );
+        assert!(check_window_size("Mail", [300, 237], &gtk).is_err());
+        assert!(check_window_size("Mail", [320, 260], &[[320, 200]]).is_err());
+        // No window to check against: refused.
+        assert!(
+            check_window_size("Mail", [320, 200], &[])
+                .unwrap_err()
+                .contains("no window")
+        );
+        assert!(window_matches([321, 199], [320, 200]));
+        assert!(window_matches([336, 248], [320, 200]));
+        assert!(!window_matches([310, 200], [320, 200]));
+        assert!(!window_matches([339, 200], [320, 200]));
+        assert!(!window_matches([0, 0], [i32::MAX, i32::MAX]));
+        assert!(pick_notice("Mail").contains("Pick the window of Mail"));
+    }
+
+    #[test]
+    fn private_checks_latch_and_recheck() {
+        use std::sync::{Arc, Mutex};
+        let calls = Arc::new(Mutex::new(Vec::<[u32; 2]>::new()));
+        let seen = calls.clone();
+        let check: WindowCheck = Box::new(move |frame| {
+            seen.lock().unwrap().push(frame);
+            if frame == [320, 228] {
+                Ok(())
+            } else {
+                Err("not a window of Mail".into())
+            }
+        });
+        let mut p = PrivateStream::new(TargetBinding { pid: 5, start_time: 6 }, check);
+        assert!(!p.trusted(), "not trusted before the first check");
+        p.verify([320, 228]).unwrap();
+        p.verify([320, 228]).unwrap();
+        assert_eq!(
+            calls.lock().unwrap().len(),
+            1,
+            "same size within RECHECK_EVERY: no new check"
+        );
+        assert!(p.trusted());
+        // A pass older than RECHECK_EVERY is checked again.
+        p.checked = Some(([320, 228], Instant::now().checked_sub(RECHECK_EVERY).unwrap()));
+        p.verify([320, 228]).unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        // The size changed: checked again, refused, and refused for good.
+        assert!(p.verify([640, 480]).unwrap_err().contains("no frame was sent"));
+        assert!(p.verify([320, 228]).unwrap_err().contains("not a window of Mail"));
+        assert_eq!(calls.lock().unwrap().len(), 3, "a latched failure checks nothing more");
+        assert!(!p.trusted());
     }
 }

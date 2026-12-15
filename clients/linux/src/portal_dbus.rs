@@ -24,7 +24,7 @@ use crate::input::{self, Op};
 use crate::keysyms;
 use crate::monitor;
 use crate::pixels::{self, Canvas, PixelFormat};
-use crate::portal::{self, DESTINATION, OBJECT, Stream};
+use crate::portal::{self, DESTINATION, OBJECT, PrivateStream, Stream};
 
 fn e<E: std::fmt::Display>(err: E) -> String {
     format!("portal: {err}")
@@ -342,32 +342,46 @@ pub struct PortalCapture {
     _session: Option<Rc<PortalSession>>,
     stream: Stream,
     frames: Box<dyn FrameSource>,
-    /// Private mode: the app instance the user picked the window for.
-    target: Option<TargetBinding>,
+    /// Private mode: the target and the check the picked window must pass.
+    private: Option<PrivateStream>,
     /// Pixels per logical point, fixed by the first frame seen
     /// ([`portal::stream_scale`]).
     scale: Cell<Option<f64>>,
 }
 
 impl PortalCapture {
-    pub fn new(session: Rc<PortalSession>, frames: Box<dyn FrameSource>, target: Option<TargetBinding>) -> Self {
+    /// In Private mode the first frame (`frame_source` waited for it) must
+    /// pass the window check before it is used, or the capture is refused.
+    pub fn new(
+        session: Rc<PortalSession>,
+        frames: Box<dyn FrameSource>,
+        private: Option<PrivateStream>,
+    ) -> Result<Self, String> {
         let stream = session.stream.clone();
-        Self::with_stream(Some(session), stream, frames, target)
+        Self::with_stream(Some(session), stream, frames, private)
     }
 
     fn with_stream(
         session: Option<Rc<PortalSession>>,
         stream: Stream,
         frames: Box<dyn FrameSource>,
-        target: Option<TargetBinding>,
-    ) -> Self {
-        PortalCapture {
+        mut private: Option<PrivateStream>,
+    ) -> Result<Self, String> {
+        if let Some(p) = private.as_mut() {
+            let first = frames.size().ok_or("no frame from the compositor yet")?;
+            p.verify(first.pixels)?;
+        }
+        Ok(PortalCapture {
             _session: session,
             stream,
             frames,
-            target,
+            private,
             scale: Cell::new(None),
-        }
+        })
+    }
+
+    fn target(&self) -> Option<TargetBinding> {
+        self.private.as_ref().map(|p| p.target)
     }
 
     fn scale(&self, size: FrameSize) -> f64 {
@@ -399,7 +413,7 @@ impl PortalCapture {
     fn bounds(&self, size: Option<FrameSize>) -> Option<[f64; 4]> {
         let b = self.stream(size).bounds(size.map(|f| f.pixels))?;
         // A window stream is its own display: origin at 0,0.
-        Some(if self.target.is_some() {
+        Some(if self.private.is_some() {
             [0.0, 0.0, b[2], b[3]]
         } else {
             b
@@ -426,17 +440,21 @@ impl Capture for PortalCapture {
     }
 
     fn windows(&self) -> Vec<WindowInfo> {
-        match self.target {
-            Some(t) => {
+        match &self.private {
+            Some(p) if p.trusted() => {
                 let size = self.frames.size();
-                portal::private_window(&self.stream(size), t, size.map(|f| f.pixels))
+                portal::private_window(&self.stream(size), p.target, size.map(|f| f.pixels))
             }
-            None => Vec::new(),
+            _ => Vec::new(),
         }
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let f = self.frames.latest().ok_or("no frame from the compositor yet")?;
+        // Private mode: this frame is the target's window, or nothing is sent.
+        if let Some(p) = self.private.as_mut() {
+            p.verify([f.width, f.height])?;
+        }
         let bounds = self.bounds(Some(FrameSize::of(&f))).ok_or("unknown stream size")?;
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {
@@ -454,7 +472,7 @@ impl Capture for PortalCapture {
         let r = pixels::to_canvas(region, [0.0, 0.0, bounds[2], bounds[3]], [f.width, f.height]);
         let mut canvas = Canvas::black(r[2].max(1) as u32, r[3].max(1) as u32);
         canvas.paste(&full.rgb, full.width, full.height, -r[0], -r[1], [0, 0, r[2], r[3]]);
-        let owner = match (plan.keep.is_some(), self.target) {
+        let owner = match (plan.keep.is_some(), self.target()) {
             (false, _) => None,
             // The compositor streams only the picked window.
             (true, Some(t)) if self.stream.source_type == Some(portal::SOURCE_WINDOW) => Some(t),
@@ -651,6 +669,11 @@ mod tests {
         assert_eq!(streams(props), vec![want]);
     }
 
+    /// A Private-mode stream whose window check always passes.
+    fn passing(target: TargetBinding) -> Option<PrivateStream> {
+        Some(PrivateStream::new(target, Box::new(|_| Ok(()))))
+    }
+
     /// Frames of a fixed size.
     pub(crate) struct Fixed(pub [u32; 2]);
 
@@ -678,7 +701,7 @@ mod tests {
             source_type: Some(portal::SOURCE_WINDOW),
             serial: None,
         };
-        let mut c = PortalCapture::with_stream(None, stream, Box::new(Fixed([800, 600])), Some(target));
+        let mut c = PortalCapture::with_stream(None, stream, Box::new(Fixed([800, 600])), passing(target)).unwrap();
         let d = &c.displays()[0];
         assert_eq!([d.width_pt, d.height_pt, d.scale], [400.0, 300.0, 2.0]);
         let bounds = c.display_bounds(1).unwrap();
@@ -728,7 +751,7 @@ mod tests {
             serial: None,
         };
         let target = TargetBinding { pid: 5, start_time: 6 };
-        let c = PortalCapture::with_stream(None, stream, Box::new(Cropped), Some(target));
+        let c = PortalCapture::with_stream(None, stream, Box::new(Cropped), passing(target)).unwrap();
         assert_eq!(c.display_bounds(1), Some([0.0, 0.0, 320.0, 237.0]));
         assert_eq!(c.displays()[0].scale, 2.0);
     }

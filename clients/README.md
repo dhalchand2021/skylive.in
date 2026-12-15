@@ -54,7 +54,7 @@ names this flag.
 | Part | X11 | Wayland |
 |---|---|---|
 | Full screen (default) | root window, RandR monitors | ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |
-| Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window) |
+| Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window); the picked window must match one of the target's windows (AT-SPI size) before the first frame, every 5 s and on every resize, or capture stops for good |
 | Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read; full-screen runs never touch AT-SPI | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
 | Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
@@ -93,7 +93,13 @@ What has run where:
   passes, and `pw.rs` type-checks against libpipewire. The Wayland portals
   at runtime have not run; the AppImage script has run there (see the PR).
 - Wayland Private mode: the portal does not say which process owns the
-  window the user picked, so the binding is the user's pick in the dialog.
+  window the user picked, so the pick is not trusted. The client names the
+  target before the dialog opens, and the stream's size must match one of the
+  target's showing top-level windows as AT-SPI reports them (a server-side
+  title bar allowed). A wrong pick stops the run before any frame is sent; a
+  target with no window AT-SPI can see is refused before the dialog. A size
+  match does not catch a wrong window of exactly the target's size; a
+  compositor that names window pids (Hyprland) can plug a stronger check in.
 
 The AppImage script remaps build paths in the binary (`--remap-path-prefix`),
 drops pip's `direct_url.json`, and fails if the home or repo path appears in

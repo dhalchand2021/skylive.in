@@ -12,6 +12,8 @@
 //!   screen, window source for Private mode) with frames from PipeWire
 //!   (`pipewire` feature); drive-mode input through the RemoteDesktop portal;
 //!   the GlobalShortcuts portal binds a stop shortcut that stops everything.
+//!   Private mode fails closed: the picked window must match one of the
+//!   target's windows (AT-SPI) before the first frame and while it runs.
 //! - Accessibility on both ([`atspi`], [`ax`], [`atspi_dbus`]): AT-SPI over
 //!   D-Bus, only the target's own connections (pid plus start time), checked
 //!   again for every bus name met while walking. Background mode acts through
@@ -303,10 +305,20 @@ mod linux {
                     })?),
                     _ => None,
                 };
+                // Private mode: the check comes first, so a desktop where none
+                // is possible refuses before the dialog opens.
+                let private = match (private, target) {
+                    (Some(name), Some(t)) => {
+                        let check = window_check(t, name)?;
+                        eprintln!("{}", portal::pick_notice(name));
+                        Some(portal::PrivateStream::new(t, check))
+                    }
+                    _ => None,
+                };
                 let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, &session.stream)?;
                 let session = std::rc::Rc::new(session);
-                let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
+                let capture = portal_dbus::PortalCapture::new(session.clone(), frames, private)?;
                 let input: Box<dyn Input> = if mode == Mode::Drive {
                     Box::new(portal_dbus::RemoteInput::new(session))
                 } else {
@@ -330,6 +342,28 @@ mod linux {
                 })
             }
         }
+    }
+
+    /// The check a Private-mode window stream must pass (see `portal`). A
+    /// compositor that names a window's pid (Hyprland, PR #207) can give a
+    /// stronger check here, tried before AT-SPI. AT-SPI matches the frame
+    /// size with the target's showing top-level windows, on a connection of
+    /// its own; with no window to match, Private mode is refused before the
+    /// dialog opens.
+    fn window_check(target: TargetBinding, name: &str) -> Result<portal::WindowCheck, String> {
+        let no_check = |why: String| format!("{}: {why}", portal::NO_WINDOW_CHECK);
+        let mut src = atspi_dbus::DbusSource::connect().map_err(no_check)?;
+        let sizes = crate::atspi::window_sizes(&mut src, target, &ProcProbe).map_err(no_check)?;
+        if sizes.is_empty() {
+            return Err(no_check(format!(
+                "{name} shows no window that accessibility (AT-SPI) can see"
+            )));
+        }
+        let name = name.to_string();
+        Ok(Box::new(move |frame| {
+            let sizes = crate::atspi::window_sizes(&mut src, target, &ProcProbe)?;
+            portal::check_window_size(&name, frame, &sizes)
+        }))
     }
 
     fn ax_backend(atspi: Option<atspi_dbus::DbusSource>) -> Box<dyn Accessibility> {

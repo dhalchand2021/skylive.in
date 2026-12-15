@@ -364,6 +364,58 @@ pub fn read_tree(
     Ok((roots, w.listed))
 }
 
+/// The sizes a Private-mode window stream of the target may have, read
+/// without walking the whole tree: for each of the target's showing
+/// top-level windows, its extents and the union of its showing children's
+/// extents. GTK on Wayland counts its client-side shadow in the window's
+/// extents; a compositor that cuts the shadow away streams about the
+/// children's union. Only the target's own connections are read.
+pub fn window_sizes(
+    src: &mut dyn Source,
+    target: TargetBinding,
+    probe: &dyn ProcessProbe,
+) -> Result<Vec<[i32; 2]>, String> {
+    let mut out = Vec::new();
+    for app in target_apps(src, target, probe)? {
+        for top in src.children(&app).unwrap_or_default() {
+            if top.bus != app.bus {
+                continue;
+            }
+            let Ok(info) = src.info(&top) else { continue };
+            if !has_state(&info.states, state::SHOWING) {
+                continue;
+            }
+            if let Some([_, _, w, h]) = info.extents
+                && w > 0
+                && h > 0
+            {
+                out.push([w, h]);
+            }
+            let mut union: Option<[i32; 4]> = None;
+            for kid in src.children(&top).unwrap_or_default() {
+                if kid.bus != top.bus {
+                    continue;
+                }
+                let Ok(k) = src.info(&kid) else { continue };
+                let Some([x, y, w, h]) = k.extents.filter(|e| e[2] > 0 && e[3] > 0) else {
+                    continue;
+                };
+                if !has_state(&k.states, state::SHOWING) {
+                    continue;
+                }
+                union = Some(match union {
+                    None => [x, y, x + w, y + h],
+                    Some(u) => [u[0].min(x), u[1].min(y), u[2].max(x + w), u[3].max(y + h)],
+                });
+            }
+            if let Some(u) = union {
+                out.push([u[2] - u[0], u[3] - u[1]]);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The listed object an element of the table refers to (same role, title,
 /// label and rect as the last walk saw).
 pub fn find<'a>(
@@ -838,6 +890,34 @@ pub mod tests {
         };
         assert_eq!(dialog("OK").as_deref(), Some("Delete report? This cannot be undone."));
         assert_eq!(dialog("Go"), None);
+    }
+
+    #[test]
+    fn window_sizes_read_only_the_targets_showing_top_levels() {
+        let mut bus = FakeBus::fixture();
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
+        // The window, then the union of its showing children on its own
+        // connection: Name, Password and Go (the hidden panel, the other
+        // app's button and the second connection's plug are left out).
+        assert_eq!(
+            window_sizes(&mut bus, target, &probe).unwrap(),
+            vec![[400, 300], [200, 90]]
+        );
+        assert!(bus.info_reads.iter().all(|o| o.bus != ":1.9"));
+        assert!(
+            !bus.info_reads.contains(&obj(":1.5", "/pw/inner")),
+            "nothing under a top-level's children is read"
+        );
+        let reused = TargetBinding {
+            pid: 10,
+            start_time: 99,
+        };
+        assert!(
+            window_sizes(&mut FakeBus::fixture(), reused, &probe)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
