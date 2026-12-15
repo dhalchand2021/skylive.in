@@ -1,7 +1,7 @@
 # The merge gate. Every pull request and every push to main runs the same
 # checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
 # a short, stable required check: lint, schema, python-*, rust-*, linux-e2e,
-# swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
+# linux-wayland-e2e, swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
 
@@ -172,6 +172,37 @@ jobs:
         run: cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
       - name: AppImage with the bundled brain (built, never uploaded)
         run: clients/linux/packaging/build-appimage.sh
+
+  # The Wayland capture path end to end: headless Sway, PipeWire and the
+  # wlr ScreenCast portal, the freefall-linux binary and the brain. Passes
+  # only when frames of the Sway output's known colour reach the brain.
+  linux-wayland-e2e:
+    name: linux-wayland-e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: System packages (headless Sway, PipeWire, ScreenCast portal, PipeWire headers)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sway swaybg xdg-desktop-portal \
+            xdg-desktop-portal-wlr pipewire wireplumber dbus libpipewire-0.3-dev clang
+      - name: Install the brain for the client run
+        run: |
+          python -m pip install --disable-pip-version-check -e ".[dev]"
+          echo "FREEFALL_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+      - name: Rust toolchain (pinned)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Screen frames from headless Sway through the portal and PipeWire reach the brain
+        timeout-minutes: 10
+        run: clients/linux/scripts/e2e-wayland.sh
 
   swift:
     name: swift
