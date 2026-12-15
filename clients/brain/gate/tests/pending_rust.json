@@ -8,6 +8,88 @@
     "Gate PR authors: after changing the Python gate, regenerate the fixture (dev repo: make parity-fixtures), run",
     "cargo test -p freefall-gate --test parity, and add the entries it prints, with your PR number."
   ],
-  "rules": [],
+  "rules": [
+    {
+      "c": {
+        "keys": [
+          "control",
+          "delete"
+        ],
+        "verb": "press"
+      },
+      "h": [
+        "option",
+        "shift"
+      ],
+      "p": "linux",
+      "pr": "#402"
+    },
+    {
+      "c": {
+        "keys": [
+          "control",
+          "option",
+          "delete"
+        ],
+        "verb": "press"
+      },
+      "p": "linux",
+      "pr": "#402"
+    },
+    {
+      "c": {
+        "keys": [
+          "control",
+          "option",
+          "forwarddelete"
+        ],
+        "verb": "press"
+      },
+      "p": "linux",
+      "pr": "#402"
+    },
+    {
+      "c": {
+        "keys": [
+          "control",
+          "option"
+        ],
+        "verb": "press"
+      },
+      "h": [
+        "delete"
+      ],
+      "p": "linux",
+      "pr": "#402"
+    },
+    {
+      "c": {
+        "keys": [
+          "option",
+          "delete"
+        ],
+        "verb": "press"
+      },
+      "h": [
+        "control"
+      ],
+      "p": "linux",
+      "pr": "#402"
+    },
+    {
+      "c": {
+        "keys": [
+          "option",
+          "forwarddelete"
+        ],
+        "verb": "press"
+      },
+      "h": [
+        "control"
+      ],
+      "p": "linux",
+      "pr": "#402"
+    }
+  ],
   "texts": []
 }
