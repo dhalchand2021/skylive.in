@@ -17,6 +17,9 @@ One command per line; a line is executed as soon as its newline arrives.
     press #N | click #N  type #N "text"  focus #N   (act on element N of the
                                                      accessibility table)
     point X Y ["label"] | point #N ["label"]        (Guide: show, never act)
+    data csv|json|markdown "..."   (data read off the screen for the user to
+                                    copy or save; checked in extract.py,
+                                    never sent to the client as a command)
     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
     box, ellipse, line, stroke, step, label, card, text, pen, marker, erase,
     answer                                          (drawings and the answer
@@ -38,7 +41,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Union
 
-from . import draw
+from . import draw, extract
 from .act.keys import MODIFIERS, normalize_key, parse_combo
 from .open_links import link_error
 
@@ -65,6 +68,7 @@ VERBS = {
     "open",
     "ink",
     "copy",
+    "data",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double",
@@ -106,7 +110,7 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
 # Everything Guide mode lets through. Anything else (including `open`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
-GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
+GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect", "data"} | SHOW_VERBS
 STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
 MAX_WAIT_MS = 10_000
 MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
@@ -413,6 +417,24 @@ def parse_line(
 
     if verb in INK_VERBS:
         return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)
+
+    if verb == "data":
+        # data csv "a,b\n1,2": a format tag, then the data as one quoted string.
+        dm = re.match(r"([A-Za-z]+)\s*:?\s*(.*)$", rest, re.S)
+        fmt = extract.normalize_format(dm.group(1)) if dm else None
+        if fmt is None:
+            return None if verb_word[0].isupper() else bad('data needs a format: data csv|json|markdown "..."')
+        body = dm.group(2).strip()
+        if _unterminated_quote(body):
+            return bad("data line cut off (unterminated quote): write fewer rows per data line")
+        if not (len(body) >= 2 and body[0] in "\"'" and body[-1] == body[0]):
+            return bad(f'data needs the data in quotes: data {fmt} "..." (\\n between rows)')
+        text = _unquote(body)
+        if not text.strip():
+            return bad("data needs text")
+        if len(text) > extract.MAX_DATA_CHARS:
+            return bad(f"data line longer than {extract.MAX_DATA_CHARS} chars: write more data lines")
+        return Command("data", {"format": fmt, "text": text}, raw, index)
 
     if verb in STRING_VERBS:
         quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]

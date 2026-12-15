@@ -279,6 +279,11 @@ class WireSink(Executor):
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
+        if cmd.verb == "data":
+            # Checked and merged by the brain (extract.py). It is shown with
+            # Copy and Save; nothing is posted, so no command goes out.
+            await s.emit("data.result", format=cmd.args["format"], text=cmd.args["result"], rows=cmd.args["rows"])
+            return ExecResult(cmd, posted_t=s.clock.now())
         if cmd.verb == "task":
             await s.publish_tasks()
         if s.local:
@@ -519,6 +524,8 @@ class SessionBrain(Brain):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if self.refuses_long_type(cmd, timing, assessment):
             return  # too long for Windows Drive: no command id, the model splits it next turn
+        if cmd.verb == "data" and self.refuses_data(cmd, timing, assessment):
+            return  # did not check out: the model gets the reason, nothing was acted on
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
         s.serial += 1

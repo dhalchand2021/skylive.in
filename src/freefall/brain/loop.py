@@ -23,7 +23,7 @@ from ..act.executor import ExecResult, type_refusal
 from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
-from .. import draw
+from .. import draw, extract
 from ..commands import (
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
@@ -335,6 +335,7 @@ class RunResult:
     # call itself failed (bad key, rate limit, network, a reply that could not
     # be read); "" for any other failure.
     failed_model: str = ""
+    data: str = ""  # data read off the screen (data lines, checked and merged), rendered
 
 
 class Printer:
@@ -524,6 +525,12 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        # `data` lines (extract.py): the checked result so far. A turn whose
+        # last data line does not check out gets one repair turn; a second
+        # such turn in a row ends the run with the reason.
+        self.data: extract.Data | None = None
+        self._data_failures = 0  # turns in a row that ended with bad data
+        self._data_bad: str | None = None  # this turn: why its last data line was refused
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -751,6 +758,36 @@ class Brain:
         self.print(f"  REFUSED {cmd.raw}: guide mode")
         self._log("guide_refused", line=cmd.raw)
         self._finish_timing(timing)
+
+    def refuses_data(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
+        """Check a data line once (extract.py) and merge it into the run's
+        data. True: it does not check out; the model gets the reason as
+        feedback and the turn goes on (nothing was acted on). False: kept, and
+        the line now carries the merged result for the client."""
+        timing.extra["data_checked"] = True
+        try:
+            merged, added = extract.merge(self.data, extract.parse(cmd.args["format"], cmd.args["text"]))
+        except extract.DataError as exc:
+            why = str(exc)
+            self._data_bad = why
+            if assessment is not None:
+                assessment.cancel()
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            timing.extra["soft"] = True
+            self.confirmed.append(f"data {cmd.args['format']} (not kept: {why})")
+            self.feedback.append(
+                f"Your data {cmd.args['format']} line was not kept: {why}. Write it again, corrected, as one data line."
+            )
+            self.print(f"  DATA NOT KEPT: {why}")
+            self._log("data_refused", format=cmd.args["format"], reason=why)
+            self._finish_timing(timing)
+            return True
+        self._data_bad = None
+        self.data = merged
+        cmd.args.update(result=merged.render(), rows=merged.count, added=added)
+        self.feedback.append(f"data kept: {added} new, {merged.count} in total")
+        return False
 
     def refuses_draw(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
         """Check a draw line once (capability and limits). True: refused here,
@@ -1331,6 +1368,8 @@ class Brain:
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
+        if cmd.verb == "data" and "data_checked" not in timing.extra and self.refuses_data(cmd, timing, assessment):
+            return
         if "draw_checked" not in timing.extra and self.refuses_draw(cmd, timing, assessment):
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
@@ -1377,6 +1416,8 @@ class Brain:
         elif cmd.verb in ("answer", "el_answer"):
             self.print(f"answer: {len(cmd.args['text'])} chars")
             self.said.append(cmd.args["text"])
+        elif cmd.verb == "data":
+            self.print(f"data: {cmd.args['format']}, {cmd.args['rows']} rows")
         elif cmd.verb == "inspect":
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
@@ -1874,6 +1915,8 @@ class Brain:
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     rejected = True
+                    if p.raw.lower().startswith("data "):
+                        self._data_bad = p.reason  # counts toward the one repair turn
                     continue
                 n_cmds += 1
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
@@ -2410,6 +2453,7 @@ class Brain:
             self._stroke_capped = False
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], []
+            self._data_bad = None
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0
@@ -2491,6 +2535,19 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self._data_bad is not None:
+                # The turn's last data line did not check out (the reason is
+                # in the feedback). One repair turn, then a plain error; a
+                # done in that turn does not count.
+                self._data_failures += 1
+                self._done_summary = None
+                if self._data_failures >= 2 or turn >= self.cfg.max_turns:
+                    result.status = "error"
+                    result.error = f"the data did not check out after a repair: {self._data_bad}"[:300]
+                    break
+                continue
+            if self.data is not None:
+                self._data_failures = 0
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -2527,9 +2584,13 @@ class Brain:
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
-                p = await self._verify_done(summary) if self.cfg.verify_done else None
+                # Data the brain checked is the result: reading the screen
+                # changes nothing step_done could see. A done turn that also
+                # acted is still verified.
+                read_only = self.data is not None and not self._turn_mutated
+                p = await self._verify_done(summary) if self.cfg.verify_done and not read_only else None
                 result.verified_p = p
-                if self.cfg.verify_done and not self.cfg.dry_run and p is None:
+                if self.cfg.verify_done and not self.cfg.dry_run and p is None and not read_only:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
                     result.status, result.summary = "unverified", summary
                     result.error = (
@@ -2576,6 +2637,8 @@ class Brain:
         if released:
             self.print(f"released held input: {' '.join(e.describe() for e in released)}")
         result.timings = self.timings
+        if self.data is not None:
+            result.data = self.data.render()
         for t in self.timings:
             self._log("timing", **t.to_dict())
         self._log(

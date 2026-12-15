@@ -470,6 +470,7 @@ open "Safari"       open "Downloads"                        (open an app or a fo
 open "https://example.com"   open "mailto:hello@example.com"  (Mac app, web page or mail draft)
 point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
+data csv|json|markdown "..."                                (copy what is on screen; \n for new lines)
 ```
 
 **Instant commands.** These requests skip the model: the brain matches them first and sends the lines above through the same safety gate and mode.
@@ -492,6 +493,8 @@ On macOS, `open` can use an app's localized display name even when the Mac uses 
 Coordinates are screenshot pixels; the executor maps them to screen points. When the app limits itself to one target app, each turn also lists that app's accessibility elements as `#N`, and the model can act on an element by its number instead of guessing pixels. The app checks the element again right before acting and refuses if it changed.
 
 For models that use a 0–1000 grid, Guide scales each point of a pen or marker stroke to the screenshot. It clips the bounds of boxes, highlights, ellipses and eraser marks to the frame. If both ends of a line or arrow land on one pixel, Guide rejects it.
+
+**Copy what is on screen.** Ask "copy this table as CSV" or "give me this list as JSON". The model answers with one `data` line. The brain checks it (CSV rows of one width, JSON that parses, a Markdown table or list) and asks for one fix if it does not check out, then stops with a plain error. Data gathered over several scrolls is merged without repeated rows. The Mac app shows the result with Copy and Save; the command line prints it.
 
 ## What leaves your computer
 
