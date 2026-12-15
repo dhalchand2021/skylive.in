@@ -108,6 +108,28 @@ fn client_payloads_fit_the_spec() {
         .map(|p| p.as_str().unwrap())
         .collect();
     assert_eq!(platforms, PLATFORMS);
+    let region = RequestRegion {
+        x: 100.0,
+        y: 80.0,
+        width: 320.0,
+        height: 200.0,
+        display: 1,
+        scale: 2.0,
+        jpeg: "AAAA".into(),
+        frame_seq: Some(2_147_483_649),
+    };
+    keys_fit(&s, "RequestRegion", &region);
+    keys_fit(
+        &s,
+        "InputTextAppend",
+        &InputTextAppend {
+            text: "why does this drop here?".into(),
+            replay: Some(false),
+            routine_only: Some(false),
+            spoken: Some(false),
+            region: Some(region),
+        },
+    );
     keys_fit(
         &s,
         "FrameMeta",

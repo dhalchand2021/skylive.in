@@ -320,21 +320,31 @@ struct SettingsView: View {
         Form {
             Section(header: FormHeader("Keys")) {
                 LabeledContent("Push to talk (hold)") {
-                    ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
+                    ShortcutRecorder(current: state.companion.talk,
+                                     others: [state.companion.stop, state.companion.open, state.companion.askRegion],
                                      clearable: false) { s in
                         if let s { state.companion.talk = s }
                     }
                 }
                 LabeledContent("Open the command box") {
-                    ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop],
+                    ShortcutRecorder(current: state.companion.open,
+                                     others: [state.companion.talk, state.companion.stop, state.companion.askRegion],
                                      clearable: true) { s in
                         state.companion.open = s
                     }
                 }
                 if let note = state.openShortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
+                LabeledContent("Ask about a screen area") {
+                    ShortcutRecorder(current: state.companion.askRegion,
+                                     others: [state.companion.talk, state.companion.stop, state.companion.open],
+                                     clearable: true) { s in
+                        state.companion.askRegion = s
+                    }
+                }
                 LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
                 LabeledContent("Also stop with") {
-                    ShortcutRecorder(current: state.companion.stop, others: [state.companion.talk, state.companion.open],
+                    ShortcutRecorder(current: state.companion.stop,
+                                     others: [state.companion.talk, state.companion.open, state.companion.askRegion],
                                      clearable: true) { s in
                         state.companion.stop = s
                     }
@@ -344,7 +354,10 @@ struct SettingsView: View {
                 Text("Esc twice always stops everything and cannot be changed. Shortcuts macOS already uses (Spotlight, screenshots, app switching and others) are refused.")
                     .font(T.callout).foregroundStyle(P.ink2)
                 if state.companion.talk != .defaultTalk {
-                    Button("Restore ⌃Space") { state.companion.talk = .defaultTalk }.buttonStyle(LinkButton())
+                    Button("Restore ⌃Space") {
+                        if state.companion.askRegion == .defaultTalk { state.companion.askRegion = nil }
+                        state.companion.talk = .defaultTalk
+                    }.buttonStyle(LinkButton())
                 }
             }
         }

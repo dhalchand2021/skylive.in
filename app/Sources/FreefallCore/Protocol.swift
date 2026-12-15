@@ -368,9 +368,37 @@ public struct InputNack: Codable, Equatable, Sendable {
     }
 }
 
+/// A user-selected crop of one display, with any pen marks and blur boxes
+/// burned in on the client before encoding. Carries the crop's position in
+/// Quartz global points so commands returned by the brain map back to the
+/// real screen. Never widens Private mode.
+public struct RequestRegion: Codable, Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+    public var display: UInt32
+    public var scale: Double
+    public var jpeg: String
+    public var frame_seq: UInt32?
+
+    public init(x: Double, y: Double, width: Double, height: Double, display: UInt32, scale: Double, jpeg: String,
+                frameSeq: UInt32? = nil) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.display = display
+        self.scale = scale
+        self.jpeg = jpeg
+        self.frame_seq = frameSeq
+    }
+}
+
 /// A typed request. `replay: true` (History's "Replay in Dry-run") starts it
 /// as a model task (origin "model"): a replayed title may be model text, so
 /// it never becomes a remembered task or preference. Absent = typed by the user.
+/// `region`: an optional cropped selection sent as the turn's only frame.
 public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
     public var replay: Bool?
@@ -378,10 +406,13 @@ public struct InputTextAppend: Codable, Equatable, Sendable {
     /// The app's on-device transcript of a push to talk the brain could not
     /// transcribe: handled as speech (docs/PROTOCOL.md).
     public var spoken: Bool? = nil
-    public init(text: String, replay: Bool? = nil, spoken: Bool? = nil) {
+    public var region: RequestRegion?
+    public init(text: String, replay: Bool? = nil, routine_only: Bool? = nil, spoken: Bool? = nil, region: RequestRegion? = nil) {
         self.text = text
         self.replay = replay
+        self.routine_only = routine_only
         self.spoken = spoken
+        self.region = region
     }
 }
 
@@ -603,11 +634,13 @@ public struct InkDraw: Codable, Equatable, Sendable {
     public var params: JSONValue
     public var color: String?
     public var ttl_ms: Int?
-    public init(shape: String, params: JSONValue, color: String? = nil, ttlMs: Int? = nil) {
+    public var frame_seq: UInt32?
+    public init(shape: String, params: JSONValue, color: String? = nil, ttlMs: Int? = nil, frameSeq: UInt32? = nil) {
         self.shape = shape
         self.params = params
         self.color = color
         self.ttl_ms = ttlMs
+        self.frame_seq = frameSeq
     }
 }
 

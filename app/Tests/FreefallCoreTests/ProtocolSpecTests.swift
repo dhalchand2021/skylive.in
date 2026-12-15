@@ -32,6 +32,7 @@ import Testing
         "ConfirmReply": { _ = try JSONDecoder().decode(ConfirmReply.self, from: $0) },
         "DrawEvent": { _ = try JSONDecoder().decode(DrawEvent.self, from: $0) },
         "InputTextAppend": { _ = try JSONDecoder().decode(InputTextAppend.self, from: $0) },
+        "RequestRegion": { _ = try JSONDecoder().decode(RequestRegion.self, from: $0) },
         "ClientState": { _ = try JSONDecoder().decode(ClientState.self, from: $0) },
         "FrameMeta": { _ = try JSONDecoder().decode(FrameMeta.self, from: $0) },
         "LiveStart": { _ = try JSONDecoder().decode(LiveStart.self, from: $0) },
@@ -97,5 +98,8 @@ import Testing
         #expect(try keys(el).isSubset(of: known("AXElement")))
         #expect(try keys(CommandResult(cmdID: "c", ok: true, at: 1, error: "x", observed: [:])).isSubset(of: known("CommandResult")))
         #expect(try keys(InputNack(scope: .escape, cmdIDs: [], released: [])).isSubset(of: known("InputNack")))
+        let region = RequestRegion(x: 100, y: 80, width: 320, height: 200, display: 1, scale: 2, jpeg: "AAAA", frameSeq: 2_147_483_649)
+        #expect(try keys(region).isSubset(of: known("RequestRegion")))
+        #expect(try keys(InputTextAppend(text: "why?", replay: false, region: region)).isSubset(of: known("InputTextAppend")))
     }
 }

@@ -37,13 +37,17 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var landed: Bool { state == "done" }
 }
 
-/// A request waiting for the brain. A string literal is a typed request.
+/// A request waiting for the brain. A string literal is a typed request;
+/// `crop` attaches a user-selected screen region so typed and region requests
+/// flush in the exact order they were queued.
 struct PendingText: Equatable, ExpressibleByStringLiteral {
     var text: String
     var replay = false
-    init(text: String, replay: Bool = false) {
+    var crop: RegionCrop.Rendered? = nil
+    init(text: String, replay: Bool = false, crop: RegionCrop.Rendered? = nil) {
         self.text = text
         self.replay = replay
+        self.crop = crop
     }
     init(stringLiteral value: String) { self.init(text: value) }
 }
@@ -211,8 +215,20 @@ final class AppState: ObservableObject {
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
-    @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
-    @Published var privateApp: String { didSet { defaults.set(privateApp, forKey: "privateApp"); captureChanged(oldValue != privateApp && captureMode == .app) } }
+    @Published var captureMode: CaptureMode {
+        didSet {
+            defaults.set(captureMode.rawValue, forKey: "captureMode")
+            if oldValue != captureMode { pendingText.removeAll { $0.crop != nil } }
+            captureChanged(oldValue != captureMode)
+        }
+    }
+    @Published var privateApp: String {
+        didSet {
+            defaults.set(privateApp, forKey: "privateApp")
+            if oldValue != privateApp { pendingText.removeAll { $0.crop != nil } }
+            captureChanged(oldValue != privateApp && captureMode == .app)
+        }
+    }
     /// The companies the user accepted in the disclosure (what Freefall
     /// sends, and to whom). Stored as a set, so turning Live on or switching
     /// the model to a company not in it asks again before any frame or audio
@@ -297,7 +313,8 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
-            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
+            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open
+                || companion.askRegion != oldValue.askRegion {
                 shortcutsChanged?()
             }
             if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
@@ -973,7 +990,13 @@ final class AppState: ObservableObject {
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
             let queued = self.pendingText
             self.pendingText.removeAll()
-            queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
+            for req in queued {
+                if let crop = req.crop {
+                    self.session?.sendRegionRequest(text: req.text, crop: crop, replay: req.replay)
+                } else {
+                    self.session?.sendText(req.text, replay: req.replay)
+                }
+            }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
@@ -1045,6 +1068,18 @@ final class AppState: ObservableObject {
             if status != .connecting { connect() }
         }
         draft = ""
+    }
+
+    /// Ask about a user-selected crop: sends only the cropped image for this request.
+    func askRegion(_ text: String, crop: RegionCrop.Rendered) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = t.isEmpty ? RegionSelectionModel.defaultQuestion : t
+        if let session, status == .connected, disclosureAccepted {
+            session.sendRegionRequest(text: prompt, crop: crop)
+        } else {
+            pendingText.append(PendingText(text: prompt, crop: crop))
+            if status != .connecting { connect() }
+        }
     }
 
     // MARK: - First-run dry run

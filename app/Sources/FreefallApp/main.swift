@@ -26,6 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var hotkey: Hotkey?
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
+    var askRegionHotkey: Hotkey?
+    let regionSelector = RegionSelectionController()
+    private var regionCaptureTask: Task<Void, Never>?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
@@ -279,12 +282,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         panelWatch = []
     }
 
-    /// Talk (hold), open the command box, and the optional extra stop
-    /// shortcut, from Settings. Esc twice is separate (the input tap) and always on.
+    /// Talk (hold), open the command box, ask about a screen area, and the
+    /// optional extra stop shortcut, from Settings. Esc twice is separate
+    /// (the input tap) and always on.
     func registerShortcuts() {
         hotkey = nil
         stopHotkey = nil
         openHotkey = nil
+        askRegionHotkey = nil
         var taken: [String] = []
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
@@ -312,11 +317,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                                                              systemHeld: false, registered: false)
             }
         }
+        if let region = c.askRegion {
+            let r = Hotkey(id: 4, keyCode: UInt32(region.keyCode), modifiers: region.carbonModifiers,
+                           down: { [weak self] in self?.openRegionSelector() }, up: {})
+            if r.registered { askRegionHotkey = r } else { taken.append(region.display) }
+        }
         state.openShortcutNote = openProblem
         let held = systemHolds(talk)
+        let regionHeld = c.askRegion.map(systemHolds) ?? false
         state.shortcutNote = !taken.isEmpty
             ? "\(taken.joined(separator: " and ")) is already used by another app. Pick another shortcut."
-            : (held ? SystemShortcuts.note(talk) : nil)
+            : (held ? SystemShortcuts.note(talk) : (regionHeld ? c.askRegion.map(SystemShortcuts.note) : nil))
+    }
+
+    /// Freeze the display under the pointer in a `sharingType = .none` overlay
+    /// so the user can drag a box or click a window, mark it up, blur parts,
+    /// and ask about that area alone. Esc cancels with nothing sent.
+    func openRegionSelector() {
+        if regionSelector.isOpen || regionCaptureTask != nil {
+            regionCaptureTask?.cancel()
+            regionCaptureTask = nil
+            regionSelector.close()
+            return
+        }
+        guard state.disclosureAccepted else {
+            state.needsDisclosure = true
+            state.showDisclosure()
+            return
+        }
+        if let problem = state.checkReadiness(for: .typed) {
+            state.notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            return
+        }
+        popover.performClose(nil)
+        commandPanel?.close()
+        let pointer = Displays.pointer
+        let mode = state.captureMode
+        let targetApp = state.sharedApp
+        let includeOwn = state.letModelSeeFreefall
+        regionCaptureTask = Task { [weak self] in
+            guard let self else { return }
+            defer { Task { @MainActor [weak self] in self?.regionCaptureTask = nil } }
+            do {
+                let capture = try await ScreenCapturer.captureFrozenDisplay(
+                    at: pointer, mode: mode, targetApp: targetApp, includeOwnWindows: includeOwn
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard !Task.isCancelled else { return }
+                    self.regionSelector.show(capture: capture, onAsk: { [weak self] text, crop in
+                        self?.state.askRegion(text, crop: crop)
+                    })
+                }
+            } catch let err as RegionSelectionError {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self.state.notify(CompanionNotice(short: err.message, full: err.message), state: .error)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self.state.notify(CompanionNotice(short: "Could not capture the screen", full: "Could not capture the selected display. Check Screen Recording permission."), state: .error)
+                }
+            }
+        }
     }
 
     func applicationWillTerminate(_ n: Notification) {

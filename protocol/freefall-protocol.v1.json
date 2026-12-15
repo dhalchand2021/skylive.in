@@ -175,9 +175,36 @@
         "text": {"type": "string"},
         "routine_only": {"type": "boolean", "description": "Explicit Run button. Reject if the named routine is absent. Never treat the name as a new planner prompt."},
         "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."},
-        "spoken": {"type": "boolean", "description": "true: the app transcribed a push to talk on device after the brain answered error speech_fallback. Handled like the brain's own transcript: noise tags dropped, a stop word stops, the pointer from input.audio.end is kept. Never with replay or routine_only."}
+        "spoken": {"type": "boolean", "description": "true: the app transcribed a push to talk on device after the brain answered error speech_fallback. Handled like the brain's own transcript: noise tags dropped, a stop word stops, the pointer from input.audio.end is kept. Never with replay, routine_only or region."},
+        "region": {"$ref": "#/$defs/RequestRegion", "description": "Optional user-selected crop of one display. When present, the brain uses this crop as the turn's only frame (no full-screen frame is sent for that request) and echoes frame_seq on computer.commands so coordinates map back to the real screen."}
       },
-      "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}, {"text": "open safari", "spoken": true}]
+      "examples": [
+        {"text": "show me a dry run"},
+        {"text": "show me a dry run", "replay": true},
+        {"text": "run weekly report", "routine_only": true},
+        {"text": "open safari", "spoken": true},
+        {"text": "why does this drop here?", "region": {"x": 100, "y": 80, "width": 320, "height": 200, "display": 1, "scale": 2, "jpeg": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAEAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD0CiiigD//2Q==", "frame_seq": 2147483649}}
+      ]
+    },
+    "RequestRegion": {
+      "x-swift": "RequestRegion", "x-direction": "client-to-brain",
+      "description": "A user-selected crop of one display, with any pen marks and blur boxes burned in on the client before encoding. Carries the crop's screen position in global points so coordinates returned by the brain map back to the real screen. Never widens Private mode.",
+      "type": "object",
+      "required": ["x", "y", "width", "height", "display", "scale", "jpeg"],
+      "additionalProperties": false,
+      "properties": {
+        "x": {"type": "number", "description": "Left edge of the selected region in global points."},
+        "y": {"type": "number", "description": "Top edge of the selected region in global points."},
+        "width": {"type": "number", "exclusiveMinimum": 0, "description": "Width of the selected region in global points."},
+        "height": {"type": "number", "exclusiveMinimum": 0, "description": "Height of the selected region in global points."},
+        "display": {"$ref": "#/$defs/DisplayId"},
+        "scale": {"type": "number", "exclusiveMinimum": 0, "description": "Display backing scale factor (e.g. 2 for Retina, 1 for non-Retina)."},
+        "jpeg": {"type": "string", "minLength": 1, "description": "Base64-encoded JPEG of the cropped, marked-up and blurred selection."},
+        "frame_seq": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Client sequence number registered for this crop's screen mapping; echoed as computer.commands.cmds[].frame_seq."}
+      },
+      "examples": [
+        {"x": 100, "y": 80, "width": 320, "height": 200, "display": 1, "scale": 2, "jpeg": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAAEAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD0CiiigD//2Q==", "frame_seq": 2147483649}
+      ]
     },
     "RoutineStep": {
       "description": "Resolve a role and label in the live table. A type step uses a one-based word in the original request, never an arbitrary command or a field value. A plan step hands off to the normal planner.",
@@ -464,9 +491,10 @@
         "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "clear"]},
         "params": {"type": "object"},
         "color": {"type": "string"},
-        "ttl_ms": {"type": "integer", "minimum": 0}
+        "ttl_ms": {"type": "integer", "minimum": 0},
+        "frame_seq": {"type": "integer", "minimum": 1, "maximum": 4294967295}
       },
-      "examples": [{"shape": "rect", "params": {"x": 10, "y": 10, "w": 40, "h": 20}, "color": "#4285ff", "ttl_ms": 1200}]
+      "examples": [{"shape": "rect", "params": {"x": 10, "y": 10, "w": 40, "h": 20}, "color": "#4285ff", "ttl_ms": 1200}, {"shape": "rect", "params": {"x": 10, "y": 10, "w": 40, "h": 20}, "color": "#4285ff", "ttl_ms": 1200, "frame_seq": 2147483649}]
     },
     "Say": {
       "x-events": ["say"], "x-direction": "brain-to-client", "x-swift": "SayEvent",
