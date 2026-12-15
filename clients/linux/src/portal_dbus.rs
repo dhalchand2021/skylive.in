@@ -133,39 +133,69 @@ impl Portal {
         Self::session_handle(&r)
     }
 
+    /// The `version` property of a portal interface (0 when unreadable, so
+    /// nothing version-gated is asked for).
+    fn version(&self, iface: &str) -> u32 {
+        self.conn
+            .call_method(
+                Some(DESTINATION),
+                OBJECT,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(iface, "version"),
+            )
+            .ok()
+            .and_then(|m| m.body().deserialize::<OwnedValue>().ok())
+            .and_then(|v| match unwrap(&v) {
+                Value::U32(n) => Some(*n),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
     /// Start a screencast (and, for drive mode, remote input in the same
-    /// session). Shows the compositor's picker.
+    /// session). Shows the compositor's picker, unless a restore token from
+    /// an earlier run brings back a kept grant (never in Private mode).
     pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
         const SC: &str = "org.freedesktop.portal.ScreenCast";
         const RD: &str = "org.freedesktop.portal.RemoteDesktop";
-        let session = self.create_session(if remote { RD } else { SC })?;
+        let (grant, iface) = if remote {
+            (portal::Grant::RemoteDesktop, RD)
+        } else {
+            (portal::Grant::ScreenCast, SC)
+        };
+        let version = self.version(iface);
+        let persists = grant.persists(version, private);
+        let restore = if persists { load_token(grant) } else { None };
+        let persist = || portal::persist_options(grant, version, private, restore.as_deref());
+        let session = self.create_session(iface)?;
         let handle = ObjectPath::from(&session);
         if remote {
             let token = self.token();
-            let mut o = Options::new();
-            o.insert("handle_token", Value::from(token.as_str()));
-            o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
-            self.request(RD, "SelectDevices", &token, &(&handle, o))?;
+            let o = portal::select_devices_options(&token, persist());
+            self.request(RD, "SelectDevices", &token, &(&handle, to_dict(&o)))?;
         }
+        // A RemoteDesktop session keeps its grant through SelectDevices; its
+        // SelectSources must not ask for it.
+        let sources_persist = || if remote { Vec::new() } else { persist() };
         let token = self.token();
-        let mut o = Options::new();
-        o.insert("handle_token", Value::from(token.as_str()));
-        o.insert("types", Value::from(portal::source_type(private)));
-        o.insert("multiple", Value::from(false));
-        o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
-        if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
+        let o = portal::select_sources_options(&token, private, true, sources_persist());
+        if self
+            .request(SC, "SelectSources", &token, &(&handle, to_dict(&o)))
+            .is_err()
+        {
             // Some backends do not offer an embedded cursor: ask without it.
             let token = self.token();
-            let mut o = Options::new();
-            o.insert("handle_token", Value::from(token.as_str()));
-            o.insert("types", Value::from(portal::source_type(private)));
-            o.insert("multiple", Value::from(false));
-            self.request(SC, "SelectSources", &token, &(&handle, o))?;
+            let o = portal::select_sources_options(&token, private, false, sources_persist());
+            self.request(SC, "SelectSources", &token, &(&handle, to_dict(&o)))?;
         }
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
-        let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
+        let results = self.request(iface, "Start", &token, &(&handle, "", o))?;
+        if persists && let Some(Value::Str(t)) = results.get("restore_token").map(|v| unwrap(v)) {
+            save_token(grant, t.as_str());
+        }
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
         if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
@@ -191,6 +221,61 @@ impl Portal {
             fd: Some(fd),
         })
     }
+}
+
+/// A value with any `v` wrapping taken off.
+fn unwrap<'a>(v: &'a Value<'a>) -> &'a Value<'a> {
+    match v {
+        Value::Value(inner) => unwrap(inner),
+        other => other,
+    }
+}
+
+fn to_dict(o: &portal::Opts) -> Options<'_> {
+    o.iter()
+        .map(|(k, v)| {
+            let v = match v {
+                portal::Opt::U32(n) => Value::from(*n),
+                portal::Opt::Bool(b) => Value::from(*b),
+                portal::Opt::Str(t) => Value::from(t.as_str()),
+            };
+            (*k, v)
+        })
+        .collect()
+}
+
+fn token_path(grant: portal::Grant) -> Option<std::path::PathBuf> {
+    portal::token_path(grant, &|k| std::env::var(k).ok())
+}
+
+fn load_token(grant: portal::Grant) -> Option<String> {
+    let t = std::fs::read_to_string(token_path(grant)?).ok()?;
+    let t = t.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+/// Keep a restore token for the next run. It brings back a screen grant
+/// without a dialog, so only the user may read it (0600, in a 0700
+/// directory). Best effort: without it the next run shows the dialog.
+fn save_token(grant: portal::Grant, token: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    let Some(path) = token_path(grant) else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)
+    else {
+        return;
+    };
+    // An older file keeps its mode on open: set it again.
+    let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    let _ = f.write_all(token.as_bytes());
 }
 
 fn parse_streams(v: &Value) -> Vec<Stream> {

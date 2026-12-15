@@ -76,6 +76,11 @@ only DMA-BUFs and require a modifier (niri), as linear DMA-BUFs, which the
 CPU reads directly. Tiled DMA-BUF layouts are not offered. If the compositor
 and Freefall find no format in common, PipeWire's error ("no more input
 formats") stops capture at once instead of after the 5 seconds.
+The portal keeps a full-screen ScreenCast grant (ScreenCast version 4 or
+later) and a drive-mode RemoteDesktop grant (version 2 or later) until the
+user revokes it: the restore token is kept in `$XDG_STATE_HOME/freefall/`
+(mode 0600), so the dialog shows on the first run only. A Private-mode window
+pick is never kept.
 
 `--private NAME` matches /proc comm, the executable name, X11 WM_CLASS or the
 AT-SPI application name; two running instances are refused (use `pid:N`).
