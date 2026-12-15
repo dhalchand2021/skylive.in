@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import math
+from contextlib import AsyncExitStack
 from io import BytesIO
 from unittest.mock import AsyncMock, Mock
 
@@ -14,15 +15,19 @@ from PIL import Image
 from freefall.config import Config
 from freefall.elements import ElementStore
 from freefall.live import Resolver, make_backend, match_ax
-from freefall.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
+from freefall.live.agent import LIVE_PROMPT, QUEUED_AFTER_DENY, LiveAgent, act_failed, live_prompt, voiced
 from freefall.live.base import LiveEvent, Usage, resample_pcm16
 from freefall.live.fake import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend, usage_from
 from freefall.live.openai import OpenAIRealtimeBackend
 from freefall.live.openai import usage_from as oa_usage
 from freefall.live.qwen import QwenOmniBackend
+from freefall.server import Hub
 from freefall.server.session import Session
 from freefall.types import Frame
+
+from test_server import send, until
+from ws_test_server import socket_dir, ws_connection
 
 FIXTURE = [
     dict(role="AXStaticText", value="Fixture", x=907, y=526, w=54, h=20),
@@ -1407,3 +1412,83 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+@pytest.mark.parametrize(
+    ("platform", "computer", "mod"),
+    [
+        ("macos", "user's Mac.", "cmd"),
+        ("windows", "user's Windows computer.", "ctrl"),
+        ("linux", "user's Linux computer.", "ctrl"),
+    ],
+)
+def test_live_prompt_follows_the_clients_platform(platform, computer, mod):
+    prompt = live_prompt(platform)
+    assert computer in prompt and f"press {mod}+a" in prompt
+    other = "ctrl" if mod == "cmd" else "cmd"
+    assert f"{other}+" not in prompt
+    with pytest.raises(ValueError):
+        live_prompt("amiga")
+
+
+def test_live_session_prompt_uses_the_session_platform_not_the_brains():
+    async def run():
+        s, _ = local_session()
+        s.platform = "linux"
+        await s.live_start()
+        try:
+            system = s.live.backend.system
+            assert "user's Linux computer" in system and "press ctrl+a" in system
+            assert "Mac" not in system and "cmd+" not in system
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_concurrent_clients_each_get_the_live_prompt_for_their_own_platform():
+    # One brain, four clients connected at once through session.create: a
+    # Windows, a Linux and a Mac client, and an older client that names no
+    # platform. Each Live prompt follows its own client; the older client keeps
+    # the brain's own OS (LIVE_PROMPT).
+    platforms = ["windows", "linux", "macos", None]
+
+    async def run():
+        hub = Hub(Config(provider="fake", decider="local", stt="fake:search", live_provider="fake:fixture"))
+        with socket_dir() as tmp:
+            async with AsyncExitStack() as stack:
+                clients = []
+                for n, platform in enumerate(platforms):
+                    ws = await stack.enter_async_context(ws_connection(hub.websocket, f"{tmp}/ws{n}"))
+                    before = set(hub.sessions)
+                    create = dict(mode="dry-run", modes=["dry-run"])
+                    if platform:
+                        create["platform"] = platform
+                    await send(ws, "session.create", **create)
+                    await until(ws, "session.created")
+                    (s,) = set(hub.sessions) - before
+                    assert s.platform == platform
+                    clients.append((ws, s))
+                assert len(hub.sessions) == len(platforms)
+
+                async def start(ws):
+                    await send(ws, "live.start")
+                    await until(ws, "live.state", on=True)
+
+                await asyncio.gather(*(start(ws) for ws, _ in clients))
+                try:
+                    return [s.live.backend.system for _, s in clients]
+                finally:
+                    for _, s in clients:
+                        await s.live_stop()
+
+    prompts = dict(zip(platforms, asyncio.run(run()), strict=True))
+    assert "user's Windows computer" in prompts["windows"] and "press ctrl+a" in prompts["windows"]
+    assert "user's Linux computer" in prompts["linux"] and "press ctrl+a" in prompts["linux"]
+    assert "user's Mac" in prompts["macos"] and "press cmd+a" in prompts["macos"]
+    for platform in ("windows", "linux"):
+        assert "Mac" not in prompts[platform] and "cmd+" not in prompts[platform]
+    assert "ctrl+" not in prompts["macos"]
+    for platform in ("windows", "linux", "macos"):
+        assert prompts[platform] == live_prompt(platform)
+    assert prompts[None] == LIVE_PROMPT == live_prompt(None)
