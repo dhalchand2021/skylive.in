@@ -47,6 +47,41 @@ pub fn response(code: u32) -> Result<(), String> {
     }
 }
 
+/// The `[x, y, w, h]` of a `w` x `h` frame that holds the picture: the
+/// producer's video crop when it is a valid one inside the frame, else the
+/// whole frame. GNOME streams a window inside a larger buffer (the size of
+/// the monitor) and marks the window with a crop; without it the window is a
+/// small picture in a corner of a black frame.
+pub fn crop_region(w: u32, h: u32, crop: Option<[i32; 4]>) -> [u32; 4] {
+    let full = [0, 0, w, h];
+    let Some(c) = crop else { return full };
+    let [Ok(x), Ok(y), Ok(cw), Ok(ch)] = c.map(u32::try_from) else {
+        return full;
+    };
+    let inside = |start: u32, len: u32, max: u32| start.checked_add(len).is_some_and(|end| end <= max);
+    if cw == 0 || ch == 0 || !inside(x, cw, w) || !inside(y, ch, h) {
+        return full;
+    }
+    [x, y, cw, ch]
+}
+
+/// Pixels per logical point of a stream whose frames come from buffers of
+/// `buffer` pixels, against the stream's logical `size`: their ratio when it
+/// is one scale for both sides from 1 to 4 (HiDPI), else 1. GNOME's size is
+/// that of the monitor-sized buffer a window is cut from, so the ratio holds
+/// for the cropped window too; a size that does not fit the buffer (a stale
+/// or decoration-less size) gives frames in points.
+pub fn stream_scale(size: Option<[i32; 2]>, buffer: [u32; 2]) -> f64 {
+    let Some([w, h]) = size else { return 1.0 };
+    if w <= 0 || h <= 0 {
+        return 1.0;
+    }
+    let k = f64::from(buffer[0]) / f64::from(w);
+    // Rounding slack, in pixels, on the other side.
+    let uniform = (f64::from(buffer[1]) - f64::from(h) * k).abs() <= 2.0;
+    if uniform && (1.0..=4.0).contains(&k) { k } else { 1.0 }
+}
+
 /// One PipeWire stream the portal started.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Stream {
@@ -370,6 +405,29 @@ mod tests {
                 }]
             );
         }
+    }
+
+    #[test]
+    fn scales_hidpi_streams() {
+        assert_eq!(stream_scale(Some([400, 300]), [800, 600]), 2.0);
+        assert_eq!(stream_scale(Some([1280, 800]), [1600, 1000]), 1.25);
+        assert_eq!(stream_scale(Some([1280, 800]), [1280, 800]), 1.0);
+        // No size, an empty one, or one that does not fit the buffer: points.
+        assert_eq!(stream_scale(None, [800, 600]), 1.0);
+        assert_eq!(stream_scale(Some([0, 300]), [800, 600]), 1.0);
+        assert_eq!(stream_scale(Some([320, 200]), [320, 228]), 1.0);
+        assert_eq!(stream_scale(Some([1280, 800]), [320, 237]), 1.0);
+    }
+
+    #[test]
+    fn crops_to_the_producers_region() {
+        assert_eq!(crop_region(1280, 800, Some([26, 23, 320, 237])), [26, 23, 320, 237]);
+        assert_eq!(crop_region(1280, 800, None), [0, 0, 1280, 800]);
+        // Outside the frame, empty or negative: the whole frame.
+        assert_eq!(crop_region(1280, 800, Some([1000, 0, 320, 237])), [0, 0, 1280, 800]);
+        assert_eq!(crop_region(1280, 800, Some([0, 0, 0, 10])), [0, 0, 1280, 800]);
+        assert_eq!(crop_region(1280, 800, Some([-1, 0, 10, 10])), [0, 0, 1280, 800]);
+        assert_eq!(crop_region(1280, 800, Some([0, 0, 1280, 800])), [0, 0, 1280, 800]);
     }
 
     #[test]
