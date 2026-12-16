@@ -60,6 +60,16 @@ def test_the_canonical_name_still_works_and_wins():
             # Both names, one number: the canonical one is used, no error.
             assert not (await c.call_tool("freefall_task_status", {"id": 7, "task_id": 7})).isError
             assert bridge.calls[-1] == ("task_status", {"id": 7})
+            # Both names, two different numbers: `id` is the one that reaches the
+            # session. Distinct values, so a reversed priority fails this test.
+            assert not (await c.call_tool("freefall_task_status", {"id": 1, "task_id": 2})).isError
+            assert bridge.calls[-1] == ("task_status", {"id": 1})
+            # An explicit null on the canonical name falls back to the alias.
+            assert not (await c.call_tool("freefall_task_status", {"id": None, "task_id": 2})).isError
+            assert bridge.calls[-1] == ("task_status", {"id": 2})
+            # Zero is a number, not a missing argument: it goes through as given.
+            assert not (await c.call_tool("freefall_task_status", {"id": 0})).isError
+            assert bridge.calls[-1] == ("task_status", {"id": 0})
 
     asyncio.run(run())
 
