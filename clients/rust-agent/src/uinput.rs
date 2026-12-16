@@ -140,12 +140,6 @@ impl VirtualMouse {
         self.click_button(BTN_LEFT)
     }
 
-    pub fn double_click(&mut self) -> Result<(), String> {
-        self.click_button(BTN_LEFT)?;
-        thread::sleep(Duration::from_millis(45));
-        self.click_button(BTN_LEFT)
-    }
-
     pub fn right_click(&mut self) -> Result<(), String> {
         self.click_button(BTN_RIGHT)
     }

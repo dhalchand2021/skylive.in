@@ -5,9 +5,10 @@
 //! - Full macOS Freefall Settings & Onboarding state model (`XDG_CONFIG_HOME/freefall/config.json`)
 
 use crate::client;
-use crate::os_actions::{execute_key_chord, query_focused_monitor, query_rich_window_context, try_instant_command};
+use crate::os_actions::{query_focused_monitor, query_rich_window_context, spawn_key_chord, try_instant_command};
 use crate::safety::{parse_and_check, Command, Verdict};
 use crate::uinput::VirtualMouse;
+use freefall_rust_agent::session::{Event, Id, Input, Session};
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -636,8 +637,9 @@ pub struct PendingConfirm {
     pub total_secs: i32,
 }
 
-#[derive(Clone)]
 pub struct CompanionState {
+    session: Session,
+    typing: Option<Child>,
     pub cursor_x: i32,
     pub cursor_y: i32,
     pub screen_w: i32,
@@ -665,6 +667,31 @@ pub struct CompanionState {
     pub recent: Vec<TaskEntry>,
     pub updated_seq: u64,
     pub reset_gen: u64,
+}
+
+impl CompanionState {
+    fn owns(&self, id: Id) -> bool {
+        self.session.active().is_some_and(|a| a.id == id)
+    }
+
+    fn can_dispatch(&self, id: Id) -> bool {
+        self.owns(id) && self.config.mode == "live" && self.config.drive_consent && self.config.disclosure_accepted
+    }
+
+    fn stop_typing(&mut self) {
+        if let Some(mut child) = self.typing.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn end(&mut self, id: Id) {
+        if self.session.apply(id, Event::Abort).is_ok() {
+            self.stop_typing();
+            self.prewarmed = None;
+            self.pending_confirm = None;
+        }
+    }
 }
 
 fn hypr_socket_path() -> Option<String> {
@@ -940,7 +967,7 @@ fn capture_screen_jpeg(
 }
 
 /// Speculatively capture & warm the LLM server's SHA-256 Vision Embedding Cache while the user is speaking!
-fn spawn_vision_prewarm(state: Arc<Mutex<CompanionState>>) {
+fn spawn_vision_prewarm(id: Id, state: Arc<Mutex<CompanionState>>) {
     thread::spawn(move || {
         let (screen_w, screen_h, exec_speed, cap_mode, priv_app, llm_url, model, api_key, consented) = {
             let st = state.lock().unwrap();
@@ -956,7 +983,7 @@ fn spawn_vision_prewarm(state: Arc<Mutex<CompanionState>>) {
                 st.config.disclosure_accepted,
             )
         };
-        if !consented {
+        if !consented || !state.lock().unwrap().owns(id) {
             return;
         }
         let Some(frame) = capture_screen_jpeg(screen_w, screen_h, &exec_speed, &cap_mode, &priv_app) else {
@@ -966,6 +993,9 @@ fn spawn_vision_prewarm(state: Arc<Mutex<CompanionState>>) {
         let jpg_for_warm = frame.jpeg.clone();
         {
             let mut st = state.lock().unwrap();
+            if !st.owns(id) || st.phase != "listening" {
+                return;
+            }
             st.prewarmed = Some(frame);
         }
         if client::query_vision_sse_url(
@@ -981,6 +1011,9 @@ fn spawn_vision_prewarm(state: Arc<Mutex<CompanionState>>) {
         .is_ok()
         {
             let mut st = state.lock().unwrap();
+            if !st.owns(id) {
+                return;
+            }
             if let Some(ref mut pw) = st.prewarmed {
                 if pw.jpeg.len() == jpg_len {
                     pw.warmed = true;
@@ -1009,6 +1042,7 @@ fn schedule_idle_reset(state: Arc<Mutex<CompanionState>>, gen: u64, delay: Durat
 
 /// Run one vision turn (with < 5ms OS-native instant fast-path & real uinput Live execution).
 fn run_vision_turn(
+    id: Id,
     state: Arc<Mutex<CompanionState>>,
     vmouse: Arc<Mutex<Option<VirtualMouse>>>,
     user_text: String,
@@ -1017,16 +1051,17 @@ fn run_vision_turn(
     let t0 = Instant::now();
     // Instant OS-native fast-path (< 5ms, zero Vision LLM roundtrip!)
     {
-        let allow_live = {
-            let st = state.lock().unwrap();
-            !force_dry_run && st.config.mode == "live" && st.config.drive_consent
-        };
+        let mut st = state.lock().unwrap();
+        if !st.owns(id) {
+            return false;
+        }
+        let allow_live =
+            !force_dry_run && st.config.disclosure_accepted && st.config.mode == "live" && st.config.drive_consent;
         let mut vm = vmouse.lock().unwrap();
         if let Some((cmd_str, reply_str)) = try_instant_command(&user_text, allow_live, &mut vm) {
             drop(vm);
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             let gen = {
-                let mut st = state.lock().unwrap();
                 st.reset_gen += 1;
                 let gen = st.reset_gen;
                 st.phase = "done".into();
@@ -1072,6 +1107,9 @@ fn run_vision_turn(
         cached_frame,
     ) = {
         let mut st = state.lock().unwrap();
+        if !st.owns(id) {
+            return false;
+        }
         st.reset_gen += 1;
         let gen = st.reset_gen;
         if !st.config.disclosure_accepted {
@@ -1301,57 +1339,113 @@ fn run_vision_turn(
                 st.updated_seq += 1;
             }
 
+            if !state.lock().unwrap().owns(id) {
+                return false;
+            }
             if voice_on {
                 speak_reply_async(reply_line, voice_lang);
             }
 
-            // Execute real Live actions OUTSIDE the global state mutex!
+            // Serialize admission and dispatch with abort. Recheck after cursor travel.
+            let guard = state.lock().unwrap();
+            if !guard.can_dispatch(id) {
+                return false;
+            }
             match live_action {
                 LiveAction::None => {}
                 LiveAction::Move(cx, cy) => {
                     let _ = hypr_ipc(&format!("dispatch movecursor {cx} {cy}"));
                 }
-                LiveAction::Click(cx, cy) => {
-                    let _ = hypr_ipc(&format!("dispatch movecursor {cx} {cy}"));
-                    thread::sleep(Duration::from_millis(18));
-                    if let Some(m) = vmouse.lock().unwrap().as_mut() {
-                        let _ = m.left_click();
+                LiveAction::Click(cx, cy) | LiveAction::RightClick(cx, cy) | LiveAction::DoubleClick(cx, cy) => {
+                    if hypr_ipc(&format!("dispatch movecursor {cx} {cy}"))
+                        .as_deref()
+                        .map(str::trim)
+                        != Some("ok")
+                    {
+                        return false;
                     }
-                }
-                LiveAction::DoubleClick(cx, cy) => {
-                    let _ = hypr_ipc(&format!("dispatch movecursor {cx} {cy}"));
-                    thread::sleep(Duration::from_millis(18));
-                    if let Some(m) = vmouse.lock().unwrap().as_mut() {
-                        let _ = m.double_click();
-                    }
-                }
-                LiveAction::RightClick(cx, cy) => {
-                    let _ = hypr_ipc(&format!("dispatch movecursor {cx} {cy}"));
-                    thread::sleep(Duration::from_millis(18));
-                    if let Some(m) = vmouse.lock().unwrap().as_mut() {
-                        let _ = m.right_click();
+                    drop(guard);
+                    let clicks = if matches!(live_action, LiveAction::DoubleClick(..)) {
+                        2
+                    } else {
+                        1
+                    };
+                    for i in 0..clicks {
+                        thread::sleep(Duration::from_millis(if i == 0 { 18 } else { 45 }));
+                        let current = state.lock().unwrap();
+                        if !current.can_dispatch(id) {
+                            return false;
+                        }
+                        let mut vm = vmouse.lock().unwrap();
+                        let Some(m) = vm.as_mut() else {
+                            return false;
+                        };
+                        let result = if matches!(live_action, LiveAction::RightClick(..)) {
+                            m.right_click()
+                        } else {
+                            m.left_click()
+                        };
+                        if result.is_err() {
+                            return false;
+                        }
                     }
                 }
                 LiveAction::Scroll(delta) => {
-                    if let Some(m) = vmouse.lock().unwrap().as_mut() {
-                        let _ = m.scroll(delta);
+                    drop(guard);
+                    for _ in 0..delta.unsigned_abs().min(20) {
+                        let current = state.lock().unwrap();
+                        if !current.can_dispatch(id) {
+                            return false;
+                        }
+                        if !vmouse
+                            .lock()
+                            .unwrap()
+                            .as_mut()
+                            .is_some_and(|m| m.scroll(delta.signum()).is_ok())
+                        {
+                            return false;
+                        }
                     }
                 }
-                LiveAction::Press(chord) => {
-                    let _ = execute_key_chord(&chord);
-                }
-                LiveAction::Type(text) => {
-                    let ok = Proc::new("wtype")
-                        .arg(&text)
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false);
-                    let mut st = state.lock().unwrap();
-                    if st.reset_gen == gen {
-                        st.phase = if ok { "done".into() } else { "error".into() };
-                        st.label_text = if ok { "Done".into() } else { "Type failed".into() };
-                        st.updated_seq += 1;
-                        schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(4));
+                action @ (LiveAction::Press(_) | LiveAction::Type(_)) => {
+                    let mut guard = guard;
+                    guard.typing = match action {
+                        LiveAction::Press(chord) => spawn_key_chord(&chord),
+                        LiveAction::Type(text) => Proc::new("wtype").arg("--").arg(text).spawn().ok(),
+                        _ => unreachable!(),
+                    };
+                    drop(guard);
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    let (mut st, ok) = loop {
+                        let mut st = state.lock().unwrap();
+                        if !st.owns(id) {
+                            return false;
+                        }
+                        if !st.can_dispatch(id) || Instant::now() >= deadline {
+                            st.stop_typing();
+                            break (st, false);
+                        }
+                        match st.typing.as_mut().map(Child::try_wait) {
+                            Some(Ok(Some(status))) => {
+                                st.typing = None;
+                                break (st, status.success());
+                            }
+                            Some(Ok(None)) => {
+                                drop(st);
+                                thread::sleep(Duration::from_millis(2));
+                            }
+                            _ => {
+                                st.stop_typing();
+                                break (st, false);
+                            }
+                        }
+                    };
+                    st.phase = if ok { "done".into() } else { "error".into() };
+                    st.label_text = if ok { "Done".into() } else { "Type failed".into() };
+                    st.updated_seq += 1;
+                    schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(4));
+                    if !ok {
+                        return false;
                     }
                 }
             }
@@ -1377,6 +1471,7 @@ fn run_vision_turn(
 
 /// Event-driven multi-step loop: polls lightweight screen diff every 120ms (max 1.2s) instead of blind sleeps.
 fn run_event_driven_loop(
+    id: Id,
     state: Arc<Mutex<CompanionState>>,
     vmouse: Arc<Mutex<Option<VirtualMouse>>>,
     goal: String,
@@ -1390,7 +1485,7 @@ fn run_event_driven_loop(
         } else {
             format!("{goal} (step {}/{steps}, reply `done` if complete)", step + 1)
         };
-        let cont = run_vision_turn(Arc::clone(&state), Arc::clone(&vmouse), prompt, force_dry);
+        let cont = run_vision_turn(id, Arc::clone(&state), Arc::clone(&vmouse), prompt, force_dry);
         if !cont || step + 1 >= steps {
             break;
         }
@@ -1408,10 +1503,16 @@ fn run_event_driven_loop(
         let prev = capture_screen_jpeg(sw, sh, &speed, &cmode, &papp).map(|f| f.jpeg);
         let t_wait = Instant::now();
         while t_wait.elapsed() < Duration::from_millis(1200) {
+            if !state.lock().unwrap().owns(id) {
+                return;
+            }
             thread::sleep(Duration::from_millis(120));
             if let (Some(ref p), Some(curr)) = (&prev, capture_screen_jpeg(sw, sh, &speed, &cmode, &papp)) {
                 if curr.jpeg.len() != p.len() || curr.jpeg != *p {
                     let mut st = state.lock().unwrap();
+                    if !st.owns(id) {
+                        return;
+                    }
                     st.prewarmed = Some(curr);
                     break;
                 }
@@ -1425,10 +1526,14 @@ fn start_voice(
     state: &Arc<Mutex<CompanionState>>,
     vmouse: &Arc<Mutex<Option<VirtualMouse>>>,
 ) -> bool {
+    let mut r = recorder.lock().unwrap();
+    let mut g = state.lock().unwrap();
     let (session_id, pcm_buf) = {
-        let mut r = recorder.lock().unwrap();
         if r.active {
             return true;
+        }
+        if g.session.active().is_some() {
+            return false;
         }
         r.session_id += 1;
         let sid = r.session_id;
@@ -1462,10 +1567,16 @@ fn start_voice(
     };
 
     // Speculatively pre-capture & pre-warm the Vision Embedding Cache while the user speaks!
-    spawn_vision_prewarm(Arc::clone(state));
+    let Ok(id) = g.session.start(Input::Speech) else {
+        r.active = false;
+        if let Some(mut c) = r.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        return false;
+    };
 
     let (stt_url, stt_model, voice_lang, talk_mode) = {
-        let mut g = state.lock().unwrap();
         g.reset_gen += 1;
         g.phase = "listening".into();
         g.label_text = "Listening".into();
@@ -1484,6 +1595,9 @@ fn start_voice(
         )
     };
 
+    drop(g);
+    drop(r);
+    spawn_vision_prewarm(id, Arc::clone(state));
     let rec_c = Arc::clone(recorder);
     let st_c = Arc::clone(state);
     let vm_c = Arc::clone(vmouse);
@@ -1524,12 +1638,12 @@ fn start_voice(
             // Live partial transcript update every ~1.2s (every 4th 300ms tick)
             if tick.is_multiple_of(4) {
                 if let Some(txt) = transcribe_pcm(&snapshot, &stt_url, &stt_model, &voice_lang) {
-                    let mut g = st_c.lock().unwrap();
                     let same_now = {
                         let r = rec_c.lock().unwrap();
                         r.active && r.session_id == session_id
                     };
-                    if same_now && g.phase == "listening" {
+                    let mut g = st_c.lock().unwrap();
+                    if same_now && g.owns(id) && g.phase == "listening" {
                         g.bubble_style = "transcript".into();
                         g.bubble_text = txt.clone();
                         g.live_transcript = txt;
@@ -1548,8 +1662,8 @@ fn stop_voice_and_run(
     vmouse: &Arc<Mutex<Option<VirtualMouse>>>,
     expect_session: Option<u64>,
 ) -> bool {
+    let mut r = recorder.lock().unwrap();
     let pcm_snapshot = {
-        let mut r = recorder.lock().unwrap();
         if !r.active {
             return false;
         }
@@ -1566,25 +1680,33 @@ fn stop_voice_and_run(
         let snap = r.pcm_buf.lock().unwrap().clone();
         snap
     };
-    let (stt_url, stt_model, voice_lang) = {
+    let (id, stt_url, stt_model, voice_lang) = {
         let mut g = state.lock().unwrap();
+        let Some(active) = g.session.active() else { return false };
         g.phase = "thinking".into();
         g.label_text = "Transcribing...".into();
         g.updated_seq += 1;
         (
+            active.id,
             g.config.stt_url.clone(),
             g.config.stt_model.clone(),
             g.config.voice_lang.clone(),
         )
     };
+    drop(r);
     let st = Arc::clone(state);
     let vm = Arc::clone(vmouse);
     thread::spawn(move || {
         if let Some(txt) = transcribe_pcm(&pcm_snapshot, &stt_url, &stt_model, &voice_lang) {
-            let _ = run_vision_turn(st, vm, txt, false);
+            run_vision_turn(id, Arc::clone(&st), vm, txt, false);
+            st.lock().unwrap().end(id);
         } else {
             let gen = {
                 let mut g = st.lock().unwrap();
+                if !g.owns(id) {
+                    return;
+                }
+                g.end(id);
                 g.reset_gen += 1;
                 let gen = g.reset_gen;
                 g.phase = "error".into();
@@ -1647,7 +1769,7 @@ fn handle_client(
     let (method, path) = (parts[0], parts[1]);
 
     if method == "GET" && path == "/state" {
-        let g = state.lock().unwrap().clone();
+        let g = state.lock().unwrap();
         let payload = json!({
             "cursor_x": g.cursor_x,
             "cursor_y": g.cursor_y,
@@ -1690,6 +1812,7 @@ fn handle_client(
             "updated_seq": g.updated_seq
         })
         .to_string();
+        drop(g);
         send_json(&mut stream, "200 OK", &payload);
     } else if method == "GET" && path == "/checks" {
         let payload = json!({
@@ -1851,7 +1974,9 @@ fn handle_client(
         }
         send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
     } else if method == "POST" && path == "/prewarm" {
-        spawn_vision_prewarm(Arc::clone(&state));
+        if let Some(a) = state.lock().unwrap().session.active() {
+            spawn_vision_prewarm(a.id, Arc::clone(&state));
+        }
         send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
     } else if method == "POST" && path == "/run-loop" {
         let v = serde_json::from_str::<serde_json::Value>(&body_str).ok();
@@ -1863,9 +1988,17 @@ fn handle_client(
         let max_steps = v.as_ref().and_then(|j| j["max_steps"].as_u64()).unwrap_or(3) as usize;
         let force_dry = v.as_ref().and_then(|j| j["dry_run"].as_bool()).unwrap_or(false);
         if !text.is_empty() {
+            let admitted = state.lock().unwrap().session.start(Input::Text);
+            let Ok(id) = admitted else {
+                send_json(&mut stream, "409 Conflict", r#"{"error":"busy"}"#);
+                return;
+            };
             let st = Arc::clone(&state);
             let vm = Arc::clone(&vmouse);
-            thread::spawn(move || run_event_driven_loop(st, vm, text, max_steps, force_dry));
+            thread::spawn(move || {
+                run_event_driven_loop(id, Arc::clone(&st), vm, text, max_steps, force_dry);
+                st.lock().unwrap().end(id);
+            });
         }
         send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
     } else if method == "POST" && path == "/ask" {
@@ -1877,10 +2010,16 @@ fn handle_client(
             .unwrap_or_default();
         let force_dry = v.as_ref().and_then(|j| j["dry_run"].as_bool()).unwrap_or(false);
         if !text.is_empty() {
+            let admitted = state.lock().unwrap().session.start(Input::Text);
+            let Ok(id) = admitted else {
+                send_json(&mut stream, "409 Conflict", r#"{"error":"busy"}"#);
+                return;
+            };
             let st = Arc::clone(&state);
             let vm = Arc::clone(&vmouse);
             thread::spawn(move || {
-                let _ = run_vision_turn(st, vm, text, force_dry);
+                run_vision_turn(id, Arc::clone(&st), vm, text, force_dry);
+                st.lock().unwrap().end(id);
             });
         }
         send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
@@ -1975,14 +2114,15 @@ fn handle_client(
     } else if method == "POST" && path == "/abort" {
         {
             let mut r = recorder.lock().unwrap();
+            let mut g = state.lock().unwrap();
+            if let Some(a) = g.session.active() {
+                g.end(a.id);
+            }
             r.active = false;
             if let Some(mut c) = r.child.take() {
                 let _ = c.kill();
                 let _ = c.wait();
             }
-        }
-        {
-            let mut g = state.lock().unwrap();
             g.reset_gen += 1;
             g.phase = "idle".into();
             g.label_text.clear();
@@ -2000,10 +2140,10 @@ fn handle_client(
     }
 }
 
-pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
-    let (sw, sh) = query_monitor_logical_size();
-    let cfg = load_config(&host_port, &model);
-    let state = Arc::new(Mutex::new(CompanionState {
+fn initial_state(sw: i32, sh: i32, cfg: FreefallConfig) -> CompanionState {
+    CompanionState {
+        session: Session::default(),
+        typing: None,
         cursor_x: sw / 2,
         cursor_y: sh / 2,
         screen_w: sw,
@@ -2012,7 +2152,7 @@ pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
         expanded: false,
         show_settings: false,
         show_onboarding: false,
-        config: cfg.clone(),
+        config: cfg,
         label_text: String::new(),
         bubble_style: "none".into(),
         bubble_text: String::new(),
@@ -2031,7 +2171,13 @@ pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
         recent: Vec::new(),
         updated_seq: 0,
         reset_gen: 0,
-    }));
+    }
+}
+
+pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
+    let (sw, sh) = query_monitor_logical_size();
+    let cfg = load_config(&host_port, &model);
+    let state = Arc::new(Mutex::new(initial_state(sw, sh, cfg.clone())));
     let recorder = Arc::new(Mutex::new(VoiceRecorder {
         child: None,
         pcm_buf: Arc::new(Mutex::new(Vec::new())),
@@ -2087,5 +2233,36 @@ pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
         let rec = Arc::clone(&recorder);
         let vm = Arc::clone(&vmouse);
         thread::spawn(move || handle_client(stream, st, rec, vm));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_workers_cannot_dispatch_or_clear_successors() {
+        let mut st = initial_state(
+            800,
+            600,
+            FreefallConfig {
+                mode: "live".into(),
+                disclosure_accepted: true,
+                drive_consent: true,
+                ..Default::default()
+            },
+        );
+        for input in [Input::Speech, Input::Text] {
+            let old = st.session.start(input).unwrap();
+            assert!(st.can_dispatch(old));
+            st.end(old);
+            let next = st.session.start(input).unwrap();
+            for _ in 0..3 {
+                st.end(old);
+                assert!(!st.can_dispatch(old));
+                assert!(st.can_dispatch(next));
+            }
+            st.end(next);
+        }
     }
 }
