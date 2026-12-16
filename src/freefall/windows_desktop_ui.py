@@ -282,6 +282,7 @@ class DesktopController(DesktopLayout):
         self._clock, self._targets = {}, {}
         self._target_refreshing = False
         self._ptt_bindings = None
+        self._ptt_release_bindings = ()
         self._session_widgets = []
         saved = app._saved_preferences()
         provider, decider = app.initial_preferences()
@@ -467,13 +468,25 @@ class DesktopController(DesktopLayout):
             self._append_text(self.log, text + "\n")
 
     def _bind_ptt(self, value: str) -> None:
+        from .windows_shell import MOD_ALT, MOD_CONTROL, MOD_SHIFT, parse_hotkey
+
         bindings = self._app.hotkey_bindings(value)
         if self._ptt_bindings:
-            for binding in self._ptt_bindings:
+            for binding in (*self._ptt_bindings, *self._ptt_release_bindings):
                 self.root.unbind(binding)
         self.root.bind(bindings[0], self._ptt_press)
         self.root.bind(bindings[1], self._ptt_release)
+        parsed = parse_hotkey(value)
+        released_modifiers = []
+        for bit, names in ((MOD_CONTROL, ("Control_L", "Control_R")),
+                           (MOD_ALT, ("Alt_L", "Alt_R")),
+                           (MOD_SHIFT, ("Shift_L", "Shift_R"))):
+            if parsed.modifiers & bit:
+                released_modifiers.extend(f"<KeyRelease-{name}>" for name in names)
+                for sequence in released_modifiers[-2:]:
+                    self.root.bind(sequence, self._ptt_release)
         self._ptt_bindings = bindings
+        self._ptt_release_bindings = tuple(released_modifiers)
         self._update_hints()
 
     def _save_preferences(self) -> None:

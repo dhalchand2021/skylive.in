@@ -497,6 +497,8 @@ def test_gui_hotkey_settings_update_native_shell_and_local_binding(desktop):
     assert desktop.shell.hotkey.label == "Ctrl+Alt+F10"
     assert desktop.shell.talk_hotkey.label == "Ctrl+Shift+F9"
     assert desktop.root.bind("<Control-Shift-KeyPress-F9>")
+    assert desktop.root.bind("<KeyRelease-Control_L>")
+    assert desktop.root.bind("<KeyRelease-Shift_L>")
     assert json.loads(app.settings_path().read_text())["ptt_hotkey"] == "Ctrl+Shift+F9"
 
 
