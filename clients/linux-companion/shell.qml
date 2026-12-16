@@ -32,10 +32,10 @@ ShellRoot {
     readonly property color surfaceSunken:theme.bgDark
     readonly property color pillBg:       theme.bg
     readonly property color hairline:     theme.borderSubtle
-    // Signature Freefall Drop accent (Canopy Orange — pops cleanly off any Omarchy theme)
-    readonly property color dropOrange:   "#FF7246"
-    readonly property color dropOrangeHi: "#FF9C73"
-    readonly property color dropOrangeDp: "#F0582B"
+    // Live Omarchy theme accent for Drop pointer, listening rings, and waveform
+    readonly property color dropOrange:   theme.accent
+    readonly property color dropOrangeHi: Qt.lighter(theme.accent, 1.18)
+    readonly property color dropOrangeDp: Qt.darker(theme.accent, 1.15)
     readonly property bool isTyping:      phase === "working" && (plannedCmd.indexOf("type") === 0 || plannedCmd.indexOf("press") === 0)
     readonly property bool isSpeaking:    (phase === "done" || bubbleStyle === "say") && cfgVoiceOn && bubbleText.length > 0
 
@@ -288,7 +288,7 @@ ShellRoot {
                 width: 40
                 height: 40
                 radius: 20
-                color: "#22FF7246"
+                color: root.theme.selectedFill
                 border.color: root.safetyStatus === "blocked" ? root.cutaway : root.canopy
                 border.width: 2.2
 
@@ -528,9 +528,9 @@ ShellRoot {
                         grad.addColorStop(0.5, "#38C98B");
                         grad.addColorStop(1.0, "#1FA971");
                     } else {
-                        grad.addColorStop(0.0, "#FF9C73");
-                        grad.addColorStop(0.5, "#FF7246");
-                        grad.addColorStop(1.0, "#F0582B");
+                        grad.addColorStop(0.0, root.dropOrangeHi.toString());
+                        grad.addColorStop(0.5, root.dropOrange.toString());
+                        grad.addColorStop(1.0, root.dropOrangeDp.toString());
                     }
 
                     traceDrop();

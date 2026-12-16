@@ -473,7 +473,7 @@ Rectangle {
                                 delegate: Rectangle {
                                     Layout.fillWidth: true; height: 28; radius: 0
                                     property bool active: win.draftVoiceLang === modelData
-                                    color: active ? "#26FF7246" : "#12FFFFFF"; border.color: active ? rootRef.canopy : rootRef.hairline
+                                    color: active ? rootRef.theme.selectedFill : rootRef.theme.cardFill; border.color: active ? rootRef.canopy : rootRef.hairline
                                     Text { anchors.centerIn: parent; text: modelData.toUpperCase(); color: active ? rootRef.ink : rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 11; font.bold: active }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.draftVoiceLang = modelData }
                                 }
@@ -583,7 +583,7 @@ Rectangle {
                                 delegate: Rectangle {
                                     Layout.fillWidth: true; height: 28; radius: 0
                                     property bool active: rootRef.cfgPointerTolerance === modelData
-                                    color: active ? "#22FF7246" : "#12FFFFFF"; border.color: active ? rootRef.canopy : rootRef.hairline
+                                    color: active ? rootRef.theme.selectedFill : rootRef.theme.cardFill; border.color: active ? rootRef.canopy : rootRef.hairline
                                     Text { anchors.centerIn: parent; text: modelData.charAt(0).toUpperCase() + modelData.slice(1); color: active ? rootRef.ink : rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 11; font.bold: active }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: rootRef.postAction("/config", { pointer_tolerance: modelData }) }
                                 }
@@ -612,7 +612,7 @@ Rectangle {
                                 delegate: Rectangle {
                                     width: 68; height: 34; radius: 0
                                     property bool sel: win.draftTalkMode === modelData.id
-                                    color: sel ? "#26FF7246" : "#15171C"; border.color: sel ? rootRef.canopy : rootRef.hairline
+                                    color: sel ? rootRef.theme.selectedFill : rootRef.theme.bgDark; border.color: sel ? rootRef.canopy : rootRef.hairline
                                     Text { anchors.centerIn: parent; text: modelData.label; color: sel ? rootRef.ink : rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 11; font.bold: sel }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.draftTalkMode = modelData.id }
                                 }
@@ -670,7 +670,7 @@ Rectangle {
                                 delegate: Rectangle {
                                     Layout.fillWidth: true; height: 30; radius: 0
                                     property bool active: rootRef.cfgCaptureMode === modelData.id
-                                    color: active ? "#22FF7246" : "#12FFFFFF"; border.color: active ? rootRef.canopy : rootRef.hairline
+                                    color: active ? rootRef.theme.selectedFill : rootRef.theme.cardFill; border.color: active ? rootRef.canopy : rootRef.hairline
                                     Text { anchors.centerIn: parent; text: modelData.label; color: active ? rootRef.ink : rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: active }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: rootRef.postAction("/config", { capture_mode: modelData.id }) }
                                 }

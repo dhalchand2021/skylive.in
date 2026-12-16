@@ -299,7 +299,7 @@ Rectangle {
                         delegate: Rectangle {
                             Layout.fillWidth: true; Layout.preferredHeight: 32; radius: 7
                             property bool active: ob.draftVoiceLang === modelData
-                            color: active ? "#2EFF7246" : "#15171C"; border.color: active ? rootRef.canopy : "#2EFFFFFF"
+                            color: active ? rootRef.theme.selectedFill : rootRef.theme.bgDark; border.color: active ? rootRef.canopy : rootRef.theme.borderSubtle
                             Text { anchors.centerIn: parent; text: modelData.toUpperCase(); color: active ? "#FFFFFF" : ob.subInk; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: active }
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ob.draftVoiceLang = modelData }
                         }
