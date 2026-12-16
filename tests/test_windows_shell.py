@@ -42,6 +42,23 @@ def test_default_hotkey_is_ctrl_alt_space_not_ime_ctrl_space():
     assert spec.label == "Ctrl+Alt+Space"
 
 
+def test_available_requires_a_running_tray_icon(monkeypatch):
+    shell = shell_mod.NativeShell(lambda _action: None)
+    assert shell.available is False
+
+    class LiveThread:
+        def is_alive(self):
+            return True
+
+    shell._thread = LiveThread()
+    shell._running = True
+    shell._tray_added = True
+    assert shell.available is True
+
+    shell._tray_added = False
+    assert shell.available is False
+
+
 def test_parse_hotkey_normalizes_and_rejects_invalid_specs():
     assert shell_mod.parse_hotkey("ctrl + alt + space") == shell_mod.DEFAULT_HOTKEY_SPEC
     assert shell_mod.parse_hotkey("shift+win+f12") == shell_mod.Hotkey(
@@ -84,7 +101,7 @@ def test_menu_items_and_callback_events_match_contract():
     assert shell_mod.menu_command_event(shell_mod.MENU_QUIT) == "quit"
     assert shell_mod.menu_command_event(0) is None
     assert shell_mod.menu_command_event(99) is None
-    assert shell_mod.EVENTS == frozenset(("show", "stop", "quit"))
+    assert shell_mod.EVENTS == frozenset(("show", "stop", "quit", "talk.start", "talk.end"))
 
 
 def test_native_shell_requires_callable_callback():
@@ -512,4 +529,142 @@ def test_tray_add_failure_reports_status_cleans_up_and_allows_retry(monkeypatch)
         shell_mod.NIM_ADD,
         shell_mod.NIM_DELETE,
     ]
+    assert _wait_for_no_shell_thread() == []
+
+
+def test_push_to_talk_default_is_distinct_and_uses_event_contract():
+    spec = shell_mod.parse_hotkey(shell_mod.DEFAULT_TALK_HOTKEY)
+    assert shell_mod.DEFAULT_TALK_HOTKEY == "Ctrl+Alt+V"
+    assert spec.modifiers == shell_mod.MOD_CONTROL | shell_mod.MOD_ALT | shell_mod.MOD_NOREPEAT
+    assert spec.vk == ord("V")
+    assert shell_mod.EVENT_TALK_START == "talk.start"
+    assert shell_mod.EVENT_TALK_END == "talk.end"
+    assert shell_mod.DEFAULT_HOTKEY_SPEC.vk != spec.vk
+
+
+def test_push_to_talk_rejects_collision_with_show_shortcut():
+    with pytest.raises(ValueError, match="must differ"):
+        shell_mod.NativeShell(lambda _event: None, hotkey="Ctrl+Alt+V", talk_hotkey="Ctrl+Alt+V")
+
+
+@pytest.mark.parametrize("released", [shell_mod.VK_LCONTROL, shell_mod.VK_LMENU, ord("V")])
+def test_push_to_talk_emits_start_once_and_end_when_chord_key_releases(released):
+    events = []
+    states = {
+        shell_mod.VK_LCONTROL: 0x8000,
+        shell_mod.VK_RCONTROL: 0,
+        shell_mod.VK_LMENU: 0x8000,
+        shell_mod.VK_RMENU: 0,
+        ord("V"): 0x8000,
+    }
+    calls = []
+
+    class User32:
+        def GetAsyncKeyState(self, vk):
+            calls.append(vk)
+            return states.get(vk, 0)
+
+        def DefWindowProcW(self, *_args):
+            return 0
+
+    shell = shell_mod.NativeShell(events.append)
+    shell._api = SimpleNamespace(user32=User32())
+    shell._talk_hotkey_registered = True
+    try:
+        shell._window_proc(None, shell_mod.WM_HOTKEY, shell_mod.TALK_HOTKEY_ID, 0)
+        shell._window_proc(None, shell_mod.WM_HOTKEY, shell_mod.TALK_HOTKEY_ID, 0)
+        assert events == ["talk.start"]
+        shell._window_proc(None, shell_mod.WM_TIMER, shell_mod.TALK_TIMER_ID, 0)
+        assert events == ["talk.start"]
+        assert calls  # release tracking polls asynchronously from message dispatch
+        states[released] = 0
+        shell._window_proc(None, shell_mod.WM_TIMER, shell_mod.TALK_TIMER_ID, 0)
+        assert events == ["talk.start", "talk.end"]
+        shell._window_proc(None, shell_mod.WM_TIMER, shell_mod.TALK_TIMER_ID, 0)
+        assert events == ["talk.start", "talk.end"]
+    finally:
+        shell._api = None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only")
+def test_talk_hotkey_reservation_failure_releases_show_and_tray(monkeypatch):
+    api, fake_tray = _install_fake_tray(monkeypatch)
+    talk = shell_mod.parse_hotkey("Ctrl+Alt+Shift+F11")
+    reservation = 0x7F12
+    if not api.user32.RegisterHotKey(None, reservation, talk.modifiers, talk.vk):
+        pytest.skip("test talk shortcut is already in use")
+    shell = shell_mod.NativeShell(lambda _event: None, talk_hotkey=talk)
+    try:
+        assert shell.start() is False
+        assert not shell.available
+        assert not shell.running
+        assert not shell.hotkey_registered
+        assert not shell.talk_hotkey_registered
+        assert talk.label in shell.status
+        assert "1409" in shell.status
+        assert fake_tray.calls == [shell_mod.NIM_ADD, shell_mod.NIM_DELETE]
+        assert api.user32.RegisterHotKey(None, 0x7F13, shell.hotkey.modifiers, shell.hotkey.vk)
+        assert api.user32.UnregisterHotKey(None, 0x7F13)
+    finally:
+        api.user32.UnregisterHotKey(None, reservation)
+        shell.stop()
+    assert _wait_for_no_shell_thread() == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only")
+def test_timer_registration_failure_unwinds_both_hotkeys(monkeypatch):
+    api, fake_tray = _install_fake_tray(monkeypatch)
+
+    class User32:
+        def __getattr__(self, name):
+            return getattr(api.user32, name)
+
+        def SetTimer(self, *_args):
+            ctypes.set_last_error(5)
+            return 0
+
+    failed_api = SimpleNamespace(user32=User32(), shell32=api.shell32, kernel32=api.kernel32)
+    monkeypatch.setattr(shell_mod, "_load_win32_api", lambda: failed_api)
+    shell = shell_mod.NativeShell(lambda _event: None)
+    try:
+        assert shell.start() is False
+        assert "SetTimer" in shell.status
+        assert not shell.available
+        assert not shell.hotkey_registered
+        assert not shell.talk_hotkey_registered
+        assert fake_tray.calls == [shell_mod.NIM_ADD, shell_mod.NIM_DELETE]
+        for identifier, spec in ((0x7F14, shell.hotkey), (0x7F15, shell.talk_hotkey)):
+            assert api.user32.RegisterHotKey(None, identifier, spec.modifiers, spec.vk)
+            assert api.user32.UnregisterHotKey(None, identifier)
+    finally:
+        shell.stop()
+    assert _wait_for_no_shell_thread() == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only")
+def test_stop_during_talk_emits_exactly_one_end_and_unregisters_talk(monkeypatch):
+    api, _fake_tray = _install_fake_tray(monkeypatch)
+    started = threading.Event()
+    events = []
+
+    def callback(event):
+        events.append(event)
+        if event == "talk.start":
+            started.set()
+
+    shell = shell_mod.NativeShell(callback)
+    try:
+        assert shell.start()
+        assert shell.talk_hotkey_registered
+        assert shell.available
+        assert api.user32.PostMessageW(shell._hwnd, shell_mod.WM_HOTKEY, shell_mod.TALK_HOTKEY_ID, 0)
+        assert started.wait(1)
+        shell.stop()
+        assert events == ["talk.start", "talk.end"]
+        assert not shell.available
+        assert not shell.talk_hotkey_registered
+        assert api.user32.RegisterHotKey(None, 0x7F16, shell.talk_hotkey.modifiers, shell.talk_hotkey.vk)
+        assert api.user32.UnregisterHotKey(None, 0x7F16)
+    finally:
+        shell.stop()
     assert _wait_for_no_shell_thread() == []

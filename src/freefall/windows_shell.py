@@ -5,8 +5,9 @@ background thread, a ``Shell_NotifyIconW`` icon, and a ``RegisterHotKey``
 global hotkey (``Ctrl+Alt+Space`` by default so it does not collide with the
 Windows IME shortcut ``Ctrl+Space``).
 
-The callback is invoked on the shell thread and receives only the strings
-``"show"``, ``"stop"``, and ``"quit"``. This module deliberately does not
+Push-to-talk defaults to Ctrl+Alt+V and uses a 20 ms window timer to track
+release without blocking tray messages. The callback is invoked on the shell thread and receives only the strings
+``"show"``, ``"stop"``, ``"quit"``, ``"talk.start"``, and ``"talk.end"``. This module deliberately does not
 import or manipulate Tk; GUI callers should forward those strings to their
 own thread-safe queue and process them on the UI thread.
 """
@@ -43,6 +44,17 @@ VK_RIGHT = 0x27
 VK_DOWN = 0x28
 VK_INSERT = 0x2D
 VK_DELETE = 0x2E
+VK_SHIFT = 0x10
+VK_CONTROL = 0x11
+VK_MENU = 0x12
+VK_LSHIFT = 0xA0
+VK_RSHIFT = 0xA1
+VK_LCONTROL = 0xA2
+VK_RCONTROL = 0xA3
+VK_LMENU = 0xA4
+VK_RMENU = 0xA5
+VK_LWIN = 0x5B
+VK_RWIN = 0x5C
 
 # Win32 window and tray messages.
 WM_NULL = 0x0000
@@ -52,6 +64,7 @@ WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
 WM_HOTKEY = 0x0312
+WM_TIMER = 0x0113
 WM_APP = 0x8000
 TRAY_CALLBACK_MESSAGE = WM_APP + 1
 
@@ -64,6 +77,9 @@ NIF_TIP = 0x04
 IDI_APPLICATION = 32512
 TRAY_ICON_ID = 1
 HOTKEY_ID = 1
+TALK_HOTKEY_ID = 2
+TALK_TIMER_ID = 1
+TALK_POLL_MS = 20
 TRAY_WINDOW_TITLE = "Freefall"
 
 # CreateWindowExW / popup menu constants.
@@ -78,7 +94,9 @@ ERROR_HOTKEY_ALREADY_REGISTERED = 1409
 EVENT_SHOW = "show"
 EVENT_STOP = "stop"
 EVENT_QUIT = "quit"
-EVENTS = frozenset((EVENT_SHOW, EVENT_STOP, EVENT_QUIT))
+EVENT_TALK_START = "talk.start"
+EVENT_TALK_END = "talk.end"
+EVENTS = frozenset((EVENT_SHOW, EVENT_STOP, EVENT_QUIT, EVENT_TALK_START, EVENT_TALK_END))
 
 MENU_SHOW = 1
 MENU_STOP = 2
@@ -199,6 +217,7 @@ def parse_hotkey(value: str | Hotkey) -> Hotkey:
 
 
 DEFAULT_HOTKEY_SPEC = parse_hotkey(DEFAULT_HOTKEY)
+DEFAULT_TALK_HOTKEY = "Ctrl+Alt+V"
 
 
 def tray_message_action(message: int) -> str | None:
@@ -363,6 +382,13 @@ if sys.platform == "win32":
             user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
             user32.UnregisterHotKey.restype = wintypes.BOOL
 
+            user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+            user32.GetAsyncKeyState.restype = ctypes.c_short
+            user32.SetTimer.argtypes = [wintypes.HWND, UINT_PTR, wintypes.UINT, wintypes.LPVOID]
+            user32.SetTimer.restype = UINT_PTR
+            user32.KillTimer.argtypes = [wintypes.HWND, UINT_PTR]
+            user32.KillTimer.restype = wintypes.BOOL
+
             user32.CreatePopupMenu.argtypes = []
             user32.CreatePopupMenu.restype = wintypes.HMENU
             user32.AppendMenuW.argtypes = [
@@ -430,16 +456,18 @@ if sys.platform == "win32":
 
 
 class NativeShell:
-    """Background Windows tray icon and global hotkey.
+    """Background Windows tray icon, show shortcut, and push-to-talk shortcut.
 
     Args:
-        callback: Called with ``"show"``, ``"stop"``, or ``"quit"`` on the
-            shell thread. It should enqueue events rather than touch Tk.
+        callback: Called with show/stop/quit/talk.start/talk.end on the shell
+            thread. It should enqueue events rather than touch Tk.
+        talk_hotkey: Press/release shortcut; defaults to Ctrl+Alt+V. Releasing
+            its main key or any required modifier group ends the talk action.
         hotkey: Optional hotkey string or :class:`Hotkey`. Defaults to
             ``Ctrl+Alt+Space``.
 
-    ``start()`` returns ``True`` only when both the tray icon and the hotkey
-    were registered. Registration failures are recorded in the displayable
+    ``start()`` returns ``True`` only when the tray icon, both shortcuts, and
+    the release-tracking timer were registered. Registration failures are recorded in the displayable
     :attr:`status` and :attr:`error` attributes and return ``False`` without
     raising into the application. ``stop()`` posts ``WM_QUIT`` to the shell
     thread, joins it, and removes the tray icon, hotkey, window, and class.
@@ -450,11 +478,17 @@ class NativeShell:
         callback: Callable[[str], None],
         *,
         hotkey: str | Hotkey = DEFAULT_HOTKEY,
+        talk_hotkey: str | Hotkey = DEFAULT_TALK_HOTKEY,
     ) -> None:
         if not callable(callback):
             raise TypeError("callback must be callable")
         self._callback = callback
         self.hotkey = parse_hotkey(hotkey)
+        self.talk_hotkey = parse_hotkey(talk_hotkey)
+        if (self.hotkey.modifiers & ~MOD_NOREPEAT, self.hotkey.vk) == (
+            self.talk_hotkey.modifiers & ~MOD_NOREPEAT, self.talk_hotkey.vk
+        ):
+            raise ValueError("talk_hotkey must differ from the show hotkey")
 
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.Lock()
@@ -472,6 +506,9 @@ class NativeShell:
         self._nid = None
         self._tray_added = False
         self._hotkey_registered = False
+        self._talk_hotkey_registered = False
+        self._talk_timer_registered = False
+        self._talk_active = False
 
         self._status = "Stopped"
         self._error: str | None = None
@@ -505,6 +542,24 @@ class NativeShell:
         """Whether RegisterHotKey currently owns the configured shortcut."""
         with self._lock:
             return self._hotkey_registered
+
+    @property
+    def talk_hotkey_registered(self) -> bool:
+        """Whether RegisterHotKey owns the configured push-to-talk shortcut."""
+        with self._lock:
+            return self._talk_hotkey_registered
+
+    @property
+    def available(self) -> bool:
+        """Whether a live tray icon can restore the hidden application window."""
+        with self._lock:
+            thread = self._thread
+            return bool(
+                self._tray_added
+                and self._running
+                and thread is not None
+                and thread.is_alive()
+            )
 
     def _set_error(self, message: str) -> None:
         with self._lock:
@@ -551,6 +606,9 @@ class NativeShell:
                     self._nid = None
                     self._tray_added = False
                     self._hotkey_registered = False
+                    self._talk_hotkey_registered = False
+                    self._talk_timer_registered = False
+                    self._talk_active = False
                     self._error = None
                     self._status = "Starting"
                     self._running = False
@@ -642,7 +700,8 @@ class NativeShell:
                     return
                 self._error = None
                 self._status = (
-                    f"Running: tray icon active; {self.hotkey.label} registered."
+                    f"Running: tray icon active; {self.hotkey.label} and "
+                    f"talk {self.talk_hotkey.label} registered."
                 )
                 self._running = True
             self._ready.set()
@@ -785,6 +844,24 @@ class NativeShell:
             return False
         with self._lock:
             self._hotkey_registered = True
+
+        ctypes.set_last_error(0)
+        if not api.user32.RegisterHotKey(
+            hwnd, TALK_HOTKEY_ID, self.talk_hotkey.modifiers, self.talk_hotkey.vk
+        ):
+            code = ctypes.get_last_error()
+            self._set_error(_hotkey_error_message(self.talk_hotkey.label, code))
+            return False
+        with self._lock:
+            self._talk_hotkey_registered = True
+
+        ctypes.set_last_error(0)
+        if not api.user32.SetTimer(hwnd, TALK_TIMER_ID, TALK_POLL_MS, None):
+            code = ctypes.get_last_error()
+            self._set_error(_win32_error_message("SetTimer(push-to-talk release tracking)", code))
+            return False
+        with self._lock:
+            self._talk_timer_registered = True
         return True
 
     def _cleanup(self, api) -> list[str]:
@@ -799,14 +876,37 @@ class NativeShell:
             hinstance = self._hinstance
             tray_added = self._tray_added
             hotkey_registered = self._hotkey_registered
+            talk_hotkey_registered = self._talk_hotkey_registered
+            talk_timer_registered = self._talk_timer_registered
             nid = self._nid
 
         errors: list[str] = []
+        with self._lock:
+            talk_active = self._talk_active
+            self._talk_active = False
+        if talk_active:
+            try:
+                self._emit(EVENT_TALK_END)
+            except Exception:
+                pass
+
+        if hwnd and talk_timer_registered:
+            ctypes.set_last_error(0)
+            if not api.user32.KillTimer(hwnd, TALK_TIMER_ID):
+                code = ctypes.get_last_error()
+                errors.append(_win32_error_message("KillTimer(push-to-talk)", code))
+
         if hwnd and tray_added and nid is not None:
             ctypes.set_last_error(0)
             if not api.shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid)):
                 code = ctypes.get_last_error()
                 errors.append(_win32_error_message("Shell_NotifyIconW(NIM_DELETE)", code))
+
+        if hwnd and talk_hotkey_registered:
+            ctypes.set_last_error(0)
+            if not api.user32.UnregisterHotKey(hwnd, TALK_HOTKEY_ID):
+                code = ctypes.get_last_error()
+                errors.append(_win32_error_message("UnregisterHotKey(push-to-talk)", code))
 
         if hwnd and hotkey_registered:
             ctypes.set_last_error(0)
@@ -835,6 +935,9 @@ class NativeShell:
             self._nid = None
             self._tray_added = False
             self._hotkey_registered = False
+            self._talk_hotkey_registered = False
+            self._talk_timer_registered = False
+            self._talk_active = False
         return errors
 
     def _emit(self, event: str) -> None:
@@ -849,8 +952,27 @@ class NativeShell:
 
         message = int(message)
         if message == WM_HOTKEY:
-            if int(wparam) == HOTKEY_ID:
+            identifier = int(wparam)
+            if identifier == HOTKEY_ID:
                 self._emit(EVENT_SHOW)
+            elif identifier == TALK_HOTKEY_ID:
+                with self._lock:
+                    start_talk = not self._talk_active and self._talk_hotkey_registered
+                    if start_talk:
+                        self._talk_active = True
+                if start_talk:
+                    self._emit(EVENT_TALK_START)
+            return 0
+
+        if message == WM_TIMER and int(wparam) == TALK_TIMER_ID:
+            with self._lock:
+                active = self._talk_active
+            if active and not self._talk_chord_held(api):
+                with self._lock:
+                    end_talk = self._talk_active
+                    self._talk_active = False
+                if end_talk:
+                    self._emit(EVENT_TALK_END)
             return 0
 
         if message == TRAY_CALLBACK_MESSAGE:
@@ -870,6 +992,24 @@ class NativeShell:
             return 0
 
         return api.user32.DefWindowProcW(hwnd, message, wparam, lparam)
+
+    def _talk_chord_held(self, api) -> bool:
+        """Poll each side-specific modifier so releasing any chord key ends PTT."""
+        down = api.user32.GetAsyncKeyState
+        if not int(down(self.talk_hotkey.vk)) & 0x8000:
+            return False
+        modifier_keys = {
+            MOD_CONTROL: (VK_LCONTROL, VK_RCONTROL),
+            MOD_ALT: (VK_LMENU, VK_RMENU),
+            MOD_SHIFT: (VK_LSHIFT, VK_RSHIFT),
+            MOD_WIN: (VK_LWIN, VK_RWIN),
+        }
+        for modifier, keys in modifier_keys.items():
+            if self.talk_hotkey.modifiers & modifier and not any(
+                int(down(key)) & 0x8000 for key in keys
+            ):
+                return False
+        return True
 
     def _show_tray_menu(self, api: _Win32API, hwnd) -> str | None:
         ctypes.set_last_error(0)
