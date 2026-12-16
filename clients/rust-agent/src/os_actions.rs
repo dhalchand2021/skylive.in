@@ -127,11 +127,11 @@ pub fn try_instant_command(
 }
 
 /// Execute a key chord via `wtype` (e.g., `ctrl+c`, `alt+tab`, `enter`).
-pub fn execute_key_chord(chord: &str) -> bool {
+pub fn spawn_key_chord(chord: &str) -> Option<std::process::Child> {
     let lower = chord.trim().to_ascii_lowercase();
     let parts: Vec<&str> = lower.split('+').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
     if parts.is_empty() {
-        return false;
+        return None;
     }
     let mut args: Vec<String> = Vec::new();
     let (mods, key) = parts.split_at(parts.len() - 1);
@@ -171,9 +171,8 @@ pub fn execute_key_chord(chord: &str) -> bool {
         .args(&args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .spawn()
+        .ok()
 }
 
 /// Structured multi-window context for the active workspace (works on any monitor resolution).
