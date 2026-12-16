@@ -185,6 +185,16 @@ struct SettingsView: View {
                 }
             }
             ModelPicksNote(provider: state.provider, model: state.model)
+            LabeledContent("Daily spend cap") {
+                HStack {
+                    TextField("", text: Binding(
+                        get: { state.dailyBudgetUsd > 0 ? String(state.dailyBudgetUsd) : "" },
+                        set: { state.dailyBudgetUsd = Double($0) ?? 0 }))
+                    .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 70)
+                    .onSubmit { state.brainSettingsChanged() }
+                    Text("USD, empty = no cap").font(T.callout).foregroundStyle(P.ink3)
+                }
+            }
             ChatGPTPlanRow(state: state)
         }
     }
