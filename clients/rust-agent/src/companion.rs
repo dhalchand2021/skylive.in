@@ -1,0 +1,2091 @@
+//! Portable Linux companion daemon for Freefall.
+//! - Direct compositor IPC (Hyprland Unix socket when present; neutral fallback otherwise)
+//! - Private XDG runtime audio capture + configurable OpenAI-compatible STT endpoint (with CLI fallback)
+//! - Multi-threaded local HTTP control API (no CORS wildcard, no plaintext secret exposure, 0600 config)
+//! - Full macOS Freefall Settings & Onboarding state model (`XDG_CONFIG_HOME/freefall/config.json`)
+
+use crate::client;
+use crate::os_actions::{execute_key_chord, query_focused_monitor, query_rich_window_context, try_instant_command};
+use crate::safety::{parse_and_check, Command, Verdict};
+use crate::uinput::VirtualMouse;
+use serde_json::json;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Child, Command as Proc, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Clone)]
+pub struct FreefallConfig {
+    // Models
+    pub llm_url: String,
+    pub model: String,
+    pub api_key: String,
+    // General
+    pub mode: String,       // "dry-run" | "guide" | "live"
+    pub exec_speed: String, // "careful" | "normal" | "fast"
+    pub show_buddy: bool,
+    pub follow_cursor: bool,
+    pub drawing_on: bool,
+    pub drawings_visible: bool,
+    pub pointer_speed: String, // "slow" | "normal" | "fast"
+    pub launch_at_login: bool,
+    pub update_daily: bool,
+    // Voice
+    pub stt_url: String, // OpenAI-compatible /v1/audio/transcriptions base URL
+    pub stt_model: String,
+    pub voice_lang: String, // "auto" | "ja" | "en" | ...
+    pub voice_local: bool,
+    pub voice_on: bool,
+    pub voice_rate: f64, // 0.0..1.0
+    // Safety
+    pub confirm_risky: bool,
+    pub countdown: i32, // 1..10
+    pub drive_consent: bool,
+    pub pointer_tolerance: String, // "strict" | "normal" | "relaxed"
+    // Shortcuts
+    pub talk_key: String,
+    pub talk_mode: String, // "hold" | "toggle"
+    pub panel_key: String,
+    pub stop_key: String,
+    // Privacy & Onboarding
+    pub capture_mode: String, // "screen" | "app"
+    pub private_app: String,
+    pub let_model_see_freefall: bool,
+    pub memory_enabled: bool,
+    pub disclosure_accepted: bool,
+    pub onboarded: bool,
+}
+
+impl Default for FreefallConfig {
+    fn default() -> Self {
+        Self {
+            llm_url: std::env::var("FREEFALL_LLM_URL").unwrap_or_else(|_| "http://127.0.0.1:8000/v1".into()),
+            model: std::env::var("FREEFALL_MODEL").unwrap_or_else(|_| "default".into()),
+            api_key: String::new(),
+            mode: "dry-run".into(),
+            exec_speed: "normal".into(),
+            show_buddy: true,
+            follow_cursor: true,
+            drawing_on: true,
+            drawings_visible: false,
+            pointer_speed: "normal".into(),
+            launch_at_login: false,
+            update_daily: true,
+            stt_url: std::env::var("FREEFALL_STT_URL").unwrap_or_default(),
+            stt_model: std::env::var("FREEFALL_STT_MODEL").unwrap_or_else(|_| "whisper-1".into()),
+            voice_lang: std::env::var("FREEFALL_VOICE_LANG").unwrap_or_else(|_| "auto".into()),
+            voice_local: true,
+            voice_on: false,
+            voice_rate: 0.5,
+            confirm_risky: true,
+            countdown: 5,
+            drive_consent: false,
+            pointer_tolerance: "normal".into(),
+            talk_key: "SUPER + ALT + V".into(),
+            talk_mode: "hold".into(),
+            panel_key: "SUPER + SHIFT + V".into(),
+            stop_key: "SUPER + SHIFT + ESCAPE".into(),
+            capture_mode: "screen".into(),
+            private_app: String::new(),
+            let_model_see_freefall: false,
+            memory_enabled: false,
+            disclosure_accepted: false,
+            onboarded: false,
+        }
+    }
+}
+
+impl FreefallConfig {
+    /// Safe JSON view for UI/API: NEVER exposes `api_key` in plaintext!
+    fn to_public_json(&self) -> serde_json::Value {
+        json!({
+            "llm_url": self.llm_url,
+            "model": self.model,
+            "has_api_key": !self.api_key.is_empty(),
+            "mode": self.mode,
+            "exec_speed": self.exec_speed,
+            "show_buddy": self.show_buddy,
+            "follow_cursor": self.follow_cursor,
+            "drawing_on": self.drawing_on,
+            "drawings_visible": self.drawings_visible,
+            "pointer_speed": self.pointer_speed,
+            "launch_at_login": self.launch_at_login,
+            "update_daily": self.update_daily,
+            "stt_url": self.stt_url,
+            "stt_model": self.stt_model,
+            "voice_lang": self.voice_lang,
+            "voice_local": self.voice_local,
+            "voice_on": self.voice_on,
+            "voice_rate": self.voice_rate,
+            "confirm_risky": self.confirm_risky,
+            "countdown": self.countdown,
+            "drive_consent": self.drive_consent,
+            "pointer_tolerance": self.pointer_tolerance,
+            "talk_key": self.talk_key,
+            "talk_mode": self.talk_mode,
+            "panel_key": self.panel_key,
+            "stop_key": self.stop_key,
+            "capture_mode": self.capture_mode,
+            "private_app": self.private_app,
+            "let_model_see_freefall": self.let_model_see_freefall,
+            "memory_enabled": self.memory_enabled,
+            "disclosure_accepted": self.disclosure_accepted,
+            "onboarded": self.onboarded,
+        })
+    }
+
+    /// Full JSON for local 0600 disk persistence.
+    fn to_disk_json(&self) -> serde_json::Value {
+        let mut v = self.to_public_json();
+        v["api_key"] = json!(self.api_key);
+        v
+    }
+
+    fn from_value(v: &serde_json::Value, mut base: Self) -> Self {
+        let prev_host = url_authority(&base.llm_url);
+        if let Some(s) = v["llm_url"].as_str() {
+            let t = s.trim();
+            if !t.is_empty() && (t.starts_with("http://") || t.starts_with("https://")) {
+                if url_authority(t) != prev_host && v["api_key"].is_null() {
+                    // Prevent credential leakage across endpoint changes
+                    base.api_key.clear();
+                }
+                base.llm_url = t.into();
+            }
+        }
+        if let Some(s) = v["model"].as_str() {
+            if !s.trim().is_empty() {
+                base.model = s.trim().into();
+            }
+        }
+        if let Some(s) = v["api_key"].as_str() {
+            base.api_key = s.trim().into();
+        }
+        if v["clear_api_key"].as_bool() == Some(true) {
+            base.api_key.clear();
+        }
+        if let Some(m) = v["mode"].as_str() {
+            if matches!(m, "dry-run" | "guide" | "live") {
+                base.mode = m.into();
+            }
+        }
+        if let Some(s) = v["exec_speed"].as_str() {
+            if matches!(s, "careful" | "normal" | "fast") {
+                base.exec_speed = s.into();
+            }
+        }
+        if let Some(b) = v["show_buddy"].as_bool() {
+            base.show_buddy = b;
+        }
+        if let Some(b) = v["follow_cursor"].as_bool() {
+            base.follow_cursor = b;
+        }
+        if let Some(b) = v["drawing_on"].as_bool() {
+            base.drawing_on = b;
+        }
+        if let Some(b) = v["drawings_visible"].as_bool() {
+            base.drawings_visible = b;
+        }
+        if let Some(s) = v["pointer_speed"].as_str() {
+            if matches!(s, "slow" | "normal" | "fast") {
+                base.pointer_speed = s.into();
+            }
+        }
+        if let Some(b) = v["launch_at_login"].as_bool() {
+            base.launch_at_login = b;
+        }
+        if let Some(b) = v["update_daily"].as_bool() {
+            base.update_daily = b;
+        }
+        if let Some(s) = v["stt_url"].as_str() {
+            let t = s.trim();
+            if t.is_empty() || t.starts_with("http://") || t.starts_with("https://") {
+                base.stt_url = t.into();
+            }
+        }
+        if let Some(s) = v["stt_model"].as_str() {
+            if !s.trim().is_empty() {
+                base.stt_model = s.trim().into();
+            }
+        }
+        if let Some(s) = v["voice_lang"].as_str() {
+            if !s.trim().is_empty() {
+                base.voice_lang = s.trim().into();
+            }
+        }
+        if let Some(b) = v["voice_local"].as_bool() {
+            base.voice_local = b;
+        }
+        if let Some(b) = v["voice_on"].as_bool() {
+            base.voice_on = b;
+        }
+        if let Some(f) = v["voice_rate"].as_f64() {
+            base.voice_rate = f.clamp(0.0, 1.0);
+        }
+        if let Some(b) = v["confirm_risky"].as_bool() {
+            base.confirm_risky = b;
+        }
+        if let Some(n) = v["countdown"].as_i64() {
+            base.countdown = (n as i32).clamp(1, 10);
+        }
+        if let Some(b) = v["drive_consent"].as_bool() {
+            base.drive_consent = b;
+        }
+        if let Some(s) = v["pointer_tolerance"].as_str() {
+            if matches!(s, "strict" | "normal" | "relaxed") {
+                base.pointer_tolerance = s.into();
+            }
+        }
+        if let Some(s) = v["talk_key"].as_str() {
+            if is_valid_key_spec(s) {
+                base.talk_key = normalize_key_spec(s);
+            }
+        }
+        if let Some(s) = v["talk_mode"].as_str() {
+            if matches!(s, "toggle" | "hold") {
+                base.talk_mode = s.into();
+            }
+        }
+        if let Some(s) = v["panel_key"].as_str() {
+            if is_valid_key_spec(s) {
+                base.panel_key = normalize_key_spec(s);
+            }
+        }
+        if let Some(s) = v["stop_key"].as_str() {
+            if is_valid_key_spec(s) {
+                base.stop_key = normalize_key_spec(s);
+            }
+        }
+        if let Some(s) = v["capture_mode"].as_str() {
+            if matches!(s, "screen" | "app") {
+                base.capture_mode = s.into();
+            }
+        }
+        if let Some(s) = v["private_app"].as_str() {
+            base.private_app = s.trim().into();
+        }
+        if let Some(b) = v["let_model_see_freefall"].as_bool() {
+            base.let_model_see_freefall = b;
+        }
+        if let Some(b) = v["memory_enabled"].as_bool() {
+            base.memory_enabled = b;
+        }
+        if let Some(b) = v["disclosure_accepted"].as_bool() {
+            base.disclosure_accepted = b;
+        }
+        if let Some(b) = v["onboarded"].as_bool() {
+            base.onboarded = b;
+            if b {
+                base.disclosure_accepted = true;
+            }
+        }
+        base
+    }
+}
+
+fn url_authority(url: &str) -> String {
+    url.trim()
+        .strip_prefix("http://")
+        .or_else(|| url.trim().strip_prefix("https://"))
+        .unwrap_or(url.trim())
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+fn xdg_config_home() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return Some(PathBuf::from(xdg));
+        }
+    }
+    std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config"))
+}
+
+fn config_path() -> Option<PathBuf> {
+    xdg_config_home().map(|d| d.join("freefall/config.json"))
+}
+
+fn runtime_dir() -> PathBuf {
+    let base = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("freefall-companion");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    dir
+}
+
+fn load_config(default_host_port: &str, default_model: &str) -> FreefallConfig {
+    let base = FreefallConfig {
+        llm_url: if default_host_port.starts_with("http") {
+            default_host_port.to_string()
+        } else {
+            format!("http://{default_host_port}/v1")
+        },
+        model: default_model.to_string(),
+        ..Default::default()
+    };
+    if let Some(p) = config_path() {
+        if let Ok(s) = std::fs::read_to_string(&p) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                let mut cfg = FreefallConfig::from_value(&v, base);
+                // Backward compat: existing onboarded configs imply disclosure was accepted
+                if cfg.onboarded && v["disclosure_accepted"].is_null() {
+                    cfg.disclosure_accepted = true;
+                }
+                return cfg;
+            }
+        }
+    }
+    base
+}
+
+fn save_config(cfg: &FreefallConfig) -> Result<(), String> {
+    let p = config_path().ok_or_else(|| "cannot resolve XDG_CONFIG_HOME or HOME".to_string())?;
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("mkdir: {e}"))?;
+    }
+    let txt = serde_json::to_string_pretty(&cfg.to_disk_json()).map_err(|e| format!("json: {e}"))?;
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, txt).map_err(|e| format!("write: {e}"))?;
+    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    std::fs::rename(&tmp, &p).map_err(|e| format!("rename: {e}"))?;
+    Ok(())
+}
+
+fn sync_launch_at_login(enabled: bool) {
+    let Some(cfg_home) = xdg_config_home() else { return };
+    let autostart = cfg_home.join("autostart/freefall-companion.desktop");
+    if enabled {
+        let _ = std::fs::create_dir_all(cfg_home.join("autostart"));
+        let content = "[Desktop Entry]\nType=Application\nName=Freefall Companion\nExec=freefall-companion start\nX-GNOME-Autostart-enabled=true\n";
+        let _ = std::fs::write(&autostart, content);
+    } else {
+        let _ = std::fs::remove_file(&autostart);
+    }
+}
+
+fn normalize_key_spec(s: &str) -> String {
+    s.split('+')
+        .map(|part| {
+            let t = part.trim();
+            if t.to_ascii_lowercase().starts_with("code:") {
+                format!("code:{}", &t[5..])
+            } else {
+                t.to_uppercase()
+            }
+        })
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+fn is_valid_key_spec(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty()
+        && t.len() <= 48
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '+' | '_' | ':'))
+}
+
+fn key_spec_to_modmask_key(spec: &str) -> (u32, String, Option<u32>) {
+    let mut modmask = 0u32;
+    let mut key = String::new();
+    let mut keycode = None;
+    for raw in spec.split('+') {
+        let tok = raw.trim().to_uppercase();
+        match tok.as_str() {
+            "SHIFT" => modmask |= 1,
+            "CTRL" | "CONTROL" => modmask |= 4,
+            "ALT" | "MOD1" => modmask |= 8,
+            "SUPER" | "WIN" | "MOD4" => modmask |= 64,
+            "" => {}
+            other => {
+                if let Some(num) = other.strip_prefix("CODE:") {
+                    keycode = num.parse::<u32>().ok();
+                } else {
+                    key = other.to_string();
+                }
+            }
+        }
+    }
+    (modmask, key, keycode)
+}
+
+fn find_hyprland_conflict(spec: &str) -> Option<String> {
+    let (want_mod, want_key, want_code) = key_spec_to_modmask_key(spec);
+    if want_key.is_empty() && want_code.is_none() {
+        return None;
+    }
+    let out = Proc::new("hyprctl").args(["binds", "-j"]).output().ok()?;
+    let binds: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    for b in binds.as_array()? {
+        let desc = b["description"].as_str().unwrap_or("");
+        if desc.to_ascii_lowercase().starts_with("freefall") {
+            continue;
+        }
+        let m = b["modmask"].as_u64().unwrap_or(0) as u32;
+        let k = b["key"].as_str().unwrap_or("").to_uppercase();
+        let kc = b["keycode"].as_u64().unwrap_or(0) as u32;
+        let key_match = match want_code {
+            Some(c) => kc == c,
+            None => !k.is_empty() && k == want_key,
+        };
+        if m == want_mod && key_match {
+            let label = if desc.is_empty() {
+                b["dispatcher"].as_str().unwrap_or("existing binding")
+            } else {
+                desc
+            };
+            return Some(format!("{spec} conflicts with existing shortcut: {label}"));
+        }
+    }
+    None
+}
+
+/// Optional Hyprland/Omarchy shortcut sync: if `~/.config/hypr/bindings.lua` exists and
+/// Hyprland is active, atomically updates the managed Freefall block and rolls back on errors.
+/// On non-Hyprland compositors, persists the shortcut config cleanly without failing.
+fn apply_compositor_shortcuts(cfg: &FreefallConfig) -> serde_json::Value {
+    if cfg.talk_key == cfg.panel_key || cfg.talk_key == cfg.stop_key || cfg.panel_key == cfg.stop_key {
+        return json!({"ok": false, "error": "Duplicate shortcut assigned to multiple actions"});
+    }
+    if hypr_socket_path().is_none() {
+        return json!({
+            "ok": true,
+            "note": "Saved to config.json (configure your compositor keybindings manually)",
+            "talk_key": cfg.talk_key,
+            "talk_mode": cfg.talk_mode,
+            "panel_key": cfg.panel_key,
+            "stop_key": cfg.stop_key
+        });
+    }
+    for k in [&cfg.talk_key, &cfg.panel_key, &cfg.stop_key] {
+        if let Some(conflict) = find_hyprland_conflict(k) {
+            return json!({"ok": false, "error": conflict});
+        }
+    }
+    let Some(cfg_home) = xdg_config_home() else {
+        return json!({"ok": false, "error": "Cannot resolve config directory"});
+    };
+    let path = cfg_home.join("hypr/bindings.lua");
+    let Ok(orig) = std::fs::read_to_string(&path) else {
+        return json!({
+            "ok": true,
+            "note": "Saved to config.json (no hypr/bindings.lua found)",
+            "talk_key": cfg.talk_key,
+            "talk_mode": cfg.talk_mode,
+            "panel_key": cfg.panel_key,
+            "stop_key": cfg.stop_key
+        });
+    };
+
+    let cli = std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".local/bin/freefall-companion"))
+        .filter(|p| p.exists())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "freefall-companion".into());
+
+    let talk_line = if cfg.talk_mode == "hold" {
+        format!(
+            "o.bind_hold(\"{}\", \"Freefall talk (hold)\", \"{cli} voice-start\", \"Freefall send voice\", \"{cli} voice-stop\")",
+            cfg.talk_key
+        )
+    } else {
+        format!(
+            "o.bind(\"{}\", \"Freefall talk (toggle)\", \"{cli} voice\")",
+            cfg.talk_key
+        )
+    };
+    let block = format!(
+        "-- >>> freefall-companion >>>\n\
+         -- Managed by Freefall Settings > Shortcuts.\n\
+         {talk_line}\n\
+         o.bind(\"{}\", \"Freefall panel\", \"{cli} toggle\")\n\
+         o.bind(\"{}\", \"Freefall stop\", \"{cli} abort\")\n\
+         -- <<< freefall-companion <<<",
+        cfg.panel_key, cfg.stop_key
+    );
+
+    let start_marker = "-- >>> freefall-companion >>>";
+    let end_marker = "-- <<< freefall-companion <<<";
+    let updated = if let (Some(s), Some(e)) = (orig.find(start_marker), orig.find(end_marker)) {
+        let mut out = String::new();
+        out.push_str(&orig[..s]);
+        out.push_str(&block);
+        out.push_str(&orig[e + end_marker.len()..]);
+        out
+    } else {
+        format!("{}\n\n{block}\n", orig.trim_end())
+    };
+
+    let tmp = path.with_extension("lua.tmp");
+    if std::fs::write(&tmp, &updated).is_err() || std::fs::rename(&tmp, &path).is_err() {
+        return json!({"ok": false, "error": "Failed to write hypr/bindings.lua"});
+    }
+
+    let _ = Proc::new("hyprctl").arg("reload").output();
+    let errs = Proc::new("hyprctl")
+        .arg("configerrors")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+
+    if !errs.is_empty() {
+        let _ = std::fs::write(&path, &orig);
+        let _ = Proc::new("hyprctl").arg("reload").output();
+        return json!({"ok": false, "error": format!("Hyprland config error (rolled back): {errs}")});
+    }
+
+    json!({"ok": true, "talk_key": cfg.talk_key, "talk_mode": cfg.talk_mode, "panel_key": cfg.panel_key, "stop_key": cfg.stop_key})
+}
+
+/// Strict TLS-capable connection test against `<base_url>/models` using curl.
+fn test_llm_connection(llm_url: &str, api_key: &str) -> serde_json::Value {
+    let trimmed = llm_url.trim().trim_end_matches('/');
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return json!({"ok": false, "error": "URL must start with http:// or https://", "latency_ms": 0.0});
+    }
+    let endpoint = if trimmed.ends_with("/models") {
+        trimmed.to_string()
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/models")
+    } else {
+        format!("{trimmed}/v1/models")
+    };
+    let t0 = Instant::now();
+    let mut cmd = Proc::new("curl");
+    cmd.args(["-sS", "--max-time", "4", "-w", "\n%{http_code}", &endpoint]);
+    if !api_key.trim().is_empty() {
+        cmd.args(["-H", &format!("Authorization: Bearer {}", api_key.trim())]);
+    }
+    let Ok(out) = cmd.output() else {
+        return json!({"ok": false, "error": "curl unavailable", "latency_ms": 0.0});
+    };
+    let ms = (t0.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return json!({"ok": false, "error": if err.is_empty() { "Connection failed".into() } else { err }, "latency_ms": ms});
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let (body, code_str) = raw.rsplit_once('\n').unwrap_or((raw.as_ref(), "000"));
+    let code: u16 = code_str.trim().parse().unwrap_or(0);
+    if code != 200 {
+        return json!({"ok": false, "error": format!("HTTP {code} from {endpoint}"), "latency_ms": ms});
+    }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(arr) = v["data"].as_array() {
+            let models: Vec<String> = arr
+                .iter()
+                .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
+                .collect();
+            return json!({"ok": true, "latency_ms": ms, "models": models, "endpoint": endpoint});
+        }
+    }
+    json!({"ok": false, "error": "Endpoint returned HTTP 200 but not an OpenAI /models list", "latency_ms": ms})
+}
+
+fn check_tool(cmd: &str) -> bool {
+    Proc::new("which")
+        .arg(cmd)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[derive(Clone)]
+pub struct PrewarmedFrame {
+    pub jpeg: Vec<u8>,
+    pub cap_w: usize,
+    pub cap_h: usize,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub region_w: i32,
+    pub region_h: i32,
+    pub captured_at: Instant,
+    pub warmed: bool,
+}
+
+#[derive(Clone)]
+pub struct TaskEntry {
+    pub title: String,
+    pub cmd: String,
+    pub ok: bool,
+    pub latency_ms: f64,
+}
+
+#[derive(Clone)]
+pub struct PendingConfirm {
+    pub id: String,
+    pub summary: String,
+    pub target_x: i32,
+    pub target_y: i32,
+    pub expires_at: Instant,
+    pub total_secs: i32,
+}
+
+#[derive(Clone)]
+pub struct CompanionState {
+    pub cursor_x: i32,
+    pub cursor_y: i32,
+    pub screen_w: i32,
+    pub screen_h: i32,
+    pub phase: String, // "idle" | "listening" | "thinking" | "working" | "waiting" | "done" | "error"
+    pub expanded: bool,
+    pub show_settings: bool,
+    pub show_onboarding: bool,
+    pub config: FreefallConfig,
+    pub label_text: String,
+    pub bubble_style: String, // "none" | "transcript" | "say"
+    pub bubble_text: String,
+    pub live_transcript: String,
+    pub ai_reply: String,
+    pub planned_cmd: String,
+    pub safety_status: String,
+    pub safety_reason: String,
+    pub target_x: i32,
+    pub target_y: i32,
+    pub target_label: String,
+    pub last_latency_ms: f64,
+    pub vision_cache_hit: bool,
+    pub prewarmed: Option<PrewarmedFrame>,
+    pub pending_confirm: Option<PendingConfirm>,
+    pub recent: Vec<TaskEntry>,
+    pub updated_seq: u64,
+    pub reset_gen: u64,
+}
+
+fn hypr_socket_path() -> Option<String> {
+    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    let xdg = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    Some(format!("{xdg}/hypr/{sig}/.socket.sock"))
+}
+
+fn hypr_ipc(cmd: &str) -> Option<String> {
+    let path = hypr_socket_path()?;
+    let mut s = UnixStream::connect(path).ok()?;
+    s.set_read_timeout(Some(Duration::from_millis(50))).ok();
+    s.write_all(cmd.as_bytes()).ok()?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+pub fn query_cursor_pos() -> Option<(i32, i32)> {
+    let raw = hypr_ipc("cursorpos")?;
+    let mut parts = raw.trim().split(',');
+    let x: i32 = parts.next()?.trim().parse().ok()?;
+    let y: i32 = parts.next()?.trim().parse().ok()?;
+    Some((x, y))
+}
+
+pub fn query_monitor_logical_size() -> (i32, i32) {
+    let m = query_focused_monitor();
+    (m.logical_w, m.logical_h)
+}
+
+/// Compute RMS energy of the tail `window_bytes` of 16-bit LE mono PCM (for Silence VAD).
+fn pcm_tail_rms(pcm: &[u8], window_bytes: usize) -> f64 {
+    let start = pcm.len().saturating_sub(window_bytes) & !1;
+    let slice = &pcm[start..];
+    if slice.len() < 2 {
+        return 0.0;
+    }
+    let mut sum_sq = 0.0f64;
+    let mut count = 0usize;
+    let (pairs, _) = slice.as_chunks::<2>();
+    for ch in pairs {
+        let sample = i16::from_le_bytes([ch[0], ch[1]]) as f64;
+        sum_sq += sample * sample;
+        count += 1;
+    }
+    if count == 0 {
+        0.0
+    } else {
+        (sum_sq / count as f64).sqrt()
+    }
+}
+
+struct VoiceRecorder {
+    child: Option<Child>,
+    pcm_buf: Arc<Mutex<Vec<u8>>>,
+    active: bool,
+    session_id: u64,
+}
+
+/// Build a valid 44-byte RIFF/WAVE file in memory from 16 kHz 16-bit mono PCM bytes (zero disk I/O).
+fn pcm_to_wav_bytes(pcm: &[u8]) -> Vec<u8> {
+    let data_len = pcm.len() as u32;
+    let riff_len = 36u32.saturating_add(data_len);
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_len.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&16000u32.to_le_bytes()); // sample rate
+    wav.extend_from_slice(&32000u32.to_le_bytes()); // byte rate (16000 * 2)
+    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(pcm);
+    wav
+}
+
+/// Transcribe in-memory PCM directly over HTTP stdin pipe (zero disk I/O, zero 80ms sleep).
+fn transcribe_pcm(pcm: &[u8], stt_url: &str, stt_model: &str, lang: &str) -> Option<String> {
+    if pcm.len() < 3200 {
+        return None; // < 0.1s of 16kHz s16 mono
+    }
+    let wav = pcm_to_wav_bytes(pcm);
+
+    // Fast path: stream in-memory WAV directly via curl stdin `-F file=@-;filename=audio.wav`
+    let trimmed = stt_url.trim().trim_end_matches('/');
+    if !trimmed.is_empty() && (trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        let ep = if trimmed.ends_with("/audio/transcriptions") {
+            trimmed.to_string()
+        } else if trimmed.ends_with("/v1") {
+            format!("{trimmed}/audio/transcriptions")
+        } else {
+            format!("{trimmed}/v1/audio/transcriptions")
+        };
+        let mut args = vec![
+            "-sf".to_string(),
+            "--max-time".to_string(),
+            "15".to_string(),
+            "-X".to_string(),
+            "POST".to_string(),
+            ep,
+            "-F".to_string(),
+            "file=@-;filename=audio.wav;type=audio/wav".to_string(),
+            "-F".to_string(),
+            format!("model={stt_model}"),
+        ];
+        if !lang.is_empty() && lang != "auto" {
+            args.push("-F".into());
+            args.push(format!("language={lang}"));
+        }
+        if let Ok(mut child) = Proc::new("curl")
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let wav_bytes = wav.clone();
+                thread::spawn(move || {
+                    let _ = stdin.write_all(&wav_bytes);
+                });
+            }
+            if let Ok(out) = child.wait_with_output() {
+                if out.status.success() {
+                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                        if let Some(t) = v["text"].as_str() {
+                            let clean = t.trim().to_string();
+                            return if clean.is_empty() { None } else { Some(clean) };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: write to private 0700 runtime dir for CLI voxtype
+    let tmp = runtime_dir().join("fallback_stt.wav");
+    std::fs::write(&tmp, &wav).ok()?;
+    let out = Proc::new("voxtype")
+        .args(["transcribe", tmp.to_string_lossy().as_ref()])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let _ = std::fs::remove_file(&tmp);
+    if !out.status.success() {
+        return None;
+    }
+    let clean: String = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| {
+            !l.is_empty()
+                && !l.starts_with("Loading audio file:")
+                && !l.starts_with("Audio format:")
+                && !l.starts_with("Processing ")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+/// Query active window geometry for Private/App capture mode (returns origin_x, origin_y, w, h).
+fn query_capture_region(
+    capture_mode: &str,
+    private_app: &str,
+    screen_w: i32,
+    screen_h: i32,
+) -> (i32, i32, i32, i32, bool) {
+    if capture_mode == "app" {
+        if !private_app.trim().is_empty() {
+            if let Some(raw) = hypr_ipc("j/clients") {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let needle = private_app.trim().to_ascii_lowercase();
+                    if let Some(win) = v.as_array().and_then(|arr| {
+                        arr.iter().find(|c| {
+                            c["class"].as_str().unwrap_or("").to_ascii_lowercase().contains(&needle)
+                                || c["title"].as_str().unwrap_or("").to_ascii_lowercase().contains(&needle)
+                        })
+                    }) {
+                        let x = win["at"][0].as_i64().unwrap_or(0) as i32;
+                        let y = win["at"][1].as_i64().unwrap_or(0) as i32;
+                        let w = win["size"][0].as_i64().unwrap_or(0) as i32;
+                        let h = win["size"][1].as_i64().unwrap_or(0) as i32;
+                        if w > 64 && h > 64 {
+                            return (x, y, w, h, true);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(raw) = hypr_ipc("j/activewindow") {
+            if let Ok(win) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let x = win["at"][0].as_i64().unwrap_or(0) as i32;
+                let y = win["at"][1].as_i64().unwrap_or(0) as i32;
+                let w = win["size"][0].as_i64().unwrap_or(0) as i32;
+                let h = win["size"][1].as_i64().unwrap_or(0) as i32;
+                if w > 64 && h > 64 {
+                    return (x, y, w, h, true);
+                }
+            }
+        }
+    }
+    (0, 0, screen_w, screen_h, false)
+}
+
+/// Speak reply aloud asynchronously when `voice_on == true`.
+fn speak_reply_async(text: String, voice_lang: String) {
+    if text.trim().is_empty() {
+        return;
+    }
+    thread::spawn(move || {
+        let lang = if voice_lang == "ja" { "ja" } else { "en" };
+        let _ = Proc::new("espeak-ng")
+            .args(["-v", lang, &text])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
+}
+
+/// Height-anchored ultrawide-aware capture:
+/// - Keeps exact aspect ratio (never distorts 21:9 5K2K!)
+/// - Anchors vertical legibility: 540px height in "fast" (5K2K -> 1280x540), 720px in "normal"/"careful" (5K2K -> 1706x720), capped at 1920px width.
+/// - Supports Private/Active-Window `grim -g` crop when `capture_mode == "app"`.
+fn capture_screen_jpeg(
+    screen_w: i32,
+    screen_h: i32,
+    exec_speed: &str,
+    capture_mode: &str,
+    private_app: &str,
+) -> Option<PrewarmedFrame> {
+    let (ox, oy, rw, rh, is_region) = query_capture_region(capture_mode, private_app, screen_w, screen_h);
+    let target_h: f64 = if exec_speed == "fast" { 540.0 } else { 720.0 };
+    let aspect = (rw.max(1) as f64) / (rh.max(1) as f64);
+    let mut cap_h = (target_h.min(rh.max(2) as f64)).round() as usize;
+    let mut cap_w = ((cap_h as f64) * aspect).round() as usize;
+    if cap_w > 1920 {
+        cap_w = 1920;
+        cap_h = ((cap_w as f64) / aspect).round() as usize;
+    }
+    cap_w = ((cap_w / 2) * 2).max(2);
+    cap_h = ((cap_h / 2) * 2).max(2);
+
+    let mut cmd = Proc::new("grim");
+    if is_region {
+        cmd.args(["-g", &format!("{ox},{oy} {rw}x{rh}")]);
+    }
+    let o = cmd.args(["-t", "ppm", "-"]).output().ok()?;
+    if !o.status.success() || o.stdout.is_empty() {
+        return None;
+    }
+    let jpg = crate::parse_ppm_and_downscale_jpeg(&o.stdout, cap_w, cap_h);
+    Some(PrewarmedFrame {
+        jpeg: jpg,
+        cap_w,
+        cap_h,
+        origin_x: ox,
+        origin_y: oy,
+        region_w: rw,
+        region_h: rh,
+        captured_at: Instant::now(),
+        warmed: false,
+    })
+}
+
+/// Speculatively capture & warm the LLM server's SHA-256 Vision Embedding Cache while the user is speaking!
+fn spawn_vision_prewarm(state: Arc<Mutex<CompanionState>>) {
+    thread::spawn(move || {
+        let (screen_w, screen_h, exec_speed, cap_mode, priv_app, llm_url, model, api_key, consented) = {
+            let st = state.lock().unwrap();
+            (
+                st.screen_w,
+                st.screen_h,
+                st.config.exec_speed.clone(),
+                st.config.capture_mode.clone(),
+                st.config.private_app.clone(),
+                st.config.llm_url.clone(),
+                st.config.model.clone(),
+                st.config.api_key.clone(),
+                st.config.disclosure_accepted,
+            )
+        };
+        if !consented {
+            return;
+        }
+        let Some(frame) = capture_screen_jpeg(screen_w, screen_h, &exec_speed, &cap_mode, &priv_app) else {
+            return;
+        };
+        let jpg_len = frame.jpeg.len();
+        let jpg_for_warm = frame.jpeg.clone();
+        {
+            let mut st = state.lock().unwrap();
+            st.prewarmed = Some(frame);
+        }
+        if client::query_vision_sse_url(
+            &llm_url,
+            &model,
+            &api_key,
+            "Reply with OK.",
+            &jpg_for_warm,
+            "OK",
+            1,
+            Duration::from_secs(6),
+        )
+        .is_ok()
+        {
+            let mut st = state.lock().unwrap();
+            if let Some(ref mut pw) = st.prewarmed {
+                if pw.jpeg.len() == jpg_len {
+                    pw.warmed = true;
+                }
+            }
+        }
+    });
+}
+
+fn schedule_idle_reset(state: Arc<Mutex<CompanionState>>, gen: u64, delay: Duration) {
+    thread::spawn(move || {
+        thread::sleep(delay);
+        let mut st = state.lock().unwrap();
+        if st.reset_gen == gen {
+            st.phase = "idle".into();
+            st.label_text.clear();
+            st.bubble_style = "none".into();
+            st.bubble_text.clear();
+            st.target_x = -1;
+            st.target_y = -1;
+            st.target_label.clear();
+            st.updated_seq += 1;
+        }
+    });
+}
+
+/// Run one vision turn (with < 5ms OS-native instant fast-path & real uinput Live execution).
+fn run_vision_turn(
+    state: Arc<Mutex<CompanionState>>,
+    vmouse: Arc<Mutex<Option<VirtualMouse>>>,
+    user_text: String,
+    force_dry_run: bool,
+) -> bool {
+    let t0 = Instant::now();
+    // Instant OS-native fast-path (< 5ms, zero Vision LLM roundtrip!)
+    {
+        let allow_live = {
+            let st = state.lock().unwrap();
+            !force_dry_run && st.config.mode == "live" && st.config.drive_consent
+        };
+        let mut vm = vmouse.lock().unwrap();
+        if let Some((cmd_str, reply_str)) = try_instant_command(&user_text, allow_live, &mut vm) {
+            drop(vm);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let gen = {
+                let mut st = state.lock().unwrap();
+                st.reset_gen += 1;
+                let gen = st.reset_gen;
+                st.phase = "done".into();
+                st.label_text = cmd_str.clone();
+                st.bubble_style = "say".into();
+                st.bubble_text = reply_str.clone();
+                st.ai_reply = reply_str;
+                st.planned_cmd = cmd_str.clone();
+                st.safety_status = "safe".into();
+                st.last_latency_ms = ms;
+                st.vision_cache_hit = true;
+                st.recent.insert(
+                    0,
+                    TaskEntry {
+                        title: user_text.chars().take(40).collect(),
+                        cmd: cmd_str,
+                        ok: true,
+                        latency_ms: (ms * 10.0).round() / 10.0,
+                    },
+                );
+                st.recent.truncate(6);
+                st.updated_seq += 1;
+                gen
+            };
+            schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(3));
+            return false;
+        }
+    }
+
+    let (
+        screen_w,
+        screen_h,
+        exec_speed,
+        cap_mode,
+        priv_app,
+        llm_url,
+        model,
+        api_key,
+        voice_lang,
+        voice_on,
+        gen,
+        consented,
+        cached_frame,
+    ) = {
+        let mut st = state.lock().unwrap();
+        st.reset_gen += 1;
+        let gen = st.reset_gen;
+        if !st.config.disclosure_accepted {
+            st.phase = "error".into();
+            st.label_text = "Consent required".into();
+            st.bubble_style = "say".into();
+            st.bubble_text = "Complete Onboarding privacy consent before sending screenshots.".into();
+            st.ai_reply = st.bubble_text.clone();
+            st.updated_seq += 1;
+            return false;
+        }
+        st.phase = "thinking".into();
+        st.label_text = "Thinking".into();
+        st.bubble_style = "transcript".into();
+        st.bubble_text = user_text.clone();
+        st.live_transcript = user_text.clone();
+        st.ai_reply.clear();
+        st.planned_cmd.clear();
+        st.safety_status = "none".into();
+        st.safety_reason.clear();
+        st.pending_confirm = None;
+        st.target_x = -1;
+        st.target_y = -1;
+        st.target_label.clear();
+        st.updated_seq += 1;
+        let fresh = st
+            .prewarmed
+            .take()
+            .filter(|pw| pw.captured_at.elapsed() < Duration::from_secs(8));
+        (
+            st.screen_w,
+            st.screen_h,
+            st.config.exec_speed.clone(),
+            st.config.capture_mode.clone(),
+            st.config.private_app.clone(),
+            st.config.llm_url.clone(),
+            st.config.model.clone(),
+            st.config.api_key.clone(),
+            st.config.voice_lang.clone(),
+            st.config.voice_on,
+            gen,
+            st.config.disclosure_accepted,
+            fresh,
+        )
+    };
+    if !consented {
+        return false;
+    }
+
+    let t0 = Instant::now();
+    let frame = if let Some(pw) = cached_frame {
+        pw
+    } else if let Some(f) = capture_screen_jpeg(screen_w, screen_h, &exec_speed, &cap_mode, &priv_app) {
+        f
+    } else {
+        let mut st = state.lock().unwrap();
+        if st.reset_gen == gen {
+            st.phase = "error".into();
+            st.label_text = "Capture failed".into();
+            st.bubble_style = "say".into();
+            st.bubble_text = "Screen capture (grim) failed".into();
+            st.ai_reply = st.bubble_text.clone();
+            st.updated_seq += 1;
+            schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(4));
+        }
+        return false;
+    };
+    let (jpg, cap_w, cap_h, cache_hit) = (frame.jpeg, frame.cap_w, frame.cap_h, frame.warmed);
+    let (ox, oy, rw, rh) = (frame.origin_x, frame.origin_y, frame.region_w, frame.region_h);
+
+    let win_ctx = query_rich_window_context();
+    let lang_hint = if voice_lang == "ja" {
+        "Japanese"
+    } else {
+        "the user's language"
+    };
+    let system_prompt = format!(
+        "You are a fast, friendly desktop companion viewing a {cap_w}x{cap_h} image ({win_ctx}). \
+         Reply in EXACTLY two lines:\n\
+         Line 1: One Freefall command (`click <x> <y>`, `type <text>`, `press <chord>`, `scroll down 3`, or `done`) with integer coords in 0..{} and 0..{}.\n\
+         Line 2: A very short explanation (<= 40 chars) in {lang_hint} of what you see or will do.",
+        cap_w.saturating_sub(1),
+        cap_h.saturating_sub(1)
+    );
+
+    let res = client::query_vision_sse_url(
+        &llm_url,
+        &model,
+        &api_key,
+        &system_prompt,
+        &jpg,
+        &user_text,
+        96,
+        Duration::from_secs(15),
+    );
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    match res {
+        Ok(r) => {
+            let mut lines = r.full_text.lines().map(|l| l.trim()).filter(|l| !l.is_empty());
+            let cmd_line = lines.next().unwrap_or("done").to_string();
+            let reply_line = lines
+                .next()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("Plan: {cmd_line}"));
+
+            let verdict = parse_and_check(&cmd_line, cap_w as i32, cap_h as i32);
+            enum LiveAction {
+                None,
+                Click(i32, i32),
+                DoubleClick(i32, i32),
+                RightClick(i32, i32),
+                Move(i32, i32),
+                Type(String),
+                Press(String),
+                Scroll(i32),
+            }
+            let mut live_action = LiveAction::None;
+            let mut should_continue = false;
+
+            {
+                let mut st = state.lock().unwrap();
+                if st.reset_gen != gen {
+                    return false;
+                }
+                let allow_live = !force_dry_run && st.config.mode == "live" && st.config.drive_consent;
+                st.last_latency_ms = elapsed_ms;
+                st.vision_cache_hit = cache_hit;
+                st.planned_cmd = cmd_line.clone();
+                st.ai_reply = reply_line.clone();
+                st.bubble_style = "say".into();
+                st.bubble_text = reply_line.clone();
+                match verdict {
+                    Verdict::Allow(cmd) => {
+                        st.safety_status = "safe".into();
+                        st.safety_reason = "Safety Gate PASS".into();
+                        match cmd {
+                            Command::Click { x, y }
+                            | Command::DoubleClick { x, y }
+                            | Command::RightClick { x, y }
+                            | Command::Move { x, y } => {
+                                let lx = ox + (x as f64 * rw as f64 / cap_w as f64).round() as i32;
+                                let ly = oy + (y as f64 * rh as f64 / cap_h as f64).round() as i32;
+                                let cx = lx.clamp(0, screen_w - 1);
+                                let cy = ly.clamp(0, screen_h - 1);
+                                st.target_x = cx;
+                                st.target_y = cy;
+                                st.target_label = format!("{cmd_line} ({:.0}ms)", elapsed_ms);
+                                st.phase = "working".into();
+                                st.label_text = cmd_line.clone();
+                                if allow_live {
+                                    live_action = match cmd {
+                                        Command::Click { .. } => LiveAction::Click(cx, cy),
+                                        Command::DoubleClick { .. } => LiveAction::DoubleClick(cx, cy),
+                                        Command::RightClick { .. } => LiveAction::RightClick(cx, cy),
+                                        _ => LiveAction::Move(cx, cy),
+                                    };
+                                    should_continue = true;
+                                }
+                                schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(5));
+                            }
+                            Command::Type { text } => {
+                                if allow_live {
+                                    live_action = LiveAction::Type(text);
+                                    st.phase = "working".into();
+                                    st.label_text = "Typing".into();
+                                    should_continue = true;
+                                } else {
+                                    st.phase = "done".into();
+                                    st.label_text = "Dry-run".into();
+                                    schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(4));
+                                }
+                            }
+                            Command::Press { chord } => {
+                                if allow_live {
+                                    live_action = LiveAction::Press(chord);
+                                    st.phase = "working".into();
+                                    st.label_text = cmd_line.clone();
+                                    should_continue = true;
+                                } else {
+                                    st.phase = "done".into();
+                                    st.label_text = cmd_line.clone();
+                                    schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(4));
+                                }
+                            }
+                            Command::Scroll { dir, amount } => {
+                                if allow_live {
+                                    let delta = if dir == "up" { amount } else { -amount };
+                                    live_action = LiveAction::Scroll(delta);
+                                    st.phase = "working".into();
+                                    st.label_text = cmd_line.clone();
+                                    should_continue = true;
+                                } else {
+                                    st.phase = "done".into();
+                                    st.label_text = cmd_line.clone();
+                                    schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(4));
+                                }
+                            }
+                            Command::Done => {
+                                st.phase = "done".into();
+                                st.label_text = "Done".into();
+                                schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(4));
+                            }
+                        }
+                    }
+                    Verdict::Block(reason) => {
+                        st.phase = "error".into();
+                        st.label_text = "Blocked".into();
+                        st.safety_status = "blocked".into();
+                        st.safety_reason = reason.clone();
+                        st.bubble_style = "say".into();
+                        st.bubble_text = format!("Blocked by safety gate: {reason}");
+                        schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(5));
+                    }
+                }
+                let ok_entry = st.safety_status == "safe";
+                st.recent.insert(
+                    0,
+                    TaskEntry {
+                        title: user_text.chars().take(40).collect(),
+                        cmd: cmd_line.clone(),
+                        ok: ok_entry,
+                        latency_ms: (elapsed_ms * 10.0).round() / 10.0,
+                    },
+                );
+                st.recent.truncate(6);
+                st.updated_seq += 1;
+            }
+
+            if voice_on {
+                speak_reply_async(reply_line, voice_lang);
+            }
+
+            // Execute real Live actions OUTSIDE the global state mutex!
+            match live_action {
+                LiveAction::None => {}
+                LiveAction::Move(cx, cy) => {
+                    let _ = hypr_ipc(&format!("dispatch movecursor {cx} {cy}"));
+                }
+                LiveAction::Click(cx, cy) => {
+                    let _ = hypr_ipc(&format!("dispatch movecursor {cx} {cy}"));
+                    thread::sleep(Duration::from_millis(18));
+                    if let Some(m) = vmouse.lock().unwrap().as_mut() {
+                        let _ = m.left_click();
+                    }
+                }
+                LiveAction::DoubleClick(cx, cy) => {
+                    let _ = hypr_ipc(&format!("dispatch movecursor {cx} {cy}"));
+                    thread::sleep(Duration::from_millis(18));
+                    if let Some(m) = vmouse.lock().unwrap().as_mut() {
+                        let _ = m.double_click();
+                    }
+                }
+                LiveAction::RightClick(cx, cy) => {
+                    let _ = hypr_ipc(&format!("dispatch movecursor {cx} {cy}"));
+                    thread::sleep(Duration::from_millis(18));
+                    if let Some(m) = vmouse.lock().unwrap().as_mut() {
+                        let _ = m.right_click();
+                    }
+                }
+                LiveAction::Scroll(delta) => {
+                    if let Some(m) = vmouse.lock().unwrap().as_mut() {
+                        let _ = m.scroll(delta);
+                    }
+                }
+                LiveAction::Press(chord) => {
+                    let _ = execute_key_chord(&chord);
+                }
+                LiveAction::Type(text) => {
+                    let ok = Proc::new("wtype")
+                        .arg(&text)
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false);
+                    let mut st = state.lock().unwrap();
+                    if st.reset_gen == gen {
+                        st.phase = if ok { "done".into() } else { "error".into() };
+                        st.label_text = if ok { "Done".into() } else { "Type failed".into() };
+                        st.updated_seq += 1;
+                        schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(4));
+                    }
+                }
+            }
+            should_continue
+        }
+        Err(e) => {
+            let mut st = state.lock().unwrap();
+            if st.reset_gen != gen {
+                return false;
+            }
+            st.phase = "error".into();
+            st.label_text = "Error".into();
+            st.bubble_style = "say".into();
+            st.bubble_text = format!("Inference error: {e}");
+            st.ai_reply = st.bubble_text.clone();
+            st.last_latency_ms = elapsed_ms;
+            st.updated_seq += 1;
+            schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(4));
+            false
+        }
+    }
+}
+
+/// Event-driven multi-step loop: polls lightweight screen diff every 120ms (max 1.2s) instead of blind sleeps.
+fn run_event_driven_loop(
+    state: Arc<Mutex<CompanionState>>,
+    vmouse: Arc<Mutex<Option<VirtualMouse>>>,
+    goal: String,
+    max_steps: usize,
+    force_dry: bool,
+) {
+    let steps = max_steps.clamp(1, 5);
+    for step in 0..steps {
+        let prompt = if step == 0 {
+            goal.clone()
+        } else {
+            format!("{goal} (step {}/{steps}, reply `done` if complete)", step + 1)
+        };
+        let cont = run_vision_turn(Arc::clone(&state), Arc::clone(&vmouse), prompt, force_dry);
+        if !cont || step + 1 >= steps {
+            break;
+        }
+        // Event-driven screen settle wait (poll every 120ms up to 1.2s)
+        let (sw, sh, speed, cmode, papp) = {
+            let st = state.lock().unwrap();
+            (
+                st.screen_w,
+                st.screen_h,
+                st.config.exec_speed.clone(),
+                st.config.capture_mode.clone(),
+                st.config.private_app.clone(),
+            )
+        };
+        let prev = capture_screen_jpeg(sw, sh, &speed, &cmode, &papp).map(|f| f.jpeg);
+        let t_wait = Instant::now();
+        while t_wait.elapsed() < Duration::from_millis(1200) {
+            thread::sleep(Duration::from_millis(120));
+            if let (Some(ref p), Some(curr)) = (&prev, capture_screen_jpeg(sw, sh, &speed, &cmode, &papp)) {
+                if curr.jpeg.len() != p.len() || curr.jpeg != *p {
+                    let mut st = state.lock().unwrap();
+                    st.prewarmed = Some(curr);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn start_voice(
+    recorder: &Arc<Mutex<VoiceRecorder>>,
+    state: &Arc<Mutex<CompanionState>>,
+    vmouse: &Arc<Mutex<Option<VirtualMouse>>>,
+) -> bool {
+    let (session_id, pcm_buf) = {
+        let mut r = recorder.lock().unwrap();
+        if r.active {
+            return true;
+        }
+        r.session_id += 1;
+        let sid = r.session_id;
+        let pcm = Arc::new(Mutex::new(Vec::<u8>::with_capacity(16000 * 2 * 10)));
+        let child = Proc::new("pw-record")
+            .args(["--format", "s16", "--rate", "16000", "--channels", "1", "-"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut c) = child else { return false };
+        if let Some(mut stdout) = c.stdout.take() {
+            let pcm_w = Arc::clone(&pcm);
+            thread::spawn(move || {
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = stdout.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut buf = pcm_w.lock().unwrap();
+                    // Cap at 30s of 16kHz s16 mono (~960 KB)
+                    if buf.len() < 16000 * 2 * 30 {
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            });
+        }
+        r.child = Some(c);
+        r.pcm_buf = Arc::clone(&pcm);
+        r.active = true;
+        (sid, pcm)
+    };
+
+    // Speculatively pre-capture & pre-warm the Vision Embedding Cache while the user speaks!
+    spawn_vision_prewarm(Arc::clone(state));
+
+    let (stt_url, stt_model, voice_lang, talk_mode) = {
+        let mut g = state.lock().unwrap();
+        g.reset_gen += 1;
+        g.phase = "listening".into();
+        g.label_text = "Listening".into();
+        g.bubble_style = "transcript".into();
+        g.bubble_text = "Listening...".into();
+        g.live_transcript.clear();
+        g.target_x = -1;
+        g.target_y = -1;
+        g.target_label.clear();
+        g.updated_seq += 1;
+        (
+            g.config.stt_url.clone(),
+            g.config.stt_model.clone(),
+            g.config.voice_lang.clone(),
+            g.config.talk_mode.clone(),
+        )
+    };
+
+    let rec_c = Arc::clone(recorder);
+    let st_c = Arc::clone(state);
+    let vm_c = Arc::clone(vmouse);
+    let started = Instant::now();
+    thread::spawn(move || {
+        let mut saw_speech = false;
+        let mut silence_since: Option<Instant> = None;
+        let mut tick = 0u32;
+        loop {
+            thread::sleep(Duration::from_millis(300));
+            tick += 1;
+            let still_same = {
+                let r = rec_c.lock().unwrap();
+                r.active && r.session_id == session_id
+            };
+            if !still_same {
+                break;
+            }
+            if started.elapsed() >= Duration::from_secs(25) {
+                stop_voice_and_run(&rec_c, &st_c, &vm_c, Some(session_id));
+                break;
+            }
+            let snapshot = pcm_buf.lock().unwrap().clone();
+            // Auto-VAD silence detection in toggle mode: once user speaks and pauses 1.8s, auto-send!
+            if talk_mode == "toggle" && snapshot.len() >= 16000 {
+                let rms = pcm_tail_rms(&snapshot, 16000); // last 0.5s
+                if rms > 380.0 {
+                    saw_speech = true;
+                    silence_since = None;
+                } else if saw_speech && rms < 220.0 {
+                    let s = *silence_since.get_or_insert_with(Instant::now);
+                    if s.elapsed() >= Duration::from_millis(1800) {
+                        stop_voice_and_run(&rec_c, &st_c, &vm_c, Some(session_id));
+                        break;
+                    }
+                }
+            }
+            // Live partial transcript update every ~1.2s (every 4th 300ms tick)
+            if tick.is_multiple_of(4) {
+                if let Some(txt) = transcribe_pcm(&snapshot, &stt_url, &stt_model, &voice_lang) {
+                    let mut g = st_c.lock().unwrap();
+                    let same_now = {
+                        let r = rec_c.lock().unwrap();
+                        r.active && r.session_id == session_id
+                    };
+                    if same_now && g.phase == "listening" {
+                        g.bubble_style = "transcript".into();
+                        g.bubble_text = txt.clone();
+                        g.live_transcript = txt;
+                        g.updated_seq += 1;
+                    }
+                }
+            }
+        }
+    });
+    true
+}
+
+fn stop_voice_and_run(
+    recorder: &Arc<Mutex<VoiceRecorder>>,
+    state: &Arc<Mutex<CompanionState>>,
+    vmouse: &Arc<Mutex<Option<VirtualMouse>>>,
+    expect_session: Option<u64>,
+) -> bool {
+    let pcm_snapshot = {
+        let mut r = recorder.lock().unwrap();
+        if !r.active {
+            return false;
+        }
+        if let Some(expected) = expect_session {
+            if r.session_id != expected {
+                return false;
+            }
+        }
+        r.active = false;
+        if let Some(mut c) = r.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let snap = r.pcm_buf.lock().unwrap().clone();
+        snap
+    };
+    let (stt_url, stt_model, voice_lang) = {
+        let mut g = state.lock().unwrap();
+        g.phase = "thinking".into();
+        g.label_text = "Transcribing...".into();
+        g.updated_seq += 1;
+        (
+            g.config.stt_url.clone(),
+            g.config.stt_model.clone(),
+            g.config.voice_lang.clone(),
+        )
+    };
+    let st = Arc::clone(state);
+    let vm = Arc::clone(vmouse);
+    thread::spawn(move || {
+        if let Some(txt) = transcribe_pcm(&pcm_snapshot, &stt_url, &stt_model, &voice_lang) {
+            let _ = run_vision_turn(st, vm, txt, false);
+        } else {
+            let gen = {
+                let mut g = st.lock().unwrap();
+                g.reset_gen += 1;
+                let gen = g.reset_gen;
+                g.phase = "error".into();
+                g.label_text = "No speech".into();
+                g.bubble_style = "say".into();
+                g.bubble_text = "No speech detected".into();
+                g.ai_reply = g.bubble_text.clone();
+                g.updated_seq += 1;
+                gen
+            };
+            schedule_idle_reset(st, gen, Duration::from_secs(3));
+        }
+    });
+    true
+}
+
+/// Local-only JSON response (no wildcard CORS header).
+fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let _ = stream.write_all(resp.as_bytes());
+}
+
+fn handle_client(
+    mut stream: TcpStream,
+    state: Arc<Mutex<CompanionState>>,
+    recorder: Arc<Mutex<VoiceRecorder>>,
+    vmouse: Arc<Mutex<Option<VirtualMouse>>>,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let Ok(cloned) = stream.try_clone() else { return };
+    let mut reader = BufReader::new(cloned);
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line).is_err() {
+        return;
+    }
+    let mut content_len = 0usize;
+    loop {
+        let mut h = String::new();
+        if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" || h == "\n" {
+            break;
+        }
+        if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+            content_len = v.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body_bytes = vec![0u8; content_len.min(64 * 1024)];
+    if content_len > 0 {
+        let _ = reader.read_exact(&mut body_bytes);
+    }
+    let body_str = String::from_utf8_lossy(&body_bytes);
+
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        return;
+    }
+    let (method, path) = (parts[0], parts[1]);
+
+    if method == "GET" && path == "/state" {
+        let g = state.lock().unwrap().clone();
+        let payload = json!({
+            "cursor_x": g.cursor_x,
+            "cursor_y": g.cursor_y,
+            "screen_w": g.screen_w,
+            "screen_h": g.screen_h,
+            "phase": g.phase,
+            "mode": g.config.mode,
+            "expanded": g.expanded,
+            "show_settings": g.show_settings,
+            "show_onboarding": g.show_onboarding,
+            "config": g.config.to_public_json(),
+            "label_text": g.label_text,
+            "bubble_style": g.bubble_style,
+            "bubble_text": g.bubble_text,
+            "live_transcript": g.live_transcript,
+            "ai_reply": g.ai_reply,
+            "planned_cmd": g.planned_cmd,
+            "safety_status": g.safety_status,
+            "safety_reason": g.safety_reason,
+            "target_x": g.target_x,
+            "target_y": g.target_y,
+            "target_label": g.target_label,
+            "last_latency_ms": (g.last_latency_ms * 10.0).round() / 10.0,
+            "vision_cache_hit": g.vision_cache_hit,
+            "confirm": g.pending_confirm.as_ref().map(|c| {
+                let rem = c.expires_at.saturating_duration_since(Instant::now()).as_secs_f64();
+                json!({
+                    "id": c.id,
+                    "summary": c.summary,
+                    "remaining": (rem * 10.0).round() / 10.0,
+                    "total": c.total_secs
+                })
+            }),
+            "recent": g.recent.iter().map(|t| json!({
+                "title": t.title,
+                "cmd": t.cmd,
+                "ok": t.ok,
+                "latency_ms": t.latency_ms
+            })).collect::<Vec<_>>(),
+            "updated_seq": g.updated_seq
+        })
+        .to_string();
+        send_json(&mut stream, "200 OK", &payload);
+    } else if method == "GET" && path == "/checks" {
+        let payload = json!({
+            "grim": check_tool("grim"),
+            "pw_record": check_tool("pw-record"),
+            "voxtype": check_tool("voxtype"),
+            "wtype": check_tool("wtype"),
+            "hyprland": hypr_socket_path().is_some()
+        })
+        .to_string();
+        send_json(&mut stream, "200 OK", &payload);
+    } else if method == "POST" && path == "/test-llm" {
+        let (url, key) = {
+            let g = state.lock().unwrap();
+            let v = serde_json::from_str::<serde_json::Value>(&body_str).ok();
+            let u = v
+                .as_ref()
+                .and_then(|j| j["llm_url"].as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| g.config.llm_url.clone());
+            let k = v
+                .as_ref()
+                .and_then(|j| j["api_key"].as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| g.config.api_key.clone());
+            (u, k)
+        };
+        let res = test_llm_connection(&url, &key);
+        send_json(&mut stream, "200 OK", &res.to_string());
+    } else if method == "POST" && path == "/shortcuts" {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body_str) {
+            let mut candidate = state.lock().unwrap().config.clone();
+            if let Some(s) = v["talk_key"].as_str() {
+                if !is_valid_key_spec(s) {
+                    send_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        r#"{"ok":false,"error":"Invalid talk_key"}"#,
+                    );
+                    return;
+                }
+                candidate.talk_key = normalize_key_spec(s);
+            }
+            if let Some(s) = v["talk_mode"].as_str() {
+                if matches!(s, "toggle" | "hold") {
+                    candidate.talk_mode = s.to_string();
+                }
+            }
+            if let Some(s) = v["panel_key"].as_str() {
+                if !is_valid_key_spec(s) {
+                    send_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        r#"{"ok":false,"error":"Invalid panel_key"}"#,
+                    );
+                    return;
+                }
+                candidate.panel_key = normalize_key_spec(s);
+            }
+            if let Some(s) = v["stop_key"].as_str() {
+                if !is_valid_key_spec(s) {
+                    send_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        r#"{"ok":false,"error":"Invalid stop_key"}"#,
+                    );
+                    return;
+                }
+                candidate.stop_key = normalize_key_spec(s);
+            }
+            let res = apply_compositor_shortcuts(&candidate);
+            if res["ok"].as_bool() == Some(true) {
+                let mut g = state.lock().unwrap();
+                g.config = candidate;
+                let _ = save_config(&g.config);
+                g.updated_seq += 1;
+            }
+            send_json(&mut stream, "200 OK", &res.to_string());
+        } else {
+            send_json(&mut stream, "400 Bad Request", r#"{"ok":false,"error":"invalid json"}"#);
+        }
+    } else if method == "POST" && path == "/config" {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body_str) {
+            let mut g = state.lock().unwrap();
+            let prev_login = g.config.launch_at_login;
+            let updated = FreefallConfig::from_value(&v, g.config.clone());
+            match save_config(&updated) {
+                Ok(()) => {
+                    if updated.launch_at_login != prev_login {
+                        sync_launch_at_login(updated.launch_at_login);
+                    }
+                    g.config = updated;
+                    g.updated_seq += 1;
+                    let out = json!({"ok": true, "config": g.config.to_public_json()}).to_string();
+                    send_json(&mut stream, "200 OK", &out);
+                }
+                Err(e) => {
+                    send_json(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        &json!({"ok": false, "error": e}).to_string(),
+                    );
+                }
+            }
+        } else {
+            send_json(&mut stream, "400 Bad Request", r#"{"ok":false,"error":"invalid json"}"#);
+        }
+    } else if method == "POST" && path == "/window" {
+        let mut g = state.lock().unwrap();
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body_str) {
+            match v["open"].as_str().unwrap_or("none") {
+                "settings" => {
+                    g.show_settings = true;
+                    g.show_onboarding = false;
+                    g.expanded = false;
+                }
+                "onboarding" => {
+                    g.show_onboarding = true;
+                    g.show_settings = false;
+                    g.expanded = false;
+                }
+                "popover" => {
+                    g.expanded = true;
+                    g.show_settings = false;
+                    g.show_onboarding = false;
+                }
+                _ => {
+                    g.show_settings = false;
+                    g.show_onboarding = false;
+                    g.expanded = false;
+                }
+            }
+            g.updated_seq += 1;
+        }
+        send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
+    } else if method == "POST" && path == "/toggle" {
+        let mut g = state.lock().unwrap();
+        g.expanded = !g.expanded;
+        if g.expanded {
+            g.show_settings = false;
+            g.show_onboarding = false;
+        }
+        g.updated_seq += 1;
+        send_json(&mut stream, "200 OK", &json!({"expanded": g.expanded}).to_string());
+    } else if method == "POST" && path == "/mode" {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body_str) {
+            if let Some(m) = v["mode"].as_str() {
+                if matches!(m, "dry-run" | "guide" | "live") {
+                    let mut g = state.lock().unwrap();
+                    g.config.mode = m.to_string();
+                    if m == "live" {
+                        g.config.drive_consent = true;
+                    }
+                    let _ = save_config(&g.config);
+                    g.updated_seq += 1;
+                }
+            }
+        }
+        send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
+    } else if method == "POST" && path == "/prewarm" {
+        spawn_vision_prewarm(Arc::clone(&state));
+        send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
+    } else if method == "POST" && path == "/run-loop" {
+        let v = serde_json::from_str::<serde_json::Value>(&body_str).ok();
+        let text = v
+            .as_ref()
+            .and_then(|j| j["text"].as_str())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let max_steps = v.as_ref().and_then(|j| j["max_steps"].as_u64()).unwrap_or(3) as usize;
+        let force_dry = v.as_ref().and_then(|j| j["dry_run"].as_bool()).unwrap_or(false);
+        if !text.is_empty() {
+            let st = Arc::clone(&state);
+            let vm = Arc::clone(&vmouse);
+            thread::spawn(move || run_event_driven_loop(st, vm, text, max_steps, force_dry));
+        }
+        send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
+    } else if method == "POST" && path == "/ask" {
+        let v = serde_json::from_str::<serde_json::Value>(&body_str).ok();
+        let text = v
+            .as_ref()
+            .and_then(|j| j["text"].as_str())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let force_dry = v.as_ref().and_then(|j| j["dry_run"].as_bool()).unwrap_or(false);
+        if !text.is_empty() {
+            let st = Arc::clone(&state);
+            let vm = Arc::clone(&vmouse);
+            thread::spawn(move || {
+                let _ = run_vision_turn(st, vm, text, force_dry);
+            });
+        }
+        send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
+    } else if method == "POST" && path == "/voice/start" {
+        if start_voice(&recorder, &state, &vmouse) {
+            send_json(&mut stream, "200 OK", r#"{"listening":true}"#);
+        } else {
+            send_json(
+                &mut stream,
+                "500 Internal Server Error",
+                r#"{"error":"pw-record failed"}"#,
+            );
+        }
+    } else if method == "POST" && path == "/voice/stop" {
+        let stopped = stop_voice_and_run(&recorder, &state, &vmouse, None);
+        send_json(
+            &mut stream,
+            "200 OK",
+            &json!({"listening": false, "stopped": stopped}).to_string(),
+        );
+    } else if method == "POST" && path == "/voice/toggle" {
+        let is_active = recorder.lock().unwrap().active;
+        if !is_active {
+            if start_voice(&recorder, &state, &vmouse) {
+                send_json(&mut stream, "200 OK", r#"{"listening":true}"#);
+            } else {
+                send_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    r#"{"error":"pw-record failed"}"#,
+                );
+            }
+        } else {
+            stop_voice_and_run(&recorder, &state, &vmouse, None);
+            send_json(&mut stream, "200 OK", r#"{"listening":false}"#);
+        }
+    } else if method == "POST" && path == "/confirm" {
+        let v = serde_json::from_str::<serde_json::Value>(&body_str).ok();
+        let approved = v.as_ref().and_then(|j| j["approved"].as_bool()).unwrap_or(false);
+        let pending = {
+            let mut g = state.lock().unwrap();
+            let p = g.pending_confirm.take();
+            g.phase = if approved { "working".into() } else { "idle".into() };
+            g.label_text = if approved { "Approved".into() } else { String::new() };
+            g.updated_seq += 1;
+            p
+        };
+        if approved {
+            if let Some(p) = pending {
+                if p.target_x >= 0 && p.target_y >= 0 {
+                    let _ = hypr_ipc(&format!("dispatch movecursor {} {}", p.target_x, p.target_y));
+                }
+            }
+        }
+        send_json(
+            &mut stream,
+            "200 OK",
+            &json!({"ok": true, "approved": approved}).to_string(),
+        );
+    } else if method == "POST" && path == "/dismiss-answer" {
+        let mut g = state.lock().unwrap();
+        g.ai_reply.clear();
+        g.planned_cmd.clear();
+        g.safety_status = "none".into();
+        g.updated_seq += 1;
+        send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
+    } else if method == "POST" && path == "/copy-answer" {
+        let text = state.lock().unwrap().ai_reply.clone();
+        if !text.is_empty() {
+            if let Ok(mut child) = Proc::new("wl-copy").stdin(Stdio::piped()).spawn() {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                let _ = child.wait();
+            }
+        }
+        send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
+    } else if method == "POST" && path == "/quit" {
+        send_json(&mut stream, "200 OK", r#"{"quitting":true}"#);
+        thread::spawn(|| {
+            thread::sleep(Duration::from_millis(80));
+            let _ = Proc::new("systemctl")
+                .args([
+                    "--user",
+                    "stop",
+                    "freefall-companion-ui.service",
+                    "freefall-companion-daemon.service",
+                ])
+                .status();
+            std::process::exit(0);
+        });
+    } else if method == "POST" && path == "/abort" {
+        {
+            let mut r = recorder.lock().unwrap();
+            r.active = false;
+            if let Some(mut c) = r.child.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+        {
+            let mut g = state.lock().unwrap();
+            g.reset_gen += 1;
+            g.phase = "idle".into();
+            g.label_text.clear();
+            g.bubble_style = "none".into();
+            g.bubble_text.clear();
+            g.target_x = -1;
+            g.target_y = -1;
+            g.target_label.clear();
+            g.planned_cmd.clear();
+            g.updated_seq += 1;
+        }
+        send_json(&mut stream, "200 OK", r#"{"aborted":true}"#);
+    } else {
+        send_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
+    }
+}
+
+pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
+    let (sw, sh) = query_monitor_logical_size();
+    let cfg = load_config(&host_port, &model);
+    let state = Arc::new(Mutex::new(CompanionState {
+        cursor_x: sw / 2,
+        cursor_y: sh / 2,
+        screen_w: sw,
+        screen_h: sh,
+        phase: "idle".into(),
+        expanded: false,
+        show_settings: false,
+        show_onboarding: false,
+        config: cfg.clone(),
+        label_text: String::new(),
+        bubble_style: "none".into(),
+        bubble_text: String::new(),
+        live_transcript: String::new(),
+        ai_reply: String::new(),
+        planned_cmd: String::new(),
+        safety_status: "none".into(),
+        safety_reason: String::new(),
+        target_x: -1,
+        target_y: -1,
+        target_label: String::new(),
+        last_latency_ms: 0.0,
+        vision_cache_hit: false,
+        prewarmed: None,
+        pending_confirm: None,
+        recent: Vec::new(),
+        updated_seq: 0,
+        reset_gen: 0,
+    }));
+    let recorder = Arc::new(Mutex::new(VoiceRecorder {
+        child: None,
+        pcm_buf: Arc::new(Mutex::new(Vec::new())),
+        active: false,
+        session_id: 0,
+    }));
+
+    let vmouse = Arc::new(Mutex::new(match VirtualMouse::open() {
+        Ok(m) => {
+            eprintln!("[freefall-companion] native /dev/uinput virtual pointer ready");
+            Some(m)
+        }
+        Err(e) => {
+            eprintln!("[freefall-companion] /dev/uinput unavailable ({e}); Live clicks disabled");
+            None
+        }
+    }));
+
+    // 60 Hz cursor & monitor geometry tracker (when Hyprland IPC is available)
+    {
+        let st = Arc::clone(&state);
+        thread::spawn(move || {
+            let mut ticks = 0u64;
+            loop {
+                if let Some((x, y)) = query_cursor_pos() {
+                    let mut g = st.lock().unwrap();
+                    if g.cursor_x != x || g.cursor_y != y {
+                        g.cursor_x = x;
+                        g.cursor_y = y;
+                    }
+                }
+                ticks += 1;
+                if ticks.is_multiple_of(120) {
+                    let (mw, mh) = query_monitor_logical_size();
+                    let mut g = st.lock().unwrap();
+                    g.screen_w = mw;
+                    g.screen_h = mh;
+                }
+                thread::sleep(Duration::from_millis(16));
+            }
+        });
+    }
+
+    let listener = TcpListener::bind(bind_addr).expect("bind companion daemon");
+    eprintln!(
+        "[freefall-companion] listening on http://{bind_addr} (screen {sw}x{sh}, llm_url {}, model {})",
+        cfg.llm_url, cfg.model
+    );
+
+    for incoming in listener.incoming() {
+        let Ok(stream) = incoming else { continue };
+        let st = Arc::clone(&state);
+        let rec = Arc::clone(&recorder);
+        let vm = Arc::clone(&vmouse);
+        thread::spawn(move || handle_client(stream, st, rec, vm));
+    }
+}
