@@ -79,6 +79,12 @@ ShellRoot {
     property bool cfgLetModelSeeFreefall: false
     property bool cfgMemoryEnabled: false
     property bool cfgDisclosureAccepted: false
+    property string goal: ""
+    property int generation: 0
+    property int currentStep: 0
+    property int stepLimit: 0
+    readonly property bool japanese: Qt.locale().name.indexOf("ja") === 0
+    readonly property string progress: currentStep > 0 ? (japanese ? "手順 " : "Step ") + currentStep + "/" + stepLimit + " · " : ""
     property string labelText: ""
     property string bubbleStyle: "none"  // none | transcript | say
     property string bubbleText: ""
@@ -196,7 +202,12 @@ ShellRoot {
                         expanded = d.expanded;
                         showSettings = !!d.show_settings;
                         showOnboarding = !!d.show_onboarding;
-                        labelText = d.label_text || "";
+                        goal = d.goal || "";
+                        generation = d.generation || 0;
+                        currentStep = d.step || 0;
+                        stepLimit = d.limit || 0;
+                        const names = {waiting:"承認待ち", thinking:"処理中", working:"実行中", error:"失敗", done:"完了", paused:"一時停止"};
+                        labelText = (japanese && names[phase] ? names[phase] + " · " : "") + (d.label_text || "");
                         bubbleStyle = d.bubble_style || "none";
                         bubbleText = d.bubble_text || "";
                         liveTranscript = d.live_transcript || "";
@@ -687,7 +698,8 @@ ShellRoot {
                     }
 
                     Text {
-                        text: root.labelText
+                        textFormat: Text.PlainText
+                        text: root.progress + root.labelText + (root.goal ? " · " + root.goal.slice(0, 32) : "")
                         color: root.ink
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
@@ -872,7 +884,7 @@ ShellRoot {
                             selectByMouse: true
                             Keys.onReturnPressed: {
                                 if (text.trim().length > 0) {
-                                    root.postAction("/ask", { text: text.trim() });
+                                    root.postAction(root.goal ? "/redirect" : "/run-loop", { text: text.trim(), generation: root.generation, max_steps: 5, dry_run: root.mode !== "live" });
                                     text = "";
                                 }
                             }

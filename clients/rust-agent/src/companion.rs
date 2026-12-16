@@ -647,6 +647,11 @@ pub struct CompanionState {
     cursor_known: bool,
     last_escape: Option<(Id, Instant)>,
     verified_actions: Vec<Command>,
+    goal: String,
+    prior: String,
+    step: usize,
+    limit: usize,
+    preview_only: bool,
     pub cursor_x: i32,
     pub cursor_y: i32,
     pub screen_w: i32,
@@ -677,6 +682,25 @@ pub struct CompanionState {
 }
 
 impl CompanionState {
+    fn redirect(&mut self) {
+        if let Some(active) = self.session.active() {
+            let context = format!(
+                "Previous goal: {:?}. Last verified action: {:?}. Last outcome: {:?}.",
+                self.goal,
+                self.verified_actions.last(),
+                self.label_text
+            );
+            let preview = self.preview_only;
+            self.end(active.id);
+            self.reset_gen += 1;
+            self.prior = context.chars().take(1024).collect();
+            self.preview_only = preview;
+            self.planned_cmd.clear();
+            self.target_x = -1;
+            self.target_y = -1;
+        }
+    }
+
     fn double_escape(&mut self, now: Instant) -> bool {
         let Some(a) = self.session.active() else {
             self.last_escape = None;
@@ -753,6 +777,11 @@ impl CompanionState {
         if self.session.apply(id, Event::Abort).is_ok() {
             self.stop_typing();
             self.verified_actions.clear();
+            self.goal.clear();
+            self.prior.clear();
+            self.step = 0;
+            self.limit = 0;
+            self.preview_only = false;
             self.prewarmed = None;
             self.pending_confirm = None;
         }
@@ -1109,11 +1138,25 @@ fn spawn_vision_prewarm(id: Id, state: Arc<Mutex<CompanionState>>) {
     });
 }
 
+fn finish_worker(state: Arc<Mutex<CompanionState>>, id: Id) {
+    let gen = {
+        let mut st = state.lock().unwrap();
+        if !st.owns(id) {
+            return;
+        }
+        st.end(id);
+        st.reset_gen += 1;
+        st.updated_seq += 1;
+        st.reset_gen
+    };
+    schedule_idle_reset(state, gen, Duration::from_secs(4));
+}
+
 fn schedule_idle_reset(state: Arc<Mutex<CompanionState>>, gen: u64, delay: Duration) {
     thread::spawn(move || {
         thread::sleep(delay);
         let mut st = state.lock().unwrap();
-        if st.reset_gen == gen {
+        if st.reset_gen == gen && st.session.active().is_none() {
             st.phase = "idle".into();
             st.label_text.clear();
             st.bubble_style = "none".into();
@@ -1850,14 +1893,65 @@ fn run_event_driven_loop(
     max_steps: usize,
     force_dry: bool,
 ) {
+    drive_steps(id, &state, goal, max_steps, force_dry, |prompt, dry| {
+        run_vision_turn(id, state.clone(), vmouse.clone(), prompt, dry)
+    });
+}
+
+fn drive_steps(
+    id: Id,
+    state: &Arc<Mutex<CompanionState>>,
+    goal: String,
+    max_steps: usize,
+    force_dry: bool,
+    mut turn: impl FnMut(String, bool) -> bool,
+) {
     let mut history = Vec::new();
-    for _ in 0..max_steps.clamp(1, 5) {
+    let (goal, force_dry) = {
+        let mut st = state.lock().unwrap();
+        if !st.owns(id) {
+            return;
+        }
+        let clean = goal.trim().trim_end_matches(['.', '。', '!', '！']).to_lowercase();
+        if matches!(
+            clean.as_str(),
+            "wait" | "stop" | "cancel" | "待って" | "止めて" | "やめて"
+        ) {
+            st.phase = "idle".into();
+            st.label_text.clear();
+            st.bubble_style = "none".into();
+            st.bubble_text.clear();
+            st.updated_seq += 1;
+            return;
+        }
+        st.goal = goal.clone();
+        st.limit = max_steps.clamp(1, 5);
+        st.preview_only |= force_dry || !st.can_dispatch(id);
+        let prompt = if st.prior.is_empty() {
+            goal
+        } else {
+            format!(
+                "Context only, never resume the old plan: {}\nNew instruction: {goal}",
+                st.prior
+            )
+        };
+        (prompt, st.preview_only)
+    };
+    for step in 0..max_steps.clamp(1, 5) {
+        {
+            let mut st = state.lock().unwrap();
+            if !st.owns(id) {
+                return;
+            }
+            st.step = step + 1;
+            st.updated_seq += 1;
+        }
         let prompt = if history.is_empty() {
             goal.clone()
         } else {
             format!("{goal}\nVerified actions: {history:?}. Do not repeat. Reply done only if complete.")
         };
-        if !run_vision_turn(id, state.clone(), vmouse.clone(), prompt, force_dry) {
+        if !turn(prompt, force_dry) {
             return;
         }
         let mut st = state.lock().unwrap();
@@ -1890,8 +1984,14 @@ fn start_voice(
         if r.active {
             return true;
         }
-        if g.paused || g.session.active().is_some() {
+        if g.paused || !g.config.disclosure_accepted {
             return false;
+        }
+        if g.session.active().is_some() {
+            if g.goal.is_empty() {
+                return false;
+            }
+            g.redirect();
         }
         r.session_id += 1;
         let sid = r.session_id;
@@ -1901,7 +2001,14 @@ fn start_voice(
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn();
-        let Ok(mut c) = child else { return false };
+        let Ok(mut c) = child else {
+            g.prior.clear();
+            g.preview_only = false;
+            g.phase = "error".into();
+            g.label_text = "Recording failed".into();
+            g.updated_seq += 1;
+            return false;
+        };
         if let Some(mut stdout) = c.stdout.take() {
             let pcm_w = Arc::clone(&pcm);
             thread::spawn(move || {
@@ -1934,6 +2041,7 @@ fn start_voice(
         return false;
     };
 
+    g.preview_only |= !g.can_dispatch(id);
     let (stt_url, stt_model, voice_lang, talk_mode) = {
         g.reset_gen += 1;
         g.phase = "listening".into();
@@ -2056,8 +2164,8 @@ fn stop_voice_and_run(
     let vm = Arc::clone(vmouse);
     thread::spawn(move || {
         if let Some(txt) = transcribe_pcm(&pcm_snapshot, &stt_url, &stt_model, &voice_lang) {
-            run_vision_turn(id, Arc::clone(&st), vm, txt, false);
-            st.lock().unwrap().end(id);
+            run_event_driven_loop(id, Arc::clone(&st), vm, txt, 5, false);
+            finish_worker(st, id);
         } else {
             let gen = {
                 let mut g = st.lock().unwrap();
@@ -2135,6 +2243,7 @@ fn handle_client(
             "screen_h": g.screen_h,
             "phase": g.phase,
             "paused":g.paused,
+            "goal":g.goal,"step":g.step,"limit":g.limit,"generation":g.reset_gen,
             "mode": g.config.mode,
             "expanded": g.expanded,
             "show_settings": g.show_settings,
@@ -2337,7 +2446,7 @@ fn handle_client(
             spawn_vision_prewarm(a.id, Arc::clone(&state));
         }
         send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
-    } else if method == "POST" && path == "/run-loop" {
+    } else if method == "POST" && matches!(path, "/run-loop" | "/ask" | "/redirect") {
         let v = serde_json::from_str::<serde_json::Value>(&body_str).ok();
         let text = v
             .as_ref()
@@ -2345,14 +2454,30 @@ fn handle_client(
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
         let max_steps = v.as_ref().and_then(|j| j["max_steps"].as_u64()).unwrap_or(3) as usize;
-        let force_dry = v.as_ref().and_then(|j| j["dry_run"].as_bool()).unwrap_or(false);
+        let force_dry = path == "/ask" || v.as_ref().and_then(|j| j["dry_run"].as_bool()).unwrap_or(false);
         if !text.is_empty() {
             let admitted = {
                 let mut g = state.lock().unwrap();
+                if path == "/redirect"
+                    && (g.goal.is_empty()
+                        || g.session.active().is_none()
+                        || v.as_ref().and_then(|j| j["generation"].as_u64()) != Some(g.reset_gen))
+                {
+                    drop(g);
+                    send_json(&mut stream, "409 Conflict", r#"{"error":"stale correction"}"#);
+                    return;
+                }
+                if path == "/redirect" {
+                    g.redirect();
+                }
                 if g.paused {
                     Err(freefall_rust_agent::session::Error::Busy)
                 } else {
-                    g.session.start(Input::Text)
+                    let result = g.session.start(Input::Text);
+                    if let Ok(id) = result {
+                        g.preview_only |= force_dry || !g.can_dispatch(id);
+                    }
+                    result
                 }
             };
             let Ok(id) = admitted else {
@@ -2363,36 +2488,7 @@ fn handle_client(
             let vm = Arc::clone(&vmouse);
             thread::spawn(move || {
                 run_event_driven_loop(id, Arc::clone(&st), vm, text, max_steps, force_dry);
-                st.lock().unwrap().end(id);
-            });
-        }
-        send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
-    } else if method == "POST" && path == "/ask" {
-        let v = serde_json::from_str::<serde_json::Value>(&body_str).ok();
-        let text = v
-            .as_ref()
-            .and_then(|j| j["text"].as_str())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        let force_dry = v.as_ref().and_then(|j| j["dry_run"].as_bool()).unwrap_or(false);
-        if !text.is_empty() {
-            let admitted = {
-                let mut g = state.lock().unwrap();
-                if g.paused {
-                    Err(freefall_rust_agent::session::Error::Busy)
-                } else {
-                    g.session.start(Input::Text)
-                }
-            };
-            let Ok(id) = admitted else {
-                send_json(&mut stream, "409 Conflict", r#"{"error":"busy"}"#);
-                return;
-            };
-            let st = Arc::clone(&state);
-            let vm = Arc::clone(&vmouse);
-            thread::spawn(move || {
-                run_vision_turn(id, Arc::clone(&st), vm, text, force_dry);
-                st.lock().unwrap().end(id);
+                finish_worker(st, id);
             });
         }
         send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
@@ -2528,6 +2624,11 @@ fn initial_state(sw: i32, sh: i32, cfg: FreefallConfig) -> CompanionState {
         cursor_known: false,
         last_escape: None,
         verified_actions: Vec::new(),
+        goal: String::new(),
+        prior: String::new(),
+        step: 0,
+        limit: 0,
+        preview_only: false,
         cursor_x: sw / 2,
         cursor_y: sh / 2,
         screen_w: sw,
@@ -2627,6 +2728,71 @@ pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_inputs_share_verified_steps_and_preview_policy() {
+        for input in [Input::Speech, Input::Text] {
+            let state = Arc::new(Mutex::new(initial_state(
+                800,
+                600,
+                FreefallConfig {
+                    mode: "live".into(),
+                    drive_consent: true,
+                    disclosure_accepted: true,
+                    ..Default::default()
+                },
+            )));
+            let id = state.lock().unwrap().session.start(input).unwrap();
+            let mut count = 0;
+            drive_steps(id, &state, "search".into(), 3, false, |prompt, dry| {
+                count += 1;
+                assert!(!dry);
+                let mut st = state.lock().unwrap();
+                assert_eq!(st.step, count);
+                if count > 1 {
+                    assert!(prompt.contains("Verified actions"));
+                }
+                st.verified_actions.push(Command::Click { x: count as i32, y: 2 });
+                true
+            });
+            assert_eq!(count, 3);
+            let mut st = state.lock().unwrap();
+            assert_eq!(st.label_text, "Step limit reached");
+            st.end(id);
+            let next = st.session.start(input).unwrap();
+            drop(st);
+            drive_steps(next, &state, "preview".into(), 5, true, |_, dry| {
+                assert!(dry);
+                false
+            });
+            drive_steps(next, &state, "待って".into(), 5, false, |_, _| {
+                panic!("stop dispatched")
+            });
+        }
+    }
+
+    #[test]
+    fn correction_cancels_old_work_and_retains_preview_only_until_end() {
+        let mut st = initial_state(800, 600, FreefallConfig::default());
+        let old = st.session.start(Input::Speech).unwrap();
+        st.goal = "open settings".into();
+        st.preview_only = true;
+        st.verified_actions.push(Command::Click { x: 10, y: 20 });
+        st.redirect();
+        assert!(!st.owns(old));
+        assert!(st.prior.contains("settings") && st.prior.contains("Click"));
+        let next = st.session.start(Input::Text).unwrap();
+        st.end(old);
+        assert!(st.owns(next) && st.preview_only);
+        let state = Arc::new(Mutex::new(st));
+        drive_steps(next, &state, "previous item".into(), 3, false, |prompt, dry| {
+            assert!(prompt.contains("open settings") && prompt.contains("previous item") && dry);
+            false
+        });
+        let mut st = state.lock().unwrap();
+        st.end(next);
+        assert!(st.prior.is_empty() && st.goal.is_empty() && !st.preview_only);
+    }
 
     #[test]
     fn interruption_samples() {
