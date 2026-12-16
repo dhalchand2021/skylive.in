@@ -88,8 +88,9 @@ def test_a_status_call_with_no_number_is_refused():
 @pytest.mark.parametrize(
     "question, reason",
     [
-        ({"name": "q", "kind": "choice", "instructions": "Which folder?"}, "needs options"),
-        ({"name": "q", "kind": "choice", "instructions": "Which folder?", "options": []}, "needs options"),
+        ({"name": "q", "kind": "choice", "instructions": "Which folder?"}, "two or more options"),
+        ({"name": "q", "kind": "choice", "instructions": "Which folder?", "options": []}, "two or more options"),
+        ({"name": "q", "kind": "choice", "instructions": "Which folder?", "options": ["Inbox"]}, "two or more options"),
         ({"name": "q", "kind": "score", "instructions": "How risky?"}, "needs levels"),
         ({"name": "q", "kind": "score", "instructions": "How risky?", "levels": 1}, "levels"),
     ],

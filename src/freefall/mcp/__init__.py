@@ -59,8 +59,8 @@ class Decision(BaseModel):
         reads `options or []` and returns an empty choice, and a score question
         with no levels has no range to answer in. Refuse here, where the model
         that wrote the call can still fix it."""
-        if self.kind == "choice" and not self.options:
-            raise ValueError("a choice question needs options (two or more)")
+        if self.kind == "choice" and len(self.options or []) < 2:
+            raise ValueError("a choice question needs two or more options")
         if self.kind == "score" and self.levels is None:
             raise ValueError("a score question needs levels (2 to 10)")
         return self
