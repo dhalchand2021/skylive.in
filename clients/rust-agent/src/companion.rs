@@ -608,6 +608,7 @@ fn check_tool(cmd: &str) -> bool {
 
 #[derive(Clone)]
 pub struct PrewarmedFrame {
+    focus: Option<String>,
     pub jpeg: Vec<u8>,
     pub cap_w: usize,
     pub cap_h: usize,
@@ -631,8 +632,8 @@ pub struct TaskEntry {
 pub struct PendingConfirm {
     pub id: String,
     pub summary: String,
-    pub target_x: i32,
-    pub target_y: i32,
+    decision: Option<bool>,
+    session: Id,
     pub expires_at: Instant,
     pub total_secs: i32,
 }
@@ -676,6 +677,18 @@ impl CompanionState {
 
     fn can_dispatch(&self, id: Id) -> bool {
         self.owns(id) && self.config.mode == "live" && self.config.drive_consent && self.config.disclosure_accepted
+    }
+
+    fn decide(&mut self, token: &str, approved: bool, now: Instant) -> bool {
+        let Some(p) = self.pending_confirm.as_ref() else {
+            return false;
+        };
+        if p.id != token || p.decision.is_some() || now >= p.expires_at || !self.owns(p.session) {
+            return false;
+        }
+        self.pending_confirm.as_mut().unwrap().decision = Some(approved);
+        self.updated_seq += 1;
+        true
     }
 
     fn stop_typing(&mut self) {
@@ -925,6 +938,25 @@ fn speak_reply_async(text: String, voice_lang: String) {
 /// - Keeps exact aspect ratio (never distorts 21:9 5K2K!)
 /// - Anchors vertical legibility: 540px height in "fast" (5K2K -> 1280x540), 720px in "normal"/"careful" (5K2K -> 1706x720), capped at 1920px width.
 /// - Supports Private/Active-Window `grim -g` crop when `capture_mode == "app"`.
+// Keep the small patch in memory only, never send or persist it.
+fn target_patch(x: i32, y: i32) -> Option<Vec<u8>> {
+    let region = format!("{},{} 24x24", (x - 12).max(0), (y - 12).max(0));
+    let out = Proc::new("grim")
+        .args(["-g", &region, "-t", "ppm", "-"])
+        .output()
+        .ok()?;
+    (out.status.success() && !out.stdout.is_empty()).then_some(out.stdout)
+}
+
+fn focused_target() -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(&hypr_ipc("j/activewindow")?).ok()?;
+    let address = v["address"].as_str()?;
+    if address.is_empty() || address == "0x0" {
+        return None;
+    }
+    Some(json!([address, v["pid"], v["at"], v["size"], v["workspace"]["id"], v["title"]]).to_string())
+}
+
 fn capture_screen_jpeg(
     screen_w: i32,
     screen_h: i32,
@@ -944,6 +976,7 @@ fn capture_screen_jpeg(
     cap_w = ((cap_w / 2) * 2).max(2);
     cap_h = ((cap_h / 2) * 2).max(2);
 
+    let focus = focused_target();
     let mut cmd = Proc::new("grim");
     if is_region {
         cmd.args(["-g", &format!("{ox},{oy} {rw}x{rh}")]);
@@ -954,6 +987,7 @@ fn capture_screen_jpeg(
     }
     let jpg = crate::parse_ppm_and_downscale_jpeg(&o.stdout, cap_w, cap_h);
     Some(PrewarmedFrame {
+        focus,
         jpeg: jpg,
         cap_w,
         cap_h,
@@ -1227,6 +1261,102 @@ fn run_vision_turn(
                 Press(String),
                 Scroll(i32),
             }
+            // The worker retains the immutable action. HTTP can only decide its one-shot token.
+            let (live_at_plan, confirm_at_plan) = {
+                let st = state.lock().unwrap();
+                (!force_dry_run && st.can_dispatch(id), st.config.confirm_risky)
+            };
+            let risky = matches!(&verdict,Verdict::Allow(c) if c.requires_confirmation());
+            let needs_confirmation = risky && live_at_plan && confirm_at_plan;
+            let point = match &verdict {
+                Verdict::Allow(
+                    Command::Click { x, y } | Command::DoubleClick { x, y } | Command::RightClick { x, y },
+                ) => Some((
+                    (ox + (*x as f64 * rw as f64 / cap_w as f64).round() as i32).clamp(0, screen_w - 1),
+                    (oy + (*y as f64 * rh as f64 / cap_h as f64).round() as i32).clamp(0, screen_h - 1),
+                )),
+                _ => None,
+            };
+            let mut approved_focus = None;
+            if needs_confirmation {
+                let patch = point.and_then(|(x, y)| target_patch(x, y));
+                if point.is_some() && patch.is_none() {
+                    return false;
+                }
+                let mut st = state.lock().unwrap();
+                if !st.can_dispatch(id) {
+                    return false;
+                }
+                let Ok(uuid) = std::fs::read_to_string("/proc/sys/kernel/random/uuid") else {
+                    return false;
+                };
+                if frame.focus.is_none() || frame.focus != focused_target() {
+                    st.phase = "error".into();
+                    st.label_text = "Target changed".into();
+                    st.updated_seq += 1;
+                    return false;
+                }
+                let deadline = Instant::now() + Duration::from_secs(15);
+                if st.session.apply(id, Event::RequestApproval).is_err() {
+                    return false;
+                }
+                st.pending_confirm = Some(PendingConfirm {
+                    id: uuid.trim().into(),
+                    session: id,
+                    summary: cmd_line.clone(),
+                    decision: None,
+                    expires_at: deadline,
+                    total_secs: 15,
+                });
+                st.phase = "waiting".into();
+                st.label_text = "Confirm action".into();
+                st.expanded = false;
+                st.updated_seq += 1;
+                drop(st);
+                loop {
+                    thread::sleep(Duration::from_millis(20));
+                    let mut st = state.lock().unwrap();
+                    if !st.owns(id) {
+                        return false;
+                    }
+                    let Some(pending) = st.pending_confirm.as_ref() else {
+                        return false;
+                    };
+                    if pending.decision.is_none() && Instant::now() < deadline {
+                        continue;
+                    }
+                    let accepted = pending.decision == Some(true)
+                        && Instant::now() < deadline
+                        && st.can_dispatch(id)
+                        && frame.focus == focused_target();
+                    st.pending_confirm = None;
+                    st.updated_seq += 1;
+                    if !accepted || st.session.apply(id, Event::Approve).is_err() {
+                        st.phase = "idle".into();
+                        st.label_text.clear();
+                        st.bubble_text.clear();
+                        st.bubble_style = "none".into();
+                        return false;
+                    }
+                    drop(st);
+                    if let Some((x, y)) = point {
+                        // Let the approval surface disappear before comparing the patch.
+                        thread::sleep(Duration::from_millis(50));
+                        if patch != target_patch(x, y) {
+                            let mut st = state.lock().unwrap();
+                            if st.owns(id) {
+                                st.phase = "error".into();
+                                st.label_text = "Target changed".into();
+                                st.updated_seq += 1;
+                            }
+                            return false;
+                        }
+                    }
+                    approved_focus = frame.focus.clone();
+                    break;
+                }
+            }
+            let target_matches = || approved_focus.is_none() || approved_focus == focused_target();
             let mut live_action = LiveAction::None;
             let mut should_continue = false;
 
@@ -1235,7 +1365,9 @@ fn run_vision_turn(
                 if st.reset_gen != gen {
                     return false;
                 }
-                let allow_live = !force_dry_run && st.config.mode == "live" && st.config.drive_consent;
+                let allow_live = live_at_plan
+                    && st.can_dispatch(id)
+                    && (!risky || !st.config.confirm_risky || approved_focus.is_some());
                 st.last_latency_ms = elapsed_ms;
                 st.vision_cache_hit = cache_hit;
                 st.planned_cmd = cmd_line.clone();
@@ -1348,7 +1480,10 @@ fn run_vision_turn(
 
             // Serialize admission and dispatch with abort. Recheck after cursor travel.
             let guard = state.lock().unwrap();
-            if !guard.can_dispatch(id) {
+            if !guard.can_dispatch(id)
+                || (risky && guard.config.confirm_risky && approved_focus.is_none())
+                || !target_matches()
+            {
                 return false;
             }
             match live_action {
@@ -1373,7 +1508,10 @@ fn run_vision_turn(
                     for i in 0..clicks {
                         thread::sleep(Duration::from_millis(if i == 0 { 18 } else { 45 }));
                         let current = state.lock().unwrap();
-                        if !current.can_dispatch(id) {
+                        if !current.can_dispatch(id)
+                            || (risky && current.config.confirm_risky && approved_focus.is_none())
+                            || !target_matches()
+                        {
                             return false;
                         }
                         let mut vm = vmouse.lock().unwrap();
@@ -1394,7 +1532,10 @@ fn run_vision_turn(
                     drop(guard);
                     for _ in 0..delta.unsigned_abs().min(20) {
                         let current = state.lock().unwrap();
-                        if !current.can_dispatch(id) {
+                        if !current.can_dispatch(id)
+                            || (risky && current.config.confirm_risky && approved_focus.is_none())
+                            || !target_matches()
+                        {
                             return false;
                         }
                         if !vmouse
@@ -2059,25 +2200,12 @@ fn handle_client(
     } else if method == "POST" && path == "/confirm" {
         let v = serde_json::from_str::<serde_json::Value>(&body_str).ok();
         let approved = v.as_ref().and_then(|j| j["approved"].as_bool()).unwrap_or(false);
-        let pending = {
-            let mut g = state.lock().unwrap();
-            let p = g.pending_confirm.take();
-            g.phase = if approved { "working".into() } else { "idle".into() };
-            g.label_text = if approved { "Approved".into() } else { String::new() };
-            g.updated_seq += 1;
-            p
-        };
-        if approved {
-            if let Some(p) = pending {
-                if p.target_x >= 0 && p.target_y >= 0 {
-                    let _ = hypr_ipc(&format!("dispatch movecursor {} {}", p.target_x, p.target_y));
-                }
-            }
-        }
+        let token = v.as_ref().and_then(|j| j["id"].as_str()).unwrap_or_default();
+        let ok = state.lock().unwrap().decide(token, approved, Instant::now());
         send_json(
             &mut stream,
-            "200 OK",
-            &json!({"ok": true, "approved": approved}).to_string(),
+            if ok { "200 OK" } else { "409 Conflict" },
+            &json!({"ok":ok}).to_string(),
         );
     } else if method == "POST" && path == "/dismiss-answer" {
         let mut g = state.lock().unwrap();
@@ -2239,6 +2367,31 @@ pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approvals_are_single_use_and_expire() {
+        let mut st = initial_state(800, 600, FreefallConfig::default());
+        let id = st.session.start(Input::Text).unwrap();
+        let now = Instant::now();
+        let expires_at = now + Duration::from_secs(1);
+        for approved in [true, false] {
+            st.pending_confirm = Some(PendingConfirm {
+                id: "test".into(),
+                session: id,
+                summary: "action".into(),
+                decision: None,
+                expires_at,
+                total_secs: 1,
+            });
+            assert!(!st.decide("old", true, now));
+            assert!(!st.decide("test", true, expires_at));
+            assert!(st.decide("test", approved, now));
+            assert!(!st.decide("test", true, now));
+            assert_eq!(st.pending_confirm.as_ref().unwrap().decision, Some(approved));
+        }
+        st.end(id);
+        assert!(!st.decide("test", true, now));
+    }
 
     #[test]
     fn cancelled_workers_cannot_dispatch_or_clear_successors() {
