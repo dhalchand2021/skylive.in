@@ -353,6 +353,15 @@ class LiveAgent:
             pass
 
     # ------------------------------------------------------------------- pumps
+    async def _send_failed(self, what: str, exc: Exception) -> None:
+        """A backend that cannot take what we send has stopped hearing or
+        seeing the user. Live stops and says why, instead of leaving the pump
+        dead under a Live light: a quiet microphone with Live on reads as the
+        model ignoring you, and nothing in the app can tell the difference."""
+        self.metrics.errors.append(f"{what}: {type(exc).__name__}: {exc}"[:200])
+        if self.s.live is self:
+            await self.s.live_stop(disconnected=True, reason=f"Live stopped: {what} could not be sent")
+
     async def _audio(self) -> None:
         while True:
             pcm = await self.audio_q.get()
@@ -361,7 +370,13 @@ class LiveAgent:
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
-            await self.backend.send_audio(pcm, 24000)
+            try:
+                await self.backend.send_audio(pcm, 24000)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                await self._send_failed("audio", exc)
+                return
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""
@@ -417,7 +432,14 @@ class LiveAgent:
             if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
                 send, note = self._crop(f, img, box)
                 self.metrics.crops_sent += 1
-            if await self.backend.send_frame(send, note):
+            try:
+                sent = await self.backend.send_frame(send, note)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                await self._send_failed("screen", exc)
+                return
+            if sent:
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
                 prev = img
