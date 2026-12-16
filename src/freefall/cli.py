@@ -71,29 +71,167 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
 
 
 # ---------------------------------------------------------------------- doctor
+def _windows_desktop_probe() -> tuple[bool, str]:
+    """Check the visible window station and current input desktop without switching it."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetProcessWindowStation.restype = wintypes.HANDLE
+    user32.GetThreadDesktop.argtypes = [wintypes.DWORD]
+    user32.GetThreadDesktop.restype = wintypes.HANDLE
+    user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    user32.OpenInputDesktop.restype = wintypes.HANDLE
+    user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    user32.GetUserObjectInformationW.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    user32.GetUserObjectInformationW.restype = wintypes.BOOL
+
+    class Flags(ctypes.Structure):
+        _fields_ = [("inherit", wintypes.BOOL), ("reserved", wintypes.BOOL), ("flags", wintypes.DWORD)]
+
+    flags, needed = Flags(), wintypes.DWORD()
+    station = user32.GetProcessWindowStation()
+    if not user32.GetUserObjectInformationW(station, 1, ctypes.byref(flags), ctypes.sizeof(flags), ctypes.byref(needed)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not flags.flags & 1:  # WSF_VISIBLE; service/session-0 stations are not interactive.
+        return False, "No visible window station (service or non-interactive session)"
+    desktop = user32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS, no switch/input rights.
+    if not desktop:
+        return False, f"Input desktop unavailable (locked/secure desktop; Windows error {ctypes.get_last_error()})"
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+        current = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
+
+        def name(handle):
+            value = ctypes.create_unicode_buffer(256)
+            if not user32.GetUserObjectInformationW(handle, 2, value, ctypes.sizeof(value), ctypes.byref(needed)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return value.value
+
+        if name(current).casefold() != name(desktop).casefold():
+            return False, "This process is not on the active input desktop"
+        return True, "Visible input desktop is accessible"
+    finally:
+        user32.CloseDesktop(desktop)
+
+
+def _windows_microphone_privacy() -> tuple[str, str]:
+    """Read consent/policy values; opening an unstarted stream verifies device access."""
+    import winreg
+
+    consent = r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    checks = [
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy", "LetAppsAccessMicrophone"),
+        (winreg.HKEY_LOCAL_MACHINE, consent, "Value"),
+        (winreg.HKEY_CURRENT_USER, consent, "Value"),
+        (winreg.HKEY_CURRENT_USER, consent + r"\NonPackaged", "Value"),
+    ]
+    allowed = False
+    for hive, key, field in checks:
+        try:
+            with winreg.OpenKey(hive, key) as handle:
+                value = winreg.QueryValueEx(handle, field)[0]
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            return "unknown", f"Microphone privacy policy unreadable ({type(exc).__name__})"
+        if field == "LetAppsAccessMicrophone":
+            if value == 2:  # Policy DWORD: 2 = force deny.
+                return "DENIED", "Windows Settings > Privacy & security > Microphone; allow desktop apps"
+            allowed |= value == 1  # Policy DWORD: 1 = force allow.
+        else:
+            if str(value).casefold() == "deny":
+                return "DENIED", "Windows Settings > Privacy & security > Microphone; allow desktop apps"
+            allowed |= str(value).casefold() == "allow"
+    return ("allowed", "Privacy registry allows access") if allowed else ("unknown", "No explicit microphone consent value")
+
+
 def _perm_checks_windows() -> list[tuple[str, str, str]]:
-    """Windows has no TCC-style permission prompts; report what applies."""
-    rows = []
+    """Probe actual capabilities; retain no screen/audio and inject no input."""
+    rows: list[tuple[str, str, str]] = []
     try:
-        import ctypes
+        desktop, detail = _windows_desktop_probe()
+    except Exception as exc:
+        desktop, detail = False, f"Desktop probe failed: {type(exc).__name__}: {exc}"
+    rows.append(("Interactive desktop", "ok" if desktop else "MISSING", detail))
+    if desktop:
+        displays = []
+        try:
+            from .capture.displays import list_displays
 
-        elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        elevated = False
-    rows.append(("Screen capture", "ok", "capture (no permission prompt on Windows)"))
-    rows.append(
-        (
-            "Input injection",
-            "ok" if elevated else "limited",
-            "--live" + ("" if elevated else " (elevated targets need running as administrator)"),
-        )
-    )
+            displays = [d for d in list_displays() if d.width_pt > 0 and d.height_pt > 0]
+            rows.append(("Displays", "ok" if displays else "MISSING", f"{len(displays)} active display(s)"))
+        except Exception as exc:
+            rows.append(("Displays", "MISSING", f"{type(exc).__name__}: {exc}"))
+        if displays:
+            try:
+                import mss
+
+                with mss.mss() as capture:
+                    pixel = capture.grab(dict(left=int(displays[0].x), top=int(displays[0].y), width=1, height=1))
+                    if pixel.size != (1, 1) or len(pixel.bgra) != 4:
+                        raise RuntimeError("Capture returned an invalid pixel buffer")
+                rows.append(("Screen capture", "ok", "MSS 1x1 in-memory capture succeeded; no image saved"))
+            except Exception as exc:
+                rows.append(("Screen capture", "MISSING", f"{type(exc).__name__}: {exc}"))
+        else:
+            rows.append(("Screen capture", "MISSING", "No usable display; no capture attempted"))
+        monitor = None
+        try:
+            from .act.interrupt import UserInputMonitor
+            from .safety.killswitch import KillSwitch
+
+            monitor = UserInputMonitor(KillSwitch()).start()
+            if monitor.error:
+                raise RuntimeError(monitor.error)
+            rows.append(("Input hooks", "ok", "Listen-only keyboard/mouse hooks installed and removed; no events injected"))
+        except Exception as exc:
+            rows.append(("Input hooks", "MISSING", f"{type(exc).__name__}: {exc}"))
+        finally:
+            if monitor is not None:
+                try:
+                    monitor.stop()
+                except Exception as exc:
+                    rows.append(("Input hook cleanup", "ERROR", f"{type(exc).__name__}: {exc}"))
+        try:
+            import ctypes
+            from .act.windows import WindowsBackend
+
+            WindowsBackend()  # Bind SendInput only; deliberately do not call post/_dispatch.
+            elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+            detail = "SendInput loaded; target access not tested; no events injected"
+            if not elevated:
+                detail += "; elevated targets are blocked by UIPI"
+            rows.append(("Input injection", "limited", detail))
+        except Exception as exc:
+            rows.append(("Input injection", "MISSING", f"{type(exc).__name__}: {exc}"))
+    else:
+        rows.extend((label, "MISSING", "Requires an unlocked interactive desktop")
+                    for label in ("Displays", "Screen capture", "Input hooks", "Input injection"))
     try:
-        import sounddevice  # noqa: F401
+        privacy, detail = _windows_microphone_privacy()
+        rows.append(("Microphone privacy", privacy, detail))
+        if privacy == "DENIED":
+            rows.append(("Microphone", "DENIED", detail))
+        else:
+            import sounddevice as sd
 
-        rows.append(("Microphone", "ok", "--voice (optional extra installed)"))
-    except Exception:
-        rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
+            device = sd.query_devices(kind="input")
+            sd.check_input_settings(samplerate=24000, channels=1, dtype="int16")
+            # PortAudio opens the stream but does not start it: no samples read or saved.
+            stream = sd.RawInputStream(samplerate=24000, channels=1, dtype="int16", blocksize=480)
+            try:
+                rows.append(("Microphone", "ok", f"{device['name']}: 24 kHz mono PCM16 opened, not started"))
+            finally:
+                stream.close()
+    except ImportError:
+        rows.append(("Microphone", "MISSING", "Install freefall[voice] for sounddevice/PortAudio"))
+    except Exception as exc:
+        rows.append(("Microphone", "MISSING", f"Device/privacy access failed: {type(exc).__name__}: {exc}"))
     return rows
 
 
@@ -292,6 +430,16 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
     """Plain-word fixes for what `doctor` found. Empty list = nothing to fix."""
     fixes: list[str] = []
     for name, status, _why in perms:
+        if sys.platform == "win32":
+            if name == "Interactive desktop" and status != "ok":
+                fixes.append("Unlock Windows and run Freefall in the signed-in interactive desktop session.")
+            elif name == "Microphone" and status == "DENIED":
+                fixes.append("Open Windows Settings > Privacy & security > Microphone and allow desktop apps.")
+            elif name == "Microphone" and status != "ok":
+                fixes.append("Check the default recording device and microphone privacy settings; install freefall[voice].")
+            elif name == "Input hooks" and status != "ok":
+                fixes.append("Drive needs working keyboard/mouse hooks in the interactive desktop; restart Freefall there.")
+            continue
         if name == "Microphone":
             if status == "DENIED":
                 fixes.append(f"Microphone is blocked for {host_app}. Only needed for --voice. Turn it on in "

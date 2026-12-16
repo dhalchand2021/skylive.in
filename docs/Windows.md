@@ -1,238 +1,156 @@
-# Freefall 的 Windows 安装与使用
+# Freefall for Windows
 
-本文说明如何在此仓库的 Windows 环境中安装 Python brain、创建当前用户的开始菜单快捷方式、配置模型密钥，以及运行测试和卸载快捷方式。这些脚本不需要管理员权限，也不会自动写入你的 API 密钥。
+Windows 10/11 x64 提供 Tkinter 桌面界面、托盘和一个持久的 v1 brain Session。
+同一个会话连接 Private/Background/Guide、任务、语音与 MCP。默认使用离线 Demo 和 dry-run；
+选择真实模型并明确允许控制后，Drive 才会发送输入。
 
-## 环境要求
+## 便携版
 
-- Windows 10 或 Windows 11，PowerShell 5.1 或 PowerShell 7。
-- Python 3.11 或更高版本，从 [python.org](https://www.python.org/downloads/windows/) 安装时启用 **Python Launcher**，确保命令行能找到 `py.exe`。
-- 如果使用代理或私有包源，请先在当前 PowerShell 中设置好 `HTTPS_PROXY`、`PIP_INDEX_URL` 等变量，再运行安装脚本。
+用资源管理器“全部解压” `dist\Freefall-Windows-x64.zip`，在解压出来的 Freefall 文件夹内运行 `Freefall.exe`。
+这是 onedir 包：`FreefallWorker.exe`、`_internal` 和主 EXE 必须一起保留。
+包含 Python/Tcl/Tk、voice extra、sounddevice/PortAudio x64、UI Automation x64 DLL、
+comtypes、MCP 和各 provider 模块；系统 SAPI 的引擎及已安装语音由 Windows 提供。
+用户运行便携版不需要另装 Python、numpy 或 Rust。
 
-安装脚本通过 `py.exe` 选择 Python，而不是直接调用 `python`。默认使用 `py -3`（已安装的最新 Python 3）并检查版本必须不小于 3.11；也可以用 `-PythonVersion` 指定其他版本，例如 `-PythonVersion 3.12`。
+解压目录中的 `Install.ps1` 添加当前用户的开始菜单快捷方式，不搬动目录、不申请管理员权限。
+快捷方式指向这份 `Freefall.exe`；移动目录后需要重新创建快捷方式。
+`Uninstall.ps1` 仅移除仍指向该安装的快捷方式，保留设置、任务与已保存密钥。
+目前没有 MSI/MSIX、自动更新器或代码签名。
 
-## 安装
+## 从源码安装
 
-在仓库根目录打开 PowerShell：
+需要 PowerShell 5.1/7、Windows x64 Python 3.11+（含 Tkinter 和 Python Launcher）。
+在仓库根目录执行：
 
-```powershell
-cd D:\easytool\muse
-.\scripts\install.ps1
-```
-
-如果本机执行策略阻止脚本运行，可以只对该次进程绕过策略，不必修改系统策略：
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
-```
-
-安装脚本会执行以下步骤：
-
-1. 用 `py.exe` 选择 Python 3.11+，选择失败时直接报错并给出安装说明。
-2. 在仓库根目录创建 `.venv`，或复用其中可运行且版本为 3.11+ 的解释器。已有 `.venv` 如果缺少 `python.exe` 或 `pythonw.exe`、解释器无法启动或版本低于 3.11，安装脚本会停止并提示你保留或重命名该目录后重试；脚本不会自动删除或重建已有环境。
-3. 在该 `.venv` 中执行 `pip install -e .`，以可编辑模式安装当前仓库。
-4. 在当前用户的开始菜单 Programs 目录创建 `Freefall.lnk`，通常位于：
-
-   ```text
-   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Freefall.lnk
-   ```
-
-   快捷方式的目标是：
-
-   ```text
-   <仓库>\.venv\Scripts\pythonw.exe -m freefall.windows_app
-   ```
-
-   工作目录设为仓库根目录。使用 `pythonw.exe` 可以避免启动图形程序时弹出控制台窗口。
-
-开发或运行测试时可以同时安装 `[dev]` 依赖（包括 pytest）：
-
-```powershell
+~~~powershell
 .\scripts\install.ps1 -Dev
-```
-
-可选参数：
-
-```powershell
-.\scripts\install.ps1 -PythonVersion 3.12   # 指定 py.exe 的版本选择器
-.\scripts\install.ps1 -Dev                  # 安装开发依赖（pytest）
-.\scripts\install.ps1 -Voice                # 安装麦克风/语音识别依赖
-.\scripts\install.ps1 -NoShortcut           # 不创建开始菜单快捷方式
-```
-
-### Windows 图形入口约定
-
-当前仓库的 `pyproject.toml` 没有定义桌面 GUI 的 console script，安装脚本约定 Windows 图形入口始终通过下面的命令运行：
-
-```powershell
 .\.venv\Scripts\python.exe -m freefall.windows_app
-```
+~~~
 
-仓库当前由 `src/freefall/windows_app.py` 提供该入口；如果后续迁移调整位置，仍需提供以下任一可由 `python -m freefall.windows_app` 调用的形式，并确保作为模块运行时启动界面并保持消息循环：
+脚本通过 `py.exe` 选 Python，只在项目 `.venv` 安装依赖。
+已有可用的 3.11+ 环境会复用；不可用的既有环境保留并报错，不自动重建。
+默认包含 `[voice]`；`-Dev` 加测试依赖，`-NoVoice` 仅在源码安装中省略音频依赖，
+`-Voice` 保留为兼容参数。可以传 `-PythonVersion 3.12` 或 `-NoShortcut`。
+快捷方式运行 `.venv\Scripts\pythonw.exe -m freefall.windows_app`，不弹控制台。
+项目也提供 `freefall-desktop` GUI script。
 
-- `src/freefall/windows_app.py`，其中包含 `if __name__ == "__main__":` 启动逻辑；或
-- `src/freefall/windows_app/` 包，其中包含 `__main__.py`。
+若执行策略阻止脚本，可仅为本次进程使用：
 
-安装脚本会检查 `freefall.windows_app` 是否可导入，并验证 Tkinter、桌面 worker、托盘/快捷键模块和 Credential Manager 模块能否加载。任一检查失败时安装会停止，不会创建一个指向不可用入口的快捷方式。调试时请在 PowerShell 中直接运行上面的 `python.exe -m freefall.windows_app` 命令，以及时看到错误输出。
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Dev
+~~~
 
-## 启动与基本检查
+卸载源码安装的快捷方式：
 
-从开始菜单搜索 **Freefall** 并点击快捷方式即可启动 `freefall.windows_app` 桌面应用。窗口默认选择 dry-run，可输入任务、选择 planner 和 safety checker、指定显示器、停止当前任务，并在高风险操作执行前确认；只有勾选允许 live 的选项并确认后，下一次任务才会请求真实输入。保存模型选择时只把模型名称写入 `%APPDATA%\Freefall\desktop.json`，不会写入 API 密钥。
+~~~powershell
+.\scripts\uninstall.ps1
+~~~
 
-### 托盘、全局快捷键与模型密钥
+它只删除仍指向本仓库解释器与桌面入口的快捷方式。源码、`.venv`、配置、任务数据、
+环境变量和 Credential Manager 密钥保留；另一个源码/便携安装的快捷方式也会保留。
 
-桌面应用启动后会尝试在通知区域显示托盘图标，并注册默认全局快捷键 **Ctrl+Alt+Space** 来重新显示主窗口。单击或双击托盘图标也会显示窗口；右键菜单提供 **Show Freefall**、**Stop task** 和 **Quit**。主窗口的关闭按钮会把应用隐藏到托盘；若托盘不可用，关闭窗口会结束应用。快捷键若被其他程序占用，应用状态会报告注册问题。
+## 界面与运行模式
 
-在 **Saved API key** 中选择 provider、输入密钥并点 **Save key**，密钥会保存到当前 Windows 用户的 Credential Manager；**Forget key** 会删除所选 provider 的已保存密钥。桌面设置文件只保存 planner 和 safety checker 的选择。运行任务时，桌面应用会把对应的已保存密钥提供给任务进程；密钥不会写入 `freefall.toml` 或 `desktop.json`。也可以继续使用上一节中的环境变量配置。
+| 功能 | 行为及限制 |
+| --- | --- |
+| Dry-run | 读取当前画面并规划，记录拟执行命令，不注入输入。离线 Demo 仅用于此模式。 |
+| Guide | 通过屏幕标记、指引和任务记录提供协助；不会代替用户点击/打字。 |
+| Drive | 需要每次会话明确允许控制；使用 SendInput，真实用户操作会中断，Esc 一秒内两次急停。钩子不可用时拒绝 Drive。 |
+| Background | 必须选择目标 app，通过 UIA 的受支持元素操作处理目标；无元素/不支持的操作会报错，不退回全屏坐标注入。 |
+| Private | 选择目标 app，使用 UIA 列举其窗口，再以 MSS 桌面采集与 PrintWindow 窗口内容合成目标画面；采集失败不退回整屏，也不会写入截图文件。最小化、受保护内容、某些 GPU/UWP 渲染和多窗口场景可能没有可用帧；当前不使用 Windows.Graphics.Capture。 |
+| 任务 | 同一 worker 保持 v1 Session，多轮文本、任务状态/备注、停止和已有任务操作共用会话与 SQLite 数据。 |
+| MCP | `freefall mcp` 通过 stdio 暴露观察、任务、act 与 stop 等工具；桌面会话运行时连接其本地 v1 控制端点，无会话时使用本地 Session。Drive 仍需桌面明确授权。 |
 
-### 麦克风输入
+屏幕/显示器与目标 app 可在界面中选择。Private 是采集范围，Guide/Background/Drive 是执行模式，
+两者并非同一开关。多显示器坐标和缩放由 Win32 物理像素映射处理。
+普通权限进程对高完整性窗口的输入受 UIPI 限制；UAC/锁屏/安全桌面不属于可操作的普通桌面。
+UIA 能力依赖目标 app 暴露的 accessibility 元素，不保证每个应用都支持 Background。
 
-麦克风输入需要安装语音依赖，并为所选语音识别 provider 配置 STT 密钥：
+## 托盘、快捷键与密钥
 
-```powershell
-.\scripts\install.ps1 -Voice
-```
+托盘菜单提供显示主窗口、停止任务和退出。关闭主窗口会隐藏到托盘；托盘不可用时关闭会退出。
+显示快捷键和按住说话的快捷键可以在设置中调整；注册冲突会报告，不作为已成功注册处理。
 
-在桌面窗口中勾选 **Use microphone** 后启动任务。该选项使用语音识别把麦克风输入作为任务内容；基础安装不包含语音依赖。
+在界面保存的 provider 密钥使用当前用户的 Windows Credential Manager；桌面设置只保存模型、
+模式、快捷键等偏好，不保存密钥或 Drive 许可。worker 通过进程环境获得所需密钥，日志会脱敏。
+也可在启动前设置环境变量，例如：
 
-命令行可执行其他入口：
-
-```powershell
-# 查看命令帮助和版本
-.\.venv\Scripts\python.exe -m freefall.cli --help
-.\.venv\Scripts\python.exe -m freefall.cli --version
-
-# 检查显示器、权限、已配置的密钥变量名和本地模型服务
-.\.venv\Scripts\python.exe -m freefall.cli doctor
-```
-
-`doctor` 只显示密钥环境变量的名称或是否缺失，不会打印密钥值；它不会注入鼠标或键盘输入。
-
-## 环境变量与模型密钥
-
-Freefall 在调用模型时从环境变量读取密钥，不会把密钥写入 `freefall.toml`。`.env.example` 列出了常用变量名，但这些安装脚本不会自动加载 `.env` 文件。常用密钥变量包括：
-
-- `OPENAI_API_KEY`
-- `ANTHROPIC_API_KEY`
-- `GEMINI_API_KEY`
-- `OPENROUTER_API_KEY`
-- 可选的 `OPENAI_COMPATIBLE_API_KEY`、`TYPESAFE_API_KEY` 等
-
-只在当前 PowerShell 会话中设置：
-
-```powershell
+~~~powershell
 $env:OPENROUTER_API_KEY = '你的密钥'
 $env:OPENAI_API_KEY = '你的密钥'
 .\.venv\Scripts\python.exe -m freefall.cli doctor
-```
+~~~
 
-让当前 Windows 用户持久保存到用户环境变量：
+安装脚本不会加载 `.env`、修改系统代理或写入 API 密钥。
+如果用自定义包源/代理，请在当前进程配置 `PIP_INDEX_URL`、`HTTPS_PROXY` 等。
 
-```powershell
-[Environment]::SetEnvironmentVariable('OPENROUTER_API_KEY', '你的密钥', 'User')
-[Environment]::SetEnvironmentVariable('OPENAI_API_KEY', '你的密钥', 'User')
-```
+## PTT、语音输出与 Live
 
-修改用户环境变量后，已经打开的 PowerShell 和资源管理器不会自动获得新值。重新打开终端后命令行生效；从开始菜单启动图形程序前，可能需要注销并重新登录，或重启 `explorer.exe`，让资源管理器把新环境传给快捷方式启动的进程。
+PTT 按住录音、松开提交 STT，与桌面的持续会话共用任务状态。实时语音（Live）使用所选
+实时 provider，把麦克风 PCM 送往实时会话，并处理返回的音频/文字/工具事件。
+Live 需要相应 provider、模型及密钥，离线 Demo 冒烟不验证云端服务。
 
-也可以使用配置覆盖变量，例如 `FREEFALL_PROVIDER`、`FREEFALL_DECIDER`，或通过 `--key-env` 指定其他环境变量名。不要把真实密钥提交到仓库或写入快捷方式。
+音频使用 24 kHz、mono、PCM16 的 sounddevice RawInputStream/RawOutputStream 路径，
+不依赖 numpy；便携包默认带 PortAudio。系统 TTS 使用 SAPI 和 Windows 已安装语音，
+可选云端 TTS 需要对应配置与密钥。缺少系统语音、没有音频设备、设备独占或隐私设置禁用
+会报告实际错误；打包成功不代表该机器的麦克风/扬声器或每个云端 provider 已可用。
 
-## dry-run 与 live
+可在 Windows 设置中允许桌面应用使用麦克风；某些远程/服务会话没有可打开的音频设备。
+中断和停止会清空待播放内容并释放设备/持有输入。
 
-`freefall run` 默认处于 **dry-run**：它可以在真实屏幕上规划步骤并打印将要执行的命令，但不会注入鼠标或键盘事件。没有密钥时可以使用离线 Demo：
+## Doctor 与离线检查
 
-```powershell
+~~~powershell
+.\.venv\Scripts\python.exe -m freefall.cli doctor
 .\.venv\Scripts\python.exe -m freefall.cli run --dry-run --provider fake:demo --decider local --text "show me a dry run"
-```
+~~~
 
-使用真实模型、但仍只做 dry-run 时，先在当前会话设置对应密钥，再例如：
+Windows doctor 实际检查可见 window station 和 input desktop、显示器枚举、MSS 内存中的
+1×1 像素抓取、监听键鼠钩子安装/卸载，以及麦克风隐私策略、默认设备、24 kHz mono PCM16
+格式和未启动的 RawInputStream 打开/关闭。它不保存屏幕、不读取录音样本、不注入鼠标或键盘事件。
+SendInput 只验证 API 加载，目标窗口可操作性明确显示为 limited，不能用 doctor 推断实际注入成功。
 
-```powershell
-.\.venv\Scripts\python.exe -m freefall.cli run --dry-run --text "打开下载文件夹" --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
-```
+锁屏、安全桌面、服务 session 或进程不在当前 input desktop 时，显示/采集/输入能力会标成
+MISSING；它不会仅因模块导入成功就把屏幕或麦克风标成可用。
+麦克风隐私 registry 无明确值时报告 unknown，并另行报告实际设备打开结果。
+模型、密钥与本地服务检查继续使用已有 doctor 行为；输出中不打印密钥内容。
 
-**live** 模式会向当前 Windows 桌面发送真实的鼠标和键盘输入，必须显式传入 `--live`：
+## 测试和便携构建
 
-```powershell
-.\.venv\Scripts\python.exe -m freefall.cli run --live --text "打开下载文件夹" --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
-```
-
-`--live` 默认要求你在终端输入确认；只有在明确理解后果的自动化场景中才使用 `--yes-live`。Windows 的 live 模式需要低级键鼠钩子：在 1 秒内连续按两次 **Esc** 可以急停，真实用户输入也会中断任务。安装的钩子不可用时，live 模式会拒绝启动，不会绕过监控继续注入输入。脚本化 Demo 模型只用于 dry-run，不能用于 live。
-
-## 运行测试
-
-先安装开发依赖，再运行测试脚本：
-
-```powershell
+~~~powershell
 .\scripts\install.ps1 -Dev
-.\scripts\test.ps1
-```
-
-`scripts/test.ps1` 使用 `.venv` 中的 Python 依次执行：
-
-```text
-python -m pytest
-python -m freefall.cli doctor
-```
-
-脚本会依次运行 `pytest` 和 `doctor`，即使 `pytest` 失败也会继续执行 `doctor` 以显示环境诊断。任意一步返回非零时，脚本会返回该失败步骤的退出码；`doctor` 输出的修复建议仍需按提示逐项处理。
-
-## 卸载
-
-```powershell
-.\scripts\uninstall.ps1
-```
-
-卸载脚本只删除当前用户开始菜单中的 `Freefall.lnk`，重复运行也是安全的。它不会删除：
-
-- 仓库目录和本地代码修改；
-- `.venv` 虚拟环境；
-- `%APPDATA%\Freefall`、`%LOCALAPPDATA%\Freefall`、用户目录下的 `.freefall` 或 `.config\freefall` 等配置和数据；
-- 你在 PowerShell 或系统环境变量中配置的 API 密钥。
-
-如果确实要清理项目依赖，可在确认没有其他用途后自行删除仓库内的 `.venv`；这属于手动清理，不在卸载脚本范围内。
-
-## 构建与运行便携版 EXE
-
-在 Windows 仓库检出中安装开发依赖并构建：
-
-```powershell
-.\scripts\install.ps1 -Dev
+.\.venv\Scripts\python.exe -m pytest -p no:cacheprovider
 .\scripts\build-windows.ps1
-```
+~~~
 
-构建脚本默认先运行 Python 测试，再使用固定版本的 PyInstaller 生成便携目录。只有在已单独完成验证、明确需要跳过构建前测试时才传入 `-SkipTests`：
+构建脚本只使用项目 `.venv`，安装 `windows/build-requirements.txt` 的固定构建依赖和
+`.[voice]`，执行测试后运行 PyInstaller。需跳过已独立执行的 Python 测试时可用 `-SkipTests`；
+它仍强制运行真正的 EXE 门禁：
 
-```powershell
-.\scripts\build-windows.ps1 -SkipTests
-```
+1. `FreefallWorker.exe --package-probe REPORT` 加载 PortAudio、UIA x64 DLL、COM、SAPI；检查 numpy
+   不在包内/未被加载，报告 RawStream 音频设备实际可用性。
+2. 隐藏启动 `Freefall.exe --self-test REPORT`，检查 UI 创建、托盘和 overlay；失败或超时即失败。
+3. 对真实 `FreefallWorker.exe` 发送 JSON-lines，使用离线 Demo 完成两轮任务，核验同一 v1 Session
+   的 ready、protocol/task.updated、完成状态与 shutdown exit 0。麦克风、TTS 和真实输入均关闭。
 
-成功后会生成 `dist\Freefall\` 目录和 `dist\Freefall-Windows-x64.zip`。解压整个 ZIP 后运行 `Freefall\Freefall.exe`（或解压目录中的 `Freefall.exe`）启动桌面应用。此构建是 onedir 包；`FreefallWorker.exe` 和 `_internal` 目录也必须与 `Freefall.exe` 一起保留，不能只复制主 EXE。
+只有全部门禁成功才创建 ZIP 和 SHA256 文件。GUI/worker 冒烟需要一个可用的交互桌面；
+无桌面 runner 会留下失败报告，不能将跳过启动算作通过。音频设备缺失会作为探测结果记录，
+原生库加载失败则阻止发布。
 
-若要添加当前用户的开始菜单快捷方式，可在解压后的 `Freefall` 目录中运行：
+产物在 `dist\`：
 
-```powershell
-.\Install.ps1
-```
+- `Freefall\Freefall.exe`、`Freefall\FreefallWorker.exe` 和共享 `_internal`；
+- `Freefall-Windows-x64.zip` 及 `Freefall-Windows-x64.zip.sha256`；
+- `Windows-build.json`、`Windows-smoke.json`、`Windows-smoke-native.json`、`Windows-smoke-gui.json`；
+- `Windows-*.log` 保存解释器、依赖、构建、测试与门禁的实际命令输出/退出码。
 
-快捷方式指向该目录中的 `Freefall.exe`，因此安装后要保持该目录在原位置。运行同目录的 `Uninstall.ps1` 只会移除指向这份便携版的快捷方式；它会保留用户设置、任务数据和 Credential Manager 中的密钥。源码仓库安装使用 `scripts\uninstall.ps1`，两者不要混用。
+重跑已有便携目录的门禁：
 
-## 当前 Windows 功能范围
+~~~powershell
+.\.venv\Scripts\python.exe scripts\windows-smoke.py --bundle dist\Freefall --report dist\Windows-smoke.json
+~~~
 
-当前 Windows 版本提供 Python brain、CLI 和 Tkinter 桌面应用，已经覆盖：
-
-- 通过 `py` 脚本管理独立的 `.venv` 和本地可编辑安装，并提供 `freefall.windows_app` 桌面入口；
-- 主窗口的任务运行、planner/safety checker 选择、dry-run/live 控制和高风险操作确认；
-- 通知区域托盘菜单、Ctrl+Alt+Space 全局显示快捷键和优雅停止；
-- 通过 Windows Credential Manager 保存和删除 provider 密钥；可选的麦克风语音识别输入；
-- 显示器枚举、基于 MSS 的整屏截图，以及通过 `SendInput` 注入鼠标和键盘输入；
-- Windows 低级键鼠钩子，支持 Esc 两次急停和真实用户输入中断；
-- `doctor`、dry-run Demo、live 显式确认、provider/model 配置和环境变量密钥；
-- 本地 brain WebSocket 服务、MCP stdio 入口、Python 测试套件，以及通过 PyInstaller 构建的便携桌面包。
-
-目前的限制和边界：
-
-- Windows 桌面应用不是 macOS SwiftUI 菜单栏应用的功能等价版本；Windows 提供托盘和全局显示快捷键，麦克风支持语音识别输入，不包含语音输出/TTS。
-- 开始菜单快捷方式依赖可运行的 `python -m freefall.windows_app` 入口；仓库当前入口位于 `src/freefall/windows_app.py`，后续调整入口位置时需要保留模块或包入口。
-- Windows 的整屏截图和输入注入受桌面会话权限影响。受 UIPI 保护的高完整性级别窗口通常不能接收普通权限进程的 `SendInput` 输入；遇到这类窗口时应使用对应的权限级别运行，或把它们排除在任务之外。
-- Python CLI 在 Windows 上不使用 macOS 的辅助功能元素链，Background/Private 等完整图形模式仍以 Windows 客户端和 `freefall.windows_app` 的后续集成为准。
-- 当前仓库尚未提供 Windows MSI/MSIX 安装包、代码签名或系统级服务；这里的安装是当前用户范围内的源码仓库安装。
+`.github/workflows/matrix.yml` 的 Windows packaging job 在 x64 Python 3.12 的 `.venv`
+实际构建并运行这些门禁，上传 ZIP、checksum 和报告；失败也保留已有诊断产物。
+本地生成的报告代表对应机器与对应 EXE 的结果。云端 Live/STT/TTS、所有目标 app 的 UIA、
+不同 Windows 版本/缩放/权限组合仍需按实际使用环境验证。

@@ -10,6 +10,15 @@ if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
 }
 $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
 if ([string]::IsNullOrWhiteSpace($programs)) { throw 'The Start Menu folder is not available.' }
+foreach ($required in @('FreefallWorker.exe')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $required) -PathType Leaf)) {
+        throw 'Extract the complete Freefall folder, including FreefallWorker.exe and _internal.'
+    }
+}
+if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot '_internal') -PathType Container)) {
+    throw 'The shared _internal runtime is missing; extract the whole ZIP.'
+}
+New-Item -ItemType Directory -Path $programs -Force | Out-Null
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut((Join-Path $programs 'Freefall.lnk'))
 $shortcut.TargetPath = $executable

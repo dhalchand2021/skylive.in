@@ -6,8 +6,9 @@ Install Freefall from this checkout for the current Windows user.
 .DESCRIPTION
 Uses py.exe to select a Python 3.11+ runtime, creates a new .venv or reuses a
 usable one, installs
-this checkout in editable mode, and creates a Start Menu shortcut that runs
-freefall.windows_app with pythonw.exe.
+this checkout in editable mode with microphone/voice support, and creates a
+Start Menu shortcut that runs freefall.windows_app with pythonw.exe. Use
+-NoVoice to omit sounddevice from a source installation.
 
 .PARAMETER PythonVersion
 The version selector passed to py.exe. Defaults to "3" (latest installed
@@ -17,7 +18,10 @@ Python 3). Examples: "3", "3.12".
 Also install the [dev] extra so scripts/test.ps1 can run pytest.
 
 .PARAMETER Voice
-Also install the [voice] extra for microphone and speech-recognition input.
+Retained for compatibility: voice is included by default. Use -NoVoice to omit it.
+
+.PARAMETER NoVoice
+Omit microphone/playback support from a source installation. Portable builds always include it.
 
 .PARAMETER NoShortcut
 Skip creating the Start Menu shortcut.
@@ -30,6 +34,8 @@ param(
     [switch]$Dev,
 
     [switch]$Voice,
+
+    [switch]$NoVoice,
 
     [switch]$NoShortcut
 )
@@ -124,7 +130,8 @@ Write-Host "    Using Python $venvVersionText in $venvDir"
 Write-Host '==> Installing Freefall in editable mode'
 $extras = @()
 if ($Dev) { $extras += 'dev' }
-if ($Voice) { $extras += 'voice' }
+if ($Voice -and $NoVoice) { throw 'Choose either -Voice or -NoVoice.' }
+if (-not $NoVoice) { $extras += 'voice' }
 $installTarget = if ($extras.Count) { '.[' + ($extras -join ',') + ']' } else { '.' }
 Push-Location -LiteralPath $repoRoot
 try {
@@ -144,7 +151,11 @@ $hasWindowsApp = ($entryStatusLines.Count -ge 1 -and ([string]$entryStatusLines[
 if (-not $hasWindowsApp) {
     throw 'The installed package does not contain the Windows desktop entry point.'
 }
-& $venvPython -c 'import tkinter; import freefall.windows_worker; import freefall.windows_shell; import freefall.windows_credentials'
+& $venvPython -c 'import tkinter; import uiautomation; import comtypes.client; import freefall.windows_worker; import freefall.windows_shell; import freefall.windows_credentials'
+if (-not $NoVoice) {
+    Assert-NativeSuccess 'Checking desktop/UIA/COM dependencies'
+    & $venvPython -c 'import sounddevice as sd; print(sd.get_portaudio_version())'
+}
 Assert-NativeSuccess 'Checking desktop dependencies'
 
 if (-not $NoShortcut) {

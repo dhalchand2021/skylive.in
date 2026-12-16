@@ -4,9 +4,10 @@
 Remove the current user's Freefall Start Menu shortcut.
 
 .DESCRIPTION
-Deletes only the Start Menu shortcut created by scripts/install.ps1. It never
-deletes the project checkout, .venv, configuration, user data, or environment
-variables. Safe to run when the shortcut is already absent.
+Deletes the Start Menu shortcut only when it targets this checkout's .venv
+pythonw.exe and freefall.windows_app entry point. It never deletes the project
+checkout, .venv, configuration, user data, or environment variables. Safe when
+the matching shortcut is already absent.
 #>
 [CmdletBinding()]
 param()
@@ -21,8 +22,17 @@ if ([string]::IsNullOrWhiteSpace($programsDir)) {
 
 $shortcutPath = Join-Path $programsDir 'Freefall.lnk'
 if (Test-Path -LiteralPath $shortcutPath -PathType Leaf) {
-    Remove-Item -LiteralPath $shortcutPath -Force
-    Write-Host "Removed Start Menu shortcut: $shortcutPath"
+    $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+    $expected = [IO.Path]::GetFullPath((Join-Path $repoRoot '.venv\Scripts\pythonw.exe'))
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($shortcutPath)
+    if ([string]::Equals($shortcut.TargetPath, $expected, [StringComparison]::OrdinalIgnoreCase) -and
+        $shortcut.Arguments.Trim() -eq '-m freefall.windows_app') {
+        Remove-Item -LiteralPath $shortcutPath -Force
+        Write-Host "Removed Start Menu shortcut: $shortcutPath"
+    } else {
+        Write-Host 'The shortcut belongs to another Freefall installation; it was kept.'
+    }
 } else {
     Write-Host "No Start Menu shortcut found at: $shortcutPath"
 }

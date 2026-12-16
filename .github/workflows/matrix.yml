@@ -77,3 +77,36 @@ jobs:
         run: cargo test --locked --manifest-path clients/Cargo.toml
       - name: Release build
         run: cargo build --locked --release --manifest-path clients/Cargo.toml
+
+  windows-package:
+    name: Windows portable package and hidden executable gates
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Create the project virtual environment
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install --disable-pip-version-check -e ".[dev,voice]"
+      - name: Build and execute the real portable EXEs
+        shell: pwsh
+        run: .\scripts\build-windows.ps1
+      - name: Keep the portable ZIP, checksums and actual build/smoke reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: Freefall-Windows-x64
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            dist/Freefall-Windows-x64.zip
+            dist/Freefall-Windows-x64.zip.sha256
+            dist/Windows-*.json
+            dist/Windows-*.log
