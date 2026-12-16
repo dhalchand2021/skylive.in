@@ -887,7 +887,7 @@ ShellRoot {
                             selectByMouse: true
                             Keys.onReturnPressed: {
                                 if (text.trim().length > 0) {
-                                    root.postAction(root.goal ? "/redirect" : "/run-loop", { text: text.trim(), generation: root.generation, max_steps: 5, dry_run: root.mode !== "live" });
+                                    root.postAction(root.goal ? "/redirect" : "/run-loop", { text: text.trim(), generation: root.generation, max_steps: 5, guide: root.mode === "guide", dry_run: root.mode !== "live" });
                                     text = "";
                                 }
                             }
@@ -985,7 +985,7 @@ ShellRoot {
                     Text {
                         Layout.fillWidth: true
                         text: root.mode === "dry-run" ? "Plans and shows rings — clicks nothing."
-                            : root.mode === "guide"   ? "Flies the Drop to show you where to click."
+                            : root.mode === "guide"   ? "Follow the marker. Guide waits for your action."
                             : "Acts directly on your desktop. Press Stop anytime."
                         color: root.ink2
                         font.family: root.uiFont
