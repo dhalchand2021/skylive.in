@@ -136,3 +136,41 @@ def test_the_docs_name_the_parameter_the_tools_take():
             assert "canonical" in status.description
 
     asyncio.run(run())
+
+
+def test_a_point_instruction_over_several_lines_stays_one_command_line():
+    """A model writes instructions in prose, and prose wraps. The tool built the
+    `point` line itself with its own escaping, which left a real line break in
+    it, and the brain refuses any batch whose line holds one. The tool now uses
+    the same quoter as the rest of the brain."""
+
+    async def run():
+        bridge = RecordingBridge()
+        async with tools(bridge) as c:
+            instruction = 'Click the "Apply"\nbutton\tbelow'
+            assert not (await c.call_tool("freefall_point", {"instruction": instruction})).isError
+            ((op, args),) = bridge.calls
+            assert op == "act"
+            (line,) = args["lines"]
+            assert "\n" not in line and "\t" not in line
+            assert line == 'point "Click the \\"Apply\\" button below"'
+            # The brain's own parser reads it back as one printable instruction.
+            from freefall.commands import parse_line
+
+            parsed = parse_line(line, width=100, height=100)
+            assert parsed.args["instruction"] == 'Click the "Apply" button below'
+
+
+@pytest.mark.parametrize("instruction", ["", "   ", "\n\t", "x" * 201])
+def test_a_point_instruction_the_lane_cannot_use_is_refused(instruction):
+    async def run():
+        bridge = RecordingBridge()
+        async with tools(bridge) as c:
+            result = await c.call_tool("freefall_point", {"instruction": instruction})
+            assert result.isError
+            assert "1 to 200 printable characters" in result.content[0].text
+            assert bridge.calls == []  # nothing reached the brain
+
+    asyncio.run(run())
+
+    asyncio.run(run())
