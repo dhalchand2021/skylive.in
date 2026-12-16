@@ -33,6 +33,16 @@ def test_doctor_does_not_report_headless_desktop_as_usable(monkeypatch):
     assert rows["Microphone"][0] == "DENIED"
 
 
+def test_doctor_fixes_still_handle_macos_permission_fixtures_on_windows(monkeypatch):
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    rows = [("Screen Recording", "MISSING", ""), ("Accessibility", "ok", ""), ("Microphone", "DENIED", "")]
+    fixes = cli.doctor_fixes(rows, set(), set(), cli.Config(), host_app="Terminal")
+    text = "\n".join(fixes)
+    assert len(fixes) == 3
+    assert "Screen Recording is off" in text
+    assert "Microphone is blocked for Terminal" in text
+
+
 def test_doctor_opens_but_does_not_start_or_read_microphone(monkeypatch):
     calls = []
 
