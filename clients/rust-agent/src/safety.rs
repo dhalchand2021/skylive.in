@@ -18,6 +18,12 @@ pub enum Verdict {
     Block(String),
 }
 
+impl Command {
+    pub fn requires_confirmation(&self) -> bool {
+        !matches!(self, Self::Move { .. } | Self::Scroll { .. } | Self::Done)
+    }
+}
+
 const DANGEROUS_TEXT_PATTERNS: &[&str] = &[
     "rm -rf",
     "rm -fr",

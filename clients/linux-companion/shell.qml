@@ -92,6 +92,7 @@ ShellRoot {
     property string targetLabel: ""
     property real lastLatencyMs: 0
     property var recentTasks: []
+    property string confirmId: ""
     property string confirmSummary: ""
     property real confirmRemaining: 0
     property int confirmTotal: 5
@@ -209,10 +210,12 @@ ShellRoot {
                         lastLatencyMs = d.last_latency_ms || 0;
                         recentTasks = d.recent || [];
                         if (d.confirm && d.confirm.summary) {
+                            confirmId = d.confirm.id;
                             confirmSummary = d.confirm.summary;
                             confirmRemaining = d.confirm.remaining || 0;
                             confirmTotal = d.confirm.total || 5;
                         } else {
+                            confirmId = "";
                             confirmSummary = "";
                             confirmRemaining = 0;
                         }
@@ -354,16 +357,16 @@ ShellRoot {
                     color: "#22FFBB2E"; border.color: root.hold; border.width: 1.5
                     Text { anchors.centerIn: parent; text: Math.ceil(root.confirmRemaining); color: root.ink; font.pixelSize: 11; font.bold: true }
                 }
-                Text { text: root.confirmSummary; color: root.ink; font.pixelSize: 12; font.weight: Font.DemiBold }
+                Text { textFormat: Text.PlainText; width: Math.min(implicitWidth, 480); elide: Text.ElideRight; text: root.confirmSummary; color: root.ink; font.pixelSize: 12; font.weight: Font.DemiBold }
                 Rectangle {
                     width: 56; height: 24; radius: 0; color: "#1AFFFFFF"
                     Text { anchors.centerIn: parent; text: "Cancel"; color: root.ink; font.pixelSize: 11; font.bold: true }
-                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/confirm", { approved: false }) }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/confirm", { id: root.confirmId, approved: false }) }
                 }
                 Rectangle {
                     width: 48; height: 24; radius: 0; color: root.canopy
                     Text { anchors.centerIn: parent; text: "Now"; color: "#FFFFFF"; font.pixelSize: 11; font.bold: true }
-                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/confirm", { approved: true }) }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/confirm", { id: root.confirmId, approved: true }) }
                 }
             }
         }
