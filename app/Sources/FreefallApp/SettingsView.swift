@@ -180,11 +180,30 @@ struct SettingsView: View {
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    if let spec = state.configPlannerSpec {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(spec).font(T.mono)
+                            Text(state.configPlannerEndpoint ?? "the vendor's default endpoint")
+                                .font(T.caption).foregroundStyle(P.ink2)
+                        }
+                    } else {
+                        TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                            .onSubmit { state.brainSettingsChanged() }
+                    }
                 }
             }
             ModelPicksNote(provider: state.provider, model: state.model)
+            if state.configPlannerSpec != nil {
+                if state.brainConfigText == nil {
+                    Text("No config.toml yet: the brain's built-in planner runs. Create ~/.config/freefall/config.toml with a `provider` line, or pick another provider here.")
+                        .font(T.callout).foregroundStyle(P.cutaway)
+                } else if Disclosure.configValue(section: "", key: "provider", configText: state.brainConfigText) == nil {
+                    Text("config.toml sets no `provider`: the built-in default above runs. Add a `provider` line to choose your own.")
+                        .font(T.callout).foregroundStyle(P.cutaway)
+                }
+                Text("The brain's own config.toml picks the planner and any custom endpoint; no key is read from the app. Quit and reopen Freefall to pick up edits to the file.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             ChatGPTPlanRow(state: state)
         }
     }
