@@ -97,11 +97,6 @@ fn user_holds_modifier(releases: &[Record]) -> bool {
         })
 }
 
-#[derive(Default)]
-struct HeldInputs {
-    releases: Vec<Record>,
-}
-
 fn track_sent(releases: &mut Vec<Record>, record: &Record) {
     let (release, down) = match record {
         Record::Key { vk, scan, flags } => (
@@ -125,17 +120,6 @@ fn track_sent(releases: &mut Vec<Record>, record: &Record) {
     releases.retain(|held| *held != release);
     if down {
         releases.push(release);
-    }
-}
-
-impl Drop for HeldInputs {
-    fn drop(&mut self) {
-        // Also runs after a partial SendInput result, stale target or any
-        // other early return. Only releases this call's injected downs.
-        let inputs: Vec<_> = self.releases.iter().rev().filter_map(native).collect();
-        if !inputs.is_empty() {
-            unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<NativeInput>() as i32) };
-        }
     }
 }
 
@@ -199,7 +183,34 @@ fn native(record: &Record) -> Option<NativeInput> {
     }
 }
 
-pub struct WindowsInput;
+#[derive(Default)]
+pub struct WindowsInput {
+    held: Vec<Record>,
+}
+
+impl WindowsInput {
+    fn release_held(&mut self) -> Result<(), String> {
+        let pending: Vec<Record> = self.held.iter().rev().cloned().collect();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let inputs: Vec<_> = pending.iter().filter_map(native).collect();
+        let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<NativeInput>() as i32) };
+        for record in pending.iter().take(sent as usize) {
+            track_sent(&mut self.held, record);
+        }
+        if sent as usize != inputs.len() {
+            return Err(format!("SendInput released {sent} of {} held input records", inputs.len()));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for WindowsInput {
+    fn drop(&mut self) {
+        let _ = self.release_held();
+    }
+}
 
 impl Input for WindowsInput {
     fn name(&self) -> &'static str {
@@ -221,49 +232,56 @@ impl Input for WindowsInput {
             return Ok("noop");
         }
         if mode == Mode::Background {
+            let _ = self.release_held();
             return Err("background pixel input is unavailable; use a numbered UI Automation element".into());
         }
         if mode != Mode::Drive {
+            let _ = self.release_held();
             return Err("Windows input is available only in Drive mode".into());
         }
-        let records = keys::records_with_layout(events, virtual_screen()?, |ch| layout_key(ch, target))?;
-        let mut held = HeldInputs::default();
-        let mut batch = Vec::new();
-        let mut injected = false;
-        for record in records {
-            match record {
-                Record::Sleep { ms } => {
-                    if !batch.is_empty() {
-                        send_batch(&batch, target, &mut held)?;
-                        batch.clear();
-                        injected = true;
+        let result: Result<&'static str, String> = (|| {
+            let records = keys::records_with_layout(events, virtual_screen()?, |ch| layout_key(ch, target))?;
+            let mut batch = Vec::new();
+            let mut injected = false;
+            for record in records {
+                match record {
+                    Record::Sleep { ms } => {
+                        if !batch.is_empty() {
+                            send_batch(&batch, target, &mut self.held)?;
+                            batch.clear();
+                            injected = true;
+                        }
+                        thread::sleep(Duration::from_millis(ms));
                     }
-                    thread::sleep(Duration::from_millis(ms));
+                    input => batch.push(input),
                 }
-                input => batch.push(input),
             }
+            if !batch.is_empty() {
+                send_batch(&batch, target, &mut self.held)?;
+                injected = true;
+            }
+            Ok(if injected { "send-input" } else { "noop" })
+        })();
+        if result.is_err() {
+            let _ = self.release_held();
         }
-        if !batch.is_empty() {
-            send_batch(&batch, target, &mut held)?;
-            injected = true;
-        }
-        if !injected {
-            return Ok("noop");
-        }
-        Ok("send-input")
+        result
     }
 }
 
-fn send_batch(records: &[Record], target: Option<TargetBinding>, held: &mut HeldInputs) -> Result<(), String> {
+fn send_batch(records: &[Record], target: Option<TargetBinding>, held: &mut Vec<Record>) -> Result<(), String> {
     verify_target(target)?;
-    if user_holds_modifier(&held.releases) {
+    if user_holds_modifier(held) {
         return Err("user modifier is held; input was not sent".into());
     }
     let count = u32::try_from(records.len()).map_err(|_| "too many input records")?;
-    let inputs: Vec<_> = records.iter().filter_map(native).collect();
+    let inputs: Vec<_> = records
+        .iter()
+        .map(|record| native(record).ok_or("unexpected sleep in an input batch"))
+        .collect::<Result<_, _>>()?;
     let sent = unsafe { SendInput(count, inputs.as_ptr(), size_of::<NativeInput>() as i32) };
     for record in records.iter().take(sent as usize) {
-        track_sent(&mut held.releases, record);
+        track_sent(held, record);
     }
     if sent as usize != inputs.len() {
         return Err(format!("SendInput accepted {sent} of {} input records", inputs.len()));
@@ -313,7 +331,7 @@ mod tests {
 
     #[test]
     fn background_pixel_actions_are_refused_before_sendinput() {
-        let mut input = WindowsInput;
+        let mut input = WindowsInput::default();
         let result = input.post(
             &[PlannedEvent::MouseDown { button: Button::Left }],
             Mode::Background,

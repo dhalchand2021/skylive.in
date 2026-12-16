@@ -49,7 +49,7 @@ pub fn real_backends() -> Result<Backends, String> {
         Ok(Backends {
             capture: Box::new(capture::WindowsCapture::new()?),
             ax: Box::new(uia_win::UiaAccessibility::new()?),
-            input: Box::new(input::WindowsInput),
+            input: Box::new(input::WindowsInput::default()),
             probe: Box::new(proc::WinProbe),
         })
     }
