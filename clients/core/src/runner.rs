@@ -35,7 +35,30 @@ pub struct Args {
     pub yes: bool,
 }
 
-pub fn parse_args(args: &[String]) -> Result<Args, String> {
+/// Why [`parse_args`] did not return arguments to run with.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParseError {
+    /// `--help` or `-h`: not a mistake, the caller prints the usage and stops.
+    Help,
+    /// A flag this client does not know; the message is followed by the usage.
+    Unknown(String),
+    /// A known flag with a missing or unusable value, or a refused combination.
+    Invalid(String),
+}
+
+impl From<String> for ParseError {
+    fn from(message: String) -> Self {
+        ParseError::Invalid(message)
+    }
+}
+
+impl From<&str> for ParseError {
+    fn from(message: &str) -> Self {
+        ParseError::Invalid(message.into())
+    }
+}
+
+pub fn parse_args(args: &[String]) -> Result<Args, ParseError> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
@@ -56,8 +79,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
-            "--help" | "-h" => return Err(USAGE.into()),
-            other => return Err(format!("unknown argument {other}\n{USAGE}")),
+            "--help" | "-h" => return Err(ParseError::Help),
+            other => return Err(ParseError::Unknown(other.into())),
         }
     }
     // TODO(drive): drive stays refused until (1) a consent flow exists and
@@ -82,7 +105,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+const OPTIONS: &str =
+    "[--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+
+/// The usage line for a client: `client_name` is the name the client reports
+/// to the brain (`freefall-windows/0.1`), the program name is the part before
+/// the version.
+pub fn usage(client_name: &str) -> String {
+    let program = client_name.split('/').next().unwrap_or(client_name);
+    format!("usage: {program} {OPTIONS}")
+}
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -122,14 +154,44 @@ pub fn exit_code(result: Result<(), String>) -> i32 {
 /// second brain that cannot get the port.
 pub const ANOTHER_FREEFALL_EXIT: i32 = 3;
 
+/// Parse the command line the way the binaries do. `Err` holds the exit code
+/// the caller returns, and what the user needs to read is already written:
+/// `--help` prints the usage to `out` and exits 0; a mistake goes to `err`
+/// (with the usage after an unknown flag) and exits 2. `extra_usage` holds a
+/// client's own flags (Linux `--max-width`), printed after the shared line.
+pub fn parse_cli(
+    client_name: &str,
+    extra_usage: Option<&str>,
+    args: &[String],
+    out: &mut impl std::io::Write,
+    err: &mut impl std::io::Write,
+) -> Result<Args, i32> {
+    let usage = match extra_usage {
+        Some(extra) => format!("{}\n{extra}", usage(client_name)),
+        None => usage(client_name),
+    };
+    match parse_args(args) {
+        Ok(a) => Ok(a),
+        Err(ParseError::Help) => {
+            let _ = writeln!(out, "{usage}");
+            Err(0)
+        }
+        Err(ParseError::Unknown(flag)) => {
+            let _ = writeln!(err, "unknown argument {flag}\n{usage}");
+            Err(2)
+        }
+        Err(ParseError::Invalid(message)) => {
+            let _ = writeln!(err, "{message}");
+            Err(2)
+        }
+    }
+}
+
 pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match parse_args(&args) {
+    let a = match parse_cli(client_name, None, &args, &mut std::io::stdout(), &mut std::io::stderr()) {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
+        Err(code) => return code,
     };
     let backends = if a.fake {
         fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0
@@ -751,6 +813,64 @@ mod tests {
     }
 
     #[test]
+    fn help_prints_usage_to_stdout_and_exits_zero() {
+        for flag in ["--help", "-h"] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let r = parse_cli("freefall-windows/0.1", None, &s(&[flag]), &mut out, &mut err);
+            assert_eq!(r, Err(0), "{flag} is not an error");
+            let out = String::from_utf8(out).unwrap();
+            assert!(out.starts_with("usage: freefall-windows [--fake]"), "{out}");
+            assert!(err.is_empty(), "{flag} wrote to stderr");
+        }
+    }
+
+    #[test]
+    fn a_bad_flag_still_fails_with_usage_on_stderr() {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let r = parse_cli("freefall-windows/0.1", None, &s(&["--bogus"]), &mut out, &mut err);
+        assert_eq!(r, Err(2));
+        assert!(out.is_empty());
+        let err = String::from_utf8(err).unwrap();
+        assert!(
+            err.starts_with("unknown argument --bogus\nusage: freefall-windows "),
+            "{err}"
+        );
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(parse_cli("x", None, &s(&["--text", "  "]), &mut out, &mut err), Err(2));
+        assert!(out.is_empty() && !err.is_empty());
+    }
+
+    #[test]
+    fn a_clients_own_flags_follow_the_shared_usage_and_every_flag_is_listed() {
+        let extra = Some("       [--max-width N]  own flag");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            parse_cli("freefall-linux/0.1", extra, &s(&["--help"]), &mut out, &mut err),
+            Err(0)
+        );
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.starts_with("usage: freefall-linux [--fake]"), "{out}");
+        assert!(out.contains("[--yes]"), "{out}");
+        assert!(out.ends_with("[--max-width N]  own flag\n"), "{out}");
+        assert!(err.is_empty());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            parse_cli("freefall-linux/0.1", extra, &s(&["--bogus"]), &mut out, &mut err),
+            Err(2)
+        );
+        assert!(out.is_empty());
+        assert!(String::from_utf8(err).unwrap().ends_with("[--max-width N]  own flag\n"));
+    }
+
+    #[test]
+    fn a_help_word_after_a_value_flag_is_the_value_not_help() {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let a = parse_cli("x", None, &s(&["--text", "-h"]), &mut out, &mut err).unwrap();
+        assert_eq!(a.text.as_deref(), Some("-h"));
+        assert!(out.is_empty() && err.is_empty());
+    }
+
+    #[test]
     fn dry_run_is_the_default_and_drive_is_refused() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!(
@@ -760,9 +880,10 @@ mod tests {
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
         assert!(
-            parse_args(&s(&["--mode", "background"]))
-                .unwrap_err()
-                .contains("--private"),
+            matches!(
+                parse_args(&s(&["--mode", "background"])).unwrap_err(),
+                ParseError::Invalid(message) if message.contains("--private")
+            ),
             "full screen binds no app, so background could never act"
         );
         for mode in ["dry-run", "guide"] {
