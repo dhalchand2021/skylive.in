@@ -41,6 +41,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -165,12 +166,26 @@ def codex_error(prefix: str, err: Any, model: str | None) -> str:
 # Groups whose members can already act as root (macOS): a folder they may write
 # to is as trusted as a root-owned one. Homebrew's /opt/homebrew/bin is admin-writable.
 _TRUSTED_GIDS = {0, 80}  # wheel, admin
-_SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+_SYSTEM_PATH = (
+    [os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32")]
+    if sys.platform == "win32"
+    else ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+)
+_CODEX_NAMES = ("codex.exe", "codex.cmd", "codex.bat", "codex") if sys.platform == "win32" else ("codex",)
 
 
 def _candidate_dirs(home: Path) -> list[str]:
     """Where `codex` usually lives. Searched before PATH, so an earlier PATH
     folder cannot shadow a normal install."""
+    if sys.platform == "win32":
+        return [
+            str(home / "AppData/Roaming/npm"),
+            str(home / ".local/bin"),
+            str(home / ".npm-global/bin"),
+            str(home / ".bun/bin"),
+            str(home / ".volta/bin"),
+            str(home / ".cargo/bin"),
+        ]
     dirs = [
         str(home / ".local/bin"),
         "/opt/homebrew/bin",
@@ -185,19 +200,23 @@ def _candidate_dirs(home: Path) -> list[str]:
 
 
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
-        return (
-            "Freefall could not find a trusted Codex CLI because file ownership checks "
-            "are unavailable on this platform. Choose another provider."
-        )
-    return None
+    """Platforms without POSIX uid or Windows ACL checks cannot trust a CLI."""
+    if hasattr(os, "getuid") or sys.platform == "win32":
+        return None
+    return (
+        "Freefall could not find a trusted Codex CLI because file ownership checks "
+        "are unavailable on this platform. Choose another provider."
+    )
 
 
 def _safe_owner(path: Path) -> bool:
-    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    """Owned by root/admin/SYSTEM or this user, not writable by untrusted users."""
     if ownership_issue():
         return False
+    if sys.platform == "win32":
+        from .._win32 import is_safe_owner
+
+        return is_safe_owner(path)
     try:
         st = path.stat()
     except OSError:
@@ -260,9 +279,10 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
-            return found
+        for name in _CODEX_NAMES:
+            found = trusted_executable(os.path.join(folder, name))
+            if found:
+                return found
     return None
 
 
@@ -289,6 +309,21 @@ _ENV_KEEP = {
     "all_proxy",
     "__CF_USER_TEXT_ENCODING",
 }
+if sys.platform == "win32":
+    _ENV_KEEP |= {
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "TEMP",
+        "TMP",
+        "PATHEXT",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "SYSTEMDRIVE",
+    }
 
 
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
@@ -296,7 +331,11 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     `codex` was found, where it really lives (an npm install runs
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    if sys.platform == "win32":
+        keep_upper = {k.upper() for k in _ENV_KEEP}
+        out = {k: v for k, v in env.items() if k.upper() in keep_upper or k.upper().startswith("LC_")}
+    else:
+        out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),
