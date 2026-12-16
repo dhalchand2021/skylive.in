@@ -351,6 +351,7 @@ struct SettingsView: View {
     }
 
     @ViewState var microphoneList: [AudioInputDevice] = []
+    @FocusState var customWordsFocused: Bool
 
     var voice: some View {
         Form {
@@ -390,6 +391,33 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             SpeechRecognitionSection(state: state)
+            Section(header: FormHeader("Custom words")) {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextEditor(text: $state.sttCustomWordsText)
+                        .font(T.mono)
+                        .frame(minHeight: 82, maxHeight: 120)
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(P.hairlineStrong, lineWidth: 1))
+                        .focused($customWordsFocused)
+                    HStack {
+                        Text("\(state.sttCustomWords.count) / \(BrainLaunch.maxCustomWords) words")
+                            .font(T.caption).foregroundStyle(P.ink2)
+                        Spacer()
+                        Text("One per line or comma-separated").font(T.caption).foregroundStyle(P.ink3)
+                        Button("Save") { state.applySttCustomWords() }
+                            .disabled(!state.sttCustomWordsDirty)
+                    }
+                    if let note = state.sttCustomWordsNote {
+                        Text(note).font(T.callout).foregroundStyle(P.ink2)
+                    }
+                    Text("Names, products and jargon for speech-to-text. Prompt hints go to OpenAI, Groq, local Whisper (OpenAI-compatible servers such as faster-whisper-server, vLLM or LiteLLM), and Gemini. Post-correction runs on every speech path, including local and fake voices; backends that do not accept a prompt ignore the hint.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                    Text("Changes apply when you click Save or leave the field. The local brain restarts only when no task is running; during a task the new words wait until it finishes.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            .onChange(of: customWordsFocused) { _, focused in
+                if !focused && state.sttCustomWordsDirty { state.applySttCustomWords() }
+            }
             Section(header: FormHeader("Spoken replies")) {
                 Toggle(isOn: $state.voiceOn) {
                     VStack(alignment: .leading, spacing: 2) {

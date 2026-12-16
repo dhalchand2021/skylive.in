@@ -26,11 +26,11 @@ import math
 import re
 import time
 import wave
-from typing import Protocol
+from typing import Protocol, Sequence
 
 import httpx
 
-from ..config import Config, split_spec
+from ..config import Config, normalize_stt_custom_words, split_spec
 from ..providers._http import _safe_error_text, client
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
 
@@ -119,15 +119,178 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
 # often run without a key, like the openai-compatible planner provider.
 KEYLESS_VENDORS = {"openai-compatible"}
 
+_WORD_RE = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*[+#]*")
+_JOIN_CHARS = set(" \t\n\r-_.+/")
+
+
+def _edit_distance(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _fold_repeats(s: str) -> str:
+    return re.sub(r"(.)\1+", r"\1", s)
+
+
+# Everyday, command and confirmation words. Fuzzy post-correction must never
+# rewrite these: a spoken "yes" turning into a contact name would confirm a
+# dangerous action. Exact matches still adopt the configured spelling.
+_COMMON_WORDS = frozenset(
+    """
+    a about above action add after again against ago all also always am an and
+    any app application are around as ask at attach back be because been before
+    being below between both box browser but button by call can cancel change
+    check choose click close code come confirm copy could create cut delete did
+    do does doing done down each edit else email enable end enter every file
+    find first for forward from get give go good great had has have he hello
+    help her here hide him his how i if in into is it its just keep know last
+    late left let like line list long look mail make many maybe me message more
+    most move much must my name need never new next no none nope not note now
+    of off ok okay on once one only open or other our out over page paste pause
+    please press print quit read redo remove rename repeat replace reply resume
+    return right run save say screen scroll search see select send set share
+    she should show so some sorry start stop submit such switch tab tabs take
+    tell text than thank thanks that the their them then there these they
+    thing think this those time to today toggle type undo update upload very
+    wait want was way we well were what when where which while who why will
+    window with word work would write yeah yep yes you your grow
+    """.split()
+)
+
+
+def _near_match(a: str, b: str) -> bool:
+    """Strict fuzzy match for custom-word post-correction.
+
+    Only 6+ letter words (counted before folding doubled letters) can
+    fuzzy-match, and never common English words. Short names like Tess, Anna,
+    Mike, Dave, Kate, Groq or Nest therefore only match exactly
+    (case-insensitively). Doubled letters count once, but only after the
+    length checks, so a word can never fold below the length guard."""
+    if len(a) < 6 or len(b) < 6:
+        return False
+    if a.casefold() in _COMMON_WORDS or b.casefold() in _COMMON_WORDS:
+        return False
+    fa, fb = _fold_repeats(a.casefold()), _fold_repeats(b.casefold())
+    if min(len(fa), len(fb)) < 5:
+        return False
+    d = _edit_distance(fa, fb)
+    longest = max(len(fa), len(fb))
+    if d <= 1:
+        return True
+    return d <= 2 and d * 4 <= longest
+
+
+def _separators_ok(text: str, matches: list[tuple[int, int, str]]) -> bool:
+    for left, right in zip(matches, matches[1:]):
+        sep = text[left[1] : right[0]]
+        if not sep or any(ch not in _JOIN_CHARS for ch in sep):
+            return False
+    return True
+
+
+def apply_custom_words(text: str, custom_words: Sequence[str]) -> str:
+    """Post-correct configured words/phrases in a transcript.
+
+    Exact case-insensitive matches adopt the configured spelling. Fuzzy
+    matches are strict: only whole 6+ letter non-common words/phrases within
+    a small edit distance are replaced, keeping surrounding punctuation and
+    untouched text byte-for-byte.
+    """
+    if not text:
+        return text
+    words = normalize_stt_custom_words(list(custom_words))
+    if not words:
+        return text
+    entries: list[tuple[str, list[str]]] = []
+    for word in words:
+        tokens = [m.group(0).casefold() for m in _WORD_RE.finditer(word)]
+        if tokens:
+            entries.append((word, tokens))
+    if not entries:
+        return text
+    matches = [(m.start(), m.end(), m.group(0)) for m in _WORD_RE.finditer(text)]
+    if not matches:
+        return text
+    max_n = max(len(tokens) for _, tokens in entries)
+    parts: list[str] = []
+    cursor = 0
+    i = 0
+    while i < len(matches):
+        found: tuple[int, str] | None = None
+        # Exact matches first, longest phrase first.
+        for n in range(min(max_n, len(matches) - i), 0, -1):
+            window = matches[i : i + n]
+            if not _separators_ok(text, window):
+                continue
+            lowered = [m[2].casefold() for m in window]
+            for word, tokens in entries:
+                if len(tokens) == n and tokens == lowered:
+                    found = (n, word)
+                    break
+            if found:
+                break
+        if found is None:
+            # Fuzzy matches, longest phrase first, then smallest edit distance.
+            for n in range(min(max_n, len(matches) - i), 0, -1):
+                window = matches[i : i + n]
+                if not _separators_ok(text, window):
+                    continue
+                lowered = [m[2].casefold() for m in window]
+                if any(token in _COMMON_WORDS for token in lowered):
+                    continue
+                target = " ".join(lowered)
+                best: tuple[int, str] | None = None
+                best_d = 99
+                for word, tokens in entries:
+                    if len(tokens) != n:
+                        continue
+                    source = " ".join(tokens)
+                    if _near_match(source, target):
+                        d = _edit_distance(_fold_repeats(source), _fold_repeats(target))
+                        if d < best_d:
+                            best, best_d = (n, word), d
+                if best is not None:
+                    found = best
+                    break
+        if found is not None:
+            n, word = found
+            start, end = matches[i][0], matches[i + n - 1][1]
+            parts.append(text[cursor:start])
+            parts.append(word)
+            cursor = end
+            i += n
+        else:
+            i += 1
+    parts.append(text[cursor:])
+    return "".join(parts)
+
 
 class OpenAITranscription:
-    def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai", language: str = ""):
+    def __init__(
+        self,
+        model: str,
+        api_key: str | None,
+        base_url: str,
+        vendor: str = "openai",
+        language: str = "",
+        custom_words: Sequence[str] = (),
+    ):
         self.model = model
         self.vendor = vendor
         self.name = f"{vendor}:{model}"
         self._key = api_key
         self.base_url = base_url
         self.language = normalize_language(language)
+        self.custom_words = normalize_stt_custom_words(list(custom_words))
         self.last_ms = 0.0
         self.last_request: dict[str, str] = {}  # form fields of the last call (tests, logs); never the key
 
@@ -135,6 +298,8 @@ class OpenAITranscription:
         data = {"model": self.model, "response_format": "json"}
         if self.language:
             data["language"] = self.language
+        if self.custom_words:
+            data["prompt"] = ", ".join(self.custom_words)
         return data
 
     @property
@@ -157,25 +322,40 @@ class OpenAITranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        return (resp.json().get("text") or "").strip()
+        return apply_custom_words((resp.json().get("text") or "").strip(), self.custom_words)
 
 
 class GeminiTranscription:
     _PROMPT = "Transcribe this audio verbatim. Return only the spoken words, or an empty string if there is no speech."
 
-    def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
+    def __init__(
+        self,
+        model: str,
+        api_key: str | None,
+        base_url: str,
+        language: str = "",
+        custom_words: Sequence[str] = (),
+    ):
         self.model = (model or "gemini-3.5-flash-lite").removeprefix("models/")
         self.name = f"gemini:{self.model}"
         self._key = api_key
         self.base_url = base_url
         self.language = normalize_language(language)
+        self.custom_words = normalize_stt_custom_words(list(custom_words))
         self.last_ms = 0.0
 
     @property
     def prompt(self) -> str:
-        if not self.language:
-            return self._PROMPT
-        return f"The speaker uses {language_name(self.language)}. " + self._PROMPT
+        prompt = self._PROMPT
+        if self.language:
+            prompt = f"The speaker uses {language_name(self.language)}. " + prompt
+        if self.custom_words:
+            prompt += (
+                "\nUse these exact spellings for names, products or terms you hear: "
+                + ", ".join(self.custom_words)
+                + "."
+            )
+        return prompt
 
     @property
     def key_missing(self) -> bool:
@@ -213,7 +393,7 @@ class GeminiTranscription:
             for part in cand.get("content", {}).get("parts", [])
             if part.get("text") and not part.get("thought")
         ]
-        return "".join(parts).strip()
+        return apply_custom_words("".join(parts).strip(), self.custom_words)
 
 
 class LocalURLError(ValueError):
@@ -250,8 +430,22 @@ class LocalWhisper(OpenAITranscription):
     refused (never followed), proxy settings from the environment are ignored
     (a proxy would carry the audio off the Mac), and no key is sent."""
 
-    def __init__(self, model: str, base_url: str, language: str = "", timeout_s: float = 60.0):
-        super().__init__(model or LOCAL_DEFAULT_MODEL, None, loopback_url(base_url), LOCAL_VENDOR, language)
+    def __init__(
+        self,
+        model: str,
+        base_url: str,
+        language: str = "",
+        timeout_s: float = 60.0,
+        custom_words: Sequence[str] = (),
+    ):
+        super().__init__(
+            model or LOCAL_DEFAULT_MODEL,
+            None,
+            loopback_url(base_url),
+            LOCAL_VENDOR,
+            language,
+            custom_words,
+        )
         self.timeout_s = timeout_s
 
     @property
@@ -299,11 +493,12 @@ class LocalWhisper(OpenAITranscription):
                 f"Local Whisper error (HTTP {resp.status_code}). Try again or type.",
             )
         try:
-            return (resp.json().get("text") or "").strip()
+            text = (resp.json().get("text") or "").strip()
         except (ValueError, AttributeError):
             raise LocalSpeechError(
                 "Local Whisper answer unreadable.", "Local Whisper returned an unreadable answer."
             ) from None
+        return apply_custom_words(text, self.custom_words)
 
 
 async def probe_local(base_url: str, timeout_s: float = 1.0) -> str:
@@ -350,10 +545,11 @@ class DeepSeekTranscription:
 
     MAX_SECONDS = 120.0  # DeepSeek's per-request audio cap
 
-    def __init__(self, api_key: str | None, base_url: str):
+    def __init__(self, api_key: str | None, base_url: str, custom_words: Sequence[str] = ()):
         self.name = "deepseek:asr"
         self._key = api_key
         self.base_url = base_url
+        self.custom_words = normalize_stt_custom_words(list(custom_words))
         self.last_ms = 0.0
 
     @property
@@ -377,7 +573,7 @@ class DeepSeekTranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        return (resp.json().get("text") or "").strip()
+        return apply_custom_words((resp.json().get("text") or "").strip(), self.custom_words)
 
 
 class SpeechOff(RuntimeError):
@@ -395,8 +591,9 @@ class OffSTT:
 
 
 class FakeSTT:
-    def __init__(self, text: str = ""):
+    def __init__(self, text: str = "", custom_words: Sequence[str] = ()):
         self.text = text
+        self.custom_words = normalize_stt_custom_words(list(custom_words))
         self.name = "fake"
         self.calls = 0
 
@@ -406,7 +603,7 @@ class FakeSTT:
         words = self.text.split()
         secs = len(pcm) / 2 / rate
         n = max(1, min(len(words), int(secs * 3)))
-        return " ".join(words[:n])
+        return apply_custom_words(" ".join(words[:n]), self.custom_words)
 
 
 def voice_stays_local(config: Config) -> bool:
@@ -419,18 +616,19 @@ def voice_stays_local(config: Config) -> bool:
 def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
     language = getattr(config, "stt_language", "")
+    words = getattr(config, "stt_custom_words", [])
     if vendor == "fake":
-        return FakeSTT(model)
+        return FakeSTT(model, words)
     if vendor == "off":
         return OffSTT()
     if vendor == LOCAL_VENDOR:
-        return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
+        return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language, custom_words=words)
     if vendor in {"openai", "groq", "openai-compatible"}:
-        return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
+        return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language, words)
     if vendor == "deepseek":
-        return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
+        return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"), words)
     if is_local(spec):
-        return LocalTranscription(spec, normalize_language(language))
+        return LocalTranscription(spec, normalize_language(language), words)
     if vendor == "gemini":
-        return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"), language)
+        return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"), language, words)
     raise ValueError(f"unknown STT {spec!r}")

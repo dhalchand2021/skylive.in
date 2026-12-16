@@ -23,6 +23,7 @@ public final class BrainProcess {
     /// The command of the brain this object started last (nil before the first start).
     public private(set) var lastCommand: BrainLaunch.Command?
     private(set) var keysPrint: Int?
+    private(set) var customWordsPrint: Int?
     private var stdinPipe: Pipe?
     /// The owner token of the brain this object started, and where it
     /// listens (public #958). Behind a lock: start() runs on `queue` and can
@@ -141,11 +142,13 @@ public final class BrainProcess {
 
     /// Make sure a brain answers at `brainURL`. Starts one with `providerSpec`
     /// when the URL is local and nothing listens; restarts our own child when
-    /// the spec or a key changed. `keys` (the Keychain read) is called only for
-    /// a brain this object starts or already owns. Calls `done` on the main queue.
-    /// `arguments`: extra `serve` flags (voice settings); a change restarts our child too.
+    /// the spec, a key, the voice arguments or the custom words changed.
+    /// `keys` (the Keychain read) is called only for a brain this object starts
+    /// or already owns. Calls `done` on the main queue.
+    /// `arguments`: extra `serve` flags (voice settings).
     public func ensure(brainURL: String, providerSpec: String, arguments: [String] = [],
-                       keys: @escaping () -> [String: String], done: @escaping (Outcome) -> Void) {
+                       customWords: [String] = [], keys: @escaping () -> [String: String],
+                       done: @escaping (Outcome) -> Void) {
         guard let ep = BrainLaunch.localEndpoint(brainURL) else {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
             return
@@ -155,7 +158,8 @@ public final class BrainProcess {
             if running {
                 let k = keys()
                 current = k
-                if spec != providerSpec || args != arguments || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+                if spec != providerSpec || args != arguments || keysPrint != BrainLaunch.fingerprint(k)
+                    || customWordsPrint != BrainLaunch.customWordsFingerprint(customWords) { stopNow() }
             }
             // The brain URL changed (another port) while our brain runs, maybe
             // on the port it moved to: it is not the brain for this URL, and a
@@ -186,7 +190,7 @@ public final class BrainProcess {
                 port = next
             }
             let outcome = start(host: ep.host, port: port, requested: ep.port, providerSpec: providerSpec,
-                                arguments: arguments, keys: current ?? keys())
+                                arguments: arguments, customWords: customWords, keys: current ?? keys())
             DispatchQueue.main.async { done(outcome) }
         }
     }
@@ -228,7 +232,7 @@ public final class BrainProcess {
     }
 
     func start(host: String, port: Int, requested: Int? = nil, providerSpec: String, arguments: [String] = [],
-               keys: [String: String]) -> Outcome {
+               customWords: [String] = [], keys: [String: String]) -> Outcome {
         let cmd: BrainLaunch.Command
         do {
             cmd = try BrainLaunch.command(
@@ -243,7 +247,8 @@ public final class BrainProcess {
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
         let token = BrainLaunch.newOwnerToken()
-        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
+        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token,
+                                                     customWords: customWords)
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
         // The last run's log moves to brain.1.log first, so a restart after the
@@ -265,6 +270,7 @@ public final class BrainProcess {
         spec = providerSpec
         args = arguments
         keysPrint = BrainLaunch.fingerprint(keys)
+        customWordsPrint = BrainLaunch.customWordsFingerprint(customWords)
         stdinPipe = pipe
         let deadline = Date().addingTimeInterval(startTimeout)
         while Date() < deadline {
@@ -304,6 +310,7 @@ public final class BrainProcess {
         spec = nil
         args = []
         keysPrint = nil
+        customWordsPrint = nil
     }
 
     /// Stop the brain we started (no-op for a brain someone else runs).

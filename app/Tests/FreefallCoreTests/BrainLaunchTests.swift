@@ -56,6 +56,42 @@ import Testing
         #expect(BrainLaunch.childEnvironment(base: [BrainLaunch.ownerTokenEnv: b], keys: [:], ownerToken: a)[BrainLaunch.ownerTokenEnv] == a)
     }
 
+    @Test func customWordsNormalizeDedupeAndCap() {
+        let words = ["  Jev ", "jev", "", "   ", "Kubernetes", "JEFF"]
+        #expect(BrainLaunch.normalizeCustomWords(words) == ["Jev", "Kubernetes", "JEFF"])
+        #expect(BrainLaunch.parseCustomWords(" Jev, jev\n\nKubernetes,  ") == ["Jev", "Kubernetes"])
+        let many = (0..<150).map { "Word\($0)" }
+        let capped = BrainLaunch.normalizeCustomWords(many)
+        #expect(capped.count == BrainLaunch.maxCustomWords)
+        #expect(capped.first == "Word0" && capped.last == "Word99")
+        #expect(BrainLaunch.normalizeCustomWords([]).isEmpty)
+    }
+
+    @Test func childEnvironmentForwardsCustomWordsOnlyWhenNonEmpty() {
+        let env = BrainLaunch.childEnvironment(base: ["PATH": "/usr/bin"], keys: [:],
+                                               customWords: [" Jev ", "jev", "Kubernetes"])
+        #expect(env["FREEFALL_STT_CUSTOM_WORDS"] == "Jev,Kubernetes")
+        // An empty list must not set the variable (even empty), so a
+        // config.toml stt_custom_words value stays intact in the brain.
+        let absent = BrainLaunch.childEnvironment(base: ["PATH": "/usr/bin"], keys: [:], customWords: [])
+        #expect(absent["FREEFALL_STT_CUSTOM_WORDS"] == nil)
+        let blank = BrainLaunch.childEnvironment(base: ["PATH": "/usr/bin"], keys: [:], customWords: ["  ", ""])
+        #expect(blank["FREEFALL_STT_CUSTOM_WORDS"] == nil)
+        // A value already in the base environment is left untouched.
+        let inherited = BrainLaunch.childEnvironment(base: ["FREEFALL_STT_CUSTOM_WORDS": "old"], keys: [:], customWords: [])
+        #expect(inherited["FREEFALL_STT_CUSTOM_WORDS"] == "old")
+        let many = (0..<150).map { "Word\($0)" }
+        let forwarded = BrainLaunch.childEnvironment(base: [:], keys: [:], customWords: many)["FREEFALL_STT_CUSTOM_WORDS"] ?? ""
+        #expect(forwarded.split(separator: ",").count == BrainLaunch.maxCustomWords)
+    }
+
+    @Test func customWordsFingerprintChangesWithTheList() {
+        let a = BrainLaunch.customWordsFingerprint(["Jev", "Kubernetes"])
+        #expect(a == BrainLaunch.customWordsFingerprint([" Jev ", "jev", "Kubernetes"]))
+        #expect(a != BrainLaunch.customWordsFingerprint(["Jev"]))
+        #expect(a != BrainLaunch.customWordsFingerprint([]))
+    }
+
     @Test func keyFingerprintChangesWithTheKey() {
         let a = BrainLaunch.fingerprint(["OPENROUTER_API_KEY": "one"])
         #expect(a == BrainLaunch.fingerprint(["OPENROUTER_API_KEY": "one", "OPENAI_API_KEY": ""]))

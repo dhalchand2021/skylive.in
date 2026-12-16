@@ -388,9 +388,10 @@ def preload(spec: str) -> None:
 
 
 class LocalTranscription:
-    def __init__(self, spec: str, language_hint: str = ""):
+    def __init__(self, spec: str, language_hint: str = "", custom_words: Iterable[str] = ()):
         self.name = spec
         self.language_hint = language_hint
+        self.custom_words = list(custom_words)
         self.last_ms = 0.0
 
     async def warm(self) -> None:
@@ -401,4 +402,8 @@ class LocalTranscription:
         t0 = time.perf_counter()
         text = await asyncio.to_thread(_run, self.name, pcm, rate, self.language_hint)
         self.last_ms = (time.perf_counter() - t0) * 1000
+        if self.custom_words:
+            from .stt import apply_custom_words
+
+            text = apply_custom_words(text, self.custom_words)
         return text
