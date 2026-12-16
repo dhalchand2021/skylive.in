@@ -73,57 +73,34 @@ pub fn query_focused_monitor() -> MonitorGeometry {
 
 /// Instant OS-native commands that bypass the Vision LLM completely (< 5 ms),
 /// matching macOS Freefall's instant commands + Hyprland native window control.
-pub fn try_instant_command(
-    text: &str,
-    allow_live: bool,
-    vmouse: &mut Option<VirtualMouse>,
-) -> Option<(String, String)> {
+pub fn try_instant_command(text: &str, allow_live: bool, vmouse: &mut Option<VirtualMouse>) -> Option<(String, bool)> {
     let t = text.trim().to_ascii_lowercase();
-    let orig = text.trim();
-
-    if t == "scroll down" || orig == "下にスクロール" || orig == "下スクロール" {
-        if allow_live {
-            if let Some(m) = vmouse.as_mut() {
-                let _ = m.scroll(-4);
+    let (cmd, delta) = match t.as_str() {
+        "scroll down" | "下にスクロール" | "下スクロール" => ("scroll down 4".to_string(), Some(-4)),
+        "scroll up" | "上にスクロール" | "上スクロール" => ("scroll up 4".to_string(), Some(4)),
+        "fullscreen" | "フルスクリーン" | "全画面" => ("fullscreen 1".into(), None),
+        "toggle float" | "フローティング" => ("togglefloating".into(), None),
+        _ => {
+            let n = t
+                .strip_prefix("workspace ")
+                .or_else(|| t.strip_prefix("ワークスペース"))?
+                .trim()
+                .parse::<u8>()
+                .ok()?;
+            if !(1..=10).contains(&n) {
+                return None;
             }
+            (format!("workspace {n}"), None)
         }
-        return Some(("scroll down 4".into(), "下にスクロールしました".into()));
-    }
-    if t == "scroll up" || orig == "上にスクロール" || orig == "上スクロール" {
-        if allow_live {
-            if let Some(m) = vmouse.as_mut() {
-                let _ = m.scroll(4);
-            }
-        }
-        return Some(("scroll up 4".into(), "上にスクロールしました".into()));
-    }
-    if t == "fullscreen" || orig == "フルスクリーン" || orig == "全画面" {
-        if allow_live {
-            let _ = hypr_ipc("dispatch fullscreen 1");
-        }
-        return Some(("hypr fullscreen".into(), "フルスクリーンを切り替えました".into()));
-    }
-    if t == "toggle float" || orig == "フローティング" {
-        if allow_live {
-            let _ = hypr_ipc("dispatch togglefloating");
-        }
-        return Some(("hypr togglefloating".into(), "フローティングを切り替えました".into()));
-    }
-    // Workspace switch: "workspace 2" / "ワークスペース2"
-    if let Some(rest) = t
-        .strip_prefix("workspace ")
-        .or_else(|| orig.strip_prefix("ワークスペース"))
-    {
-        if let Ok(n) = rest.trim().parse::<u8>() {
-            if (1..=10).contains(&n) {
-                if allow_live {
-                    let _ = hypr_ipc(&format!("dispatch workspace {n}"));
-                }
-                return Some((format!("hypr workspace {n}"), format!("ワークスペース {n} へ移動")));
-            }
-        }
-    }
-    None
+    };
+    let ok = if !allow_live {
+        false
+    } else if let Some(delta) = delta {
+        vmouse.as_mut().is_some_and(|m| m.scroll(delta).is_ok())
+    } else {
+        hypr_ipc(&format!("dispatch {cmd}")).as_deref().map(str::trim) == Some("ok")
+    };
+    Some((cmd, ok))
 }
 
 /// Execute a key chord via `wtype` (e.g., `ctrl+c`, `alt+tab`, `enter`).
@@ -219,4 +196,20 @@ pub fn query_rich_window_context() -> String {
         }
     }
     out.join(" | ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_device_and_preview_never_report_success() {
+        assert_eq!(
+            try_instant_command("scroll up", true, &mut None),
+            Some(("scroll up 4".into(), false))
+        );
+        assert_eq!(
+            try_instant_command("workspace 1", false, &mut None),
+            Some(("workspace 1".into(), false))
+        );
+    }
 }
