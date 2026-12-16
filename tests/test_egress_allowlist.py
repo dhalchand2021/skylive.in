@@ -29,6 +29,7 @@ def _cfg(**kw):
         ("provider", "ollama:llama3"),  # the default address is loopback
         ("provider", "lmstudio:x"),
         ("decider", "nemotron"),  # its default server is 127.0.0.1
+        ("decider", "strands"),  # the same default
         ("decider", "structured:ollama:llama3"),
         ("live provider", "gemini-live:gemini-4-live"),
     ],
@@ -66,6 +67,9 @@ def test_a_self_hosted_server_off_this_computer_is_not_local():
     cfg.base_urls["nemotron"] = "https://decide.example.com/v1"
     with pytest.raises(ValueError, match="not allowed"):
         egress.check("decider", "nemotron", cfg)
+    cfg.base_urls["strands"] = "https://decide.example.com/v1"
+    with pytest.raises(ValueError, match="not allowed"):
+        egress.check("decider", "strands", cfg)
 
 
 def test_the_users_allowlist_widens_the_choice():

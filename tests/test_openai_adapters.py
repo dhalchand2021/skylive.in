@@ -9,6 +9,7 @@ from freefall.decide.base import Question
 from freefall.decide.jev import JevDecider
 from freefall.decide.nemotron import NemotronDecider
 from freefall.decide.openai_decisions import OpenAIDecisions
+from freefall.decide.strands import StrandsDecider
 from freefall.decide.structured import StructuredDecider
 from freefall.providers.base import Frame, Message, ProviderError, ToolSpec
 from freefall.providers.openai_realtime import OpenAIRealtime
@@ -30,6 +31,7 @@ def mock_http(handler):
         patch("httpx.AsyncClient", return_value=client),
         patch("freefall.decide.openai_decisions.client", return_value=client),
         patch("freefall.decide.nemotron.client", return_value=client),
+        patch("freefall.decide.strands.client", return_value=client),
     ):
         yield client
 
@@ -128,6 +130,85 @@ class AdapterTests(IsolatedAsyncioTestCase):
             (d.model, d.base_url), ("nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4", "http://127.0.0.1:18004/v1")
         )
         self.assertIsNone(_key_vendor("nemotron"))
+
+    async def test_strands(self):
+        def handle(request):
+            self.assertEqual(str(request.url), "http://127.0.0.1:8000/v1/systemone")
+            self.assertNotIn("authorization", request.headers)
+            body = json.loads(request.content)
+            self.assertEqual(body["state"], {"text": "hi", "context": {}})
+            self.assertEqual(body["images"], ["YWJj"])
+            self.assertEqual(body["questions"]["done"]["type"], "noul")
+            self.assertEqual(len(body["questions"]["risk"]["criteria"]), 3)  # a list: the server's score schema
+            # A `strands-decider serve` reply.
+            return httpx.Response(
+                200,
+                json={
+                    "model": "strands-decider-E2B-gemma4-v2-2611",
+                    "answers": {
+                        "done": {"type": "noul", "noul": 0.9},
+                        "target": {
+                            "type": "choice",
+                            "choice": "b",
+                            "probabilities": {"a": 0.2, "b": 0.8},
+                            "confidence": 0.6,
+                        },
+                        "risk": {
+                            "type": "score",
+                            "score": 0.4,
+                            "legend": {"0": "x"},
+                            "probabilities": {"0": 0.6},
+                            "confidence": 0.7,
+                        },
+                    },
+                    "usage": {"input_tokens": 90, "output_tokens": 1},
+                    "latency_ms": 12.3,
+                },
+            )
+
+        with mock_http(handle):
+            result = await StrandsDecider().decide(QUESTIONS, text="hi", images=[FRAME])
+        self.assertEqual((result[0].probability, result[1].choice, result[2].score), (0.9, "b", 0.4))
+        self.assertEqual(result[0].backend, "strands:StrandsAgents/strands-decider-E2B-gemma4-v2-2611")
+
+    async def test_strands_answers_a_screenshot_alone(self):
+        def handle(request):
+            body = json.loads(request.content)
+            self.assertEqual((body["state"]["text"], body["images"]), ("", ["YWJj"]))
+            return httpx.Response(200, json={"answers": {"done": {"type": "noul", "noul": 0.2}}})
+
+        with mock_http(handle):
+            result = await StrandsDecider().decide(QUESTIONS[:1], images=[FRAME])
+        self.assertEqual(result[0].probability, 0.2)
+
+    async def test_strands_error_status_is_malformed(self):
+        from freefall.decide.base import MalformedDecision
+
+        with mock_http(lambda request: httpx.Response(422, json={"detail": "secret detail"})):
+            with self.assertRaises(MalformedDecision) as caught:
+                await StrandsDecider().decide(QUESTIONS[:1], text="hi")
+        self.assertNotIn("secret", str(caught.exception))
+
+    async def test_strands_missing_answer_is_malformed(self):
+        from freefall.decide.base import MalformedDecision
+
+        reply = {"answers": {"done": {"type": "noul", "noul": 0.9}}}  # no `target` or `risk`
+        with mock_http(lambda request: httpx.Response(200, json=reply)):
+            with self.assertRaises(MalformedDecision):
+                await StrandsDecider().decide(QUESTIONS, text="hi")
+
+    def test_strands_spec_needs_no_key(self):
+        from freefall.cli import _key_vendor
+        from freefall.config import Config
+        from freefall.decide import get_decider
+
+        with patch.dict("os.environ", {"FREEFALL_STRANDS_BASE_URL": "http://127.0.0.1:18005/v1"}):
+            d = get_decider("strands:StrandsAgents/strands-decider-E4B-gemma4-v2-2611", Config())
+        self.assertEqual(
+            (d.model, d.base_url), ("StrandsAgents/strands-decider-E4B-gemma4-v2-2611", "http://127.0.0.1:18005/v1")
+        )
+        self.assertTrue(d.text_only)
+        self.assertIsNone(_key_vendor("strands"))
 
     async def test_jev_text_only_omits_image_header(self):
         def handle(request):
