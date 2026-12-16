@@ -514,6 +514,7 @@ fn apply_compositor_shortcuts(cfg: &FreefallConfig) -> serde_json::Value {
          {talk_line}\n\
          o.bind(\"{}\", \"Freefall panel\", \"{cli} toggle\")\n\
          o.bind(\"{}\", \"Freefall stop\", \"{cli} abort\")\n\
+         o.bind(\"ESCAPE\", \"Freefall double Escape\", \"{cli} escape\", {{ non_consuming = true, dont_inhibit = true, submap_universal = true }})\n\
          -- <<< freefall-companion <<<",
         cfg.panel_key, cfg.stop_key
     );
@@ -641,6 +642,9 @@ pub struct PendingConfirm {
 pub struct CompanionState {
     session: Session,
     typing: Option<Child>,
+    paused: bool,
+    cursor_known: bool,
+    last_escape: Option<(Id, Instant)>,
     pub cursor_x: i32,
     pub cursor_y: i32,
     pub screen_w: i32,
@@ -671,12 +675,57 @@ pub struct CompanionState {
 }
 
 impl CompanionState {
+    fn double_escape(&mut self, now: Instant) -> bool {
+        let Some(a) = self.session.active() else {
+            self.last_escape = None;
+            return false;
+        };
+        if self
+            .last_escape
+            .is_some_and(|(id, t)| id == a.id && now.saturating_duration_since(t) <= Duration::from_millis(450))
+        {
+            self.last_escape = None;
+            return true;
+        }
+        self.last_escape = Some((a.id, now));
+        false
+    }
+
+    fn observe_cursor(&mut self, x: i32, y: i32) {
+        let changed = self.cursor_known && (self.cursor_x, self.cursor_y) != (x, y);
+        self.cursor_known = true;
+        self.cursor_x = x;
+        self.cursor_y = y;
+        // Allow the user to reach the confirmation buttons while input is blocked.
+        if changed && self.pending_confirm.is_none() && self.phase != "listening" {
+            if let Some(a) = self.session.active() {
+                if self.can_dispatch(a.id) {
+                    self.end(a.id);
+                    self.paused = true;
+                    self.reset_gen += 1;
+                    self.phase = "paused".into();
+                    self.label_text = "Paused".into();
+                    self.bubble_style = "say".into();
+                    self.bubble_text = "Paused. Resume and repeat your request.".into();
+                    self.planned_cmd.clear();
+                    self.target_x = -1;
+                    self.target_y = -1;
+                    self.updated_seq += 1;
+                }
+            }
+        }
+    }
+
     fn owns(&self, id: Id) -> bool {
         self.session.active().is_some_and(|a| a.id == id)
     }
 
     fn can_dispatch(&self, id: Id) -> bool {
-        self.owns(id) && self.config.mode == "live" && self.config.drive_consent && self.config.disclosure_accepted
+        !self.paused
+            && self.owns(id)
+            && self.config.mode == "live"
+            && self.config.drive_consent
+            && self.config.disclosure_accepted
     }
 
     fn decide(&mut self, token: &str, approved: bool, now: Instant) -> bool {
@@ -1479,17 +1528,37 @@ fn run_vision_turn(
             }
 
             // Serialize admission and dispatch with abort. Recheck after cursor travel.
-            let guard = state.lock().unwrap();
+            let mut guard = state.lock().unwrap();
             if !guard.can_dispatch(id)
                 || (risky && guard.config.confirm_risky && approved_focus.is_none())
                 || !target_matches()
             {
                 return false;
             }
+            if matches!(
+                live_action,
+                LiveAction::Click(..) | LiveAction::RightClick(..) | LiveAction::DoubleClick(..) | LiveAction::Move(..)
+            ) {
+                let Some((x, y)) = query_cursor_pos() else {
+                    return false;
+                };
+                guard.observe_cursor(x, y);
+                if !guard.can_dispatch(id) {
+                    return false;
+                }
+            }
             match live_action {
                 LiveAction::None => {}
                 LiveAction::Move(cx, cy) => {
-                    let _ = hypr_ipc(&format!("dispatch movecursor {cx} {cy}"));
+                    if hypr_ipc(&format!("dispatch movecursor {cx} {cy}"))
+                        .as_deref()
+                        .map(str::trim)
+                        == Some("ok")
+                    {
+                        guard.cursor_x = cx;
+                        guard.cursor_y = cy;
+                        guard.cursor_known = true;
+                    }
                 }
                 LiveAction::Click(cx, cy) | LiveAction::RightClick(cx, cy) | LiveAction::DoubleClick(cx, cy) => {
                     if hypr_ipc(&format!("dispatch movecursor {cx} {cy}"))
@@ -1499,6 +1568,9 @@ fn run_vision_turn(
                     {
                         return false;
                     }
+                    guard.cursor_x = cx;
+                    guard.cursor_y = cy;
+                    guard.cursor_known = true;
                     drop(guard);
                     let clicks = if matches!(live_action, LiveAction::DoubleClick(..)) {
                         2
@@ -1507,7 +1579,14 @@ fn run_vision_turn(
                     };
                     for i in 0..clicks {
                         thread::sleep(Duration::from_millis(if i == 0 { 18 } else { 45 }));
-                        let current = state.lock().unwrap();
+                        let mut current = state.lock().unwrap();
+                        if !current.owns(id) {
+                            return false;
+                        }
+                        let Some((x, y)) = query_cursor_pos() else {
+                            return false;
+                        };
+                        current.observe_cursor(x, y);
                         if !current.can_dispatch(id)
                             || (risky && current.config.confirm_risky && approved_focus.is_none())
                             || !target_matches()
@@ -1549,7 +1628,6 @@ fn run_vision_turn(
                     }
                 }
                 action @ (LiveAction::Press(_) | LiveAction::Type(_)) => {
-                    let mut guard = guard;
                     guard.typing = match action {
                         LiveAction::Press(chord) => spawn_key_chord(&chord),
                         LiveAction::Type(text) => Proc::new("wtype").arg("--").arg(text).spawn().ok(),
@@ -1673,7 +1751,7 @@ fn start_voice(
         if r.active {
             return true;
         }
-        if g.session.active().is_some() {
+        if g.paused || g.session.active().is_some() {
             return false;
         }
         r.session_id += 1;
@@ -1917,6 +1995,7 @@ fn handle_client(
             "screen_w": g.screen_w,
             "screen_h": g.screen_h,
             "phase": g.phase,
+            "paused":g.paused,
             "mode": g.config.mode,
             "expanded": g.expanded,
             "show_settings": g.show_settings,
@@ -2129,7 +2208,14 @@ fn handle_client(
         let max_steps = v.as_ref().and_then(|j| j["max_steps"].as_u64()).unwrap_or(3) as usize;
         let force_dry = v.as_ref().and_then(|j| j["dry_run"].as_bool()).unwrap_or(false);
         if !text.is_empty() {
-            let admitted = state.lock().unwrap().session.start(Input::Text);
+            let admitted = {
+                let mut g = state.lock().unwrap();
+                if g.paused {
+                    Err(freefall_rust_agent::session::Error::Busy)
+                } else {
+                    g.session.start(Input::Text)
+                }
+            };
             let Ok(id) = admitted else {
                 send_json(&mut stream, "409 Conflict", r#"{"error":"busy"}"#);
                 return;
@@ -2151,7 +2237,14 @@ fn handle_client(
             .unwrap_or_default();
         let force_dry = v.as_ref().and_then(|j| j["dry_run"].as_bool()).unwrap_or(false);
         if !text.is_empty() {
-            let admitted = state.lock().unwrap().session.start(Input::Text);
+            let admitted = {
+                let mut g = state.lock().unwrap();
+                if g.paused {
+                    Err(freefall_rust_agent::session::Error::Busy)
+                } else {
+                    g.session.start(Input::Text)
+                }
+            };
             let Ok(id) = admitted else {
                 send_json(&mut stream, "409 Conflict", r#"{"error":"busy"}"#);
                 return;
@@ -2239,10 +2332,30 @@ fn handle_client(
                 .status();
             std::process::exit(0);
         });
-    } else if method == "POST" && path == "/abort" {
+    } else if method == "POST" && path == "/resume" {
+        {
+            let mut g = state.lock().unwrap();
+            if g.paused {
+                g.paused = false;
+                g.phase = "idle".into();
+                g.label_text.clear();
+                g.bubble_text.clear();
+                g.bubble_style = "none".into();
+                g.updated_seq += 1;
+            }
+        }
+        send_json(&mut stream, "200 OK", r#"{"ok":true}"#);
+    } else if method == "POST" && matches!(path, "/abort" | "/escape") {
         {
             let mut r = recorder.lock().unwrap();
             let mut g = state.lock().unwrap();
+            if path == "/escape" && !g.double_escape(Instant::now()) {
+                drop(g);
+                drop(r);
+                send_json(&mut stream, "200 OK", r#"{"aborted":false}"#);
+                return;
+            }
+            g.last_escape = None;
             if let Some(a) = g.session.active() {
                 g.end(a.id);
             }
@@ -2252,7 +2365,7 @@ fn handle_client(
                 let _ = c.wait();
             }
             g.reset_gen += 1;
-            g.phase = "idle".into();
+            g.phase = if g.paused { "paused".into() } else { "idle".into() };
             g.label_text.clear();
             g.bubble_style = "none".into();
             g.bubble_text.clear();
@@ -2272,6 +2385,9 @@ fn initial_state(sw: i32, sh: i32, cfg: FreefallConfig) -> CompanionState {
     CompanionState {
         session: Session::default(),
         typing: None,
+        paused: false,
+        cursor_known: false,
+        last_escape: None,
         cursor_x: sw / 2,
         cursor_y: sh / 2,
         screen_w: sw,
@@ -2330,11 +2446,15 @@ pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
         thread::spawn(move || {
             let mut ticks = 0u64;
             loop {
+                let before = {
+                    let g = st.lock().unwrap();
+                    (g.cursor_x, g.cursor_y, g.session.active())
+                };
                 if let Some((x, y)) = query_cursor_pos() {
                     let mut g = st.lock().unwrap();
-                    if g.cursor_x != x || g.cursor_y != y {
-                        g.cursor_x = x;
-                        g.cursor_y = y;
+                    // Discard readings that raced a synthetic warp or session transition.
+                    if before == (g.cursor_x, g.cursor_y, g.session.active()) {
+                        g.observe_cursor(x, y);
                     }
                 }
                 ticks += 1;
@@ -2367,6 +2487,71 @@ pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interruption_samples() {
+        let state = Arc::new(Mutex::new(initial_state(
+            800,
+            600,
+            FreefallConfig {
+                mode: "live".into(),
+                drive_consent: true,
+                disclosure_accepted: true,
+                ..Default::default()
+            },
+        )));
+        let recorder = Arc::new(Mutex::new(VoiceRecorder {
+            child: None,
+            pcm_buf: Arc::default(),
+            active: false,
+            session_id: 0,
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let post = |route: &str| {
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            write!(client, "POST /{route} HTTP/1.1\r\nContent-Length: 0\r\n\r\n").unwrap();
+            handle_client(
+                listener.accept().unwrap().0,
+                state.clone(),
+                recorder.clone(),
+                Arc::default(),
+            );
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"));
+        };
+        let mut samples = [Vec::new(), Vec::new()];
+        for _ in 0..30 {
+            let id = {
+                let mut st = state.lock().unwrap();
+                st.observe_cursor(10, 10);
+                let id = st.session.start(Input::Text).unwrap();
+                st.observe_cursor(10, 10);
+                assert!(st.can_dispatch(id));
+                id
+            };
+            post("escape");
+            assert!(state.lock().unwrap().can_dispatch(id));
+            let t = Instant::now();
+            post("escape");
+            assert!(!state.lock().unwrap().can_dispatch(id));
+            samples[0].push(t.elapsed());
+            {
+                let mut st = state.lock().unwrap();
+                let id = st.session.start(Input::Text).unwrap();
+                let t = Instant::now();
+                st.observe_cursor(11, 10);
+                assert!(st.paused && !st.can_dispatch(id));
+                samples[1].push(t.elapsed());
+            }
+            post("resume");
+            assert!(!state.lock().unwrap().paused);
+        }
+        for times in &mut samples {
+            times.sort();
+            eprintln!("State transition p95: {:?}", times[28]);
+        }
+    }
 
     #[test]
     fn approvals_are_single_use_and_expire() {

@@ -98,6 +98,9 @@ case "${1:-start}" in
     TEXT="$*"
     python3 -c 'import json,sys,urllib.request; urllib.request.urlopen(urllib.request.Request(f"http://{sys.argv[1]}/ask", data=json.dumps({"text":sys.argv[2]}).encode(), headers={"Content-Type":"application/json"}), timeout=5)' "$ADDR" "$TEXT"
     ;;
+  escape|resume)
+    curl -sf --max-time 2 -X POST "http://${ADDR}/$1" >/dev/null || true
+    ;;
   abort)
     curl -sf --max-time 2 -X POST "http://${ADDR}/abort" >/dev/null || true
     ;;
@@ -105,7 +108,7 @@ case "${1:-start}" in
     curl -sf --max-time 2 "http://${ADDR}/state" && echo ""
     ;;
   *)
-    echo "Usage: $0 {start|stop|restart|open|toggle|settings|onboarding|voice|voice-start|voice-stop|ask <text>|abort|status}" >&2
+    echo "Usage: $0 {start|stop|restart|open|toggle|settings|onboarding|voice|voice-start|voice-stop|ask <text>|escape|resume|abort|status}" >&2
     exit 1
     ;;
 esac
