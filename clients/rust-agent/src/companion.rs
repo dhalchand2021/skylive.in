@@ -870,6 +870,37 @@ fn hypr_ipc(cmd: &str) -> Option<String> {
     Some(out)
 }
 
+/// Sentinel Line-1 command signalling that the named target is absent from
+/// the frame (Round-1 SM04: previously a hallucinated click plan was emitted).
+const ABSENCE_SENTINEL: &str = "not found";
+
+/// True when the model reported the named target as missing rather than
+/// inventing coordinates. Matches the sentinel exactly or as a leading phrase
+/// on Line 1, so ordinary prose cannot accidentally suppress an action.
+fn absence_reported(cmd_line: &str) -> bool {
+    let lowered = cmd_line.trim().to_ascii_lowercase();
+    let normalized = lowered.trim_end_matches('.').trim();
+    normalized == ABSENCE_SENTINEL
+        || normalized.starts_with(&format!("{ABSENCE_SENTINEL} "))
+}
+
+/// Pure scrollability-probe stdout parser (see scroll_precheck).
+fn scroll_precheck_from_stdout(bytes: &[u8]) -> Option<bool> {
+    let json: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    json.get("scrollable").and_then(|v| v.as_bool())
+}
+
+/// Optional scrollability probe (env FREEFALL_SCROLL_PROBE): a command whose
+/// stdout is JSON {"scrollable":bool}. Some(false) blocks the scroll with an
+/// explicit "No scrollable region"; None means we cannot prove a scrollable
+/// region exists, so we warn instead of silently claiming success (Round-1
+/// SM07 reported ok:true on a page with no overflow).
+fn scroll_precheck() -> Option<bool> {
+    let probe = std::env::var("FREEFALL_SCROLL_PROBE").ok()?;
+    let out = std::process::Command::new("sh").arg("-c").arg(&probe).output().ok()?;
+    scroll_precheck_from_stdout(&out.stdout)
+}
+
 pub fn query_cursor_pos() -> Option<(i32, i32)> {
     let raw = hypr_ipc("cursorpos")?;
     let mut parts = raw.trim().split(',');
@@ -1458,7 +1489,7 @@ fn run_vision_turn(
     let system_prompt = format!(
         "You are a fast, friendly desktop companion viewing a {cap_w}x{cap_h} image ({win_ctx}). \
          Reply in EXACTLY two lines:\n\
-         Line 1: One Freefall command (`click <x> <y>`, `type <text>`, `press <chord>`, `scroll down 3`, or `done`) with integer coords in 0..{} and 0..{}.\n\
+         Line 1: One Freefall command (`click <x> <y>`, `type <text>`, `press <chord>`, `scroll down 3`, or `done`) with integer coords in 0..{} and 0..{}. If the named target is not visible, reply Line 1 exactly `not found` instead of guessing coordinates.\n\
          Line 2: A very short explanation (<= 40 chars) in {lang_hint} of what you see or will do.",
         cap_w.saturating_sub(1),
         cap_h.saturating_sub(1)
@@ -1496,6 +1527,21 @@ fn run_vision_turn(
                 .next()
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| format!("Plan: {cmd_line}"));
+
+            // Round-1 SM04: refuse to invent coordinates for a missing target.
+            if absence_reported(&cmd_line) {
+                let mut st = state.lock().unwrap();
+                if !st.owns(id) {
+                    return false;
+                }
+                st.phase = "error".into();
+                st.label_text = "Target not found".into();
+                st.bubble_text = st.label_text.clone();
+                st.ai_reply = st.label_text.clone();
+                st.pending_confirm = None;
+                st.updated_seq += 1;
+                return false;
+            }
 
             let verdict = parse_and_check(&cmd_line, cap_w as i32, cap_h as i32);
             enum LiveAction {
@@ -1939,6 +1985,27 @@ fn run_vision_turn(
                         }
                         LiveAction::Scroll(delta) => {
                             drop(guard);
+                            // Round-1 SM07: never claim scroll success without proof
+                            // that a scrollable region exists.
+                            match scroll_precheck() {
+                                Some(false) => {
+                                    let mut st = state.lock().unwrap();
+                                    if !st.owns(id) {
+                                        return false;
+                                    }
+                                    st.label_text = "No scrollable region".into();
+                                    st.bubble_text = st.label_text.clone();
+                                    st.ai_reply = st.label_text.clone();
+                                    st.updated_seq += 1;
+                                    return false;
+                                }
+                                None => {
+                                    eprintln!(
+                                        "[freefall] scroll: scrollability unverified (set FREEFALL_SCROLL_PROBE to check)"
+                                    );
+                                }
+                                Some(true) => {}
+                            }
                             for _ in 0..delta.unsigned_abs().min(20) {
                                 let current = state.lock().unwrap();
                                 if !current.can_dispatch(id)
@@ -3260,5 +3327,24 @@ mod tests {
             }
             st.end(next);
         }
+    }
+
+    #[test]
+    fn absence_sentinel_recognized_and_rejected_as_click() {
+        assert!(absence_reported("not found"));
+        assert!(absence_reported("NOT FOUND"));
+        assert!(absence_reported("not found."));
+        assert!(absence_reported("not found in view"));
+        assert!(!absence_reported("click 10 20"));
+        assert!(!absence_reported("done"));
+        assert!(!absence_reported("not foundry"));
+    }
+
+    #[test]
+    fn scroll_precheck_parses_the_probe_contract() {
+        assert_eq!(scroll_precheck_from_stdout(br#"{"scrollable":true}"#), Some(true));
+        assert_eq!(scroll_precheck_from_stdout(br#"{"scrollable":false}"#), Some(false));
+        assert_eq!(scroll_precheck_from_stdout(b"not json"), None);
+        assert_eq!(scroll_precheck_from_stdout(br#"{"scrollable":"yes"}"#), None);
     }
 }
