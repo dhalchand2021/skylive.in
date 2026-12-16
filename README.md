@@ -17,12 +17,18 @@
 <p align="center"><b>Freefall for Omarchy — ultra-low-latency Linux Wayland companion built in Rust + Quickshell.</b></p>
 
 > [!NOTE]
-> **About this fork:** This is an **Omarchy-optimized** fork of [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall). Alongside upstream's macOS app and Python brain, it adds a native **Rust + Quickshell Wayland companion** tailored for **Omarchy (Hyprland)** with full macOS UI parity, speculative vision pre-warm, zero-disk PipeWire voice capture, pure-Rust `/dev/uinput` pointer execution, and a native Omarchy Top Bar widget.
+> **About this fork:** [`freefall-omarchy-optimized`](https://github.com/takuya-fujimura/freefall-omarchy-optimized) is an **Omarchy-optimized** fork of [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall). Alongside upstream's macOS app and Python brain, it adds a native **Rust + Quickshell Wayland companion** tailored for **Omarchy (Hyprland)** — live-themed from `~/.local/state/omarchy/current/theme/colors.toml`, with razor-sharp Omarchy UI, a native Omarchy Top Bar widget (`WidgetButton` + `PopupCard`), speculative vision pre-warm, zero-disk PipeWire voice capture, and pure-Rust `/dev/uinput` pointer execution.
+
+<p align="center">
+  <img src="clients/linux-companion/assets/omarchy-popover.png" alt="Freefall for Omarchy Popover" width="290">
+  &nbsp;&nbsp;
+  <img src="clients/linux-companion/assets/omarchy-settings.png" alt="Freefall for Omarchy Settings" width="510">
+</p>
 
 ### Quickstart on Omarchy
 
 ```bash
-git clone https://github.com/takuya-fujimura/freefall && cd freefall
+git clone https://github.com/takuya-fujimura/freefall-omarchy-optimized && cd freefall-omarchy-optimized
 
 # 1. Build the Rust companion daemon
 cd clients/rust-agent && cargo build --release && cd ../..

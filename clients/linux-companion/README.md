@@ -2,17 +2,30 @@
 
 An ultra-low-latency Linux Wayland companion for [Freefall](https://github.com/walidboulanouar/freefall), tailored for **Omarchy** desktops (**Hyprland** + **Quickshell** + **PipeWire**).
 
-It pairs a zero-bloat Rust daemon (`clients/rust-agent`) with a Wayland layer-shell Quickshell UI (`clients/linux-companion`) that mirrors the macOS Freefall experience — click-through Drop pointer, Popover, 7-pane Settings, 7-step Onboarding, and an Omarchy Top Bar widget — while cutting end-to-end latency for local or remote OpenAI-compatible Vision LLMs.
+It pairs a zero-bloat Rust daemon (`clients/rust-agent`) with an **Omarchy-native** Wayland layer-shell Quickshell UI (`clients/linux-companion`) — live-themed from `~/.local/state/omarchy/current/theme/colors.toml` with sharp Hyprland corners, monospace typography, and a native Omarchy Top Bar widget (`WidgetButton` + `PopupCard`) — while cutting end-to-end latency for local or remote OpenAI-compatible Vision LLMs.
+
+---
+
+## Screenshots (Live Omarchy Theme)
+
+| Popover | 7-Pane Settings |
+| :---: | :---: |
+| ![Omarchy Popover](assets/omarchy-popover.png) | ![Omarchy Settings](assets/omarchy-settings.png) |
+
+<p align="center">
+  <img src="assets/omarchy-onboarding.png" alt="Freefall for Omarchy Onboarding" width="560">
+</p>
 
 ---
 
 ## Highlights
 
-- **macOS UI Parity on Wayland (`shell.qml`, `SettingsModal.qml`, `OnboardingModal.qml`)**
-  - Click-through Canopy `DropShape` pointer with 60 Hz Hyprland IPC cursor tracking, spring follow, quadratic Bezier flight arc + 10-dot Canopy trail, landing click ripple, listening rings, thinking diagonal shimmer, error shake, live `SpeechBubble`, `LabelPill`, and `ConfirmPill`.
-  - Stationary macOS-style `PopoverView`, full 7-pane Settings (`General`, `Models`, `Voice`, `Safety`, `Shortcuts`, `Privacy`, `About`), and 7-step Onboarding with live Wayland tool checks and a guaranteed `dry_run: true` test.
+- **100% Native Omarchy UI (`OmarchyTheme.qml`, `shell.qml`, `SettingsModal.qml`, `OnboardingModal.qml`)**
+  - Reads `~/.local/state/omarchy/current/theme/colors.toml` live (`FileView` watcher) so running `omarchy theme set ...` re-themes every panel, border, toggle, and the Drop pointer automatically without restarting.
+  - Click-through Drop pointer with 60 Hz Hyprland IPC cursor tracking, spring follow, quadratic Bezier flight arc + trailing dots, landing click ripple, listening rings, thinking shimmer, error shake, `SpeechBubble`, `LabelPill`, and `ConfirmPill`.
+  - Sharp-cornered `Popover`, 7-pane `Settings` (`General`, `Models`, `Voice`, `Safety`, `Shortcuts`, `Privacy`, `About`), and 7-step `Onboarding` with live Wayland tool checks and a guaranteed `dry_run: true` test.
 - **Native Omarchy Bar Widget (`omarchy-plugin/`)**
-  - Drops directly into `~/.config/omarchy/plugins/freefall.companion` (EN / JA i18n included). Left-click toggles the Popover; right-click opens quick start/stop/settings controls.
+  - Built with Omarchy's native `WidgetButton` + `PopupCard` + `Commons.Color` / `Style` tokens (EN / JA i18n included). Drops directly into `~/.config/omarchy/plugins/freefall.companion`. Left-click toggles the Popover; right-click opens a native Omarchy `PopupCard` menu.
 - **Resolution-Independent Capture (1080p, 4K, 5K, 5K2K)**
   - Queries compositor monitor geometry dynamically and scales by vertical legibility (`540p` Fast / `720p` Normal, capped at `1920px` width) without distorting aspect ratio.
   - Supports **Private / Active-Window Crop** (`grim -g`) with automatic coordinate offset mapping, plus structured compositor window context injection.
