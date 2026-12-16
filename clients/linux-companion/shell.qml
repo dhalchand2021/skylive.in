@@ -79,6 +79,7 @@ ShellRoot {
     property bool cfgLetModelSeeFreefall: false
     property bool cfgMemoryEnabled: false
     property bool cfgDisclosureAccepted: false
+    property string monitorName: ""
     property string goal: ""
     property int generation: 0
     property int currentStep: 0
@@ -160,6 +161,7 @@ ShellRoot {
                 if (xhr.status === 200) {
                     try {
                         var d = JSON.parse(xhr.responseText);
+                        monitorName = d.monitor || "";
                         cursorX = d.cursor_x;
                         cursorY = d.cursor_y;
                         screenW = d.screen_w;
@@ -261,6 +263,7 @@ ShellRoot {
 
     PanelWindow {
         id: overlay
+        screen: Quickshell.screens.find(s => s.name === root.monitorName) || Quickshell.screens[0]
         anchors {
             top: true
             bottom: true

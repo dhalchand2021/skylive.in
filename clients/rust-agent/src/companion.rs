@@ -5,8 +5,10 @@
 //! - Full macOS Freefall Settings & Onboarding state model (`XDG_CONFIG_HOME/freefall/config.json`)
 
 use crate::client;
+use crate::geometry::Rect;
 use crate::os_actions::{query_focused_monitor, query_rich_window_context, spawn_key_chord, try_instant_command};
 use crate::safety::{parse_and_check, Command, Verdict};
+use crate::targeting::{self, Lookup};
 use crate::uinput::VirtualMouse;
 use freefall_rust_agent::session::{Event, Id, Input, Session};
 use serde_json::json;
@@ -642,6 +644,7 @@ pub struct PendingConfirm {
 
 pub struct CompanionState {
     session: Session,
+    monitor: crate::os_actions::MonitorGeometry,
     typing: Option<Child>,
     paused: bool,
     cursor_known: bool,
@@ -986,48 +989,36 @@ fn transcribe_pcm(pcm: &[u8], stt_url: &str, stt_model: &str, lang: &str, partia
     }
 }
 
-/// Query active window geometry for Private/App capture mode (returns origin_x, origin_y, w, h).
-fn query_capture_region(
-    capture_mode: &str,
-    private_app: &str,
-    screen_w: i32,
-    screen_h: i32,
-) -> (i32, i32, i32, i32, bool) {
-    if capture_mode == "app" {
-        if !private_app.trim().is_empty() {
-            if let Some(raw) = hypr_ipc("j/clients") {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                    let needle = private_app.trim().to_ascii_lowercase();
-                    if let Some(win) = v.as_array().and_then(|arr| {
-                        arr.iter().find(|c| {
-                            c["class"].as_str().unwrap_or("").to_ascii_lowercase().contains(&needle)
-                                || c["title"].as_str().unwrap_or("").to_ascii_lowercase().contains(&needle)
-                        })
-                    }) {
-                        let x = win["at"][0].as_i64().unwrap_or(0) as i32;
-                        let y = win["at"][1].as_i64().unwrap_or(0) as i32;
-                        let w = win["size"][0].as_i64().unwrap_or(0) as i32;
-                        let h = win["size"][1].as_i64().unwrap_or(0) as i32;
-                        if w > 64 && h > 64 {
-                            return (x, y, w, h, true);
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(raw) = hypr_ipc("j/activewindow") {
-            if let Ok(win) = serde_json::from_str::<serde_json::Value>(&raw) {
-                let x = win["at"][0].as_i64().unwrap_or(0) as i32;
-                let y = win["at"][1].as_i64().unwrap_or(0) as i32;
-                let w = win["size"][0].as_i64().unwrap_or(0) as i32;
-                let h = win["size"][1].as_i64().unwrap_or(0) as i32;
-                if w > 64 && h > 64 {
-                    return (x, y, w, h, true);
-                }
-            }
-        }
+fn capture_bounds(mode: &str, private_app: &str) -> Option<Rect> {
+    let m = query_focused_monitor();
+    if m.name.is_empty() {
+        return None;
     }
-    (0, 0, screen_w, screen_h, false)
+    let screen = Rect {
+        x: m.x,
+        y: m.y,
+        w: m.logical_w,
+        h: m.logical_h,
+    };
+    if mode != "app" {
+        return Some(screen);
+    }
+    let win: serde_json::Value = serde_json::from_str(&hypr_ipc("j/activewindow")?).ok()?;
+    let needle = private_app.trim().to_lowercase();
+    if !needle.is_empty()
+        && !["class", "title"]
+            .iter()
+            .any(|k| win[k].as_str().unwrap_or_default().to_lowercase().contains(&needle))
+    {
+        return None;
+    }
+    let field = |k: &str, i: usize| i32::try_from(win[k][i].as_i64()?).ok();
+    screen.intersection(Rect {
+        x: field("at", 0)?,
+        y: field("at", 1)?,
+        w: field("size", 0)?,
+        h: field("size", 1)?,
+    })
 }
 
 /// Speak reply aloud asynchronously when `voice_on == true`.
@@ -1050,8 +1041,8 @@ fn speak_reply_async(text: String, voice_lang: String) {
 /// - Anchors vertical legibility: 540px height in "fast" (5K2K -> 1280x540), 720px in "normal"/"careful" (5K2K -> 1706x720), capped at 1920px width.
 /// - Supports Private/Active-Window `grim -g` crop when `capture_mode == "app"`.
 // Keep the small patch in memory only, never send or persist it.
-fn target_patch(x: i32, y: i32) -> Option<Vec<u8>> {
-    let region = format!("{},{} 24x24", (x - 12).max(0), (y - 12).max(0));
+fn target_patch(bounds: Rect, x: i32, y: i32) -> Option<Vec<u8>> {
+    let region = bounds.around(x, y, 12)?.spec();
     let out = Proc::new("grim")
         .args(["-g", &region, "-t", "ppm", "-"])
         .output()
@@ -1075,7 +1066,16 @@ fn capture_screen_jpeg(
     capture_mode: &str,
     private_app: &str,
 ) -> Option<PrewarmedFrame> {
-    let (ox, oy, rw, rh, is_region) = query_capture_region(capture_mode, private_app, screen_w, screen_h);
+    let bounds = capture_bounds(capture_mode, private_app)?;
+    if screen_w <= 0 || screen_h <= 0 {
+        return None;
+    }
+    let Rect {
+        x: ox,
+        y: oy,
+        w: rw,
+        h: rh,
+    } = bounds;
     let target_h: f64 = if exec_speed == "fast" { 540.0 } else { 720.0 };
     let aspect = (rw.max(1) as f64) / (rh.max(1) as f64);
     let mut cap_h = (target_h.min(rh.max(2) as f64)).round() as usize;
@@ -1089,11 +1089,14 @@ fn capture_screen_jpeg(
 
     let focus = focused_target();
     let mut cmd = Proc::new("grim");
-    if is_region {
-        cmd.args(["-g", &format!("{ox},{oy} {rw}x{rh}")]);
-    }
+    cmd.args(["-g", &bounds.spec()]);
     let o = cmd.args(["-t", "ppm", "-"]).output().ok()?;
     if !o.status.success() || o.stdout.is_empty() {
+        return None;
+    }
+    if capture_bounds(capture_mode, private_app) != Some(bounds)
+        || (capture_mode == "app" && (focus.is_none() || focus != focused_target()))
+    {
         return None;
     }
     let jpg = crate::parse_ppm_and_downscale_jpeg(&o.stdout, cap_w, cap_h);
@@ -1365,9 +1368,23 @@ fn run_vision_turn(
         return false;
     };
     let (jpg, cap_w, cap_h, cache_hit) = (frame.jpeg, frame.cap_w, frame.cap_h, frame.warmed);
-    let (ox, oy, rw, rh) = (frame.origin_x, frame.origin_y, frame.region_w, frame.region_h);
+    let bounds = Rect {
+        x: frame.origin_x,
+        y: frame.origin_y,
+        w: frame.region_w,
+        h: frame.region_h,
+    };
+    if capture_bounds(&cap_mode, &priv_app) != Some(bounds)
+        || (cap_mode == "app" && (frame.focus.is_none() || frame.focus != focused_target()))
+    {
+        return false;
+    }
 
-    let win_ctx = query_rich_window_context();
+    let win_ctx = if cap_mode == "app" {
+        "private window".into()
+    } else {
+        query_rich_window_context()
+    };
     let lang_hint = if voice_lang == "ja" {
         "Japanese"
     } else {
@@ -1382,21 +1399,33 @@ fn run_vision_turn(
         cap_h.saturating_sub(1)
     );
 
-    let res = client::query_vision_sse_url(
-        &llm_url,
-        &model,
-        &api_key,
-        &system_prompt,
-        &[&jpg],
-        &user_text,
-        96,
-        Duration::from_secs(15),
-    );
+    let lookup = targeting::lookup(bounds, &user_text);
+    let mut exact = None;
+    let res = match lookup {
+        Lookup::Ambiguous => Err("Multiple matches. Specify a more precise target.".to_string()),
+        Lookup::Exact(x, y) => {
+            exact = Some((x, y));
+            let px = (x - bounds.x) as usize * cap_w / bounds.w as usize;
+            let py = (y - bounds.y) as usize * cap_h / bounds.h as usize;
+            Ok(format!("click {px} {py}\nMatched accessible control"))
+        }
+        Lookup::Vision => client::query_vision_sse_url(
+            &llm_url,
+            &model,
+            &api_key,
+            &system_prompt,
+            &[&jpg],
+            &user_text,
+            96,
+            Duration::from_secs(15),
+        )
+        .map(|r| r.full_text),
+    };
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     match res {
         Ok(r) => {
-            let mut lines = r.full_text.lines().map(|l| l.trim()).filter(|l| !l.is_empty());
+            let mut lines = r.lines().map(|l| l.trim()).filter(|l| !l.is_empty());
             let cmd_line = lines.next().unwrap_or("done").to_string();
             let reply_line = lines
                 .next()
@@ -1442,18 +1471,75 @@ fn run_vision_turn(
             };
             let risky = matches!(&verdict,Verdict::Allow(c) if c.requires_confirmation());
             let needs_confirmation = risky && live_at_plan && confirm_at_plan;
-            let point = match &verdict {
+            let mut point = match &verdict {
                 Verdict::Allow(
                     Command::Click { x, y } | Command::DoubleClick { x, y } | Command::RightClick { x, y },
-                ) => Some((
-                    (ox + (*x as f64 * rw as f64 / cap_w as f64).round() as i32).clamp(0, screen_w - 1),
-                    (oy + (*y as f64 * rh as f64 / cap_h as f64).round() as i32).clamp(0, screen_h - 1),
-                )),
+                ) => exact.or_else(|| bounds.point(*x, *y, cap_w, cap_h)),
                 _ => None,
             };
+            if exact.is_none()
+                && targeting::enabled("FREEFALL_REFINE")
+                && matches!(verdict, Verdict::Allow(Command::Click { .. }))
+            {
+                if let Some((x, y)) = point {
+                    let Some(roi) = bounds.around(x, y, 192) else {
+                        return false;
+                    };
+                    if !state.lock().unwrap().owns(id) || capture_bounds(&cap_mode, &priv_app) != Some(bounds) {
+                        return false;
+                    }
+                    let patch = Proc::new("grim").args(["-g", &roi.spec(), "-t", "ppm", "-"]).output();
+                    if let Ok(out) = patch {
+                        if out.status.success()
+                            && !out.stdout.is_empty()
+                            && capture_bounds(&cap_mode, &priv_app) == Some(bounds)
+                            && frame.focus == focused_target()
+                            && {
+                                let st = state.lock().unwrap();
+                                st.owns(id)
+                                    && st.config.disclosure_accepted
+                                    && st.config.llm_url == llm_url
+                                    && st.config.capture_mode == cap_mode
+                                    && st.config.private_app == priv_app
+                            }
+                        {
+                            let image =
+                                crate::parse_ppm_and_downscale_jpeg(&out.stdout, roi.w as usize, roi.h as usize);
+                            let prompt=format!("Locate the intended target in this {}x{} crop. Reply only click X Y in crop pixels or done if unsure.",roi.w,roi.h);
+                            if let Ok(answer) = client::query_vision_sse_url(
+                                &llm_url,
+                                &model,
+                                &api_key,
+                                &prompt,
+                                &[&image],
+                                &user_text,
+                                32,
+                                Duration::from_secs(5),
+                            ) {
+                                if let Verdict::Allow(Command::Click { x, y }) =
+                                    parse_and_check(answer.full_text.trim(), roi.w, roi.h)
+                                {
+                                    point = roi.point(x, y, roi.w as usize, roi.h as usize);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !state.lock().unwrap().owns(id) {
+                return false;
+            }
+            // Both AT-SPI and crop refinement can replace the initial model point.
+            // Validate and display the exact final desktop location before dispatch.
+            if let Some((x, y)) = point {
+                if bounds.intersection(Rect { x, y, w: 1, h: 1 }).is_none() {
+                    return false;
+                }
+            }
+            let cmd_line = point.map_or(cmd_line.clone(), |(x, y)| format!("{cmd_line} → desktop ({x}, {y})"));
             let mut approved_focus = None;
             if needs_confirmation {
-                let patch = point.and_then(|(x, y)| target_patch(x, y));
+                let patch = point.and_then(|(x, y)| target_patch(bounds, x, y));
                 if point.is_some() && patch.is_none() {
                     return false;
                 }
@@ -1516,7 +1602,7 @@ fn run_vision_turn(
                     if let Some((x, y)) = point {
                         // Let the approval surface disappear before comparing the patch.
                         thread::sleep(Duration::from_millis(50));
-                        if patch != target_patch(x, y) {
+                        if patch != target_patch(bounds, x, y) {
                             let mut st = state.lock().unwrap();
                             if st.owns(id) {
                                 st.phase = "error".into();
@@ -1530,7 +1616,23 @@ fn run_vision_turn(
                     break;
                 }
             }
-            let target_matches = || approved_focus.is_none() || approved_focus == focused_target();
+            if let Some(expected) = exact {
+                if !matches!(targeting::lookup(bounds,&user_text),Lookup::Exact(x,y) if (x,y)==expected) {
+                    let mut st = state.lock().unwrap();
+                    if st.owns(id) {
+                        st.phase = "error".into();
+                        st.label_text = "Accessible target changed".into();
+                        st.updated_seq += 1;
+                    }
+                    return false;
+                }
+            }
+            let target_matches = || {
+                capture_bounds(&cap_mode, &priv_app) == Some(bounds)
+                    && (approved_focus.is_none() || approved_focus == focused_target())
+                    && ((exact.is_none() && cap_mode != "app")
+                        || (frame.focus.is_some() && frame.focus == focused_target()))
+            };
             let mut live_action = LiveAction::None;
             let mut should_continue = false;
 
@@ -1557,10 +1659,9 @@ fn run_vision_turn(
                             | Command::DoubleClick { x, y }
                             | Command::RightClick { x, y }
                             | Command::Move { x, y } => {
-                                let lx = ox + (x as f64 * rw as f64 / cap_w as f64).round() as i32;
-                                let ly = oy + (y as f64 * rh as f64 / cap_h as f64).round() as i32;
-                                let cx = lx.clamp(0, screen_w - 1);
-                                let cy = ly.clamp(0, screen_h - 1);
+                                let Some((cx, cy)) = point.or_else(|| bounds.point(x, y, cap_w, cap_h)) else {
+                                    return false;
+                                };
                                 st.target_x = cx;
                                 st.target_y = cy;
                                 st.target_label = format!("{cmd_line} ({:.0}ms)", elapsed_ms);
@@ -2274,8 +2375,9 @@ fn handle_client(
     if method == "GET" && path == "/state" {
         let g = state.lock().unwrap();
         let payload = json!({
-            "cursor_x": g.cursor_x,
-            "cursor_y": g.cursor_y,
+            "monitor":g.monitor.name,
+            "cursor_x": g.cursor_x-g.monitor.x,
+            "cursor_y": g.cursor_y-g.monitor.y,
             "screen_w": g.screen_w,
             "screen_h": g.screen_h,
             "phase": g.phase,
@@ -2294,8 +2396,8 @@ fn handle_client(
             "planned_cmd": g.planned_cmd,
             "safety_status": g.safety_status,
             "safety_reason": g.safety_reason,
-            "target_x": g.target_x,
-            "target_y": g.target_y,
+            "target_x": if g.target_label.is_empty(){-1}else{g.target_x-g.monitor.x},
+            "target_y": if g.target_label.is_empty(){-1}else{g.target_y-g.monitor.y},
             "target_label": g.target_label,
             "last_latency_ms": (g.last_latency_ms * 10.0).round() / 10.0,
             "vision_cache_hit": g.vision_cache_hit,
@@ -2656,6 +2758,7 @@ fn handle_client(
 fn initial_state(sw: i32, sh: i32, cfg: FreefallConfig) -> CompanionState {
     CompanionState {
         session: Session::default(),
+        monitor: Default::default(),
         typing: None,
         paused: false,
         cursor_known: false,
@@ -2736,9 +2839,11 @@ pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
                     }
                 }
                 ticks += 1;
-                if ticks.is_multiple_of(120) {
-                    let (mw, mh) = query_monitor_logical_size();
+                if ticks == 1 || ticks.is_multiple_of(15) {
+                    let m = query_focused_monitor();
+                    let (mw, mh) = (m.logical_w, m.logical_h);
                     let mut g = st.lock().unwrap();
+                    g.monitor = m;
                     g.screen_w = mw;
                     g.screen_h = mh;
                 }

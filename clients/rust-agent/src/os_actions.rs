@@ -10,6 +10,7 @@ use std::time::Duration;
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub struct MonitorGeometry {
+    pub name: String,
     pub x: i32,
     pub y: i32,
     pub logical_w: i32,
@@ -19,6 +20,7 @@ pub struct MonitorGeometry {
 impl Default for MonitorGeometry {
     fn default() -> Self {
         Self {
+            name: String::new(),
             x: 0,
             y: 0,
             logical_w: 1920,
@@ -45,20 +47,28 @@ pub fn hypr_ipc(cmd: &str) -> Option<String> {
 
 /// Resolution-independent focused monitor geometry (works on 1080p, 1440p, 4K, 5K, 5K2K, multi-monitor).
 pub fn query_focused_monitor() -> MonitorGeometry {
-    if let Some(raw) = hypr_ipc("j/monitors") {
+    monitor_from_json(hypr_ipc("j/monitors"))
+}
+
+fn monitor_from_json(raw: Option<String>) -> MonitorGeometry {
+    if let Some(raw) = raw {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
             if let Some(m) = v.as_array().and_then(|arr| {
                 arr.iter()
                     .find(|m| m["focused"].as_bool() == Some(true))
                     .or_else(|| arr.first())
             }) {
-                let w = m["width"].as_f64().unwrap_or(1920.0);
-                let h = m["height"].as_f64().unwrap_or(1080.0);
+                let mut w = m["width"].as_f64().unwrap_or(1920.0);
+                let mut h = m["height"].as_f64().unwrap_or(1080.0);
                 let sc = m["scale"].as_f64().unwrap_or(1.0);
                 let x = m["x"].as_i64().unwrap_or(0) as i32;
                 let y = m["y"].as_i64().unwrap_or(0) as i32;
+                if m["transform"].as_i64().unwrap_or(0) % 2 != 0 {
+                    std::mem::swap(&mut w, &mut h);
+                }
                 if sc > 0.0 {
                     return MonitorGeometry {
+                        name: m["name"].as_str().unwrap_or_default().into(),
                         x,
                         y,
                         logical_w: (w / sc).round() as i32,
@@ -201,6 +211,12 @@ pub fn query_rich_window_context() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rotated_fractional_output() {
+        let m=monitor_from_json(Some(r#"[{"name":"left","transform":1,"scale":1.25,"width":5120,"height":2160,"x":-1728,"y":-400,"focused":true}]"#.into()));
+        assert_eq!((m.logical_w, m.logical_h, m.x, m.y), (1728, 4096, -1728, -400));
+    }
+
     #[test]
     fn missing_device_and_preview_never_report_success() {
         assert_eq!(
