@@ -199,9 +199,15 @@ def command(args: dict) -> str:
         ("--ttft-ms", "ttft_ms", 1200),
         ("--decide-ms", "decide_ms", 400),
         ("--jitter", "jitter", 0.15),
+        ("--exec-ms", "exec_ms", 20),
+        ("--render-ms", "render_ms", 150),
+        ("--ax-ms", "ax_ms", 100),
+        ("--timeout", "timeout", 30),
     ):
         if key in args and float(args[key]) != default:
-            parts.append(f"{flag} {float(args[key]):g}")
+            value = float(args[key])
+            # repr round-trips a float exactly; :g would round 30.00001 to 30.
+            parts.append(f"{flag} {value:.0f}" if value.is_integer() else f"{flag} {value!r}")
     if args.get("seed", 1) != 1:
         parts.append(f"--seed {args['seed']}")
     if args.get("endpoint", "vad") != "vad":
