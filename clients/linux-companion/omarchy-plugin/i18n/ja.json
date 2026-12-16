@@ -1,0 +1,15 @@
+{
+  "tooltip.running": "Freefall (%1) — クリックでメニュー",
+  "tooltip.stopped": "Freefall (停止中) — クリックして起動",
+  "status.running": "起動中",
+  "status.stopped": "停止中",
+  "action.start": "Freefall を起動",
+  "action.stop": "Freefall を終了",
+  "action.panel": "操作パネルを開閉",
+  "action.voice": "音声で話しかける",
+  "action.abort": "タスク停止・クリア",
+  "action.settings": "設定（ローカル LLM URL など）...",
+  "action.onboarding": "オンボーディングを再実行...",
+  "section.mode": "実行モード",
+  "section.shortcuts": "ショートカット"
+}

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "freefall.companion",
+  "name": "Freefall",
+  "version": "1.0.0",
+  "author": "Freefall for Omarchy",
+  "description": "Freefall Companion status, popover toggle, and quick controls in the Omarchy bar",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Freefall",
+    "description": "Freefall Companion status, popover toggle, and quick controls",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
