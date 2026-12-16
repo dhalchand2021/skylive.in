@@ -295,6 +295,52 @@ impl Drop for PortalSession {
     }
 }
 
+// ------------------------------------------------------------------ monitors
+
+/// One mode of a monitor in Mutter's DisplayConfig state: id, width,
+/// height, refresh rate, preferred scale, supported scales, properties.
+type MutterMode = (String, i32, i32, f64, f64, Vec<f64>, HashMap<String, OwnedValue>);
+/// Connector, vendor, product, serial.
+type MutterSpec = (String, String, String, String);
+type MutterMonitor = (MutterSpec, Vec<MutterMode>, HashMap<String, OwnedValue>);
+/// x, y, scale, transform, primary, monitors, properties.
+type MutterLogical = (i32, i32, f64, u32, bool, Vec<MutterSpec>, HashMap<String, OwnedValue>);
+type MutterState = (u32, Vec<MutterMonitor>, Vec<MutterLogical>, HashMap<String, OwnedValue>);
+
+/// The monitors' sizes in logical points from Mutter's DisplayConfig on
+/// the session bus (GNOME, where XWayland may not run).
+pub fn mutter_monitor_sizes() -> Result<Vec<[i32; 2]>, String> {
+    let conn = Connection::session().map_err(e)?;
+    let reply = conn
+        .call_method(
+            Some("org.gnome.Mutter.DisplayConfig"),
+            "/org/gnome/Mutter/DisplayConfig",
+            Some("org.gnome.Mutter.DisplayConfig"),
+            "GetCurrentState",
+            &(),
+        )
+        .map_err(e)?;
+    let (_serial, monitors, logical, props): MutterState = reply.body().deserialize().map_err(e)?;
+    let physical = props.get("layout-mode").and_then(|v| v.downcast_ref::<u32>().ok()) == Some(2);
+    let current = |m: &MutterMonitor| {
+        m.1.iter()
+            .find(|mode| mode.6.get("is-current").and_then(|v| v.downcast_ref::<bool>().ok()) == Some(true))
+            .map(|mode| [mode.1, mode.2])
+    };
+    let sizes: Vec<[i32; 2]> = logical
+        .iter()
+        .filter_map(|(_, _, scale, transform, _, specs, _)| {
+            let spec = specs.first()?;
+            let mode = monitors.iter().find(|m| &m.0 == spec).and_then(current)?;
+            Some(portal::logical_size(mode, *scale, *transform, physical))
+        })
+        .collect();
+    if sizes.is_empty() {
+        return Err("Mutter lists no monitor".into());
+    }
+    Ok(sizes)
+}
+
 // ------------------------------------------------------------------ frames
 
 /// The newest frame PipeWire delivered.
@@ -365,19 +411,32 @@ impl PortalCapture {
         session: Option<Rc<PortalSession>>,
         stream: Stream,
         frames: Box<dyn FrameSource>,
-        mut private: Option<PrivateStream>,
+        private: Option<PrivateStream>,
     ) -> Result<Self, String> {
-        if let Some(p) = private.as_mut() {
-            let first = frames.size().ok_or("no frame from the compositor yet")?;
-            p.verify(first.pixels)?;
-        }
-        Ok(PortalCapture {
+        let mut capture = PortalCapture {
             _session: session,
             stream,
             frames,
             private,
             scale: Cell::new(None),
-        })
+        };
+        if capture.private.is_some() {
+            let first = capture.frames.size().ok_or("no frame from the compositor yet")?;
+            capture.verify(first)?;
+        }
+        Ok(capture)
+    }
+
+    /// Private mode: a frame of `size` must pass the window check (in
+    /// logical points, as AT-SPI gives window sizes) before it is used.
+    fn verify(&mut self, size: FrameSize) -> Result<(), String> {
+        let k = self.scale(size);
+        let pt = |px: u32| (f64::from(px) / k).round() as u32;
+        let points = [pt(size.pixels[0]), pt(size.pixels[1])];
+        match self.private.as_mut() {
+            Some(p) => p.verify(points),
+            None => Ok(()),
+        }
     }
 
     fn target(&self) -> Option<TargetBinding> {
@@ -451,11 +510,11 @@ impl Capture for PortalCapture {
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let f = self.frames.latest().ok_or("no frame from the compositor yet")?;
-        // Private mode: this frame is the target's window, or nothing is sent.
-        if let Some(p) = self.private.as_mut() {
-            p.verify([f.width, f.height])?;
-        }
-        let bounds = self.bounds(Some(FrameSize::of(&f))).ok_or("unknown stream size")?;
+        // Private mode: this frame is the target's window, or nothing is
+        // sent. The bounds come from this same verified frame.
+        let size = FrameSize::of(&f);
+        self.verify(size)?;
+        let bounds = self.bounds(Some(size)).ok_or("unknown stream size")?;
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {
             width: f.width,
@@ -754,5 +813,130 @@ mod tests {
         let c = PortalCapture::with_stream(None, stream, Box::new(Cropped), passing(target)).unwrap();
         assert_eq!(c.display_bounds(1), Some([0.0, 0.0, 320.0, 237.0]));
         assert_eq!(c.displays()[0].scale, 2.0);
+    }
+
+    /// Frames whose size the test changes.
+    struct Resizable(Rc<Cell<[u32; 2]>>);
+
+    impl FrameSource for Resizable {
+        fn latest(&self) -> Option<RawFrame> {
+            Fixed(self.0.get()).latest()
+        }
+    }
+
+    fn window_stream(source_type: Option<u32>) -> Stream {
+        Stream {
+            node: 41,
+            position: None,
+            size: None,
+            source_type,
+            serial: None,
+        }
+    }
+
+    /// Private mode for "Mail", whose one window is 320 x 228, on a
+    /// 1280 x 800 monitor, with these other apps' windows.
+    fn mail(others: Vec<(String, [i32; 2])>) -> Option<PrivateStream> {
+        let desktop = portal::Desktop {
+            target: vec![[320, 228]],
+            others,
+            monitors: vec![[1280, 800]],
+        };
+        let check: portal::WindowCheck = Box::new(move |frame| portal::check_window_size("Mail", frame, &desktop));
+        Some(PrivateStream::new(TargetBinding { pid: 5, start_time: 6 }, check))
+    }
+
+    fn private_plan(c: &PortalCapture) -> CapturePlan {
+        let b = c.display_bounds(1).unwrap();
+        CapturePlan {
+            region: b,
+            keep: Some(vec![b]),
+            windows: Some(1),
+        }
+    }
+
+    #[test]
+    fn a_wrong_first_frame_refuses_the_capture() {
+        let frames = Box::new(Fixed([640, 480]));
+        let e = PortalCapture::with_stream(
+            None,
+            window_stream(Some(portal::SOURCE_WINDOW)),
+            frames,
+            mail(Vec::new()),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            e.contains("no frame was sent") && e.contains("(640 x 480) is not a window of Mail"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_failed_size_check_stops_the_capture_for_good() {
+        let size = Rc::new(Cell::new([320, 228]));
+        let frames = Box::new(Resizable(size.clone()));
+        let mut c = PortalCapture::with_stream(
+            None,
+            window_stream(Some(portal::SOURCE_WINDOW)),
+            frames,
+            mail(Vec::new()),
+        )
+        .unwrap();
+        let plan = private_plan(&c);
+        assert_eq!(c.windows().len(), 1);
+        let frame = c.grab(1, &plan).unwrap();
+        assert_eq!([frame.width, frame.height], [320, 228]);
+        assert!(frame.owner.is_some());
+        // The picked window grows into another size: refused.
+        size.set([500, 400]);
+        let e = c.grab(1, &plan).unwrap_err();
+        assert!(e.contains("no further frames will be sent"), "{e}");
+        assert!(c.windows().is_empty());
+        // Back to the target's size: still refused for the rest of the run.
+        size.set([320, 228]);
+        let e = c.grab(1, &plan).unwrap_err();
+        assert!(e.contains("restart the run to pick a window again"), "{e}");
+        assert!(c.windows().is_empty());
+    }
+
+    #[test]
+    fn private_mode_needs_a_window_stream() {
+        let frames = Box::new(Fixed([320, 228]));
+        let mut c = PortalCapture::with_stream(None, window_stream(None), frames, mail(Vec::new())).unwrap();
+        assert!(c.windows().is_empty(), "no window source, no window");
+        let plan = private_plan(&c);
+        assert!(
+            c.grab(1, &plan)
+                .unwrap_err()
+                .contains("Private mode without a window stream")
+        );
+    }
+
+    #[test]
+    fn a_size_another_window_shares_is_refused() {
+        // A split sibling of the same size (Sway): the pick is ambiguous.
+        let frames = Box::new(Fixed([320, 228]));
+        let others = vec![("KeePassXC".to_string(), [320, 228])];
+        let e = PortalCapture::with_stream(None, window_stream(Some(portal::SOURCE_WINDOW)), frames, mail(others))
+            .err()
+            .unwrap();
+        assert!(
+            e.contains("same size as other windows (KeePassXC)") && e.contains("cannot tell it is a window of Mail"),
+            "{e}"
+        );
+        // Maximised: the frame fills the monitor's work area.
+        let max = portal::Desktop {
+            target: vec![[1280, 768]],
+            others: Vec::new(),
+            monitors: vec![[1280, 800]],
+        };
+        let check: portal::WindowCheck = Box::new(move |frame| portal::check_window_size("Mail", frame, &max));
+        let private = Some(PrivateStream::new(TargetBinding { pid: 5, start_time: 6 }, check));
+        let frames = Box::new(Fixed([1280, 768]));
+        let e = PortalCapture::with_stream(None, window_stream(Some(portal::SOURCE_WINDOW)), frames, private)
+            .err()
+            .unwrap();
+        assert!(e.contains("fills a monitor"), "{e}");
     }
 }

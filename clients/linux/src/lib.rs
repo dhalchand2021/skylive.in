@@ -14,6 +14,9 @@
 //!   the GlobalShortcuts portal binds a stop shortcut that stops everything.
 //!   Private mode fails closed: the picked window must match one of the
 //!   target's windows (AT-SPI) before the first frame and while it runs.
+//!   The match is by size only, so a size that another app's window or a
+//!   monitor (maximised, full screen) shares is refused; a window of exactly
+//!   the target's size that AT-SPI does not see still passes.
 //! - Accessibility on both ([`atspi`], [`ax`], [`atspi_dbus`]): AT-SPI over
 //!   D-Bus, only the target's own connections (pid plus start time), checked
 //!   again for every bus name met while walking. Background mode acts through
@@ -348,8 +351,9 @@ mod linux {
     /// compositor that names a window's pid (Hyprland, PR #207) can give a
     /// stronger check here, tried before AT-SPI. AT-SPI matches the frame
     /// size with the target's showing top-level windows, on a connection of
-    /// its own; with no window to match, Private mode is refused before the
-    /// dialog opens.
+    /// its own, and refuses a size that another app's window or a monitor
+    /// ([`monitor_sizes`]) shares. With no window to match or no
+    /// monitor list, Private mode is refused before the dialog opens.
     fn window_check(target: TargetBinding, name: &str) -> Result<portal::WindowCheck, String> {
         let no_check = |why: String| format!("{}: {why}", portal::NO_WINDOW_CHECK);
         let mut src = atspi_dbus::DbusSource::connect().map_err(no_check)?;
@@ -359,11 +363,38 @@ mod linux {
                 "{name} shows no window that accessibility (AT-SPI) can see"
             )));
         }
+        let mut screens = monitor_sizes().map_err(no_check)?;
         let name = name.to_string();
         Ok(Box::new(move |frame| {
-            let sizes = crate::atspi::window_sizes(&mut src, target, &ProcProbe)?;
-            portal::check_window_size(&name, frame, &sizes)
+            let desktop = portal::Desktop {
+                target: crate::atspi::window_sizes(&mut src, target, &ProcProbe)?,
+                others: crate::atspi::other_windows(&mut src, target, &ProcProbe)?,
+                monitors: screens()?,
+            };
+            portal::check_window_size(&name, frame, &desktop)
         }))
+    }
+
+    type MonitorSizes = Box<dyn FnMut() -> Result<Vec<[i32; 2]>, String>>;
+
+    /// Reads the monitors' sizes in logical points: RandR through XWayland,
+    /// else Mutter's DisplayConfig (GNOME without XWayland). Neither: Err.
+    fn monitor_sizes() -> Result<MonitorSizes, String> {
+        let from_x11 = |x: &x11::X11| -> Vec<[i32; 2]> {
+            x.monitors()
+                .iter()
+                .map(|m| [m[2].round() as i32, m[3].round() as i32])
+                .collect()
+        };
+        match x11::X11::connect() {
+            Ok(x) => Ok(Box::new(move || Ok(from_x11(&x)))),
+            Err(xe) => match portal_dbus::mutter_monitor_sizes() {
+                Ok(_) => Ok(Box::new(portal_dbus::mutter_monitor_sizes)),
+                Err(me) => Err(format!(
+                    "the monitor sizes cannot be read (XWayland: {xe}; Mutter: {me})"
+                )),
+            },
+        }
     }
 
     fn ax_backend(atspi: Option<atspi_dbus::DbusSource>) -> Box<dyn Accessibility> {

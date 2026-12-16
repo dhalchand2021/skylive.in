@@ -217,7 +217,7 @@ pub fn wait_for_first_frame(ready: &mpsc::Receiver<Result<(), String>>, timeout:
 
 /// How often a Private-mode stream is checked again while it runs.
 pub const RECHECK_EVERY: Duration = Duration::from_secs(5);
-/// Rounding slack, in pixels, between a frame and a window size.
+/// Rounding slack, in points, between a frame and a window size.
 pub const SIZE_SLACK: i32 = 2;
 /// Largest width and height a server-side decoration may add to a window
 /// stream: KWin streams a window with its title bar (a 320 x 200 GTK window
@@ -234,16 +234,18 @@ pub fn pick_notice(name: &str) -> String {
 }
 
 /// Proves that a Private-mode stream shows the target's window, given the
-/// size in pixels of its latest frame: Ok, or Err with a plain reason.
+/// size in logical points of its latest frame: Ok, or Err with a plain reason.
 ///
 /// The AT-SPI check matches sizes ([`check_window_size`]): it catches a wrong
-/// pick of a window of another size, not one of exactly the target's size.
+/// pick of a window of another size, and refuses a size that another app's
+/// window or a monitor shares; it cannot catch a window of exactly the
+/// target's size that AT-SPI does not see.
 /// A compositor that names a window's pid is stronger: on Hyprland the IPC
 /// client list (PR #207) gives each window its pid and size, and a check for
 /// a window of the target's pid with the frame's size fits this same slot.
 pub type WindowCheck = Box<dyn FnMut([u32; 2]) -> Result<(), String>>;
 
-/// Whether a frame of `frame` pixels can show a window of `window` pixels:
+/// Whether a frame of `frame` points can show a window of `window` points:
 /// the same size within [`SIZE_SLACK`], or larger by at most a server-side
 /// decoration ([`MAX_DECORATION`]).
 pub fn window_matches(frame: [u32; 2], window: [i32; 2]) -> bool {
@@ -252,24 +254,91 @@ pub fn window_matches(frame: [u32; 2], window: [i32; 2]) -> bool {
     fits(0) && fits(1)
 }
 
-/// Ok when one of the target's window sizes (`sizes`, from
-/// `atspi::window_sizes`) matches a frame of `frame` pixels.
-pub fn check_window_size(name: &str, frame: [u32; 2], sizes: &[[i32; 2]]) -> Result<(), String> {
-    if sizes.is_empty() {
+/// Largest width and height a desktop's panels and docks may take from a
+/// monitor: a window within this of a monitor's size fills its work area
+/// (maximised) or the whole monitor (full screen).
+pub const MAX_PANELS: i32 = 128;
+
+/// What a [`check_window_size`] compares a frame with, in logical points.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Desktop {
+    /// The target's window sizes (`atspi::window_sizes`).
+    pub target: Vec<[i32; 2]>,
+    /// The showing top-level windows of every other app AT-SPI sees, by app
+    /// name (`atspi::other_windows`).
+    pub others: Vec<(String, [i32; 2])>,
+    /// The monitors' sizes.
+    pub monitors: Vec<[i32; 2]>,
+}
+
+/// A monitor's size in logical points from its current mode in pixels,
+/// its scale and its transform (Mutter's numbering: odd turns it on its
+/// side). A physical layout keeps pixels.
+pub fn logical_size(mode: [i32; 2], scale: f64, transform: u32, physical_layout: bool) -> [i32; 2] {
+    let [w, h] = if transform % 2 == 1 { [mode[1], mode[0]] } else { mode };
+    if physical_layout || scale <= 0.0 {
+        return [w, h];
+    }
+    [
+        (f64::from(w) / scale).round() as i32,
+        (f64::from(h) / scale).round() as i32,
+    ]
+}
+
+/// Whether a frame of `frame` points fills a monitor of `monitor` points:
+/// its full size (a decoration allowed), or its work area with panels and
+/// docks of at most [`MAX_PANELS`] taken off.
+pub fn fills_monitor(frame: [u32; 2], monitor: [i32; 2]) -> bool {
+    let d = |i: usize| i64::from(monitor[i]) - i64::from(frame[i]);
+    let fits = |i: usize| (-i64::from(MAX_DECORATION[i] + SIZE_SLACK)..=i64::from(MAX_PANELS)).contains(&d(i));
+    fits(0) && fits(1)
+}
+
+/// Ok when a frame of `frame` points can only be one of the target's
+/// windows: it matches one of them ([`window_matches`]), and no other app's
+/// window and no monitor has a size it also matches. Windows of the same
+/// size (maximised or full screen, split siblings on a tiling compositor)
+/// cannot be told apart by size, so such a match is refused.
+pub fn check_window_size(name: &str, frame: [u32; 2], desktop: &Desktop) -> Result<(), String> {
+    let [w, h] = frame;
+    if desktop.target.is_empty() {
         return Err(format!(
-            "{name} shows no window that accessibility (AT-SPI) can see, so the picked window cannot be checked"
+            "{name} shows no window that accessibility (AT-SPI) can see (minimised or closed?), \
+             so the picked window cannot be checked"
         ));
     }
-    if sizes.iter().any(|s| window_matches(frame, *s)) {
-        return Ok(());
+    if !desktop.target.iter().any(|s| window_matches(frame, *s)) {
+        let seen: Vec<String> = desktop.target.iter().map(|s| format!("{} x {}", s[0], s[1])).collect();
+        return Err(format!(
+            "the picked window ({w} x {h}) is not a window of {name} (its windows: {}); pick the window of {name}",
+            seen.join(", ")
+        ));
     }
-    let seen: Vec<String> = sizes.iter().map(|s| format!("{} x {}", s[0], s[1])).collect();
-    Err(format!(
-        "the picked window ({} x {}) is not a window of {name} (its windows: {}); pick the window of {name}",
-        frame[0],
-        frame[1],
-        seen.join(", ")
-    ))
+    if let Some(m) = desktop.monitors.iter().find(|m| fills_monitor(frame, **m)) {
+        return Err(format!(
+            "the picked window ({w} x {h}) fills a monitor ({} x {}), and so may any other app's window, \
+             so Freefall cannot tell it is a window of {name}; un-maximise {name} (or leave full screen) \
+             and give it a size of its own",
+            m[0], m[1]
+        ));
+    }
+    let mut same: Vec<&str> = desktop
+        .others
+        .iter()
+        .filter(|(_, s)| window_matches(frame, *s))
+        .map(|(app, _)| if app.is_empty() { "an unnamed app" } else { app.as_str() })
+        .collect();
+    if !same.is_empty() {
+        same.sort_unstable();
+        same.dedup();
+        return Err(format!(
+            "the picked window ({w} x {h}) has the same size as other windows ({}), \
+             so Freefall cannot tell it is a window of {name}; un-maximise or resize {name} \
+             so its size is its own",
+            same.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 /// A Private-mode stream and the check it must keep passing. The first
@@ -281,6 +350,8 @@ pub struct PrivateStream {
     checked: Option<([u32; 2], Instant)>,
     /// Set by the first failed check.
     failed: Option<String>,
+    /// A check passed before, so frames may have been sent.
+    passed: bool,
 }
 
 impl PrivateStream {
@@ -290,10 +361,11 @@ impl PrivateStream {
             check,
             checked: None,
             failed: None,
+            passed: false,
         }
     }
 
-    /// Check a frame of `frame` pixels when it is the first, its size
+    /// Check a frame of `frame` points when it is the first, its size
     /// changed, or [`RECHECK_EVERY`] passed since the last pass.
     pub fn verify(&mut self, frame: [u32; 2]) -> Result<(), String> {
         if let Some(why) = &self.failed {
@@ -308,10 +380,20 @@ impl PrivateStream {
         match (self.check)(frame) {
             Ok(()) => {
                 self.checked = Some((frame, Instant::now()));
+                self.passed = true;
                 Ok(())
             }
             Err(e) => {
-                let why = format!("Private mode stopped, no frame was sent: {e}");
+                // Earlier frames may have gone: only the next ones are held back.
+                let sent = if self.passed {
+                    "no further frames will be sent"
+                } else {
+                    "no frame was sent"
+                };
+                let why = format!(
+                    "Private mode stopped, {sent}: {e}. The stop holds for the rest of this run, \
+                     even if the window changes back; restart the run to pick a window again"
+                );
                 self.failed = Some(why.clone());
                 self.checked = None;
                 Err(why)
@@ -598,13 +680,18 @@ mod tests {
 
     #[test]
     fn matches_window_streams_with_target_windows() {
+        let only = |target: &[[i32; 2]]| Desktop {
+            target: target.to_vec(),
+            monitors: vec![[1280, 800]],
+            ..Desktop::default()
+        };
         // GTK on GNOME: the window's extents count its shadow; the crop
         // streams about the children's union.
-        let gtk = [[372, 289], [320, 237]];
+        let gtk = only(&[[372, 289], [320, 237]]);
         assert!(check_window_size("Mail", [320, 237], &gtk).is_ok());
         assert!(check_window_size("Mail", [372, 289], &gtk).is_ok());
         // KDE: KWin's title bar on top of a 320 x 200 window.
-        assert!(check_window_size("Mail", [320, 228], &[[320, 200]]).is_ok());
+        assert!(check_window_size("Mail", [320, 228], &only(&[[320, 200]])).is_ok());
         // A wrong pick: a full-screen window, or one a bit smaller.
         let e = check_window_size("Mail", [1280, 800], &gtk).unwrap_err();
         assert!(
@@ -612,10 +699,10 @@ mod tests {
             "{e}"
         );
         assert!(check_window_size("Mail", [300, 237], &gtk).is_err());
-        assert!(check_window_size("Mail", [320, 260], &[[320, 200]]).is_err());
-        // No window to check against: refused.
+        assert!(check_window_size("Mail", [320, 260], &only(&[[320, 200]])).is_err());
+        // No window to check against (minimised, closed): refused.
         assert!(
-            check_window_size("Mail", [320, 200], &[])
+            check_window_size("Mail", [320, 200], &only(&[]))
                 .unwrap_err()
                 .contains("no window")
         );
@@ -625,6 +712,51 @@ mod tests {
         assert!(!window_matches([339, 200], [320, 200]));
         assert!(!window_matches([0, 0], [i32::MAX, i32::MAX]));
         assert!(pick_notice("Mail").contains("Pick the window of Mail"));
+    }
+
+    #[test]
+    fn refuses_sizes_other_windows_or_monitors_share() {
+        // A split sibling on Sway of the target's size: refused, named.
+        let split = Desktop {
+            target: vec![[638, 766]],
+            others: vec![("KeePassXC".into(), [638, 766]), ("Files".into(), [400, 300])],
+            monitors: vec![[1280, 800]],
+        };
+        let e = check_window_size("Mail", [638, 766], &split).unwrap_err();
+        assert!(
+            e.contains("(638 x 766) has the same size as other windows (KeePassXC)")
+                && e.contains("cannot tell it is a window of Mail")
+                && e.contains("un-maximise or resize Mail")
+                && !e.contains("Files"),
+            "{e}"
+        );
+        // Only sizes that match count: a sibling of another size is fine.
+        let unique = Desktop {
+            others: vec![("Files".into(), [400, 300])],
+            ..split.clone()
+        };
+        assert!(check_window_size("Mail", [638, 766], &unique).is_ok());
+        // Maximised (the work area under a 32-point bar) or full screen:
+        // refused even when no other app's window shows that size.
+        for (frame, window) in [([1280, 768], [1280, 768]), ([1280, 800], [1280, 800])] {
+            let max = Desktop {
+                target: vec![window],
+                others: Vec::new(),
+                monitors: vec![[1920, 1080], [1280, 800]],
+            };
+            let e = check_window_size("Mail", frame, &max).unwrap_err();
+            assert!(
+                e.contains("fills a monitor (1280 x 800)") && e.contains("un-maximise Mail"),
+                "{e}"
+            );
+        }
+        assert_eq!(logical_size([2560, 1600], 2.0, 0, false), [1280, 800]);
+        assert_eq!(logical_size([2560, 1600], 2.0, 0, true), [2560, 1600]);
+        assert_eq!(logical_size([1920, 1080], 1.0, 1, false), [1080, 1920]);
+        assert!(fills_monitor([1280, 800], [1280, 800]));
+        assert!(fills_monitor([1200, 700], [1280, 800]));
+        assert!(!fills_monitor([1100, 800], [1280, 800]));
+        assert!(!fills_monitor([640, 800], [1280, 800]));
     }
 
     #[test]
@@ -655,7 +787,11 @@ mod tests {
         p.verify([320, 228]).unwrap();
         assert_eq!(calls.lock().unwrap().len(), 2);
         // The size changed: checked again, refused, and refused for good.
-        assert!(p.verify([640, 480]).unwrap_err().contains("no frame was sent"));
+        let e = p.verify([640, 480]).unwrap_err();
+        assert!(
+            e.contains("no further frames will be sent") && e.contains("restart the run to pick a window again"),
+            "{e}"
+        );
         assert!(p.verify([320, 228]).unwrap_err().contains("not a window of Mail"));
         assert_eq!(calls.lock().unwrap().len(), 3, "a latched failure checks nothing more");
         assert!(!p.trusted());
