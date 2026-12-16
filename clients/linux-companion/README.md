@@ -149,6 +149,9 @@ Optional environment variable overrides (used as initial defaults before config 
 - `FREEFALL_STT_URL` — OpenAI-compatible STT base URL (e.g. local Whisper / speech.cpp server)
 - `FREEFALL_STT_MODEL` — STT model name (default: `whisper-1`)
 - `FREEFALL_COMPANION_ADDR` — Loopback bind address (default: `127.0.0.1:8769`)
+- `FREEFALL_SCROLL_PROBE` — Optional scrollability probe command (stdout must be JSON `{"scrollable":bool}`). Runs via `timeout 2 sh -c`; a hung probe falls back to the warn path. **Trust boundary:** only allowlisted executables may start it (`python3`, `jq`, `curl`, `timeout` by default; extend via `FREEFALL_SCROLL_PROBE_ALLOWLIST`).
+- `FREEFALL_SCROLL_PROBE_ALLOWLIST` — Space-separated extra executables allowed to start `FREEFALL_SCROLL_PROBE` (additive to the defaults).
+- `FREEFALL_QA_NO_PAUSE` — QA-only knob that suppresses the sustained-cursor auto-pause (logged for attribution). Never baked into `freefall-companion-daemon.service`; the launcher strips it from the daemon environment.
 
 ---
 

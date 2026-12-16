@@ -19,7 +19,13 @@ ensure_running() {
   fi
   if ! systemctl --user is-active --quiet freefall-companion-daemon.service 2>/dev/null; then
     systemctl --user reset-failed freefall-companion-daemon.service 2>/dev/null || true
-    systemd-run --user --unit=freefall-companion-daemon --setenv="FREEFALL_COMPANION_ADDR=${ADDR}" "$DAEMON" --companion >/dev/null
+    # Trust boundary (dark3 review): FREEFALL_QA_NO_PAUSE is a QA-only knob and
+    # must never be baked into freefall-companion-daemon.service; strip it from
+    # the inherited environment. FREEFALL_SCROLL_PROBE / FREEFALL_SCROLL_PROBE_ALLOWLIST
+    # are operator-provided trusted settings (documented in clients/linux-companion/README.md)
+    # and are passed through deliberately.
+    env -u FREEFALL_QA_NO_PAUSE \
+      systemd-run --user --unit=freefall-companion-daemon --setenv="FREEFALL_COMPANION_ADDR=${ADDR}" "$DAEMON" --companion >/dev/null
     ready=0
     for _ in $(seq 1 30); do
       if curl -sf --max-time 1 "http://${ADDR}/state" >/dev/null 2>&1; then

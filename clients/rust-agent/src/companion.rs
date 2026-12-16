@@ -710,7 +710,9 @@ fn sustained_move_tick(streak: &mut u8, prev: (i32, i32), next: (i32, i32)) -> b
 }
 
 /// QA batches opt out of the auto-pause via FREEFALL_QA_NO_PAUSE; the decision
-/// is still logged so every pause remains attributable.
+/// is still logged so every pause remains attributable. Trust boundary: this
+/// knob is QA-only and must never be baked into freefall-companion-daemon.service
+/// (see clients/linux-companion/freefall-companion launcher comments).
 fn qa_pause_suppressed() -> bool {
     std::env::var("FREEFALL_QA_NO_PAUSE")
         .ok()
@@ -890,14 +892,50 @@ fn scroll_precheck_from_stdout(bytes: &[u8]) -> Option<bool> {
     json.get("scrollable").and_then(|v| v.as_bool())
 }
 
+/// Commands allowed as the first token of FREEFALL_SCROLL_PROBE. The probe is
+/// executed via `sh -c`, so we restrict which executables may start it (dark3
+/// review: trust boundary for env-provided commands). Extra entries can be
+/// added at runtime via FREEFALL_SCROLL_PROBE_ALLOWLIST (space-separated).
+const DEFAULT_SCROLL_PROBE_ALLOWLIST: &[&str] = &["python3", "jq", "curl", "timeout"];
+
+/// True when the first token of `cmd` is in the probe allowlist (basename
+/// match, so absolute paths like /usr/bin/jq also qualify).
+fn scroll_probe_allowed(cmd: &str) -> bool {
+    let first = cmd.split_whitespace().next().unwrap_or("");
+    let basename = first.rsplit('/').next().unwrap_or(first);
+    let extras: Vec<String> = std::env::var("FREEFALL_SCROLL_PROBE_ALLOWLIST")
+        .ok()
+        .map(|v| v.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default();
+    DEFAULT_SCROLL_PROBE_ALLOWLIST.contains(&basename)
+        || extras.iter().any(|s| s == basename)
+}
+
 /// Optional scrollability probe (env FREEFALL_SCROLL_PROBE): a command whose
 /// stdout is JSON {"scrollable":bool}. Some(false) blocks the scroll with an
 /// explicit "No scrollable region"; None means we cannot prove a scrollable
 /// region exists, so we warn instead of silently claiming success (Round-1
 /// SM07 reported ok:true on a page with no overflow).
+///
+/// Trust boundary (dark3 review): the probe runs via `timeout 2 sh -c`, so a
+/// hung probe can no longer stall the companion, and only allowlisted
+/// executables may start it (see scroll_probe_allowed). Timeout exit yields
+/// no parseable stdout, i.e. the None -> warn path.
 fn scroll_precheck() -> Option<bool> {
     let probe = std::env::var("FREEFALL_SCROLL_PROBE").ok()?;
-    let out = std::process::Command::new("sh").arg("-c").arg(&probe).output().ok()?;
+    if !scroll_probe_allowed(&probe) {
+        eprintln!(
+            "[freefall] scroll: FREEFALL_SCROLL_PROBE command not in allowlist; ignoring probe"
+        );
+        return None;
+    }
+    let out = std::process::Command::new("timeout")
+        .arg("2")
+        .arg("sh")
+        .arg("-c")
+        .arg(&probe)
+        .output()
+        .ok()?;
     scroll_precheck_from_stdout(&out.stdout)
 }
 
@@ -3346,5 +3384,17 @@ mod tests {
         assert_eq!(scroll_precheck_from_stdout(br#"{"scrollable":false}"#), Some(false));
         assert_eq!(scroll_precheck_from_stdout(b"not json"), None);
         assert_eq!(scroll_precheck_from_stdout(br#"{"scrollable":"yes"}"#), None);
+    }
+
+    #[test]
+    fn scroll_probe_allowlist_gates_env_commands() {
+        // Allowed first tokens (basename match, incl. absolute paths).
+        assert!(scroll_probe_allowed("jq -r .scrollable"));
+        assert!(scroll_probe_allowed("/usr/bin/python3 probe.py"));
+        assert!(scroll_probe_allowed("python3 -c 'print(1)'"));
+        // Anything else is rejected -> None -> warn path.
+        assert!(!scroll_probe_allowed("rm -rf /"));
+        assert!(!scroll_probe_allowed("sh -c 'echo hi'"));
+        assert!(!scroll_probe_allowed(""));
     }
 }
