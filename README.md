@@ -20,10 +20,12 @@
 > **About this fork:** [`freefall-omarchy-optimized`](https://github.com/takuya-fujimura/freefall-omarchy-optimized) is an **Omarchy-optimized** fork of [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall). Alongside upstream's macOS app and Python brain, it adds a native **Rust + Quickshell Wayland companion** tailored for **Omarchy (Hyprland)** — live-themed from `~/.local/state/omarchy/current/theme/colors.toml`, with razor-sharp Omarchy UI, a native Omarchy Top Bar widget (`WidgetButton` + `PopupCard`), speculative vision pre-warm, zero-disk PipeWire voice capture, and pure-Rust `/dev/uinput` pointer execution.
 
 <p align="center">
-  <img src="clients/linux-companion/assets/omarchy-popover.png" alt="Freefall for Omarchy Popover" width="290">
-  &nbsp;&nbsp;
-  <img src="clients/linux-companion/assets/omarchy-settings.png" alt="Freefall for Omarchy Settings" width="510">
+  <img src="clients/linux-companion/assets/omarchy-demo.gif" alt="Freefall for Omarchy animated UI tour: Onboarding, Popover, 7-pane Settings, and Drop pointer Bezier flight" width="760">
 </p>
+
+| Onboarding (7-Step Wizard) | Popover | 7-Pane Settings |
+| :---: | :---: | :---: |
+| <img src="clients/linux-companion/assets/omarchy-onboarding.png" alt="Freefall for Omarchy Onboarding" width="280"> | <img src="clients/linux-companion/assets/omarchy-popover.png" alt="Freefall for Omarchy Popover" width="215"> | <img src="clients/linux-companion/assets/omarchy-settings.png" alt="Freefall for Omarchy Settings" width="305"> |
 
 ### Quickstart on Omarchy
 

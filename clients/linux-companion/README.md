@@ -6,15 +6,15 @@ It pairs a zero-bloat Rust daemon (`clients/rust-agent`) with an **Omarchy-nativ
 
 ---
 
-## Screenshots (Live Omarchy Theme)
-
-| Popover | 7-Pane Settings |
-| :---: | :---: |
-| ![Omarchy Popover](assets/omarchy-popover.png) | ![Omarchy Settings](assets/omarchy-settings.png) |
+## Screenshots & UI Tour (Live Omarchy Theme)
 
 <p align="center">
-  <img src="assets/omarchy-onboarding.png" alt="Freefall for Omarchy Onboarding" width="560">
+  <img src="assets/omarchy-demo.gif" alt="Freefall for Omarchy animated UI tour" width="760">
 </p>
+
+| Onboarding (7-Step Wizard) | Popover | 7-Pane Settings |
+| :---: | :---: | :---: |
+| ![Omarchy Onboarding](assets/omarchy-onboarding.png) | ![Omarchy Popover](assets/omarchy-popover.png) | ![Omarchy Settings](assets/omarchy-settings.png) |
 
 ---
 
