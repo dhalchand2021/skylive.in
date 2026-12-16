@@ -666,6 +666,11 @@ class SessionBrain(Brain):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
+        if any(not isinstance(line, str) for line in lines):
+            # A batch is text. Refuse a number or a null here, where the caller
+            # can see which of its lines was not a string, instead of letting the
+            # line parser fail with an AttributeError deep in the call.
+            raise ValueError("invalid command batch: every line must be a string")
         # The table read for this frame, as a planner turn waits for it
         # (BrainLoop._turn): the client sends it just after the frame.
         table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None

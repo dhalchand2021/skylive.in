@@ -49,6 +49,26 @@ def test_a_batch_over_the_cap_is_refused_whole(monkeypatch):
     asyncio.run(run())
 
 
+def test_a_line_that_is_not_a_string_is_refused_as_an_invalid_batch(monkeypatch):
+    async def run():
+        as_brain_host(monkeypatch, "macos")
+        async with client(platform="macos") as (ws, s):
+            await send(ws, "client.state", frontmost_app="Finder")
+            brain = s.brain()
+            dispatched = []
+
+            async def dispatch(cmd, timing, frame):
+                dispatched.append(cmd.as_written)
+
+            monkeypatch.setattr(brain, "_dispatch", dispatch)
+            with pytest.raises(ValueError) as refused:
+                await brain.raw(["click 10 10", 42])
+            assert "every line must be a string" in str(refused.value)
+            assert dispatched == []
+
+    asyncio.run(run())
+
+
 def test_a_batch_at_the_cap_still_runs(monkeypatch):
     async def run():
         as_brain_host(monkeypatch, "macos")
