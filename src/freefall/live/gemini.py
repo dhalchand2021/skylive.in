@@ -108,22 +108,42 @@ class GeminiLiveBackend:
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         chunk = resample_pcm16(pcm, rate, self.audio_rate)
-        await self.session.send_audio(chunk, sample_rate=self.audio_rate)
+        await self._connected().send_audio(chunk, sample_rate=self.audio_rate)
+
+    def _connected(self) -> GeminiLiveSession:
+        """The live session, or a ProviderError naming the state.
+
+        Every send below, and the event stream, assume a connected session.
+        Before connect(), or after a connect that failed, `self.session` is
+        None, and each of those was an AttributeError on None out of a pump,
+        where the OpenAI Realtime backend raises ProviderError for the same
+        state (live/openai.py, `_send`).
+        """
+        session = self.session
+        if session is None:
+            raise ProviderError("Gemini Live session is not connected")
+        return session
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
-        ok = await self.session.send_frame(frame, wait=False)
+        ok = await self._connected().send_frame(frame, wait=False)
         if ok:
             self.frames_sent += 1
         return ok
 
     async def send_text(self, text: str) -> None:
-        await self.session.send_text(text)
+        await self._connected().send_text(text)
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
-        await self.session.send_tool_response([{"id": call_id, "name": name, "response": result}])
+        await self._connected().send_tool_response([{"id": call_id, "name": name, "response": result}])
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         s = self.session
+        if s is None:
+            # The same pair the stream yields for a socket that closed: the
+            # pump above needs an error and a closed, not an AttributeError.
+            yield LiveEvent("error", text="Gemini Live session is not connected")
+            yield LiveEvent("closed")
+            return
         while True:
             try:
                 msg = await s.recv_message()
