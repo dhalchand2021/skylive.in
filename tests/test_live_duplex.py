@@ -551,6 +551,8 @@ def test_duplex_spoken_stop_stops_the_work_and_refuses_late_tool_calls():
             _push(
                 sock,
                 VOICE,
+                {"event_type": "output.transcript.start", "transcript_id": "late-model", "source": "model"},
+                {"event_type": "output.transcript.delta", "transcript_id": "late-model", "text": "Late reply."},
                 {
                     "event_type": "function_call",
                     "call_id": "late",
@@ -560,6 +562,8 @@ def test_duplex_spoken_stop_stops_the_work_and_refuses_late_tool_calls():
             )
             await _settle()
             assert ran == [] and s.emit_media.await_count == media  # nor is its voice played
+            assert agent.agent_text == ""
+            assert not any(call.kwargs.get("text") == "Late reply." for call in s.emit.await_args_list)
             assert _results(sock)["late"]["ok"] is False and "said stop" in _results(sock)["late"]["error"]
             # Once the user speaks again, tools run again.
             _push(
@@ -583,12 +587,17 @@ def test_duplex_a_request_that_starts_with_stop_is_not_a_stop():
             _push(
                 sock,
                 USER_TALKS,
-                {"event_type": "output.transcript.delta", "transcript_id": "u2", "text": "Stop the timer"},
+                {
+                    "event_type": "output.transcript.delta",
+                    "transcript_id": "u2",
+                    "text": "Stop the timer " + "please " * 100,
+                },
                 {"event_type": "output.transcript.stop", "transcript_id": "u2"},
             )
             await _settle()
             s.stop.assert_not_awaited()
             assert not agent.heard_stop
+            assert len(agent.user_text) == 400 and "timer" not in agent.user_text
         finally:
             await agent.close()
 
