@@ -32,6 +32,12 @@ ShellRoot {
     readonly property color surfaceSunken:theme.bgDark
     readonly property color pillBg:       theme.bg
     readonly property color hairline:     theme.borderSubtle
+    // Signature Freefall Drop accent (Canopy Orange — pops cleanly off any Omarchy theme)
+    readonly property color dropOrange:   "#FF7246"
+    readonly property color dropOrangeHi: "#FF9C73"
+    readonly property color dropOrangeDp: "#F0582B"
+    readonly property bool isTyping:      phase === "working" && (plannedCmd.indexOf("type") === 0 || plannedCmd.indexOf("press") === 0)
+    readonly property bool isSpeaking:    (phase === "done" || bubbleStyle === "say") && cfgVoiceOn && bubbleText.length > 0
 
     property string daemonUrl: "http://" + (Quickshell.env("FREEFALL_COMPANION_ADDR") || "127.0.0.1:8769")
     property int cursorX: 640
@@ -481,12 +487,18 @@ ShellRoot {
                 onCurrentPhaseChanged: requestPaint()
                 Component.onCompleted: requestPaint()
 
-                // Subtle idle breathing (Theme.Buddy.breathPeriod = 3.6s)
+                // Subtle idle breathing + rhythmic typing micro-bounce
                 SequentialAnimation on scale {
                     running: root.phase === "idle"
                     loops: Animation.Infinite
                     NumberAnimation { from: 1.0; to: 1.045; duration: 1800; easing.type: Easing.InOutSine }
                     NumberAnimation { from: 1.045; to: 1.0; duration: 1800; easing.type: Easing.InOutSine }
+                }
+                SequentialAnimation on y {
+                    running: root.isTyping
+                    loops: Animation.Infinite
+                    NumberAnimation { from: 0; to: -3; duration: 95; easing.type: Easing.OutCubic }
+                    NumberAnimation { from: -3; to: 0; duration: 95; easing.type: Easing.InCubic }
                 }
 
                 onPaint: {
@@ -559,60 +571,82 @@ ShellRoot {
                     ctx.stroke();
                 }
 
-                // Inner glyph: checkmark on done, "!" on error (BuddyViews.swift lines 23-45)
+                // Inner glyph: checkmark on done, "!" on error, keyboard pulse while typing
                 Text {
-                    visible: root.phase === "done" || root.phase === "error"
+                    visible: root.phase === "done" || root.phase === "error" || root.isTyping
                     x: 16 - width / 2
                     y: 16 - height / 2
-                    text: root.phase === "done" ? "✓" : "!"
+                    text: root.phase === "done" ? "✓"
+                        : root.phase === "error" ? "!"
+                        : "⌨"
                     color: "#FFFFFF"
-                    font.pixelSize: 10
+                    font.pixelSize: root.isTyping ? 9 : 10
                     font.bold: true
                 }
             }
 
-            // SpeechBubble next to the Drop (Overlay.swift lines 86-95)
-            // Top-aligned to the Drop with generous horizontal gap so it never overlaps LabelPill.
+            // SpeechBubble next to the Drop (animated 5-bar waveform when listening/speaking + blinking caret)
             Rectangle {
                 id: speechBubble
                 visible: root.bubbleText.length > 0 && root.bubbleStyle !== "none"
-                property bool flipLeft: (buddyAnchor.x + 42 + 260) > overlay.width
+                property bool flipLeft: (buddyAnchor.x + 42 + 270) > overlay.width
+                property bool showWave: root.phase === "listening" || root.bubbleStyle === "transcript" || root.isSpeaking
                 x: flipLeft ? (-width - 14) : 42
                 y: -6
-                width: Math.min(256, bubbleTxt.implicitWidth + 28)
+                width: Math.min(280, bubbleTxt.implicitWidth + (showWave ? 54 : 28))
                 height: Math.max(34, bubbleTxt.implicitHeight + 16)
                 radius: 0
                 color: root.surface
-                border.color: root.bubbleStyle === "transcript" ? root.canopy : root.hairline
-                border.width: root.bubbleStyle === "transcript" ? 1.2 : 0.8
+                border.color: (root.bubbleStyle === "transcript" || root.phase === "listening") ? root.dropOrange
+                            : root.isSpeaking ? root.landed
+                            : root.theme.borderOuter
+                border.width: (root.bubbleStyle === "transcript" || root.phase === "listening" || root.isSpeaking) ? 1.5 : 1
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
                     anchors.topMargin: 7
                     anchors.bottomMargin: 7
-                    spacing: 2
+                    spacing: 6
+
+                    // 5-bar animated waveform (Canopy orange while listening, green while speaking reply)
+                    Row {
+                        visible: speechBubble.showWave
+                        spacing: 2
+                        Layout.alignment: Qt.AlignVCenter
+                        Repeater {
+                            model: [0.0, 1.3, 2.6, 0.8, 2.0]
+                            delegate: Rectangle {
+                                width: 2.5
+                                height: 4 + 10 * (0.5 + 0.5 * Math.sin(root.animTime * 9.5 + modelData))
+                                anchors.verticalCenter: parent.verticalCenter
+                                radius: 0
+                                color: root.isSpeaking ? root.landed : root.dropOrange
+                            }
+                        }
+                    }
 
                     Text {
                         id: bubbleTxt
-                        Layout.maximumWidth: 218
+                        Layout.maximumWidth: 214
                         text: root.bubbleText
                         color: root.bubbleStyle === "transcript" ? root.ink2 : root.ink
-                        font.pixelSize: 13
+                        font.family: root.uiFont
+                        font.pixelSize: 12
                         font.weight: Font.Medium
                         wrapMode: Text.Wrap
                         maximumLineCount: 4
                         elide: Text.ElideRight
                     }
 
-                    // Blinking Canopy orange caret for live speech transcript
+                    // Blinking Canopy orange caret for live speech transcript / typing
                     Rectangle {
-                        visible: root.bubbleStyle === "transcript"
+                        visible: root.bubbleStyle === "transcript" || root.isTyping
                         width: 2
                         height: 14
-                        radius: 1
-                        color: root.canopy
+                        radius: 0
+                        color: root.dropOrange
                         opacity: (Math.floor(root.animTime * 2) % 2 === 0) ? 1.0 : 0.15
                     }
                 }
