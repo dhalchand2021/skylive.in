@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Freefall Companion for Linux (Wayland / Quickshell)
+# Portable launcher with zero hardcoded personal paths.
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || realpath "${BASH_SOURCE[0]}")"
+DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+DEFAULT_DAEMON="$(cd "$DIR/.." && pwd)/rust-agent/target/release/freefall-rust-agent"
+DAEMON="${FREEFALL_DAEMON:-$DEFAULT_DAEMON}"
+if [[ ! -x "$DAEMON" ]] && command -v freefall-rust-agent >/dev/null 2>&1; then
+  DAEMON="$(command -v freefall-rust-agent)"
+fi
+ADDR="${FREEFALL_COMPANION_ADDR:-127.0.0.1:8769}"
+
+ensure_running() {
+  if [[ ! -x "$DAEMON" ]]; then
+    echo "Error: freefall-rust-agent binary not found at $DAEMON" >&2
+    exit 1
+  fi
+  if ! systemctl --user is-active --quiet freefall-companion-daemon.service 2>/dev/null; then
+    systemctl --user reset-failed freefall-companion-daemon.service 2>/dev/null || true
+    systemd-run --user --unit=freefall-companion-daemon --setenv="FREEFALL_COMPANION_ADDR=${ADDR}" "$DAEMON" --companion >/dev/null
+    ready=0
+    for _ in $(seq 1 30); do
+      if curl -sf --max-time 1 "http://${ADDR}/state" >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
+      sleep 0.1
+    done
+    if [[ "$ready" -ne 1 ]]; then
+      echo "Error: freefall-companion-daemon failed to become ready on http://${ADDR}" >&2
+      exit 1
+    fi
+  fi
+  if ! systemctl --user is-active --quiet freefall-companion-ui.service 2>/dev/null; then
+    systemctl --user reset-failed freefall-companion-ui.service 2>/dev/null || true
+    systemd-run --user --unit=freefall-companion-ui --setenv="FREEFALL_COMPANION_ADDR=${ADDR}" quickshell -p "$DIR/shell.qml" >/dev/null
+  fi
+}
+
+post_or_start() {
+  local path="$1"
+  local body="${2:-}"
+  if [[ -n "$body" ]]; then
+    curl -sf --max-time 2 -X POST -H "Content-Type: application/json" -d "$body" "http://${ADDR}${path}" \
+      || { ensure_running; curl -sf --max-time 2 -X POST -H "Content-Type: application/json" -d "$body" "http://${ADDR}${path}"; }
+  else
+    curl -sf --max-time 2 -X POST "http://${ADDR}${path}" \
+      || { ensure_running; curl -sf --max-time 2 -X POST "http://${ADDR}${path}"; }
+  fi
+}
+
+case "${1:-start}" in
+  open)
+    ensure_running
+    post_or_start "/window" '{"open":"popover"}' >/dev/null
+    ;;
+  start)
+    ensure_running
+    echo "Freefall Companion running (daemon http://${ADDR}, overlay active)"
+    ;;
+  stop)
+    systemctl --user stop freefall-companion-ui.service freefall-companion-daemon.service 2>/dev/null || true
+    echo "Freefall Companion stopped"
+    ;;
+  restart)
+    systemctl --user stop freefall-companion-ui.service freefall-companion-daemon.service 2>/dev/null || true
+    sleep 0.2
+    ensure_running
+    echo "Freefall Companion restarted"
+    ;;
+  toggle)
+    post_or_start "/toggle"
+    echo ""
+    ;;
+  settings)
+    post_or_start "/window" '{"open":"settings"}'
+    echo ""
+    ;;
+  onboarding)
+    post_or_start "/window" '{"open":"onboarding"}'
+    echo ""
+    ;;
+  voice)
+    post_or_start "/voice/toggle"
+    echo ""
+    ;;
+  voice-start)
+    post_or_start "/voice/start" >/dev/null
+    ;;
+  voice-stop)
+    curl -sf --max-time 2 -X POST "http://${ADDR}/voice/stop" >/dev/null || true
+    ;;
+  ask)
+    ensure_running
+    shift
+    TEXT="$*"
+    python3 -c 'import json,sys,urllib.request; urllib.request.urlopen(urllib.request.Request(f"http://{sys.argv[1]}/ask", data=json.dumps({"text":sys.argv[2]}).encode(), headers={"Content-Type":"application/json"}), timeout=5)' "$ADDR" "$TEXT"
+    ;;
+  abort)
+    curl -sf --max-time 2 -X POST "http://${ADDR}/abort" >/dev/null || true
+    ;;
+  status)
+    curl -sf --max-time 2 "http://${ADDR}/state" && echo ""
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|open|toggle|settings|onboarding|voice|voice-start|voice-stop|ask <text>|abort|status}" >&2
+    exit 1
+    ;;
+esac
