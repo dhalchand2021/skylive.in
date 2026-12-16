@@ -160,7 +160,7 @@ def main():
         results = [future.result() for future in futures]
     wall = max(r[2] for r in results) - min(r[0] for r in results)
     one, two = [(r[2] - r[0]) * 1000 for r in results]
-    print("\n| DP | Resolution | Wall ms | Aggregate Hz | Request 1 ms | Request 2 ms |")
+    print("\n| Concurrency | Resolution | Wall ms | Aggregate Hz | Request 1 ms | Request 2 ms |")
     print("|---:|---|---:|---:|---:|---:|")
     print(f"| 2 | 960×540 | {wall*1000:.1f} | {2/wall:.2f} | {one:.1f} | {two:.1f} |")
 
