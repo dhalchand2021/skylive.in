@@ -7,6 +7,7 @@ public enum WindowView: String, Equatable, Sendable {
     case shown
     case covered  // on the captured display, but mostly behind other windows
     case otherDisplay = "other_display"  // no window of the app on the captured display
+    case offScreen = "off_screen"  // windows, none on screen: minimized, hidden or on another Space
 
     /// Windows smaller than this (points) do not count: status items, badges.
     static let minSide = 100.0
@@ -16,11 +17,14 @@ public enum WindowView: String, Equatable, Sendable {
 
     /// `stack`: every on-screen window, front to back, marked when the app
     /// owns it. `area`: the captured display or region, Quartz global points.
-    /// Nil when the app has no window of a useful size (still launching, or
-    /// windowless): nothing to tell.
-    public static func of(stack: [StackedWindow], area: (x: Double, y: Double, w: Double, h: Double)) -> WindowView? {
-        let own = stack.filter { $0.isTarget && $0.w >= minSide && $0.h >= minSide }
-        guard !own.isEmpty else { return nil }
+    /// `offScreen`: the app's windows that are not on screen (another Space,
+    /// minimized, the app hidden), normal windows only. Nil when the app has no window
+    /// of a useful size at all (still launching, or windowless): nothing to tell.
+    public static func of(stack: [StackedWindow], offScreen: [StackedWindow] = [],
+                          area: (x: Double, y: Double, w: Double, h: Double)) -> WindowView? {
+        let useful = { (w: StackedWindow) in w.w >= minSide && w.h >= minSide }
+        let own = stack.filter { $0.isTarget && useful($0) }
+        guard !own.isEmpty else { return offScreen.contains(where: useful) ? .offScreen : nil }
         var onArea = false
         var best = 0.0
         for win in own {

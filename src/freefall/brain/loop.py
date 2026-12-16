@@ -319,10 +319,13 @@ def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
 UNSEEN_WINDOW = {
     "covered": "its window is behind other windows (Background mode does not bring it forward)",
     "other_display": "its window is on another display than the one you see",
+    "off_screen": "none of its windows is on screen (minimized, hidden, or on another desktop or full-screen space), "
+    "and Background mode does not bring it forward",
 }
 UNSEEN_FIX = {
     "covered": "bring it to the front, or to switch to Drive mode",
     "other_display": "move its window to this display",
+    "off_screen": "bring it to the front, or to switch to Drive mode",
 }
 
 

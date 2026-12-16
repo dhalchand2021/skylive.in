@@ -103,6 +103,22 @@ public final class Executor {
         return Self.clickStack(info, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
     }
 
+    /// The normal (layer 0) windows of `pid` that are not on screen: on
+    /// another Space, minimized, or the app hidden. Replaceable in tests.
+    public lazy var offScreenWindows: (pid_t) -> [StackedWindow] = { pid in
+        guard let all = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        return all.compactMap { w in
+            guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                  (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  (w[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue != true,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
+            return StackedWindow(x: Double(b["X"] ?? 0), y: Double(b["Y"] ?? 0), w: Double(b["Width"] ?? 0),
+                                 h: Double(b["Height"] ?? 0), isTarget: true)
+        }
+    }
+
     /// The windows a HID click can land on, front to back, from
     /// CGWindowListCopyWindowInfo rows (already front to back, all layers):
     /// floating panels, banners, the Dock, menus and popovers count like any
@@ -875,7 +891,8 @@ public final class Executor {
         // (#1051). Drive brings it forward after this returns: only the
         // display is settled now.
         if case .app(let path) = target, let m = mapping, let pid = runningPID(path),
-           let view = WindowView.of(stack: openedStack(pid), area: (m.display.x, m.display.y, m.display.widthPt, m.display.heightPt)),
+           let view = WindowView.of(stack: openedStack(pid), offScreen: offScreenWindows(pid),
+                                    area: (m.display.x, m.display.y, m.display.widthPt, m.display.heightPt)),
            mode == .background || view == .otherDisplay {
             observed["window"] = view.rawValue
         }

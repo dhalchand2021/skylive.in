@@ -29,6 +29,17 @@ import Testing
         #expect(WindowView.of(stack: [second, app], area: main) == .shown)
     }
 
+    @Test func windowsThatAreAllOffScreenAreNotShown() {
+        // iTerm2 full screen: Chrome's windows are on another Space.
+        let elsewhere = StackedWindow(x: 0, y: 39, w: 1800, h: 1130, isTarget: true)
+        #expect(WindowView.of(stack: [other(0, 0, 1280, 800)], offScreen: [elsewhere], area: main) == .offScreen)
+        // A window on screen decides, whatever else is off screen.
+        #expect(WindowView.of(stack: [app], offScreen: [elsewhere], area: main) == .shown)
+        // Only tab strips and toolbars off screen: still nothing to tell.
+        let strip = StackedWindow(x: 0, y: 39, w: 1800, h: 41, isTarget: true)
+        #expect(WindowView.of(stack: [], offScreen: [strip], area: main) == nil)
+    }
+
     @Test func noUsefulWindowSaysNothing() {
         #expect(WindowView.of(stack: [other(0, 0, 1280, 800)], area: main) == nil)  // still launching
         let statusItem = StackedWindow(x: 900, y: 0, w: 24, h: 22, isTarget: true)

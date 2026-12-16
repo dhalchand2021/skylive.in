@@ -453,6 +453,7 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     [
         ("background", "covered", "behind other windows"),
         ("drive", "other_display", "on another display"),
+        ("background", "off_screen", "none of its windows is on screen"),
         ("background", "shown", None),
         ("background", "bogus", None),
     ],
