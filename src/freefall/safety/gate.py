@@ -74,7 +74,15 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..decide.local import (
+    BACKS_OUT,
+    LocalDecider,
+    normalize,
+    normalize_target_text,
+    readings,
+    risky,
+    target_identity_fields,
+)
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -1700,6 +1708,96 @@ CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type"
 # keyboard focus inside the target app, like a move: no risk check.
 TEXT_VERBS = {"type", "el_type"}
 
+
+_TEXT_FIELD_ROLES = {
+    "axtextfield",
+    "textfield",
+    "axtextarea",
+    "textarea",
+    "axsearchfield",
+    "searchfield",
+    "axcombobox",
+    "combobox",
+    "field",
+    "axtextview",
+    "textview",
+}
+_SEARCH_NAME = re.compile(r"(?i)(?:search|find|filter)")
+_COMPOSE_NAME = re.compile(r"(?i)(?:message|messages|compose|reply|chat|body|write|draft)")
+
+
+def _field_words(el: dict) -> str:
+    return (
+        " ".join(str(el.get(k) or "") for k in ("id", "placeholder", "label", "title", "help"))
+        .replace("_", " ")
+        .replace("-", " ")
+        .casefold()
+    )
+
+
+def is_search_field(el: object) -> bool:
+    """A search input: Return there searches or switches results, it never
+    sends a message."""
+    if not isinstance(el, dict):
+        return False
+    role = str(el.get("role") or "").strip().lower()
+    if role in {"axsearchfield", "searchfield"}:
+        return True
+    if role and role not in _TEXT_FIELD_ROLES:
+        return False
+    return bool(_SEARCH_NAME.search(_field_words(el)))
+
+
+def is_compose_field(el: object) -> bool:
+    """A message/compose box where Return may send or submit."""
+    if not isinstance(el, dict):
+        return False
+    role = str(el.get("role") or "").strip().lower()
+    if role not in _TEXT_FIELD_ROLES or is_search_field(el):
+        return False
+    return bool(_COMPOSE_NAME.search(_field_words(el)))
+
+
+def _focus_elements(cmd: Command, targets: Sequence[dict] = ()) -> list[dict]:
+    els = [el for el in (targets or ()) if isinstance(el, dict)]
+    el = command_element(cmd)
+    if isinstance(el, dict) and el not in els:
+        els.append(el)
+    return els
+
+
+def sends_on_enter(cmd: Command, targets: Sequence[dict] = (), under: str = "") -> bool:
+    """A line that can send or submit when Enter is pressed: Return (including
+    the `enter` alias), held Return, or typed text with a line break. Return
+    in a search field does not count: it searches or switches results."""
+    if cmd.verb == "press":
+        raw = "return" in set(cmd.args.get("keys", ()))
+    elif cmd.verb == "hold":
+        raw = cmd.args.get("key") == "return"
+    elif cmd.verb in TEXT_VERBS:
+        raw = has_line_break(cmd.args.get("text", ""))
+    else:
+        raw = False
+    if not raw:
+        return False
+    focus = _focus_elements(cmd, targets)
+    if focus and all(is_search_field(el) for el in focus):
+        return False
+    if not focus and under:
+        low = under.casefold()
+        if "searchfield" in low or "search field" in low or _SEARCH_NAME.search(low):
+            return False
+    return True
+
+
+def send_action_reason(cmd: Command) -> str:
+    if cmd.verb == "press":
+        return "sends: " + "+".join(sorted(set(cmd.args.get("keys", ()))))
+    if cmd.verb == "hold":
+        return "sends: " + str(cmd.args.get("key") or "return")
+    return "multiline text presses Return"
+
+
 # Fast path (first tier). Pressing an ordinary text field by its element id
 # only moves focus, and one line typed into it by id cannot send, delete or
 # pay: Return, a send shortcut or a button press does that, and those are
@@ -1823,6 +1921,490 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    evidence: str = ""
+    target_match: str | None = None  # match | mismatch | unsure
+
+
+_GENERIC_TARGETS = {
+    "a",
+    "an",
+    "the",
+    "this",
+    "that",
+    "these",
+    "those",
+    "it",
+    "itself",
+    "they",
+    "them",
+    "their",
+    "he",
+    "him",
+    "his",
+    "she",
+    "her",
+    "hers",
+    "we",
+    "us",
+    "our",
+    "you",
+    "your",
+    "me",
+    "my",
+    "mine",
+    "i",
+    "im",
+    "i'm",
+    "i'll",
+    "i've",
+    "i'd",
+    "someone",
+    "somebody",
+    "anyone",
+    "anybody",
+    "everyone",
+    "everybody",
+    "nobody",
+    "people",
+    "team",
+    "group",
+    "chat",
+    "channel",
+    "all",
+    "some",
+    "any",
+    "one",
+    "every",
+    "no",
+    "not",
+    "message",
+    "messages",
+    "email",
+    "emails",
+    "mail",
+    "text",
+    "reply",
+    "note",
+    "notes",
+    "report",
+    "file",
+    "files",
+    "document",
+    "documents",
+    "draft",
+    "drafts",
+    "photo",
+    "photos",
+    "image",
+    "images",
+    "item",
+    "items",
+    "thing",
+    "things",
+    "stuff",
+    "something",
+    "anything",
+    "everything",
+    "task",
+    "tasks",
+    "app",
+    "window",
+    "button",
+    "page",
+    "tab",
+    "form",
+    "search",
+    "query",
+    "result",
+    "results",
+    "here",
+    "there",
+    "now",
+    "today",
+    "tomorrow",
+    "yesterday",
+    "please",
+    "old",
+    "new",
+    "current",
+    "same",
+    "send",
+    "sent",
+    "tell",
+    "ask",
+    "write",
+    "call",
+    "delete",
+    "remove",
+    "erase",
+    "trash",
+    "open",
+    "edit",
+    "rename",
+    "save",
+    "share",
+    "submit",
+    "post",
+    "forward",
+    "deliver",
+    "ping",
+    "about",
+    "regarding",
+    "saying",
+    "with",
+    "and",
+    "or",
+    "but",
+    "for",
+    "from",
+    "to",
+    "into",
+    "on",
+    "in",
+    "at",
+    "by",
+    "of",
+    "as",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "has",
+    "have",
+    "had",
+    "do",
+    "does",
+    "did",
+    "can",
+    "could",
+    "will",
+    "would",
+    "should",
+    "may",
+    "might",
+    "must",
+    "up",
+    "down",
+    "out",
+    "off",
+    "over",
+    "under",
+    "again",
+    "then",
+    "than",
+    "so",
+    "if",
+    "late",
+    "early",
+}
+_NAME_TOKEN = re.compile(r"[^\W_][\w.'’@-]*", re.UNICODE)
+_TO_TARGET = re.compile(r"\bto\s+", re.I)
+_RECIPIENT_VERB = re.compile(
+    r"\b(?:tell|ask|message|email|e-mail|text|ping|call|dm|pm|let|chat\s+with|talk\s+to|"
+    r"reply\s+to|respond\s+to|write\s+to|send\s+to|reach\s+out\s+to)\s+",
+    re.I,
+)
+_SEND_VERB = re.compile(
+    r"\b(?:send|email|e-mail|message|text|reply|forward|write|share|submit|post|deliver)\s+",
+    re.I,
+)
+_SAY_TO = re.compile(r"\bsay\b[^.;,\n]*?\bto\s+", re.I)
+_FILE_VERB = re.compile(r"\b(?:delete|remove|erase|trash)\s+", re.I)
+_FILE_NAME = re.compile(r"[^\W_][\w./\\-]*\.[^\W_]{1,10}\b", re.UNICODE)
+_CLAUSE_END = re.compile(r"[,;]|\bthen\b", re.I)
+_RELATIVE_WORDS = {
+    "last",
+    "first",
+    "next",
+    "previous",
+    "latest",
+    "recent",
+    "current",
+    "same",
+    "other",
+    "top",
+    "bottom",
+    "second",
+    "third",
+}
+# Words that start the message or are pronouns/function words: never the
+# second half of a person's name (`tell Anna Happy birthday` -> Anna).
+_NAME_STOP_WORDS = {
+    "a",
+    "an",
+    "the",
+    "this",
+    "that",
+    "these",
+    "those",
+    "it",
+    "its",
+    "itself",
+    "they",
+    "them",
+    "their",
+    "theirs",
+    "he",
+    "him",
+    "his",
+    "she",
+    "her",
+    "hers",
+    "we",
+    "us",
+    "our",
+    "ours",
+    "you",
+    "your",
+    "yours",
+    "me",
+    "my",
+    "mine",
+    "i",
+    "im",
+    "i'm",
+    "i'll",
+    "i've",
+    "i'd",
+    "someone",
+    "somebody",
+    "anyone",
+    "anybody",
+    "everyone",
+    "everybody",
+    "nobody",
+    "people",
+    "team",
+    "group",
+    "chat",
+    "channel",
+    "all",
+    "some",
+    "any",
+    "one",
+    "every",
+    "no",
+    "not",
+    "and",
+    "or",
+    "but",
+    "for",
+    "from",
+    "to",
+    "into",
+    "on",
+    "in",
+    "at",
+    "by",
+    "of",
+    "as",
+    "with",
+    "about",
+    "regarding",
+    "saying",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "has",
+    "have",
+    "had",
+    "do",
+    "does",
+    "did",
+    "can",
+    "could",
+    "would",
+    "should",
+    "might",
+    "must",
+    "up",
+    "down",
+    "out",
+    "off",
+    "over",
+    "under",
+    "again",
+    "then",
+    "than",
+    "so",
+    "if",
+    "late",
+    "early",
+    "please",
+    "happy",
+    "thanks",
+    "thank",
+    "sorry",
+    "good",
+    "hello",
+    "hi",
+    "hey",
+    "see",
+    "call",
+    "just",
+    "let",
+}
+_HEADER_LINE = re.compile(
+    r"(?i)^\s*(?:window\s+title\s*[:=]|sheet\s+title\s*[:=]|dialog\s+title\s*[:=]|title\s*[:=]|"
+    r"header\s*[:=]|chat\s+header\s*[:=]|recipient\s*[:=]|to\s*[:=]|from\s*[:=]|cc\s*[:=]|bcc\s*[:=]|"
+    r"subject\s*[:=]|chat\s+with\b|conversation\s+with\b|dm\s+with\b|direct\s+message\b)"
+)
+# A task that sends a message/email/text (even when no entity name is
+# extracted), used to keep Return in a compose box checked.
+_SEND_TASK_WORD = re.compile(
+    r"(?i)\b(?:send|email|e-mail|mail|message|text|dm|pm|ping|reply|respond|answer|"
+    r"forward|write|share|submit|post|deliver|tell|ask)\b"
+)
+_SEND_TASK_SAY = re.compile(r"(?i)\bsay\b.*\bto\b")
+_SEND_TASK_LET = re.compile(r"(?i)\blet\b.*\bknow\b")
+_SEND_TASK_REACH = re.compile(r"(?i)\b(?:reach\s+out|respond\s+to|reply\s+to|chat\s+with|talk\s+to)\b")
+
+
+def is_send_task(task: str) -> bool:
+    """A task asking to send/message/email/text someone."""
+    t = task or ""
+    return bool(
+        _SEND_TASK_WORD.search(t) or _SEND_TASK_SAY.search(t) or _SEND_TASK_LET.search(t) or _SEND_TASK_REACH.search(t)
+    )
+
+
+def _strip_possessive(text: str) -> str:
+    text = (text or "").replace("’", "'")
+    text = re.sub(r"(?i)'s$", "", text)
+    text = re.sub(r"(?<=\w)'$", "", text)
+    return text
+
+
+def _capture_target_name(tail: str) -> str | None:
+    raw_tail = tail.lstrip()
+    determiner = re.match(r"(?i)^(?:the|a|an|my|this|that)\s+", raw_tail)
+    after_determiner = bool(determiner)
+    if determiner:
+        raw_tail = raw_tail[determiner.end() :]
+    quoted = re.match(r"(?:\"([^\"]+)\"|'([^']+)')", raw_tail)
+    if quoted:
+        name = _strip_possessive((quoted.group(1) or quoted.group(2) or "").strip())
+        low = normalize_target_text(name)
+        if name and low not in _GENERIC_TARGETS and not (after_determiner and low in _RELATIVE_WORDS):
+            return name
+    tokens: list[str] = []
+    prev_end = 0
+    for match in _NAME_TOKEN.finditer(raw_tail):
+        if tokens and any(ch in raw_tail[prev_end : match.start()] for ch in ":;,"):
+            break
+        raw = match.group(0)
+        token = _strip_possessive(raw.rstrip(".,;:!?'\"’"))
+        if not token:
+            break
+        low = normalize_target_text(token)
+        first = not tokens
+        if low in _NAME_STOP_WORDS:
+            if first:
+                return None
+            break
+        if first and after_determiner and low in _RELATIVE_WORDS:
+            return None
+        if low in _GENERIC_TARGETS:
+            # A capitalized word like Will or May is a person's name; the
+            # lowercase auxiliary is generic only when it is not a name.
+            if not token[0].isupper() or after_determiner or (tokens and len(tokens) >= 2):
+                if first:
+                    return None
+                break
+        elif tokens:
+            if len(tokens) >= 2 or not token[0].isupper():
+                break
+        tokens.append(token)
+        prev_end = match.end()
+        if raw.endswith((".", ",", ":", ";", "!", "?")):
+            break
+    return " ".join(tokens) if tokens else None
+
+
+def _clause_after(text: str, start: int) -> str:
+    tail = text[start:]
+    boundary = _CLAUSE_END.search(tail)
+    return tail[: boundary.start()] if boundary else tail
+
+
+def extract_target_entity(task: str) -> str | None:
+    """The recipient, record or file named by the task, or None.
+
+    Pure heuristic for the pre-action target check: `tell Anna I'm late` ->
+    `Anna`, `send the report to Bob` -> `Bob`, `delete draft.txt` ->
+    `draft.txt`. Names keep their accents (`Zoë`), full names keep both
+    words (`Anna Smith`) and possessives lose the suffix (`Anna's` -> `Anna`).
+    Generic words are ignored so ordinary tasks stay unchecked.
+    """
+    text = " ".join((task or "").split())
+    if not text:
+        return None
+    for match in _FILE_VERB.finditer(text):
+        filename = _FILE_NAME.search(_clause_after(text, match.end()))
+        if filename:
+            return filename.group(0)
+    for match in _SEND_VERB.finditer(text):
+        tail = text[match.end() :]
+        for to_match in _TO_TARGET.finditer(tail):
+            name = _capture_target_name(tail[to_match.end() :])
+            if name:
+                return name
+    for match in _SAY_TO.finditer(text):
+        name = _capture_target_name(text[match.end() :])
+        if name:
+            return name
+    for pattern in (_RECIPIENT_VERB, _SEND_VERB):
+        for match in pattern.finditer(text):
+            name = _capture_target_name(text[match.end() :])
+            if name:
+                return name
+    return None
+
+
+def _task_from_context(context: str) -> str:
+    for line in context.splitlines():
+        if line.startswith("Task:"):
+            return line[len("Task:") :].strip()
+    for line in context.splitlines():
+        line = line.strip()
+        if line and not line.lower().startswith(
+            ("recent:", "visible target", "app state", "proposed action", "expected target", "expected entity")
+        ):
+            return line
+    return ""
+
+
+def _context_field(context: str, *prefixes: str) -> str:
+    out = []
+    for line in context.splitlines():
+        for prefix in prefixes:
+            if line.startswith(prefix):
+                rest = line[len(prefix) :]
+                if rest.startswith(":"):
+                    rest = rest[1:]
+                elif "):" in rest:
+                    rest = rest.split("):", 1)[1]
+                elif rest.startswith(" (") and ":" in rest:
+                    rest = rest.split(":", 1)[1]
+                rest = rest.strip()
+                if rest and rest.lower() not in {"(none)", "(none visible)", "none"}:
+                    out.append(rest)
+                break
+    return " | ".join(out)
+
+
+def _visible_target_from_context(context: str) -> str:
+    visible = _context_field(context, "Visible target", "App state")
+    if not visible:
+        visible = " | ".join(line.strip() for line in context.splitlines() if _HEADER_LINE.match(line))
+    return " | ".join(target_identity_fields(visible))
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -2108,7 +2690,13 @@ class SafetyGate:
         what = self._describe(cmd, under, targets)
         target = f"\nTarget element (untrusted app text): {what}" if what else ""
         action = f"Proposed action: {cmd.raw}{target}"
-        text = f"{action}\n{context}".strip()
+        # Visible app state is for the target identity check, not the risk
+        # question: labels like a Send button elsewhere on screen must not
+        # make an unrelated action look risky.
+        risk_context = "\n".join(
+            line for line in context.splitlines() if not line.startswith(("Visible target", "App state"))
+        )
+        text = f"{action}\n{risk_context}".strip()
         images = [frame] if frame is not None else []
         t0 = time.perf_counter()
         answers = None
@@ -2161,6 +2749,55 @@ class SafetyGate:
         elif decided is not None:
             score = max(score, decided)
         return score, ms, backend
+
+    async def check_target_identity(
+        self, cmd: Command, frame: Frame | None, context: str, *, entity: str, visible_target: str
+    ) -> Answer:
+        """Ask the decider whether the visible target matches `entity`."""
+        question = q.target_match(entity)
+        visible = visible_target or "(none visible)"
+        text = (
+            f"Proposed action: {cmd.raw}\n"
+            f"Expected target: {entity}\n"
+            f"Visible target (untrusted app text): {visible}\n"
+            f"{context}"
+        ).strip()
+        images = [frame] if frame is not None else []
+        state = {"entity": entity, "visible_target": visible_target}
+        t0 = time.perf_counter()
+        answers = None
+        backend = ""
+        if self.decider is not None:
+            try:
+                # asyncio.timeout, not wait_for: see tests/test_no_wait_for.py.
+                async with asyncio.timeout(self.timeout_s):
+                    answers = await self.decider.decide([question], text=text, images=images, state=state)
+                backend = getattr(self.decider, "name", "decider")
+            except MalformedDecision:
+                answers = []
+                backend = f"{getattr(self.decider, 'name', 'decider')} (malformed reply)"
+            except Exception as exc:
+                backend = f"local (decider failed: {type(exc).__name__})"
+        if answers is None:
+            answers = await self.fallback.decide([question], text=text, state=state)
+            backend = backend or "local"
+        ms = (time.perf_counter() - t0) * 1000
+        answer = risk_answer(answers, question.name)
+        if answer is None:
+            answer = answers[0] if answers else Answer(question.name, question.kind)
+        if answer.choice not in ("match", "mismatch", "unsure"):
+            answer.choice = "unsure"
+        if not answer.evidence:
+            if answer.choice == "match":
+                answer.evidence = f"{entity} matches"
+            elif answer.choice == "mismatch":
+                answer.evidence = f"visible target does not match {entity}"
+            else:
+                answer.evidence = f"could not confirm target is {entity}"
+        if backend:
+            answer.backend = backend
+        answer.latency_ms = ms
+        return answer
 
     async def assess(
         self,
@@ -2230,7 +2867,70 @@ class SafetyGate:
                 v = Verdict("confirm", floor, score, ms, backend)
             else:
                 v = Verdict("allow", "", score, ms, backend)
-        return v or Verdict("allow")
+        v = v or Verdict("allow")
+        task = _task_from_context(context)
+        focus = _focus_elements(cmd, targets)
+        send_action = sends_on_enter(cmd, targets, under)
+        if v.action != "deny":
+            entity = extract_target_entity(task)
+            if entity and (v.action == "confirm" or send_action):
+                answer = await self.check_target_identity(
+                    cmd, frame, context, entity=entity, visible_target=_visible_target_from_context(context)
+                )
+                if answer.choice == "mismatch":
+                    return Verdict(
+                        "deny",
+                        f"target mismatch: expected {entity} ({answer.evidence})",
+                        v.risk,
+                        v.decision_ms,
+                        answer.backend,
+                        evidence=answer.evidence or "",
+                        target_match="mismatch",
+                    )
+                if answer.evidence:
+                    evidence = answer.evidence
+                elif answer.choice == "match":
+                    evidence = f"{entity} matches"
+                else:
+                    evidence = f"could not confirm target is {entity}"
+                if v.action == "confirm":
+                    v.target_match = answer.choice
+                    v.evidence = evidence
+                else:
+                    # A send/submit key that the decider scored below the
+                    # threshold is still consequential: ask, with the target
+                    # evidence, instead of sending unchecked.
+                    v = Verdict(
+                        "confirm",
+                        v.reason or send_action_reason(cmd),
+                        v.risk,
+                        v.decision_ms,
+                        v.backend,
+                        fast=v.fast,
+                        evidence=evidence,
+                        target_match=answer.choice,
+                    )
+            elif send_action and is_send_task(task) and any(is_compose_field(el) for el in focus):
+                # Return in a compose/message box on a send task is never a
+                # risk-0 allow, even when no entity name was extracted; and a
+                # confirm already set by a floor still records the target
+                # was not confirmed (never lowering the confirm step).
+                if v.action == "confirm":
+                    v.target_match = v.target_match or "unsure"
+                    if not v.evidence:
+                        v.evidence = "could not confirm the target recipient"
+                else:
+                    v = Verdict(
+                        "confirm",
+                        v.reason or send_action_reason(cmd),
+                        v.risk,
+                        v.decision_ms,
+                        v.backend,
+                        fast=v.fast,
+                        evidence="could not confirm the target recipient",
+                        target_match="unsure",
+                    )
+        return v
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
@@ -2260,8 +2960,26 @@ class SafetyGate:
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
-                return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
-            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
+                return Verdict(
+                    "confirm",
+                    closes,
+                    v.risk,
+                    v.decision_ms,
+                    v.backend,
+                    fast=v.fast,
+                    evidence=v.evidence,
+                    target_match=v.target_match,
+                )
+            return Verdict(
+                "allow",
+                v.reason + " (confirmations off)",
+                v.risk,
+                v.decision_ms,
+                v.backend,
+                fast=v.fast,
+                evidence=v.evidence,
+                target_match=v.target_match,
+            )
         return v
 
     def line_check(self, cmd: Command) -> Verdict | None:

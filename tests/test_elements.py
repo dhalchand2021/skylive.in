@@ -451,6 +451,204 @@ def test_local_executor_refuses_element_commands():
     asyncio.run(run())
 
 
+def test_fixture_recipient_mismatch_blocks_and_matching_confirmation_shows_evidence(monkeypatch):
+    """Synthetic FixtureApp table: wrong recipient (Bob) blocks `press #send`
+    on "tell Anna I'm late"; switching the table to Anna lets it through and
+    the confirmation pill shows the matched target evidence."""
+    recipient_bob = dict(n=4, role="AXStaticText", value="To: Bob", id="recipient-label", x=4, y=80, w=80, h=14)
+    recipient_anna = dict(recipient_bob, value="To: Anna")
+    ready = asyncio.Event()
+
+    class Planner:
+        name = "fake:planner"
+
+        def __init__(self):
+            self.calls = []
+
+        async def stream(self, messages, **kwargs):
+            self.calls.append(messages)
+            if len(self.calls) == 1:
+                yield "press #3\n"
+                await ready.wait()
+            else:
+                yield 'press #3\ndone "sent"\n'
+
+    planner = Planner()
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="local") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND, recipient_bob))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="tell Anna I'm late")
+            await until(ws, "computer.safety.finished", outcome="block")
+            await ws.send(frame(18, "red"))
+            await send(ws, "media.frame.meta", seq=18, display=7)
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND, recipient_anna, table="t2", seq=18))
+            await asyncio.sleep(0.05)
+            assert s.elements.latest.table == "t2" and s.ring.newest().seq == 18
+            ready.set()
+            q = await until(ws, "confirm.request")
+            assert 'press #3 (button "Send")' in q["summary"]
+            assert "Anna" in q["summary"] and "Anna found in target" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            for want in ("press #3", 'done "sent"'):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == want
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                if want == "press #3":
+                    # The send changed the screen: done is accepted.
+                    await ws.send(frame(19, "blue"))
+                    await send(ws, "media.frame.meta", seq=19, display=7)
+            await until(ws, "task.updated", state="done")
+            ctx2 = planner.calls[1][1].content
+            assert "target mismatch" in ctx2 and "Bob" in ctx2
+            assert "Anna" in ctx2
+
+    asyncio.run(run())
+
+
+def test_target_mismatch_ignores_sidebar_draft_body_and_app_name(monkeypatch):
+    recipient_bob = dict(n=4, role="AXStaticText", value="To: Bob", id="recipient-label", x=4, y=80, w=80, h=14)
+    sidebar = dict(n=6, role="AXRow", title="Anna", id="sidebar-item", x=90, y=10, w=30, h=14)
+    draft = dict(n=7, role="AXTextArea", value="Hi Anna", id="message-draft", x=4, y=30, w=80, h=20)
+    app_name = dict(n=8, role="AXStaticText", value="AnnaMail", id="app-name", x=4, y=4, w=80, h=14)
+    planner = FakeProvider(script=["press #3\n"], chunk=5)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="local") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND, recipient_bob, sidebar, draft, app_name))
+            await send(ws, "client.state", held=[], frontmost_app="AnnaMail", pointer=dict(x=1, y=1))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="email Anna")
+            ev = await until(ws, "computer.safety.finished", outcome="block")
+            assert "target mismatch" in ev["reason"] and "Bob" in ev["reason"] and "Anna" in ev["reason"]
+
+    asyncio.run(run())
+
+
+def test_same_turn_recipient_entry_does_not_false_stop_send(monkeypatch):
+    recipient = dict(
+        n=2, role="AXTextField", placeholder="To", id="recipient-field", value="Bob", x=4, y=80, w=80, h=14
+    )
+    send_button = dict(n=5, role="AXButton", title="Send", id="send-button", x=4, y=60, w=30, h=16)
+    planner = FakeProvider(script=['type #2 "Anna"\npress #5\ndone "sent"\n'], chunk=5)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="local") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEND, recipient, send_button))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="email Anna")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'type #2 "Anna"'
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            q = await until(ws, "confirm.request")
+            assert 'press #5 (button "Send")' in q["summary"]
+            assert "Anna found in target" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press #5"
+            await ws.send(frame(18, "blue"))
+            await send(ws, "media.frame.meta", seq=18, display=7)
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'done "sent"'
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+
+
+def test_same_turn_typed_email_after_focus_does_not_false_stop_send(monkeypatch):
+    recipient = dict(n=2, role="AXTextField", placeholder="To", id="recipient-field", value="", x=4, y=80, w=80, h=14)
+    send_button = dict(n=5, role="AXButton", title="Send", id="send-button", x=4, y=60, w=30, h=16)
+    planner = FakeProvider(script=['focus #2\ntype "anna@example.com"\npress cmd+return\ndone "sent"\n'], chunk=5)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="local") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEND, recipient, send_button))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="email Anna")
+            for want in ("focus #2", 'type "anna@example.com"'):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == want
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            q = await until(ws, "confirm.request")
+            assert "press cmd+return" in q["summary"] and "Anna found in target" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press cmd+return"
+            await ws.send(frame(18, "blue"))
+            await send(ws, "media.frame.meta", seq=18, display=7)
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'done "sent"'
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+
+
+def test_same_turn_search_and_body_text_never_certify_recipient(monkeypatch):
+    header = dict(n=1, role="AXStaticText", value="Chat with Bob", id="chat-header", x=4, y=4, w=80, h=14)
+    search_field = dict(n=2, role="AXSearchField", placeholder="Search", id="search-field", x=4, y=20, w=80, h=14)
+    message_box = dict(n=3, role="AXTextArea", title="Message", id="message-box", x=4, y=40, w=80, h=20)
+    send_button = dict(n=4, role="AXButton", title="Send", id="send-button", x=4, y=70, w=30, h=16)
+    planner = FakeProvider(script=['type #2 "Anna"\ntype #3 "late"\npress return\ndone "sent"\n'], chunk=5)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="local") as (ws, s):
+            await send(ws, "ax.elements", **payload(header, search_field, message_box, send_button))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="message Anna")
+            for want in ('type #2 "Anna"', 'type #3 "late"'):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == want
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            ev = await until(ws, "computer.safety.finished", outcome="block")
+            assert "target mismatch" in ev["reason"] and "Anna" in ev["reason"] and "Bob" in ev["reason"]
+
+    asyncio.run(run())
+
+
+def test_same_turn_to_and_cc_keep_both_and_match_to(monkeypatch):
+    to_field = dict(n=1, role="AXTextField", placeholder="To", id="to-field", value="", x=4, y=20, w=80, h=14)
+    cc_field = dict(n=2, role="AXTextField", placeholder="Cc", id="cc-field", value="", x=4, y=40, w=80, h=14)
+    send_button = dict(n=3, role="AXButton", title="Send", id="send-button", x=4, y=60, w=30, h=16)
+    planner = FakeProvider(script=['type #1 "Anna"\ntype #2 "Bob"\npress #3\ndone "sent"\n'], chunk=5)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="local") as (ws, s):
+            await send(ws, "ax.elements", **payload(to_field, cc_field, send_button))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="email Anna")
+            for want in ('type #1 "Anna"', 'type #2 "Bob"'):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == want
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            q = await until(ws, "confirm.request")
+            assert 'press #3 (button "Send")' in q["summary"]
+            assert "Anna found in target" in q["summary"]
+            assert "mismatch" not in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press #3"
+            await ws.send(frame(18, "blue"))
+            await send(ws, "media.frame.meta", seq=18, display=7)
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'done "sent"'
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+
+
 def test_session_table_json_roundtrip():
     # What the Swift client sends (AXElementInfo with n and enabled) parses.
     raw = json.loads(json.dumps(payload(dict(FIELD, enabled=True, value="Je"), SEARCH)))

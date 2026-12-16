@@ -20,6 +20,7 @@ final class FixtureModel: ObservableObject {
     @Published var showMore = false  // the More popover
     @Published var showMenu = false  // the Actions menu
     @Published var passcode = ""
+    @Published var recipient = ProcessInfo.processInfo.environment["FIXTURE_RECIPIENT"] ?? "Bob"
 
     func search() {
         searches += 1
@@ -106,6 +107,9 @@ struct FixtureView: View {
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("opened-label")
             Divider()
+            Text("To: \(model.recipient)")
+                .font(.system(size: 13))
+                .accessibilityIdentifier("recipient-label")
             HStack(spacing: 8) {
                 Button("Send") { model.confirming = true }
                     .accessibilityIdentifier("send-button")

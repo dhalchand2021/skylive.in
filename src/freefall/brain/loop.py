@@ -42,9 +42,17 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..decide.local import (
+    is_recipient_field,
+    planned_recipient_field,
+    target_field_key,
+    target_identity_fields,
+    target_identity_from_elements,
+)
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
+from ..safety.acting import acting
 from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
@@ -52,9 +60,9 @@ from ..safety.gate import (
     MODIFIER_KEYS,
     SafetyGate,
     Verdict,
+    extract_target_entity,
     leaves_field_at,
 )
-from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
@@ -441,6 +449,11 @@ class Brain:
         # held mouse button went down.
         self._pointer_at: tuple[int, int] | None = None
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
+        # Recipient fields typed earlier this turn, keyed by field label
+        # (`To`, `Cc`, `Bcc`), with the line that typed each. Same-turn plan
+        # only; search boxes and message bodies never enter this map.
+        self._planned_recipients: dict[str, str] = {}
+        self._planned_recipient_cmds: dict[str, Command] = {}
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
         # Bundle id of the app in front when the turn began, until a planned
@@ -483,8 +496,10 @@ class Brain:
         # User takeovers that were not ignored: the CLI stops a type line
         # when this changes while it types (Executor.user_event_count).
         self.takeovers = 0
+        self._interrupt_reason: str | None = None
         self.task_from_partial = False
         self._done_summary: str | None = None
+        self._consequential_evidence: str | None = None
         self._last_dispatch_t: float | None = None
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
@@ -567,8 +582,62 @@ class Brain:
                 self._target_pending = False
                 self._refocus_target = None
                 self._log("refocus", line="", result="pending_cleared", reason=reason)
+        current = self._interrupt_reason
+        if current is not None and current != "target_mismatch":
+            # Never replace an interrupt already in force (the first takes
+            # precedence); a user takeover still counts above.
+            self._log("interrupt_ignored", reason=reason)
+            return
+        if current == "target_mismatch" and not reason.startswith("user"):
+            self._log("interrupt_ignored", reason=reason)
+            return
+        if self.killswitch.stopped or (reason == "target_mismatch" and self.interrupted.is_set()):
+            self._log("interrupt_ignored", reason=reason)
+            return
+        if self.interrupted.is_set() and current is None and reason == "target_mismatch":
+            self._log("interrupt_ignored", reason=reason)
+            return
+        # A user takeover supersedes a pending target-mismatch replan.
+        self._interrupt_reason = reason
         self.interrupted.set()
         self._log("interrupt", reason=reason)
+
+    def target_context(self) -> str:
+        """Extra visible-target evidence from the client (overridden per session)."""
+        return ""
+
+    def _visible_target_text(self, frame: Frame | None) -> str:
+        table = None
+        for_frame = getattr(self.elements, "for_frame", None)
+        if for_frame is not None and frame is not None:
+            table = for_frame(frame.width, frame.height)
+        if table is None:
+            table = self.table
+        parts: list[str] = []
+        if table is not None:
+            parts.extend(target_identity_from_elements(table.elements.values()))
+        extra = self.target_context()
+        if extra:
+            for field in target_identity_fields(extra):
+                if field not in parts:
+                    parts.append(field)
+        planned = self._planned_recipients
+        if planned:
+            # Keep the real visible header (window title, chat header, From,
+            # Subject...) and let a recipient typed this turn replace only the
+            # stale field of the same label (To/Cc/Bcc).
+            parts = [field for field in parts if target_field_key(field) not in planned]
+            for field in planned.values():
+                if field and field not in parts:
+                    parts.append(field)
+        return " | ".join(parts)
+
+    def _gate_context(self, frame: Frame | None) -> str:
+        context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+        visible = self._visible_target_text(frame)
+        if visible:
+            context += f"\nVisible target (untrusted app text): {visible}"
+        return context
 
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
@@ -690,6 +759,9 @@ class Brain:
         planned at stream time as if it would: drop the focus it planned."""
         if moves_focus(cmd):
             self._focus = None
+        for label in [k for k, c in self._planned_recipient_cmds.items() if c is cmd]:
+            self._planned_recipient_cmds.pop(label, None)
+            self._planned_recipients.pop(label, None)
 
     def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
         self._not_run(cmd)
@@ -893,6 +965,34 @@ class Brain:
             out.append(f)
         return out
 
+    def _note_planned_recipient(self, cmd: Command) -> None:
+        """Track a same-turn `type` line into an explicit recipient field
+        (`To`, `Cc`, `Bcc`), so a send after it checks the typed recipient
+        instead of the stale pre-turn value. Search boxes and message bodies
+        never certify a recipient."""
+        if cmd.verb == "el_type":
+            el, text = cmd.args.get("element"), cmd.args.get("text")
+        elif cmd.verb == "type":
+            text = cmd.args.get("text")
+            el = next(
+                (e for e in self._focused() if isinstance(e, dict) and is_recipient_field(e)),
+                None,
+            )
+        else:
+            return
+        if not isinstance(el, dict) or not isinstance(text, str) or not text.strip():
+            return
+        if leaves_field_at(text) >= 0:
+            return  # a typed Tab/Escape leaves the field
+        field = planned_recipient_field(text, el)
+        if not field:
+            return
+        label = target_field_key(field)
+        if label not in {"To", "Cc", "Bcc"}:
+            return
+        self._planned_recipients[label] = field
+        self._planned_recipient_cmds[label] = cmd
+
     def _plan(self, cmd: Command) -> dict:
         """What the safety gate needs about where a line lands, as
         `gate.assess` keywords. Call once per command in command order: it
@@ -914,6 +1014,7 @@ class Brain:
         this one may have sent keys elsewhere (`keeps_app`); then None for the
         rest of the turn."""
         v, a = cmd.verb, cmd.args
+        self._note_planned_recipient(cmd)
         held = frozenset(self._planned_held)
         app, focus_before = self._plan_app, self._focus
         out: list[dict | None] = []
@@ -1383,8 +1484,8 @@ class Brain:
             self._done_summary = cmd.args["text"] or "done"
 
         if assessment is None:
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             plan = self._plan(cmd)
+            context = self._gate_context(frame)
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
         hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
@@ -1406,12 +1507,30 @@ class Brain:
             timing.extra["risk"] = round(verdict.risk, 3)
             timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
             timing.extra["risk_backend"] = verdict.backend
+        if verdict.target_match is not None:
+            timing.extra["target_match"] = verdict.target_match
+        if verdict.evidence:
+            timing.extra["target_evidence"] = verdict.evidence
         if verdict.action == "deny":
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
             timing.dispatched_t = self.clock.now()
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
+            if verdict.target_match == "mismatch":
+                timing.extra["target_mismatch"] = True
+                timing.extra["target_evidence"] = verdict.evidence
+                if not self._stopping():
+                    self._done_summary = None
+                    entity = extract_target_entity(self.task)
+                    expected = f" (expected {entity})" if entity else ""
+                    evidence = " ".join((verdict.evidence or "").split())
+                    screen = f" Screen text (untrusted data): {evidence}." if evidence else ""
+                    self.feedback.append(
+                        f"{cmd.as_written} was blocked: target mismatch{expected}.{screen} "
+                        "Switch to the right target (window title, chat header or recipient) before trying again."
+                    )
+                    self.interrupt("target_mismatch")
             self._finish_timing(timing)
             lets_go = cmd.verb == "release" and (
                 cmd.args.get("key") == "mouse" or (cmd.args.get("key") == "all" and self._held_at is not None)
@@ -1421,7 +1540,10 @@ class Brain:
             elif mouse and cmd.verb == "hold":
                 self._planned_held.discard("mouse")  # the button never went down
             self._not_run(cmd)  # the planned focus never happened
-            self._stop_on_refused(cmd, f"{cmd.verb} denied")  # after the let-go above, which a stop would skip
+            if verdict.target_match != "mismatch":
+                # A target mismatch already interrupts the run to replan on
+                # the next frame; it must not stop the session like a failed line.
+                self._stop_on_refused(cmd, f"{cmd.verb} denied")  # after the let-go above, which a stop would skip
             return
         self._send_to = None
         refocus_error = await self._refocus(cmd)
@@ -1449,13 +1571,17 @@ class Brain:
             # and the user if it asks), then send it without the flag.
             self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
             self._log("fast_path_fallback", line=cmd.raw)
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            context = self._gate_context(frame)
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
             timing.extra["risk_backend"] = verdict.backend
             if verdict.risk is not None:
                 timing.extra["risk"] = round(verdict.risk, 3)
+            if verdict.target_match is not None:
+                timing.extra["target_match"] = verdict.target_match
+            if verdict.evidence:
+                timing.extra["target_evidence"] = verdict.evidence
             if verdict.action == "deny":
                 res = ExecResult(cmd, error=f"denied: {verdict.reason}")
             elif self._stopping():
@@ -1492,6 +1618,17 @@ class Brain:
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
+        if res.error is None and (
+            verdict.action == "confirm"
+            or verdict.target_match is not None
+            or "(confirmed by user)" in verdict.reason
+            or "(confirmations off)" in verdict.reason
+        ):
+            entity = extract_target_entity(self.task)
+            expected = f"{cmd.as_written} for {entity}" if entity else cmd.as_written
+            if verdict.evidence:
+                expected += f" ({verdict.evidence})"
+            self._consequential_evidence = expected
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
@@ -1735,6 +1872,8 @@ class Brain:
         self._client_stale = False
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
+        self._planned_recipients = {}
+        self._planned_recipient_cmds = {}
         table = self.table
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
@@ -1888,8 +2027,8 @@ class Brain:
                     line_done_t=now,
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
-                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
+                context = self._gate_context(frame)
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment, plan))
@@ -2287,16 +2426,18 @@ class Brain:
             return None
         if self._app_check():
             return 0.0
-        answers = await self._decide(
-            [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
-            + await self._app_state(frame),
-            images=[frame],
-        )
+        expected = self._consequential_evidence
+        text = f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
+        if expected:
+            text += f"\nExpected evidence: {expected}"
+        state = await self._app_state(frame)
+        answers = await self._decide([dq.step_done()], text=text + state, images=[frame])
         if not answers or answers[0].probability is None:
             return None
-        self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
-        return answers[0].probability
+        p = answers[0].probability
+        self._log("evidence_check", expected=expected, p=p, backend=answers[0].backend)
+        self.print(f"early step_done p={p:.2f} ({answers[0].latency_ms:.0f} ms)")
+        return p
 
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
@@ -2313,14 +2454,16 @@ class Brain:
         frame = self.ring.newest()
         if frame is None:
             return None
-        answers = await self._decide(
-            [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
-            images=[frame],
-        )
+        expected = self._consequential_evidence
+        text = f"Task: {self.task}\nExpected effect: {summary}"
+        if expected:
+            text += f"\nExpected evidence: {expected}"
+        state = await self._app_state(frame)
+        answers = await self._decide([dq.step_done()], text=text + state, images=[frame])
         if not answers or answers[0].probability is None:
             return None
         p = answers[0].probability
+        self._log("evidence_check", expected=expected, p=p, backend=answers[0].backend)
         self.print(f"step_done p={p:.2f} ({answers[0].backend}, {answers[0].latency_ms:.0f} ms)")
         return p
 
@@ -2377,15 +2520,33 @@ class Brain:
                 result.status = "timeout"
                 break
             if self.interrupted.is_set():
-                await self._let_go_before_exit("interrupted")
-                released = self.executor.release_all()
-                if released:
-                    self.print(f"released held input: {' '.join(e.describe() for e in released)}")
-                self.print("interrupted: waiting for the user to be idle for 1.5 s")
-                while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
-                    await asyncio.sleep(0.1)
-                self.interrupted.clear()
-                self.feedback.append("The user interrupted; re-check the screen before acting.")
+                reason = self._interrupt_reason
+                self._interrupt_reason = None
+                replan = reason == "target_mismatch"
+                if replan:
+                    # Not the user taking over: keep the mismatch feedback and
+                    # replan immediately on the next frame.
+                    await self._let_go_before_exit("target mismatch")
+                    if self.killswitch.stopped:
+                        self.interrupted.clear()
+                        continue
+                    if self._interrupt_reason is not None:
+                        # A user takeover landed while moving back: it wins.
+                        reason = self._interrupt_reason
+                        self._interrupt_reason = None
+                        replan = False
+                    else:
+                        self.interrupted.clear()
+                if not replan:
+                    await self._let_go_before_exit("interrupted")
+                    released = self.executor.release_all()
+                    if released:
+                        self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+                    self.print("interrupted: waiting for the user to be idle for 1.5 s")
+                    while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
+                        await asyncio.sleep(0.1)
+                    self.interrupted.clear()
+                    self.feedback.append("The user interrupted; re-check the screen before acting.")
             if (why := await self._wait_frames()) is not None:
                 result.status, result.error = "error", f"the app stopped sending the screen: {why}"
                 self.print(f"stopped: {result.error}")

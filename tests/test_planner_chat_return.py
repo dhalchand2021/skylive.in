@@ -100,7 +100,9 @@ PRESS_THEN_RETURN = ['press #3\ntype "on my way"\npress return\ndone "sent"\n']
 def test_return_in_a_chat_box_asks_when_the_decider_scores_it_low(monkeypatch, script):
     ran, asked = run(monkeypatch, [MESSAGE, SEND], script, task="Reply to Bob: on my way", decider="fake", risk=0.1)
     # After the click and the typing, before the Return, and the user is told why.
-    assert asked == [(2, 'press return (the focused element is textarea "Message", where Return may send)')]
+    assert asked == [
+        (2, 'press return (the focused element is textarea "Message", where Return may send) (Bob matches)')
+    ]
     assert "press return" not in ran
     assert ran[:2] in (["click 20 78", 'type "on my way"'], ["press #3", 'type "on my way"'])
 
@@ -122,13 +124,13 @@ def test_return_with_unknown_focus_still_asks(monkeypatch):
         decider="fake",
         risk=0.1,
     )
-    assert asked == [(1, "press return (the focused element is unknown)")]
+    assert asked == [(1, "press return (the focused element is unknown) (Bob matches)")]
     assert "press return" not in ran
 
 
 def test_a_send_word_in_the_task_still_makes_the_offline_check_ask_at_the_click(monkeypatch):
     ran, asked = run(monkeypatch, [MESSAGE, SEND], CLICK_THEN_RETURN, task="Reply to Bob: on my way", decider="local")
-    assert asked == [(0, "click 20 78")] and ran == []
+    assert asked == [(0, "click 20 78 (no visible target header to verify)")] and ran == []
 
 
 @pytest.mark.parametrize(
@@ -462,7 +464,7 @@ def test_a_line_that_may_bring_another_app_forward_ends_the_exemption(monkeypatc
         risk=0.1,
         states=[state("com.apple.Notes")],
     )
-    assert asked == [(3, "press return (the focused element is textarea, where Return may send)")]
+    assert asked == [(3, "press return (the focused element is textarea, where Return may send) (omw matches)")]
     assert "press return" not in ran
 
 
