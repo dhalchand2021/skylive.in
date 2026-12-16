@@ -4,8 +4,8 @@
 //! backend; pixel input in that mode is refused so it cannot move the pointer
 //! or escape the bound target.
 
-use std::mem::size_of;
 use std::ffi::c_void;
+use std::mem::size_of;
 use std::thread;
 use std::time::Duration;
 
@@ -71,6 +71,7 @@ unsafe extern "system" {
 }
 
 fn virtual_screen() -> Result<VirtualScreen, String> {
+    crate::wnd::dpi_aware();
     // SM_X/YVIRTUALSCREEN and SM_CX/CYVIRTUALSCREEN.
     let screen = unsafe { [GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79)] };
     if screen[2] <= 0 || screen[3] <= 0 {
@@ -79,10 +80,63 @@ fn virtual_screen() -> Result<VirtualScreen, String> {
     Ok(screen)
 }
 
-fn user_holds_modifier() -> bool {
+fn user_holds_modifier(releases: &[Record]) -> bool {
     keys::MODIFIER_VKS
         .iter()
-        .any(|vk| unsafe { GetAsyncKeyState(i32::from(*vk)) } as u16 & 0x8000 != 0)
+        .any(|vk| {
+            let agent_holds = releases.iter().any(|record| {
+                let Record::Key { vk: held, .. } = record else { return false };
+                match *vk {
+                    0x10 => [0x10, 0xA0, 0xA1].contains(held),
+                    0x11 => [0x11, 0xA2, 0xA3].contains(held),
+                    0x12 => [0x12, 0xA4, 0xA5].contains(held),
+                    other => *held == other,
+                }
+            });
+            !agent_holds && unsafe { GetAsyncKeyState(i32::from(*vk)) } as u16 & 0x8000 != 0
+        })
+}
+
+#[derive(Default)]
+struct HeldInputs {
+    releases: Vec<Record>,
+}
+
+fn track_sent(releases: &mut Vec<Record>, record: &Record) {
+    let (release, down) = match record {
+        Record::Key { vk, scan, flags } => (
+            Record::Key { vk: *vk, scan: *scan, flags: *flags | keys::KEYEVENTF_KEYUP },
+            flags & keys::KEYEVENTF_KEYUP == 0,
+        ),
+        Record::Mouse { flags, .. } => {
+            let (up, down) = match *flags {
+                0x0002 => (0x0004, true),
+                0x0004 => (0x0004, false),
+                0x0008 => (0x0010, true),
+                0x0010 => (0x0010, false),
+                0x0020 => (0x0040, true),
+                0x0040 => (0x0040, false),
+                _ => return,
+            };
+            (Record::Mouse { dx: 0, dy: 0, data: 0, flags: up }, down)
+        }
+        Record::Sleep { .. } => return,
+    };
+    releases.retain(|held| *held != release);
+    if down {
+        releases.push(release);
+    }
+}
+
+impl Drop for HeldInputs {
+    fn drop(&mut self) {
+        // Also runs after a partial SendInput result, stale target or any
+        // other early return. Only releases this call's injected downs.
+        let inputs: Vec<_> = self.releases.iter().rev().filter_map(native).collect();
+        if !inputs.is_empty() {
+            unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<NativeInput>() as i32) };
+        }
+    }
 }
 
 fn verify_target(target: Option<TargetBinding>) -> Result<(), String> {
@@ -173,23 +227,24 @@ impl Input for WindowsInput {
             return Err("Windows input is available only in Drive mode".into());
         }
         let records = keys::records_with_layout(events, virtual_screen()?, |ch| layout_key(ch, target))?;
+        let mut held = HeldInputs::default();
         let mut batch = Vec::new();
         let mut injected = false;
         for record in records {
             match record {
                 Record::Sleep { ms } => {
                     if !batch.is_empty() {
-                        send_batch(&batch, target)?;
+                        send_batch(&batch, target, &mut held)?;
                         batch.clear();
                         injected = true;
                     }
                     thread::sleep(Duration::from_millis(ms));
                 }
-                input => batch.push(native(&input).expect("non-sleep records map to SendInput")),
+                input => batch.push(input),
             }
         }
         if !batch.is_empty() {
-            send_batch(&batch, target)?;
+            send_batch(&batch, target, &mut held)?;
             injected = true;
         }
         if !injected {
@@ -199,13 +254,17 @@ impl Input for WindowsInput {
     }
 }
 
-fn send_batch(inputs: &[NativeInput], target: Option<TargetBinding>) -> Result<(), String> {
+fn send_batch(records: &[Record], target: Option<TargetBinding>, held: &mut HeldInputs) -> Result<(), String> {
     verify_target(target)?;
-    if user_holds_modifier() {
+    if user_holds_modifier(&held.releases) {
         return Err("user modifier is held; input was not sent".into());
     }
-    let count = u32::try_from(inputs.len()).map_err(|_| "too many input records")?;
+    let count = u32::try_from(records.len()).map_err(|_| "too many input records")?;
+    let inputs: Vec<_> = records.iter().filter_map(native).collect();
     let sent = unsafe { SendInput(count, inputs.as_ptr(), size_of::<NativeInput>() as i32) };
+    for record in records.iter().take(sent as usize) {
+        track_sent(&mut held.releases, record);
+    }
     if sent as usize != inputs.len() {
         return Err(format!("SendInput accepted {sent} of {} input records", inputs.len()));
     }
@@ -217,6 +276,20 @@ mod tests {
     use super::*;
     use freefall_client_core::plan::PlannedEvent;
     use freefall_client_core::lines::Button;
+
+    #[test]
+    fn tracks_only_injected_downs_for_cleanup_after_partial_delivery() {
+        let mut releases = Vec::new();
+        let control = Record::Key { vk: 0xA2, scan: 0, flags: 0 };
+        track_sent(&mut releases, &control);
+        track_sent(&mut releases, &control);
+        track_sent(&mut releases, &Record::Mouse { dx: 0, dy: 0, data: 0, flags: 0x0002 });
+        assert_eq!(releases.len(), 2);
+        track_sent(&mut releases, &Record::Key { vk: 0xA2, scan: 0, flags: keys::KEYEVENTF_KEYUP });
+        assert_eq!(releases, vec![Record::Mouse { dx: 0, dy: 0, data: 0, flags: 0x0004 }]);
+        track_sent(&mut releases, &Record::Mouse { dx: 0, dy: 0, data: 0, flags: 0x0004 });
+        assert!(releases.is_empty());
+    }
 
     #[test]
     fn native_input_matches_the_windows_pointer_width_abi() {

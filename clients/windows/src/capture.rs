@@ -161,6 +161,7 @@ unsafe extern "system" {
     fn ReleaseDC(hwnd: Hwnd, dc: Hdc) -> i32;
     fn PrintWindow(hwnd: Hwnd, dc: Hdc, flags: u32) -> i32;
     fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
+    fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -172,6 +173,7 @@ unsafe extern "system" {
     fn SelectObject(dc: Hdc, object: Hgdiobj) -> Hgdiobj;
     fn BitBlt(dst: Hdc, x: i32, y: i32, width: i32, height: i32, src: Hdc, sx: i32, sy: i32, rop: u32) -> i32;
     fn GetDIBits(dc: Hdc, bitmap: Hbitmap, start: u32, lines: u32, bits: *mut c_void, info: *mut BitmapInfo, usage: u32) -> i32;
+    fn PatBlt(dc: Hdc, x: i32, y: i32, width: i32, height: i32, rop: u32) -> i32;
 }
 
 type MonitorCallback = unsafe extern "system" fn(Hmonitor, Hdc, *mut Rect, isize) -> i32;
@@ -254,12 +256,22 @@ impl Bitmap {
             }
             return Err("SelectObject failed".into());
         }
-        Ok(Self { screen, dc, bitmap, old, selected: true, width, height })
+        let bitmap = Self { screen, dc, bitmap, old, selected: true, width, height };
+        // A successful PrintWindow call need not paint every pixel (for
+        // example a shaped or partially painted window). Never expose old
+        // driver memory from the newly allocated compatible bitmap.
+        if unsafe { PatBlt(bitmap.dc, 0, 0, width, height, 0x0000_0042) } == 0 {
+            return Err("could not clear the capture bitmap".into());
+        }
+        Ok(bitmap)
     }
 
     fn pixels(&mut self) -> Result<Vec<u8>, String> {
         if self.selected {
-            unsafe { SelectObject(self.dc, self.old) };
+            let old = unsafe { SelectObject(self.dc, self.old) };
+            if old.is_null() || old as isize == -1 {
+                return Err("could not deselect the capture bitmap".into());
+            }
             self.selected = false;
         }
         let (_, bytes) = frame_layout(self.width as usize, self.height as usize)?;
@@ -304,8 +316,8 @@ impl Drop for Bitmap {
             if self.selected {
                 SelectObject(self.dc, self.old);
             }
-            DeleteObject(self.bitmap);
             DeleteDC(self.dc);
+            DeleteObject(self.bitmap);
             ReleaseDC(std::ptr::null_mut(), self.screen);
         }
     }
@@ -349,20 +361,35 @@ fn capture_display(bounds: Bounds) -> Result<(Vec<u8>, usize, usize), String> {
     Ok((bitmap.pixels()?, stride(bounds.width() as usize), bounds.width() as usize))
 }
 
-fn capture_window(hwnd: isize, bounds: Bounds, owner: TargetBinding) -> Result<(Vec<u8>, usize, usize), String> {
-    let mut bitmap = Bitmap::new(bounds.width(), bounds.height())?;
+fn capture_window(hwnd: isize, owner: TargetBinding) -> Result<(Vec<u8>, Bounds), String> {
     let hwnd = hwnd as Hwnd;
     if !window_is_bound(hwnd, owner) {
         return Err("target window ownership changed before PrintWindow".into());
     }
+    let bounds = window_rect(hwnd)?;
+    // PrintWindow starts at GetWindowRect's origin, which may include resize
+    // borders omitted by the visible DWM bounds used for the private mask.
+    let mut bitmap = Bitmap::new(bounds.width(), bounds.height())?;
     if unsafe { PrintWindow(hwnd, bitmap.dc, PW_RENDERFULLCONTENT) } == 0 {
         return Err("PrintWindow could not render a target window".into());
     }
     let pixels = bitmap.pixels()?;
-    if !window_is_bound(hwnd, owner) {
-        return Err("target window ownership changed during PrintWindow".into());
+    if !window_is_bound(hwnd, owner) || window_rect(hwnd)? != bounds {
+        return Err("target window identity or bounds changed during PrintWindow".into());
     }
-    Ok((pixels, stride(bounds.width() as usize), bounds.width() as usize))
+    Ok((pixels, bounds))
+}
+
+fn window_rect(hwnd: Hwnd) -> Result<Bounds, String> {
+    let mut rect = Rect::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+        return Err("could not read the target window bounds".into());
+    }
+    let bounds = Bounds { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+    if !bounds.valid() {
+        return Err("invalid target window bounds".into());
+    }
+    Ok(bounds)
 }
 
 fn composite(
@@ -575,10 +602,13 @@ impl Capture for WindowsCapture {
                     if !allowed.iter().any(|rect| window_bounds.intersect(*rect).and_then(|r| r.intersect(region)).is_some()) {
                         continue;
                     }
-                    let (pixels, _source_stride, _source_width) = capture_window(window.hwnd, window_bounds, owner)?;
+                    // Hosted Store apps must render their own CoreWindow;
+                    // ApplicationFrameHost is a different process.
+                    let (pixels, render_bounds) = capture_window(window.ax_root, owner)?;
                     for rect in &allowed {
-                        composite(&mut canvas, region, &pixels, window_bounds, *rect);
-                        if window_bounds.intersect(*rect).and_then(|r| r.intersect(region)).is_some() {
+                        let Some(clip) = window_bounds.intersect(*rect).and_then(|r| r.intersect(render_bounds)) else { continue };
+                        composite(&mut canvas, region, &pixels, render_bounds, clip);
+                        if clip.intersect(region).is_some() {
                             captured += 1;
                         }
                     }
