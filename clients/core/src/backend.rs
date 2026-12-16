@@ -4,6 +4,7 @@
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::safety::UserEvent;
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -56,6 +57,15 @@ pub trait Input {
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
     fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String>;
+    /// Real Drive requires an installed native user-input monitor.
+    fn monitoring(&self) -> bool { false }
+    /// A monitor failure is fatal, never an empty input stream.
+    fn user_events(&mut self) -> Result<Vec<UserEvent>, String> { Ok(Vec::new()) }
+    /// Monitors interrupt native delivery while the session thread is busy.
+    fn set_busy(&mut self, _busy: bool) {}
+    fn has_held(&self) -> bool { false }
+    /// Release only the agent's held input, including partial delivery.
+    fn release_all(&mut self) -> Result<Vec<String>, String> { Ok(Vec::new()) }
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.

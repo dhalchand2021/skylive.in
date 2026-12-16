@@ -65,6 +65,8 @@ pub enum Mode {
     DryRun,
     /// Act on the bound target app only, without the user's pointer.
     Background,
+    /// Show guidance and ink only; never act on the computer.
+    Guide,
     /// Post real input; needs explicit drive consent.
     Drive,
 }
@@ -74,6 +76,7 @@ impl Mode {
         match self {
             Mode::DryRun => "dry-run",
             Mode::Background => "background",
+            Mode::Guide => "guide",
             Mode::Drive => "drive",
         }
     }
@@ -81,6 +84,7 @@ impl Mode {
         match s {
             "dry-run" => Some(Mode::DryRun),
             "background" => Some(Mode::Background),
+            "guide" => Some(Mode::Guide),
             "drive" => Some(Mode::Drive),
             _ => None,
         }
@@ -307,6 +311,27 @@ pub struct Say {
     pub text: String,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum InkShape {
+    Circle,
+    Rect,
+    Arrow,
+    Line,
+    Text,
+    Clear,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct InkDraw {
+    pub shape: InkShape,
+    pub params: serde_json::Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<u64>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ErrorEvent {
     pub code: String,
@@ -335,6 +360,7 @@ pub enum BrainEvent {
     Commands(Commands),
     ConfirmRequest(ConfirmRequest),
     Say(Say),
+    Ink(InkDraw),
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
@@ -353,6 +379,7 @@ impl BrainEvent {
             ev::COMMANDS => BrainEvent::Commands(data(&env)?),
             ev::CONFIRM_REQUEST => BrainEvent::ConfirmRequest(data(&env)?),
             ev::SAY => BrainEvent::Say(data(&env)?),
+            ev::INK_DRAW => BrainEvent::Ink(data(&env)?),
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),

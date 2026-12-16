@@ -53,8 +53,11 @@ cargo run --manifest-path clients/Cargo.toml -p freefall-windows -- --fake --tex
 The Windows client uses the real process id and creation time for
 `--private APP`, and enumerates the primary display as `1`. Pass `--display N`
 to select another monitor for either full-screen or Private capture. Background
-mode acts on numbered UI Automation elements; the headless CLI keeps Drive
-mode disabled until it has an app consent and interruption flow.
+mode acts on numbered UI Automation elements. The Rust headless CLI accepts
+`--mode drive --yes-drive` with native user-input hooks; Private Drive requires
+the bound process to own the foreground window. Guide reports mapped ink as
+JSON and never posts input. See `README.md` for the CLI and native test flags.
+The Python Windows app remains the desktop entry for overlay, voice and Live.
 
 ## Why Rust for Windows and Linux
 
@@ -96,10 +99,12 @@ Windows, in order:
    request, then `uia::to_ax` (`uia_win.rs`).
 4. Done: act without the pointer: Invoke, Toggle, SelectionItem,
    ExpandCollapse, Value, SetFocus (`uia_win.rs`).
-5. Partly done: `keys::records` posts tagged SendInput records and refuses while
-   the user holds a modifier. Low-level hooks for Esc twice and user takeover
-   remain.
-6. A Win32 fixture app with an end-to-end test, then an MSI with the brain.
+5. Done: tagged SendInput, explicit `--yes-drive`, and low-level keyboard/mouse
+   hooks on a dedicated message thread. Esc twice stops delivery, and user
+   takeover cancels pending commands and releases held input, including during
+   waits. Agent events and Esc auto-repeat never trigger a false emergency.
+6. Done: opt-in real Win32 fixture tests for Private GDI/JPEG, UIA and native
+   input interruption (`FREEFALL_NATIVE_TESTS=1`). An MSI with the brain remains.
 
 Linux, in order:
 

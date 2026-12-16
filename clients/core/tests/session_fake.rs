@@ -199,3 +199,91 @@ fn client_state_never_names_another_app() {
     c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
 }
+
+#[test]
+fn guide_refuses_actions_and_maps_points_shapes_and_element_hints_without_input() {
+    let (mut c, mut brain, h) = session(Mode::Guide, true);
+    h.tree.borrow_mut().push(button("Search", [600, 300, 80, 30], true));
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    let reads = h.ax_reads.borrow().len();
+    let lines = ["click 1 2", "move 1 2", "double 1 2", "drag 1 2 3 4", "scroll 1 2 0 1", "type \"hi\"", "press ctrl+a", "hold ctrl", "release ctrl", "press #1", "type #1 \"hi\"", "focus #1"];
+    for (i, line) in lines.iter().enumerate() {
+        let r = command(&mut brain, &mut c, json!([{"cmd_id": format!("act{i}"), "line": line, "mode": "guide", "frame_seq": 1}]));
+        assert_eq!(r[0]["error"], json!("guide_mode_no_input"), "{line}");
+    }
+    assert_eq!(h.ax_reads.borrow().len(), reads, "Guide rejects actions before target lookup");
+    let r = command(&mut brain, &mut c, json!([
+        {"cmd_id":"p", "line":"point 640 400 \"Search\"", "mode":"guide", "frame_seq":1},
+        {"cmd_id":"c", "line":"circle 640 400 20", "mode":"guide", "frame_seq":1},
+        {"cmd_id":"a", "line":"arrow 0 0 100 100", "mode":"guide", "frame_seq":1},
+        {"cmd_id":"h", "line":"highlight 1 1 100 100", "mode":"guide", "frame_seq":1},
+        {"cmd_id":"e", "line":"point #1 \"Search\"", "mode":"guide", "element":{"table":"t1", "n":1}},
+        {"cmd_id":"m", "line":"point 1 1", "mode":"drive", "frame_seq":1}
+    ]));
+    assert!(r[..5].iter().all(|r| r["ok"] == true), "{r:?}");
+    assert_eq!(r[0]["observed"]["via"], "headless-guide");
+    assert_eq!(r[0]["observed"]["mark"]["label"], "Search");
+    let x = r[0]["observed"]["mark"]["point"][0].as_f64().unwrap();
+    assert!((x - (92.0 + 640.5 * 816.0 / 1280.0)).abs() < 0.001);
+    assert_eq!(r[4]["observed"]["mark"]["clip"], json!([[100.0,100.0,800.0,500.0]]));
+    assert_eq!(r[5]["ok"], false);
+    assert!(h.posted.borrow().is_empty() && h.acted.borrow().is_empty());
+    assert_eq!(c.ink.len(), 5);
+    command(&mut brain, &mut c, json!([{"cmd_id":"clear", "line":"clear", "mode":"guide"}]));
+    assert!(c.ink.is_empty());
+}
+
+#[test]
+fn wire_ink_expires_and_escape_clears_without_stopping_guide_on_user_clicks() {
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    brain.say("ink.draw", json!({"shape":"rect", "params":{"x":10,"y":20,"w":40,"h":30}, "ttl_ms":1000, "color":"#4285ff"}));
+    assert!(matches!(c.pump(T).unwrap(), Some(BrainEvent::Ink(_))));
+    assert_eq!(c.ink[0].rect, Some([10.5,20.5,40.0,30.0]));
+    assert_eq!(c.ink[0].color.as_deref(), Some("#4285ff"));
+    h.user_events.borrow_mut().push_back(UserEvent { kind: UserEventKind::MouseDown, tag: 0, t: 0.1 });
+    c.poll_user_input().unwrap();
+    assert!(!c.stopped() && c.ink.len() == 1);
+    h.user_events.borrow_mut().push_back(UserEvent { kind: UserEventKind::KeyDown { escape: true }, tag: 0, t: 1.0 });
+    c.poll_user_input().unwrap();
+    assert!(c.ink.is_empty() && !c.stopped());
+    brain.say("ink.draw", json!({"shape":"text", "params":{"x":1,"y":1,"text":"gone"}, "ttl_ms":0}));
+    c.pump(T).unwrap();
+    assert!(c.ink.is_empty());
+    brain.say("ink.draw", json!({"shape":"clear", "params":{}}));
+    c.pump(T).unwrap();
+    assert_eq!(c.guide.last().unwrap().kind, "clear");
+}
+
+#[test]
+fn takeover_during_delivery_nacks_pending_commands_and_releases_agent_holds() {
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    c.cfg.drive_consent = true;
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    h.during_post.borrow_mut().push(UserEvent { kind: UserEventKind::MouseDown, tag: 0, t: 1.0 });
+    brain.say("computer.commands", json!({"cmds":[
+        {"cmd_id":"hold", "line":"hold ctrl", "mode":"drive", "frame_seq":1},
+        {"cmd_id":"later", "line":"click 1 2", "mode":"drive", "frame_seq":1}
+    ]}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("computer.input.nack"), json!({"scope":"user-input", "cmd_ids":["hold","later"], "released":["ctrl"]}));
+    let results = brain.expect("computer.command.results");
+    assert!(results["results"].as_array().unwrap().iter().all(|r| r["ok"] == false));
+    assert_eq!(h.posted.borrow().len(), 1);
+    assert_eq!(*h.released.borrow(), vec!["ctrl"]);
+    assert!(h.held.borrow().is_empty());
+    let next = command(&mut brain, &mut c, json!([{"cmd_id":"next", "line":"hold shift", "mode":"drive", "frame_seq":1}]));
+    assert_eq!(next[0]["ok"], true);
+    h.user_events.borrow_mut().extend([
+        UserEvent { kind: UserEventKind::KeyDown { escape: true }, tag: 0, t: 2.0 },
+        UserEvent { kind: UserEventKind::KeyDown { escape: true }, tag: 0, t: 2.2 }
+    ]);
+    c.poll_user_input().unwrap();
+    brain.expect("computer.input.nack");
+    brain.expect("computer.input.nack");
+    assert!(c.stopped() && !c.cfg.drive_consent && h.held.borrow().is_empty());
+    assert!(!c.capture_once().unwrap());
+}

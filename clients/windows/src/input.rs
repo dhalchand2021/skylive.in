@@ -6,17 +6,17 @@
 
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::thread;
 use std::time::Duration;
 
 use freefall_client_core::backend::Input;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{ProcessProbe, TargetBinding};
 use freefall_client_core::protocol::Mode;
-use freefall_client_core::safety::EVENT_TAG;
+use freefall_client_core::safety::{EVENT_TAG, UserEvent};
 
 use crate::keys::{self, Record, VirtualScreen};
 use crate::proc::WinProbe;
+use crate::monitor::{InputControl, InputMonitor};
 
 const INPUT_MOUSE: u32 = 0;
 const INPUT_KEYBOARD: u32 = 1;
@@ -124,10 +124,16 @@ fn track_sent(releases: &mut Vec<Record>, record: &Record) {
 }
 
 fn verify_target(target: Option<TargetBinding>) -> Result<(), String> {
-    if let Some(binding) = target
-        && WinProbe.start_time(binding.pid) != Some(binding.start_time)
-    {
-        return Err("stale_target".into());
+    if let Some(binding) = target {
+        if WinProbe.start_time(binding.pid) != Some(binding.start_time) {
+            return Err("stale_target".into());
+        }
+        let foreground = unsafe { GetForegroundWindow() };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(foreground, &mut pid); }
+        if pid != binding.pid && !crate::wnd::list().iter().any(|w| w.hwnd == foreground as isize && w.info.owner == binding) {
+            return Err("private target is not the foreground window".into());
+        }
     }
     Ok(())
 }
@@ -186,9 +192,23 @@ fn native(record: &Record) -> Option<NativeInput> {
 #[derive(Default)]
 pub struct WindowsInput {
     held: Vec<Record>,
+    monitor: Option<InputMonitor>,
+    released: Vec<String>,
 }
 
 impl WindowsInput {
+    pub fn monitored() -> Result<Self, String> {
+        Ok(Self { held: Vec::new(), monitor: Some(InputMonitor::start()?), released: Vec::new() })
+    }
+
+    fn held_names(&self) -> Vec<String> {
+        self.held.iter().map(|record| match record {
+            Record::Key { vk, scan, .. } => format!("key:{vk:02x}:{scan:04x}"),
+            Record::Mouse { flags, .. } => format!("mouse:{flags:04x}"),
+            Record::Sleep { .. } => unreachable!(),
+        }).collect()
+    }
+
     fn release_held(&mut self) -> Result<(), String> {
         let pending: Vec<Record> = self.held.iter().rev().cloned().collect();
         if pending.is_empty() {
@@ -199,6 +219,7 @@ impl WindowsInput {
         for record in pending.iter().take(sent as usize) {
             track_sent(&mut self.held, record);
         }
+        if let Some(monitor) = &self.monitor { monitor.control.set_held(!self.held.is_empty()); }
         if sent as usize != inputs.len() {
             return Err(format!("SendInput released {sent} of {} held input records", inputs.len()));
         }
@@ -217,20 +238,28 @@ impl Input for WindowsInput {
         "send-input"
     }
 
+    fn monitoring(&self) -> bool { self.monitor.as_ref().is_some_and(InputMonitor::running) }
+    fn user_events(&mut self) -> Result<Vec<UserEvent>, String> {
+        self.monitor.as_ref().ok_or("Windows input monitor is not installed")?.events()
+    }
+    fn set_busy(&mut self, busy: bool) {
+        if let Some(monitor) = &self.monitor { monitor.control.set_busy(busy); }
+    }
+    fn has_held(&self) -> bool { !self.held.is_empty() }
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let held = self.held_names();
+        self.release_held()?;
+        let mut released = std::mem::take(&mut self.released);
+        released.extend(held);
+        Ok(released)
+    }
+
     fn post(
         &mut self,
         events: &[PlannedEvent],
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String> {
-        if events.iter().all(|e| matches!(e, PlannedEvent::Sleep { .. })) {
-            for event in events {
-                if let PlannedEvent::Sleep { ms } = event {
-                    thread::sleep(Duration::from_millis(*ms));
-                }
-            }
-            return Ok("noop");
-        }
         if mode == Mode::Background {
             let _ = self.release_held();
             return Err("background pixel input is unavailable; use a numbered UI Automation element".into());
@@ -240,6 +269,8 @@ impl Input for WindowsInput {
             return Err("Windows input is available only in Drive mode".into());
         }
         let result: Result<&'static str, String> = (|| {
+            let control = self.monitor.as_ref().ok_or("Drive needs a running Windows input monitor")?.control.clone();
+            control.check()?;
             let records = keys::records_with_layout(events, virtual_screen()?, |ch| layout_key(ch, target))?;
             let mut batch = Vec::new();
             let mut injected = false;
@@ -247,29 +278,39 @@ impl Input for WindowsInput {
                 match record {
                     Record::Sleep { ms } => {
                         if !batch.is_empty() {
-                            send_batch(&batch, target, &mut self.held)?;
+                            send_batch(&batch, target, &mut self.held, &control)?;
                             batch.clear();
                             injected = true;
                         }
-                        thread::sleep(Duration::from_millis(ms));
+                        control.wait(Duration::from_millis(ms))?;
                     }
-                    input => batch.push(input),
+                    input => {
+                        batch.push(input);
+                        if batch.len() >= 16 {
+                            send_batch(&batch, target, &mut self.held, &control)?;
+                            batch.clear();
+                            injected = true;
+                            std::thread::yield_now();
+                        }
+                    }
                 }
             }
             if !batch.is_empty() {
-                send_batch(&batch, target, &mut self.held)?;
+                send_batch(&batch, target, &mut self.held, &control)?;
                 injected = true;
             }
             Ok(if injected { "send-input" } else { "noop" })
         })();
         if result.is_err() {
-            let _ = self.release_held();
+            let held = self.held_names();
+            if self.release_held().is_ok() { self.released.extend(held); }
         }
         result
     }
 }
 
-fn send_batch(records: &[Record], target: Option<TargetBinding>, held: &mut Vec<Record>) -> Result<(), String> {
+fn send_batch(records: &[Record], target: Option<TargetBinding>, held: &mut Vec<Record>, control: &InputControl) -> Result<(), String> {
+    control.check()?;
     verify_target(target)?;
     if user_holds_modifier(held) {
         return Err("user modifier is held; input was not sent".into());
@@ -283,10 +324,11 @@ fn send_batch(records: &[Record], target: Option<TargetBinding>, held: &mut Vec<
     for record in records.iter().take(sent as usize) {
         track_sent(held, record);
     }
+    control.set_held(!held.is_empty());
     if sent as usize != inputs.len() {
         return Err(format!("SendInput accepted {sent} of {} input records", inputs.len()));
     }
-    Ok(())
+    control.check()
 }
 
 #[cfg(test)]

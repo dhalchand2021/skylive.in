@@ -12,12 +12,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::guide::{self, GuideMark};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind, EVENT_TAG};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -61,6 +62,10 @@ pub struct Client<T: Transport> {
     arbiter: InputArbiter,
     in_flight: Vec<String>,
     stopped: bool,
+    interrupted: bool,
+    /// Guidance history for headless output; `ink` contains unexpired marks.
+    pub guide: Vec<GuideMark>,
+    pub ink: Vec<GuideMark>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -87,6 +92,9 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             in_flight: Vec::new(),
             stopped: false,
+            interrupted: false,
+            guide: Vec::new(),
+            ink: Vec::new(),
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -131,7 +139,11 @@ impl<T: Transport> Client<T> {
             displays: self.b.capture.displays(),
             modes,
             mode: self.cfg.mode,
-            input_backend: if self.cfg.mode == Mode::DryRun { "dry-run".into() } else { self.b.input.name().into() },
+            input_backend: match self.cfg.mode {
+                Mode::DryRun => "dry-run",
+                Mode::Guide => "none",
+                _ => self.b.input.name(),
+            }.into(),
             target_app,
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
@@ -139,9 +151,10 @@ impl<T: Transport> Client<T> {
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
-            if let Some(BrainEvent::SessionCreated(c)) = self.pump(deadline - Instant::now())? {
+            if let Some(BrainEvent::SessionCreated(c)) = self.pump(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(25)))? {
                 return Ok(c);
             }
+            if self.stopped { return Err("stopped by the user".into()); }
         }
         Err("no session.created from the brain".into())
     }
@@ -153,6 +166,7 @@ impl<T: Transport> Client<T> {
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
+        self.poll_user_input()?;
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
@@ -200,14 +214,14 @@ impl<T: Transport> Client<T> {
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
-        {
-            let table = table.clone();
-            return self.send(
-                ev::AX_ELEMENTS,
-                &AxElements { table, frame_seq: seq, frame: size, elements: None, truncated: None, unchanged: Some(true) },
-            );
+        if self.last_table.as_ref() == Some(&(elements.clone(), size)) {
+            if let Some((table, _)) = self.tables.back() {
+                let table = table.clone();
+                return self.send(
+                    ev::AX_ELEMENTS,
+                    &AxElements { table, frame_seq: seq, frame: size, elements: None, truncated: None, unchanged: Some(true) },
+                );
+            }
         }
         self.table_serial += 1;
         let table = format!("t{}", self.table_serial);
@@ -231,11 +245,13 @@ impl<T: Transport> Client<T> {
 
     /// Receive and handle at most one message.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.poll_user_input()?;
         let text = match self.t.recv(timeout)? {
             None | Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
             Some(Incoming::Closed) => return Err("brain closed the session".into()),
             Some(Incoming::Text(t)) => t,
         };
+        self.poll_user_input()?;
         let event = BrainEvent::parse(&text)?;
         self.handle(&event)?;
         Ok(Some(event))
@@ -249,8 +265,27 @@ impl<T: Transport> Client<T> {
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
                 self.in_flight = c.cmds.iter().map(|c| c.cmd_id.clone()).collect();
-                let results: Vec<CommandResult> = c.cmds.iter().map(|c| self.execute(c)).collect();
+                self.interrupted = false;
+                self.b.input.set_busy(self.cfg.mode != Mode::Guide);
+                let result = (|| -> Result<Vec<CommandResult>, String> {
+                    let mut results = Vec::new();
+                    for command in &c.cmds {
+                        self.poll_user_input()?;
+                        let mut result = self.execute(command);
+                        self.poll_user_input()?;
+                        if result.ok && (self.interrupted || self.stopped) {
+                            result.ok = false;
+                            result.observed = None;
+                            result.error = Some("interrupted_by_user".into());
+                        }
+                        self.in_flight.retain(|id| id != &command.cmd_id);
+                        results.push(result);
+                    }
+                    Ok(results)
+                })();
+                self.b.input.set_busy(false);
                 self.in_flight.clear();
+                let results = result?;
                 self.results.extend(results.iter().cloned());
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
             }
@@ -274,6 +309,14 @@ impl<T: Transport> Client<T> {
                 };
                 self.send(ev::AX_RESULT, &AxResult { query_id: q.query_id.clone(), app, elements, frame })?;
             }
+            BrainEvent::Ink(ink) if !self.stopped => {
+                let mapping = self.frames.back().map(|(_, m)| *m);
+                match guide::wire_mark(ink, mapping, self.ink_clip(mapping), self.now()) {
+                    Ok(mark) => { self.add_mark(mark); }
+                    Err(e) => self.log.push(format!("ink ignored: {e}")),
+                }
+            }
+            BrainEvent::Ink(_) => {}
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
@@ -292,7 +335,22 @@ impl<T: Transport> Client<T> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
         }
+        if self.interrupted { return Err("interrupted_by_user".into()); }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let Some(mode) = c.mode {
+            if mode != self.cfg.mode {
+                return Err(format!("bad_command: mode {} in a {} session", mode.as_str(), self.cfg.mode.as_str()));
+            }
+        }
+        if line.is_show() {
+            if line.is_element() { return self.run_element(c, &line); }
+            let mapping = match c.frame_seq.or(c.seq) {
+                Some(seq) => Some(self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m).ok_or("no_frame_mapping")?),
+                None => self.frames.back().map(|(_, m)| *m),
+            };
+            let mark = guide::line_mark(&line, mapping, self.ink_clip(mapping), self.now())?;
+            return Ok(self.add_mark(mark));
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -316,7 +374,7 @@ impl<T: Transport> Client<T> {
         let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {
-            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
+            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } | Line::PointElement { n, .. } => *n,
             _ => unreachable!(),
         };
         if n != r.n {
@@ -338,6 +396,14 @@ impl<T: Transport> Client<T> {
                 && (e.h - el.h).abs() <= 1
         };
         let current = now.into_iter().find(same).ok_or("stale_target")?;
+        if let Line::PointElement { label, .. } = line {
+            let (x, y) = m.to_global(current.x + current.w / 2, current.y + current.h / 2)?;
+            let (left, top) = m.to_global(current.x, current.y)?;
+            let w = current.w as f64 * m.region[2] / f64::from(m.frame[0]);
+            let h = current.h as f64 * m.region[3] / f64::from(m.frame[1]);
+            let mark = GuideMark { kind: "point".into(), rect: Some([left, top, w, h]), point: Some([x, y]), label: label.clone(), color: None, clip: self.ink_clip(Some(m)), until: self.now() + 6.0 };
+            return Ok(self.add_mark(mark));
+        }
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
@@ -363,19 +429,82 @@ impl<T: Transport> Client<T> {
     /// Feed one user input event from the OS monitor. Esc twice stops the
     /// session for good; other user input NACKs what is in flight.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
-        let busy = !self.in_flight.is_empty();
+        let already_interrupted = self.interrupted;
+        if e.tag != EVENT_TAG && matches!(e.kind, UserEventKind::KeyDown { escape: true }) {
+            self.add_mark(GuideMark::clear(self.now()));
+        }
+        let busy = (!self.in_flight.is_empty() || self.b.input.has_held()) && self.cfg.mode != Mode::Guide;
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
-            Decision::Interrupt => NackScope::UserInput,
+            Decision::Interrupt => {
+                self.interrupted = true;
+                if already_interrupted { return Ok(d); }
+                NackScope::UserInput
+            }
             Decision::KillAll => {
                 self.stopped = true;
+                self.cfg.drive_consent = false;
                 NackScope::Escape
             }
         };
-        let nack = InputNack { scope, cmd_ids: self.in_flight.clone(), released: Vec::new() };
+        let released = match self.b.input.release_all() {
+            Ok(released) => released,
+            Err(error) => {
+                self.log.push(format!("could not release all held input: {error}"));
+                Vec::new()
+            }
+        };
+        let nack = InputNack { scope, cmd_ids: self.in_flight.clone(), released };
         self.send(ev::INPUT_NACK, &nack)?;
         Ok(d)
+    }
+
+    pub fn poll_user_input(&mut self) -> Result<(), String> {
+        let events = match self.b.input.user_events() {
+            Ok(events) => events,
+            Err(error) => {
+                self.stopped = true;
+                self.cfg.drive_consent = false;
+                let _ = self.b.input.release_all();
+                return Err(error);
+            }
+        };
+        for event in events { self.on_user_event(event)?; }
+        let now = self.now();
+        self.ink.retain(|mark| mark.until > now);
+        Ok(())
+    }
+
+    pub fn shutdown(&mut self) -> Result<(), String> {
+        let poll = self.poll_user_input();
+        self.b.input.set_busy(false);
+        let release = self.b.input.release_all().map(|_| ());
+        poll?;
+        release
+    }
+
+    fn ink_clip(&self, mapping: Option<Mapping>) -> Vec<[f64; 4]> {
+        if let Some(binding) = self.binding() {
+            if self.b.probe.start_time(binding.pid) != Some(binding.start_time) { return Vec::new(); }
+            self.b.capture.windows().into_iter().filter(|w| w.owner == binding && w.on_screen).map(|w| w.rect).collect()
+        } else {
+            mapping.map(|m| vec![m.region]).unwrap_or_default()
+        }
+    }
+
+    fn add_mark(&mut self, mark: GuideMark) -> Value {
+        let now = self.now();
+        self.ink.retain(|m| m.until > now);
+        if mark.kind == "clear" { self.ink.clear(); }
+        else if mark.until > now {
+            if self.ink.len() >= 256 { self.ink.remove(0); }
+            self.ink.push(mark.clone());
+        }
+        let observed = json!({"via": "headless-guide", "mark": mark});
+        if self.guide.len() >= 1024 { self.guide.remove(0); }
+        self.guide.push(mark);
+        observed
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the
@@ -389,4 +518,8 @@ impl<T: Transport> Client<T> {
         };
         self.send(ev::CLIENT_STATE, &state)
     }
+}
+
+impl<T: Transport> Drop for Client<T> {
+    fn drop(&mut self) { let _ = self.shutdown(); }
 }

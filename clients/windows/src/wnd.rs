@@ -50,11 +50,10 @@ pub struct Window {
 /// A frame with no such child (the app is suspended) stays with the frame
 /// host and never matches a Store app target.
 pub fn owner(w: &RawWindow) -> (u32, isize) {
-    if w.class == FRAME_HOST_CLASS
-        && let Some((_, pid, hwnd)) =
-            w.hosted.iter().find(|(class, pid, _)| class == CORE_WINDOW_CLASS && *pid != w.pid)
-    {
-        return (*pid, *hwnd);
+    if w.class == FRAME_HOST_CLASS {
+        if let Some((_, pid, hwnd)) = w.hosted.iter().find(|(class, pid, _)| class == CORE_WINDOW_CLASS && *pid != w.pid) {
+            return (*pid, *hwnd);
+        }
     }
     (w.pid, w.hwnd)
 }

@@ -31,6 +31,8 @@ pub mod proc;
 pub mod capture;
 #[cfg(windows)]
 pub mod input;
+#[cfg(windows)]
+pub mod monitor;
 pub mod uia;
 #[cfg(windows)]
 pub mod uia_win;
@@ -49,7 +51,7 @@ pub fn real_backends() -> Result<Backends, String> {
         Ok(Backends {
             capture: Box::new(capture::WindowsCapture::new()?),
             ax: Box::new(uia_win::UiaAccessibility::new()?),
-            input: Box::new(input::WindowsInput::default()),
+            input: Box::new(input::WindowsInput::monitored()?),
             probe: Box::new(proc::WinProbe),
         })
     }

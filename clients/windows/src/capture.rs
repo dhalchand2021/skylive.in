@@ -204,7 +204,7 @@ unsafe extern "system" fn collect_monitor(monitor: Hmonitor, _dc: Hdc, _rect: *m
 
 fn monitors() -> Vec<Monitor> {
     wnd::dpi_aware();
-    let mut found = Vec::new();
+    let mut found: Vec<Monitor> = Vec::new();
     let callback: MonitorCallback = collect_monitor;
     if unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), callback, &mut found as *mut _ as isize) } == 0 {
         return Vec::new();

@@ -137,16 +137,15 @@ impl Walk<'_> {
             let owner = self.owner(node.process_id);
             let flat = uia::to_ax(&UiaElement { children: Vec::new(), ..node.clone() }, &|_| owner.map(|o| o.start_time));
             self.flat.push((flat, el.clone()));
-            if !is_password
-                && depth < MAX_DEPTH
-                && let Ok(children) = el.GetCachedChildren()
-            {
-                let n = children.Length().unwrap_or(0);
-                for i in 0..n {
-                    if let Ok(c) = children.GetElement(i)
-                        && let Some(child) = self.element(&c, depth + 1, is_password)
-                    {
-                        node.children.push(child);
+            if !is_password && depth < MAX_DEPTH {
+                if let Ok(children) = el.GetCachedChildren() {
+                    let n = children.Length().unwrap_or(0);
+                    for i in 0..n {
+                        if let Ok(c) = children.GetElement(i) {
+                            if let Some(child) = self.element(&c, depth + 1, is_password) {
+                                node.children.push(child);
+                            }
+                        }
                     }
                 }
             }

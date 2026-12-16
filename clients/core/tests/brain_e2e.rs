@@ -77,10 +77,8 @@ fn run_demo(c: &mut Client<WsTransport>) {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut last = Instant::now();
     while Instant::now() < deadline {
-        if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(100)).unwrap()
-            && t.state == "done"
-        {
-            return;
+        if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(100)).unwrap() {
+            if t.state == "done" { return; }
         }
         if last.elapsed() > Duration::from_millis(500) {
             c.capture_once().unwrap();

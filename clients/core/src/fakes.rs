@@ -3,13 +3,14 @@
 //! keyboard, so the whole client is testable on a Mac.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::safety::UserEvent;
 
 /// 1280x800 JPEG: white, a blue button-sized block in the middle.
 pub const FIXTURE_JPEG: &[u8] = include_bytes!("../fixtures/frame.jpg");
@@ -90,6 +91,10 @@ impl Accessibility for FakeAccessibility {
 #[derive(Default)]
 pub struct FakeInput {
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
+    pub events: Rc<RefCell<VecDeque<UserEvent>>>,
+    pub during_post: Rc<RefCell<Vec<UserEvent>>>,
+    pub held: Rc<RefCell<Vec<String>>>,
+    pub released: Rc<RefCell<Vec<String>>>,
 }
 
 impl Input for FakeInput {
@@ -98,8 +103,26 @@ impl Input for FakeInput {
     }
     fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String> {
         assert_ne!(mode, Mode::DryRun, "dry-run must never reach an input backend");
+        assert_ne!(mode, Mode::Guide, "guide must never reach an input backend");
         self.posted.borrow_mut().extend(events.iter().cloned().map(|e| (mode, e)));
+        for event in events {
+            match event {
+                PlannedEvent::KeyDown { key } => {
+                    if !self.held.borrow().contains(key) { self.held.borrow_mut().push(key.clone()); }
+                }
+                PlannedEvent::KeyUp { key } => self.held.borrow_mut().retain(|k| k != key),
+                _ => {}
+            }
+        }
+        self.events.borrow_mut().extend(self.during_post.borrow_mut().drain(..));
         Ok(if mode == Mode::Background && target.is_some() { "pid-events" } else { "hid-events" })
+    }
+    fn user_events(&mut self) -> Result<Vec<UserEvent>, String> { Ok(self.events.borrow_mut().drain(..).collect()) }
+    fn has_held(&self) -> bool { !self.held.borrow().is_empty() }
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let released: Vec<_> = self.held.borrow_mut().drain(..).collect();
+        self.released.borrow_mut().extend(released.iter().cloned());
+        Ok(released)
     }
 }
 
@@ -116,6 +139,10 @@ impl ProcessProbe for FakeProbe {
 
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
+    pub user_events: Rc<RefCell<VecDeque<UserEvent>>>,
+    pub during_post: Rc<RefCell<Vec<UserEvent>>>,
+    pub held: Rc<RefCell<Vec<String>>>,
+    pub released: Rc<RefCell<Vec<String>>>,
     pub grabs: Rc<RefCell<u32>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
@@ -143,6 +170,10 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         ax_reads: ax.reads.clone(),
         posted: input.posted.clone(),
         alive: probe.alive.clone(),
+        user_events: input.events.clone(),
+        during_post: input.during_post.clone(),
+        held: input.held.clone(),
+        released: input.released.clone(),
     };
     (
         Backends { capture: Box::new(capture), ax: Box::new(ax), input: Box::new(input), probe: Box::new(probe) },

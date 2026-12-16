@@ -58,8 +58,7 @@ pub fn virtual_key(key: &str) -> Result<Vk, String> {
     if let Some((_, vk)) = NAMED.iter().find(|(n, _)| *n == k) {
         return Ok(Vk::Code(*vk));
     }
-    if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u16>().ok())
-        && (1..=12).contains(&n)
+    if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()).filter(|n| (1..=12).contains(n))
     {
         return Ok(Vk::Code(0x70 + n - 1));
     }

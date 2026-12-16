@@ -31,7 +31,13 @@ pub enum Line {
     PressElement { n: u32 },
     TypeElement { n: u32, text: String },
     FocusElement { n: u32 },
-    /// say, done, note, task, inspect, point: nothing is posted.
+    PointAt { x: i64, y: i64, label: Option<String> },
+    PointElement { n: u32, label: Option<String> },
+    Circle { x: i64, y: i64, r: i64 },
+    Arrow { x1: i64, y1: i64, x2: i64, y2: i64 },
+    Highlight { x: i64, y: i64, w: i64, h: i64 },
+    ClearInk,
+    /// say, done, note, task, inspect: nothing is posted.
     NoInput { verb: String },
 }
 
@@ -40,7 +46,10 @@ pub const MAX_WAIT_MS: u64 = 10_000;
 
 impl Line {
     pub fn is_element(&self) -> bool {
-        matches!(self, Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. })
+        matches!(self, Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. } | Line::PointElement { .. })
+    }
+    pub fn is_show(&self) -> bool {
+        matches!(self, Line::PointAt { .. } | Line::PointElement { .. } | Line::Circle { .. } | Line::Arrow { .. } | Line::Highlight { .. } | Line::ClearInk)
     }
     /// The frame-pixel point a pointer line acts on (first point for drag).
     pub fn point(&self) -> Option<(i64, i64)> {
@@ -53,7 +62,7 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !self.is_show() && !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
     }
 }
 
@@ -126,14 +135,14 @@ pub fn parse(line: &str) -> Result<Line, String> {
         "drag" => Line::Drag { x1: int(toks.next())?, y1: int(toks.next())?, x2: int(toks.next())?, y2: int(toks.next())? },
         "scroll" => Line::Scroll { x: int(toks.next())?, y: int(toks.next())?, dx: int(toks.next())?, dy: int(toks.next())? },
         "type" => {
-            if let Some(first) = rest.split_whitespace().next()
-                && let Some(n) = element_id(first)
-            {
-                let (text, tail) = unquote(&rest[first.len()..])?;
-                if !tail.trim().is_empty() {
-                    return Err("text after the closing quote".into());
+            if let Some(first) = rest.split_whitespace().next() {
+                if let Some(n) = element_id(first) {
+                    let (text, tail) = unquote(&rest[first.len()..])?;
+                    if !tail.trim().is_empty() {
+                        return Err("text after the closing quote".into());
+                    }
+                    return check_len(Line::TypeElement { n: n?, text });
                 }
-                return check_len(Line::TypeElement { n: n?, text });
             }
             let (text, tail) = unquote(rest)?;
             if !tail.trim().is_empty() {
@@ -165,7 +174,42 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             return Ok(Line::Wait { ms: ms as u64 });
         }
-        "inspect" | "say" | "done" | "note" | "task" | "point" => return Ok(Line::NoInput { verb: verb.into() }),
+        "point" => {
+            let first = toks.next().ok_or("point needs coordinates or #N")?;
+            let (element, coordinates, consumed) = if let Some(n) = element_id(first) {
+                (Some(n?), None, first.len())
+            } else {
+                let x = int(Some(first))?;
+                let y_token = toks.next().ok_or("point needs y")?;
+                let y = int(Some(y_token))?;
+                let y_start = rest[first.len()..].find(y_token).unwrap() + first.len();
+                (None, Some((x, y)), y_start + y_token.len())
+            };
+            let tail = rest[consumed..].trim();
+            let label = if tail.is_empty() { None } else {
+                let (label, extra) = unquote(tail)?;
+                if !extra.trim().is_empty() { return Err("text after the closing quote".into()); }
+                if label.chars().count() > MAX_TYPE_CHARS { return Err("label too long".into()); }
+                Some(label)
+            };
+            return Ok(match element {
+                Some(n) => Line::PointElement { n, label },
+                None => { let (x, y) = coordinates.unwrap(); Line::PointAt { x, y, label } },
+            });
+        }
+        "circle" => {
+            let (x, y, r) = (int(toks.next())?, int(toks.next())?, int(toks.next())?);
+            if r <= 0 { return Err("radius must be positive".into()); }
+            Line::Circle { x, y, r }
+        }
+        "arrow" => Line::Arrow { x1: int(toks.next())?, y1: int(toks.next())?, x2: int(toks.next())?, y2: int(toks.next())? },
+        "highlight" => {
+            let (x, y, w, h) = (int(toks.next())?, int(toks.next())?, int(toks.next())?, int(toks.next())?);
+            if w <= 0 || h <= 0 { return Err("highlight size must be positive".into()); }
+            Line::Highlight { x, y, w, h }
+        }
+        "clear" => Line::ClearInk,
+        "inspect" | "say" | "done" | "note" | "task" => return Ok(Line::NoInput { verb: verb.into() }),
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     };

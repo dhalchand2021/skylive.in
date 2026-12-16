@@ -27,10 +27,7 @@ impl KillSwitch {
     }
     /// Returns true when this Esc is the second within the window.
     pub fn on_escape(&mut self, t: f64) -> bool {
-        if let Some(last) = self.last_escape
-            && t - last >= 0.0
-            && t - last <= self.window_s
-        {
+        if self.last_escape.is_some_and(|last| t - last >= 0.0 && t - last <= self.window_s) {
             self.trigger("Esc pressed twice");
             self.last_escape = None;
             return true;
@@ -122,13 +119,14 @@ pub enum ConfirmPolicy {
 /// May a command with `cmd_mode` run in a session in `session_mode`?
 /// Err is the `bad_command` reason sent back.
 pub fn check_mode(session_mode: Mode, cmd_mode: Option<Mode>, drive_consent: bool, bound: bool) -> Result<(), String> {
-    if let Some(m) = cmd_mode
-        && m != session_mode
-    {
-        return Err(format!("bad_command: mode {} in a {} session", m.as_str(), session_mode.as_str()));
+    if let Some(m) = cmd_mode {
+        if m != session_mode {
+            return Err(format!("bad_command: mode {} in a {} session", m.as_str(), session_mode.as_str()));
+        }
     }
     match session_mode {
         Mode::DryRun => Ok(()),
+        Mode::Guide => Err("guide_mode_no_input".into()),
         Mode::Background if !bound => Err("no_target_app".into()),
         Mode::Background => Ok(()),
         Mode::Drive if !drive_consent => Err("bad_command: drive needs consent".into()),
