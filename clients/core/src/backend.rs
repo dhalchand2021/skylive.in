@@ -83,10 +83,30 @@ pub trait Input {
     }
 }
 
+/// Speech seam (#161): `say` replies through the OS speech, as the Mac app
+/// does by default. The fake records calls; platform backends spawn a
+/// speaker process ([`crate::speech::ProcSpeech`]). Speech is best effort —
+/// a failure must never fail the task, so the methods return nothing.
+pub trait Speech {
+    /// Speak a reply, replacing whatever is playing.
+    fn speak(&mut self, text: &str);
+    /// Stop speech now (Esc twice, a new request, exit).
+    fn stop(&mut self);
+}
+
+/// No speech: `--tts off`, or no backend on this machine.
+pub struct Silent;
+
+impl Speech for Silent {
+    fn speak(&mut self, _: &str) {}
+    fn stop(&mut self) {}
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    pub speech: Box<dyn Speech>,
 }

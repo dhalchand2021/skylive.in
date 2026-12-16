@@ -163,6 +163,22 @@ impl FakeInput {
     }
 }
 
+/// Records what would be spoken and every stop (#161).
+#[derive(Default)]
+pub struct FakeSpeech {
+    pub spoken: Rc<RefCell<Vec<String>>>,
+    pub stops: Rc<RefCell<u32>>,
+}
+
+impl crate::backend::Speech for FakeSpeech {
+    fn speak(&mut self, text: &str) {
+        self.spoken.borrow_mut().push(text.to_string());
+    }
+    fn stop(&mut self) {
+        *self.stops.borrow_mut() += 1;
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct FakeProbe {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
@@ -185,6 +201,8 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    pub spoken: Rc<RefCell<Vec<String>>>,
+    pub speech_stops: Rc<RefCell<u32>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -203,6 +221,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     }
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
+    let speech = FakeSpeech::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         tree: ax.tree.clone(),
@@ -213,6 +232,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
+        spoken: speech.spoken.clone(),
+        speech_stops: speech.stops.clone(),
     };
     (
         Backends {
@@ -220,6 +241,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             ax: Box::new(ax),
             input: Box::new(input),
             probe: Box::new(probe),
+            speech: Box::new(speech),
         },
         handles,
     )
