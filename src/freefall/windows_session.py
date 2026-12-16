@@ -1,0 +1,630 @@
+"""Persistent Windows client of the shared brain, protocol and MCP session.
+
+The UI owns consent and presentation. This module owns capture, frame-bound
+UIA, input interruption and audio. Bounded daemon lanes keep hung native calls
+away from Tk and permit shutdown without waiting for an unresponsive target.
+"""
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+from concurrent.futures import Future
+from functools import partial
+import json
+import os
+from pathlib import Path
+import queue
+import threading
+
+from .act.backend import make_input_backend
+from .act.executor import Executor
+from .act.interrupt import UserInputMonitor
+from .act.mapping import Mapping
+from .commands import Command, ELEMENT_REF_VERBS, ELEMENT_VERBS, GUIDE_VERBS, MUTATING, parse_line
+from .elements import parse_table
+from .safety.killswitch import KillSwitch
+from .server import Hub, _start_windows_control, socket_path
+from .server.session import HEADER, MODES, Session
+from .tasks import TaskStore
+from .types import DisplayGeometry, Frame
+
+
+class NativeLane:
+    """Serial native thread; cancelling a waiter cancels queued work too."""
+
+    def __init__(self, name):
+        self.jobs = queue.Queue(maxsize=8)
+        self.closed = False
+        self.thread = threading.Thread(target=self._run, name=name, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while (item := self.jobs.get()) is not None:
+            future, callback = item
+            if future.set_running_or_notify_cancel():
+                try:
+                    result = callback()
+                except BaseException as exc:
+                    future.set_exception(exc)
+                else:
+                    future.set_result(result)
+
+    async def call(self, callback, *args, timeout=10.0, **kwargs):
+        if self.closed:
+            raise RuntimeError("native session is closed")
+        future = Future()
+        try:
+            self.jobs.put_nowait((future, partial(callback, *args, **kwargs)))
+        except queue.Full as exc:
+            raise RuntimeError("native backend is busy") from exc
+        return await asyncio.wait_for(asyncio.wrap_future(future), timeout)
+
+    def close(self, cleanup=None):
+        if self.closed:
+            return
+        self.closed = True
+        while True:
+            try:
+                item = self.jobs.get_nowait()
+                if item is not None:
+                    item[0].cancel()
+            except queue.Empty:
+                break
+        if cleanup is not None:
+            self.jobs.put_nowait((Future(), cleanup))
+        self.jobs.put_nowait(None)
+
+
+class DesktopBrainSession(Session):
+    """Apply native lifecycle checks to every entry, including MCP calls."""
+
+    def __init__(self, owner, cfg):
+        self.owner = owner
+        super().__init__(cfg, owner)
+
+    def validate_mode(self, mode):
+        super().validate_mode(mode)
+        if mode == "drive" and not self.owner.hooks_available:
+            raise ValueError("Mouse and keyboard monitoring is unavailable")
+        if mode == "background" and self.owner.target is None:
+            raise ValueError("Choose a target application for Background mode")
+
+    async def start(self, *args, **kwargs):
+        self.idle()
+        self.owner.rearm()
+        result = await super().start(*args, **kwargs)
+        self.owner.changed.set()
+        return result
+
+    async def call(self, op, **args):
+        if op == "act":
+            self.idle()
+            self.owner.rearm()
+        return await super().call(op, **args)
+
+    async def live_start(self, provider=None):
+        self.owner.rearm()
+        return await super().live_start(provider)
+
+    async def stop(self, notify=True):
+        self.owner.invalidate_input("Stopped")
+        await super().stop(notify)
+        await self.owner.cancel_actions()
+
+
+class WindowsSession:
+    """Native protocol transport. Factories allow controlled backend tests."""
+
+    def __init__(self, cfg, events, *, capture_factory=None, accessibility=None,
+                 targets=None, display_picker=None, backend_factory=make_input_backend,
+                 monitor_factory=UserInputMonitor, audio_factory=None):
+        if targets is None:
+            from . import windows_accessibility as targets
+        if capture_factory is None:
+            from .windows_capture import CaptureSession
+            capture_factory = CaptureSession
+        if display_picker is None:
+            from .capture.displays import pick_display
+            display_picker = pick_display
+        self.cfg, self.events = cfg, events
+        self.capture_factory = capture_factory
+        self.ax = accessibility if accessibility is not None else targets.Accessibility()
+        self.targets, self.display_picker = targets, display_picker
+        self.backend_factory, self.monitor_factory = backend_factory, monitor_factory
+        self.audio_factory = audio_factory
+        self.capture_lane = NativeLane("freefall-windows-capture")
+        self.ax_lane = NativeLane("freefall-windows-uia")
+        self.target = self.capture = self.audio = self.monitor = self.executor = None
+        self.control = self.capture_task = self.dispatch_task = self.action_task = None
+        self.hooks_available = False
+        self.killswitch = KillSwitch()
+        self.epoch = 0
+        self.frames = OrderedDict()
+        self.tables = OrderedDict()
+        self.outbound = asyncio.Queue(maxsize=64)
+        self.changed = asyncio.Event()
+        self.session = DesktopBrainSession(self, cfg)
+        self.hub = Hub(cfg)
+        self.closed = False
+        self.speech = True
+        self.speech_voice = "system"
+        self.capture_error = None
+        self._last_frame_event = self._last_state = None
+        self.loop = None
+
+    async def open(self, options, *, control=True):
+        self.loop = asyncio.get_running_loop()
+        self.speech, self.speech_voice = options.get("speech", True), options.get("speech_voice", "system")
+        mode = options.get("mode", "drive" if options.get("live") else "dry-run")
+        if mode not in MODES:
+            raise ValueError("Unknown input mode")
+        if options.get("target") not in (None, ""):
+            self.target = await self.ax_lane.call(self.targets.resolve_target, options["target"])
+        if options.get("capture", "screen") == "app" and self.target is None:
+            raise ValueError("Choose a target application for Private capture")
+        display = await self.capture_lane.call(self.display_picker, options.get("display", 1))
+        self.capture = self.capture_factory(
+            target=self.target, private=options.get("capture", "screen") == "app",
+            display_index=display.display_id, max_edge=self.cfg.max_edge,
+            jpeg_quality=self.cfg.jpeg_quality, exclude_apps=self.cfg.exclude_bundle_ids)
+        await self.capture_lane.call(self.capture.start)
+        self.monitor = self.monitor_factory(self.killswitch, on_user_input=self._physical_input,
+            on_kill=lambda: self._schedule_interrupt("escape")).start()
+        self.hooks_available = not self.monitor.error
+        if self.monitor.error:
+            self.events.log(self.monitor.error)
+        modes = ["dry-run", "guide"] + (["background"] if self.target is not None else [])
+        if self.hooks_available:
+            modes.append("drive")
+        capabilities = ["ax.query", "live", "voice.out"]
+        if self.target is not None:
+            capabilities.append("ax.elements")
+        await self.session.create(dict(
+            client="Freefall Windows/0.2", mode=mode, modes=modes, input_backend="Win32/UIA",
+            drive_consent=options.get("drive_consent") is True,
+            target_app=self.target.name if self.target is not None else None,
+            capture=options.get("capture", "screen"), capabilities=capabilities,
+            displays=[dict(id=display.display_id, width_pt=display.width_pt,
+                height_pt=display.height_pt, origin=[display.x, display.y], scale=1)]))
+        self.session.tasks.close()
+        self.session.tasks = TaskStore(Path(self.cfg.data_dir) / "tasks.sqlite", session=self.session.id)
+        for task in self.session.tasks.list():
+            if task.status == "active":
+                self.session.stopped.add(task.id)
+                self.session.tasks.done(task.id)
+        self.dispatch_task = asyncio.create_task(self._dispatch())
+        await self.capture_once()
+        if not self.frames or self.capture_error:
+            raise RuntimeError(self.capture_error or "No usable screen frame; wake the display or restore the target window")
+        self.capture_task = asyncio.create_task(self._capture_loop())
+        self.hub.sessions.add(self.session)
+        if control:
+            path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
+            if path.is_file():
+                from .mcp import Bridge
+                existing = await Bridge._open_windows(path)
+                if existing is not None:
+                    existing[1].close()
+                    raise RuntimeError("Another Freefall session is connected; close it before opening this desktop")
+            self.control = await _start_windows_control(self.hub, path)
+        await self.session.publish_tasks()
+        self.events.emit("ready", session=self.session.id,
+            control=str(self.control.path) if self.control else "", modes=modes)
+        return self
+
+    def _schedule_interrupt(self, scope):
+        if self.loop is not None and not self.closed:
+            self.loop.call_soon_threadsafe(lambda: asyncio.create_task(self.interrupt(scope)))
+
+    def _physical_input(self, kind):
+        if self.session.mode != "drive" or self.closed:
+            return
+        if (self.session.job is not None and not self.session.job.done()) or self.session.live is not None:
+            self.killswitch.trigger("User input")
+            self._schedule_interrupt(kind)
+
+    def invalidate_input(self, reason):
+        self.epoch += 1
+        self.killswitch.trigger(reason)
+        released = []
+        if self.executor is not None:
+            released = [event.describe() for event in self.executor.release_all()]
+        if self.audio is not None:
+            self.audio.interrupt()
+        return released
+
+    async def cancel_actions(self):
+        task = self.action_task
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    def rearm(self):
+        if self.capture_error:
+            raise ValueError(self.capture_error)
+        newest = self.session.ring.newest()
+        if newest is None or self.session.clock.now() - newest.t > 5:
+            raise ValueError("Waiting for a fresh screen frame")
+        if self.executor is not None:
+            self.executor.release_all()
+        self.killswitch = KillSwitch()
+        if self.monitor is not None:
+            self.monitor.killswitch = self.killswitch
+        if self.executor is not None:
+            self.executor.killswitch = self.killswitch
+        # Session.stop() leaves a freshness barrier. Capture the next frame
+        # immediately instead of waiting for a potentially slow FPS tick.
+        if self.session.fresh_after is not None and self.capture is not None and self.loop is not None:
+            self.loop.create_task(self.capture_once())
+
+    async def interrupt(self, scope="user"):
+        released = self.invalidate_input(scope)
+        protocol_scope = "escape" if scope == "escape" else "user-input"
+        cmd_id = getattr(self.session, "cmd_id", None)
+        cmd_ids = [cmd_id] if isinstance(cmd_id, str) and self.action_task is not None else []
+        await self.session.receive(json.dumps(dict(type="computer.input.nack", data=dict(
+            scope=protocol_scope, cmd_ids=cmd_ids, released=released))))
+        self.events.log("Paused by user input. Held keys and mouse buttons released.")
+
+    async def send(self, message):
+        """WebSocket-shaped transport; dispatch never waits for its own ACK."""
+        if self.closed:
+            return
+        if isinstance(message, bytes):
+            kind, _ts, _seq = HEADER.unpack_from(message)
+            if kind == 3 and self.speech:
+                self._audio().play_pcm(message[HEADER.size:])
+            return
+        event = json.loads(message)
+        kind, data = event["type"], event["data"]
+        self.events.emit("protocol", event=event)
+        if kind == "session.mode.updated":
+            self.events.emit("mode", mode=data.get("mode"))
+        if kind == "computer.commands":
+            lines = [item.get("line", "") for item in data.get("cmds", []) if isinstance(item, dict)]
+            if lines:
+                self.events.emit("step", line="\n".join(lines), mode=self.session.mode, state="working")
+        if kind == "confirm.request":
+            self.events.emit("confirm", id=data["confirm_id"], action=data.get("summary", ""),
+                reason="Approve this action to continue.")
+        elif kind in ("computer.commands", "ax.query"):
+            await self.outbound.put((event, self.epoch))
+        elif kind == "computer.label.updated" and data.get("label") in ("Paused", "Listening"):
+            if self.executor is not None:
+                self.executor.release_all()
+        elif kind == "say" and self.speech:
+            self._audio().speak(data.get("text", ""), voice=self.speech_voice, cfg=self.cfg)
+        elif kind == "error":
+            self.events.log(data.get("message", "Task failed"))
+
+    async def _dispatch(self):
+        while True:
+            event, epoch = await self.outbound.get()
+            if event["type"] == "ax.query":
+                data = await self._query_ax()
+                data["query_id"] = event["data"]["query_id"]
+                await self.session.receive(json.dumps(dict(type="ax.result", data=data)))
+                continue
+            for item in event["data"].get("cmds", []):
+                self.action_task = asyncio.create_task(self.execute(item, epoch=epoch))
+                try:
+                    result = await self.action_task
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling():
+                        raise
+                    result = dict(cmd_id=item.get("cmd_id", ""), ok=False,
+                        at=self.session.clock.now(), error="interrupted")
+                except Exception as exc:
+                    result = dict(cmd_id=item.get("cmd_id", ""), ok=False,
+                        at=self.session.clock.now(), error=str(exc)[:300])
+                finally:
+                    self.action_task = None
+                if self.executor is not None:
+                    await self.session.receive(json.dumps(dict(type="client.state", data=dict(
+                        held=list(self.executor.held.keys),
+                        frontmost_app=self.session.state.get("frontmost_app"),
+                    ))))
+                await self.session.receive(json.dumps(dict(type="computer.command.results", data=dict(results=[result]))))
+
+    async def capture_once(self):
+        started = self.session.clock.now()
+        try:
+            value = await self.capture_lane.call(self.capture.frame)
+            if value is None:
+                raise RuntimeError(self.capture.last_error or "Target window is minimized, closed or unavailable")
+            width, height = value["width"], value["height"]
+            x, y, rw, rh = region = value["region"]
+            geometry = DisplayGeometry(value["display"], x, y, rw, rh, 1.0)
+            previous = self.session.ring.newest()
+            frame = self.session.ring.push(Frame(value["jpeg"], width, height, started, display=geometry,
+                changed=previous is None or previous.jpeg != value["jpeg"],
+                meta=dict(region=region, display=value["display"], windows=value["windows"])))
+            self.frames[frame.seq] = frame
+            while len(self.frames) > 32:
+                self.frames.popitem(last=False)
+            self.capture_error = None
+            context = dict(region=region, width=width, height=height, display=value["display"])
+            if context != self._last_frame_event:
+                self.events.emit("frame", **context)
+                self._last_frame_event = context
+            await self._read_elements(frame)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            message = "Screen capture paused: " + (str(exc) or type(exc).__name__)
+            if message != self.capture_error:
+                self.capture_error = message
+                self.events.log(message)
+                await self.session.live_stop()
+                await self.session.stop()
+
+    async def _capture_loop(self):
+        while not self.closed:
+            await asyncio.sleep(1 / max(0.2, min(15, self.cfg.fps)))
+            await self.capture_once()
+
+    async def _read_elements(self, frame):
+        front = await self.ax_lane.call(self.targets.frontmost_target)
+        state = dict(held=list(self.executor.held.keys) if self.executor else [],
+            frontmost_app=front.name if front and (self.target is None or front == self.target) else None)
+        if state != self._last_state:
+            await self.session.receive(json.dumps(dict(type="client.state", data=state)))
+            self._last_state = state
+        if self.target is None:
+            return
+        if not await self.ax_lane.call(self.targets.validate_target, self.target):
+            raise RuntimeError("The selected process exited; select the application again")
+        elements = await self.ax_lane.call(self.ax.elements, self.target, frame.meta["region"], [frame.width, frame.height])
+        data = dict(table=f"win_{frame.seq}", frame_seq=frame.seq, frame=[frame.width, frame.height], elements=elements)
+        table = parse_table(data)
+        self.tables[table.table] = (table, self.target, frame.meta["region"])
+        while len(self.tables) > 8:
+            self.tables.popitem(last=False)
+        await self.session.receive(json.dumps(dict(type="ax.elements", data=data)))
+
+    async def _query_ax(self):
+        frame = self.session.ring.newest()
+        if frame is None or self.capture_error:
+            return dict(elements=[])
+        try:
+            target = self.target or await self.ax_lane.call(self.targets.frontmost_target)
+            if target is None:
+                return dict(elements=[], frame=[frame.width, frame.height])
+            elements = await self.ax_lane.call(self.ax.elements, target, frame.meta["region"], [frame.width, frame.height])
+            wins = await self.ax_lane.call(self.targets.target_windows, target)
+            m = Mapping.for_frame(frame)
+            windows = [[round((w["x"] - m.origin_x) * frame.width / m.width_pt),
+                round((w["y"] - m.origin_y) * frame.height / m.height_pt),
+                round(w["w"] * frame.width / m.width_pt), round(w["h"] * frame.height / m.height_pt)] for w in wins]
+            return dict(app=target.name, elements=elements, windows=windows, frame=[frame.width, frame.height])
+        except Exception as exc:
+            self.events.log(f"Accessibility unavailable: {exc}")
+            return dict(elements=[], frame=[frame.width, frame.height])
+
+    def _executor(self, drive):
+        if self.executor is None or self.executor.live != drive:
+            if self.executor is not None:
+                self.executor.release_all()
+            self.executor = Executor(self.backend_factory(drive), self.session.clock, self.killswitch, live=drive)
+        return self.executor
+
+    async def execute(self, item, *, epoch=None):
+        reply = dict(cmd_id=item.get("cmd_id", ""), ok=False, at=self.session.clock.now())
+        epoch = self.epoch if epoch is None else epoch
+
+        def deny(error):
+            reply["error"] = error
+            return reply
+
+        mode = item.get("mode")
+        if mode != self.session.mode or mode not in self.session.modes:
+            return deny("mode_unavailable")
+        self.session.validate_mode(mode)
+        if epoch != self.epoch or self.killswitch.stopped or self.capture_error:
+            return deny("interrupted")
+        frame = self.frames.get(item.get("frame_seq", item.get("seq")))
+        if frame is None or self.session.clock.now() - frame.t > 5:
+            return deny("stale_target")
+        latest = self.session.ring.newest()
+        if latest is None or frame.meta["region"] != latest.meta["region"]:
+            return deny("stale_target")
+        reference = item.get("element")
+        binding = self.tables.get(reference.get("table")) if isinstance(reference, dict) else None
+        table = binding[0] if binding else None
+        cmd = parse_line(item.get("line", ""), width=frame.width, height=frame.height, elements=table)
+        if not isinstance(cmd, Command):
+            return deny("bad_command")
+        if cmd.verb in ELEMENT_REF_VERBS:
+            if not binding or cmd.args["el"] != reference.get("n") or table.frame_seq not in self.frames:
+                return deny("stale_target")
+            if not table.fits(frame.width, frame.height) or binding[1] != self.target or binding[2] != frame.meta["region"]:
+                return deny("stale_target")
+        if mode == "guide" and cmd.verb not in GUIDE_VERBS:
+            return deny("guide_mode")
+        if self.target is not None:
+            if not await self.ax_lane.call(self.targets.validate_target, self.target):
+                return deny("invalid_target")
+            if mode == "drive" and cmd.verb in MUTATING and cmd.verb != "open":
+                if await self.ax_lane.call(self.targets.frontmost_target) != self.target:
+                    return deny("off_target_app")
+                if not await self.ax_lane.call(self._points_on_target, cmd, frame):
+                    return deny("off_target_app")
+        if epoch != self.epoch or self.killswitch.stopped:
+            return deny("interrupted")
+        if cmd.verb in {"point_at", "el_point"}:
+            if cmd.verb == "el_point":
+                el = cmd.args["element"]
+                x, y = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
+            else:
+                x, y = cmd.args["x"], cmd.args["y"]
+            gx, gy = Mapping.for_frame(frame).to_global(x, y)
+            self.events.emit("guide", x=gx, y=gy, label=cmd.args.get("label", ""))
+        elif cmd.verb in {"circle", "arrow", "highlight", "clear"}:
+            self.events.emit("ink", shape=cmd.verb, params=cmd.args, color="#4285ff", ttl_ms=6000,
+                region=frame.meta["region"], frame_size=[frame.width, frame.height])
+        elif mode == "dry-run":
+            if cmd.verb not in ELEMENT_VERBS:
+                result = await self._executor(False).execute(cmd, frame)
+                if result.error:
+                    return deny(result.error)
+        elif cmd.verb in MUTATING or cmd.verb in {"move", "release"}:
+            if mode == "background" and cmd.verb == "open":
+                from .act.executor import ExecResult
+
+                result = await self._executor(True)._execute_open(cmd, ExecResult(cmd))
+                if result.error:
+                    return deny(result.error)
+            elif mode == "background":
+                result = await self.ax_lane.call(self._background, epoch, cmd, frame)
+                if result.get("ok") is not True:
+                    return deny(result.get("error", "background_unsupported"))
+            elif cmd.verb in ELEMENT_VERBS:
+                result = await self.ax_lane.call(self._element_action, epoch, cmd)
+                if result.get("ok") is not True:
+                    return deny(result.get("error", "stale_target"))
+            else:
+                result = await self._executor(True).execute(cmd, frame)
+                if result.error:
+                    return deny(result.error)
+        elif cmd.verb == "wait":
+            await self._executor(mode == "drive").execute(cmd, frame)
+        if epoch != self.epoch or self.killswitch.stopped:
+            return deny("interrupted")
+        reply.update(ok=True, at=self.session.clock.now())
+        self.events.emit("step", line=cmd.raw, mode=mode, ok=True)
+        return reply
+
+    def _points_on_target(self, cmd, frame):
+        """A foreground target still does not own the rest of the display."""
+        a = cmd.args
+        points = [(a[x], a[y]) for x, y in (("x", "y"), ("x1", "y1"), ("x2", "y2")) if x in a and y in a]
+        if not points:
+            return True
+        windows = self.targets.target_windows(self.target)
+        mapping = Mapping.for_frame(frame)
+        for x, y in points:
+            gx, gy = mapping.to_global(x, y)
+            if not any(w["x"] <= gx < w["x"] + w["w"] and w["y"] <= gy < w["y"] + w["h"] for w in windows):
+                return False
+            # The real API also detects another app's topmost window covering
+            # the target. Injected test APIs may implement the same predicate.
+            check = getattr(self.targets, "owns_point", None)
+            if check is not None and not check(self.target, gx, gy):
+                return False
+        return True
+
+    def _background(self, epoch, cmd, frame):
+        if epoch != self.epoch or self.killswitch.stopped:
+            return dict(ok=False, error="interrupted")
+        return self.ax.background(self.target, cmd, frame.meta["region"], [frame.width, frame.height])
+
+    def _element_action(self, epoch, cmd):
+        if epoch != self.epoch or self.killswitch.stopped:
+            return dict(ok=False, error="interrupted")
+        return self.ax.act(self.target, cmd.args["element"], cmd.verb, cmd.args.get("text", ""))
+
+    def _audio(self):
+        if self.audio is None:
+            factory = self.audio_factory
+            if factory is None:
+                from .windows_audio import WindowsAudio
+                factory = WindowsAudio
+            self.audio = factory(lambda pcm: self.loop.call_soon_threadsafe(self._feed_audio, pcm),
+                lambda error: self.events.log(f"Audio: {error}"))
+        return self.audio
+
+    def _feed_audio(self, pcm):
+        if not self.closed:
+            try:
+                if getattr(self, "voice_vad", None) is not None and self.session.live is None:
+                    for event in self.voice_vad.feed(pcm):
+                        if event.kind == "end" and not (self.session.transcription and not self.session.transcription.done()):
+                            self.session.transcription = asyncio.create_task(self.session.listen(event.pcm))
+                            self.changed.set()
+                    return
+                self.session.media(HEADER.pack(2, self.session.clock.now(), 0) + pcm)
+            except ValueError as exc:
+                self.events.log(str(exc))
+
+    async def handle(self, message):
+        kind = message.get("type")
+        if kind == "stop":
+            await self.session.live_stop()
+            if self.audio is not None:
+                await self.audio.stop_input()
+            await self.session.stop()
+        elif kind == "confirm":
+            await self.session.receive(json.dumps(dict(type="confirm.reply", data=dict(
+                confirm_id=message.get("id"), approved=message.get("approved") is True))))
+        elif kind in {"text", "start"}:
+            await self.session.start(message.get("text", ""), provider=message.get("provider"), decider=message.get("decider"))
+        elif kind == "set_mode":
+            await self.session.stop()
+            self.session.consent = message.get("drive_consent") is True
+            await self.session.call("set_mode", mode=message.get("mode"))
+            self.events.emit("mode", mode=self.session.mode)
+        elif kind in {"task.activate", "task.dismiss", "task.finish"}:
+            await self.session.receive(json.dumps(dict(type=kind, data=dict(task_id=message.get("task_id")))))
+        elif kind == "audio.start":
+            self.voice_vad = None
+            self.session.audio.clear()
+            if not await self._audio().start_input():
+                raise ValueError("Microphone is unavailable; check Windows microphone privacy and the selected device")
+        elif kind == "audio.end":
+            await self._audio().stop_input()
+            await asyncio.sleep(0)
+            if self.session.audio:
+                from .capture.displays import cursor_position
+
+                pointer = await self.capture_lane.call(cursor_position)
+                data = {"pointer": {"x": pointer[0], "y": pointer[1]}} if pointer is not None else {}
+                await self.session.receive(json.dumps(dict(type="input.audio.end", data=data)))
+        elif kind == "live.start":
+            self.voice_vad = None
+            await self.session.live_start(message.get("provider"))
+            try:
+                if not await self._audio().start_input():
+                    raise ValueError("Microphone is unavailable")
+            except BaseException:
+                await self.session.live_stop()
+                raise
+        elif kind == "voice.start":
+            from .audio.vad import EnergyVAD
+            self.voice_vad = EnergyVAD(rate=24000)
+            if not await self._audio().start_input():
+                raise ValueError("Microphone is unavailable")
+        elif kind == "live.stop":
+            if self.audio is not None:
+                await self.audio.stop_input()
+            await self.session.live_stop()
+        elif kind == "speech":
+            if type(message.get("enabled")) is not bool:
+                raise ValueError("invalid speech setting")
+            self.speech = message["enabled"]
+            if not self.speech and self.audio is not None:
+                self.audio.interrupt()
+        else:
+            raise ValueError("Unknown desktop message")
+
+    async def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.invalidate_input("Session closed")
+        self.hub.sessions.discard(self.session)
+        if self.control is not None:
+            await self.control.__aexit__(None, None, None)
+        jobs = [t for t in (self.capture_task, self.dispatch_task, self.action_task) if t is not None]
+        for task in jobs:
+            task.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        await self.session.close()
+        if self.monitor is not None:
+            self.monitor.stop()
+        if self.audio is not None:
+            await self.audio.stop_input()
+            self.audio.close()
+        self.capture_lane.close(self.capture.close if self.capture else None)
+        self.ax_lane.close()
+        from .providers._http import aclose_all
+        await aclose_all()

@@ -37,6 +37,24 @@ def test_worker_defaults_to_dry_run_and_user_run_folder(tmp_path):
     assert config.runs_dir == str(tmp_path / "runs")
 
 
+def test_voice_permission_does_not_discard_initial_text():
+    args, _ = worker.run_arguments(dict(type="start", text="Keep my task", voice=True, keep_alive=True))
+    assert args.text == "Keep my task"
+
+
+def test_persistent_voice_session_waits_for_explicit_talk_input(monkeypatch):
+    messages = []
+
+    class Client(LegacyTestClient):
+        async def handle(self, message):
+            messages.append(message)
+
+    monkeypatch.setattr(worker, "WindowsSession", lambda cfg, events: Client(cfg, events))
+    status = asyncio.run(worker.run_request(dict(type="start", voice=True, keep_alive=True),
+        io.StringIO('{"type":"shutdown"}\n'), worker.Events(io.StringIO())))
+    assert status == 0 and messages == []
+
+
 @pytest.mark.parametrize("source", ['{"type":"stop"}\n', ""])
 def test_stop_and_parent_disconnect_cancel_and_release(monkeypatch, source):
     released = []
@@ -48,6 +66,7 @@ def test_stop_and_parent_disconnect_cancel_and_release(monkeypatch, source):
             released.append(True)
 
     monkeypatch.setattr(worker.cli, "_run_async", run)
+    monkeypatch.setattr(worker, "WindowsSession", lambda cfg, events: LegacyTestClient(cfg, events))
     output = io.StringIO()
     result = asyncio.run(worker.run_request(dict(type="start", text="hi"), io.StringIO(source), worker.Events(output)))
     assert result == 130 and released == [True]
@@ -64,6 +83,40 @@ class ControlPipe:
             if line is None:
                 return
             yield line
+
+
+class LegacyTestClient:
+    """Isolate pipe lifetime and routing from native/device integration."""
+
+    def __init__(self, cfg, events):
+        from types import SimpleNamespace
+        self.cfg, self.events = cfg, events
+        self.session = SimpleNamespace(job=None, transcription=None, stopped=set())
+        self.changed = asyncio.Event()
+        self.pending = {}
+
+    async def open(self, options):
+        pass
+
+    async def handle(self, msg):
+        if msg["type"] == "text":
+            async def confirm(cmd, verdict):
+                future = asyncio.get_running_loop().create_future()
+                self.pending[1] = future
+                self.events.emit("confirm", id=1, action=cmd.raw, reason=verdict.reason)
+                return await future
+            self.session.job = asyncio.create_task(worker.cli._run_async(None, self.cfg, confirm=confirm))
+            await asyncio.sleep(0)
+        elif msg["type"] == "confirm":
+            future = self.pending.get(msg.get("id"))
+            if future is not None:
+                future.set_result(msg.get("approved") is True)
+
+    async def close(self):
+        task = self.session.job
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 def test_only_matching_confirmation_is_approved(monkeypatch):
@@ -86,6 +139,7 @@ def test_only_matching_confirmation_is_approved(monkeypatch):
         return 0
 
     monkeypatch.setattr(worker.cli, "_run_async", run)
+    monkeypatch.setattr(worker, "WindowsSession", lambda cfg, events: LegacyTestClient(cfg, events))
     try:
         result = asyncio.run(worker.run_request(dict(type="start", text="hi"), source, ReplyEvents(output)))
     finally:

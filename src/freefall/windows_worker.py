@@ -15,6 +15,7 @@ from typing import TextIO
 
 from . import cli
 from .config import split_spec
+from .windows_session import WindowsSession
 from .redact import redact
 
 
@@ -36,10 +37,10 @@ def run_arguments(request: dict):
     """Validate the UI request before constructing any live backend."""
     if not isinstance(request, dict) or request.get("type") != "start":
         raise ValueError("expected a start request")
-    for name in ("text", "provider", "decider", "stt"):
+    for name in ("text", "provider", "decider", "stt", "live_provider", "speech_voice"):
         if name in request and (not isinstance(request[name], str) or len(request[name]) > 12000):
             raise ValueError(f"invalid {name}")
-    for name in ("live", "voice"):
+    for name in ("live", "voice", "drive_consent", "realtime", "speech", "keep_alive"):
         if name in request and not isinstance(request[name], bool):
             raise ValueError(f"invalid {name}")
     display = request.get("display", 1)
@@ -47,8 +48,16 @@ def run_arguments(request: dict):
         raise ValueError("invalid display")
     text = request.get("text", "").strip()
     voice = request.get("voice", False)
-    if not text and not voice:
+    if not text and not voice and not request.get("keep_alive") and not request.get("realtime"):
         raise ValueError("enter a task or choose microphone input")
+    mode = request.get("mode", "drive" if request.get("live") else "dry-run")
+    if mode not in {"dry-run", "guide", "background", "drive"}:
+        raise ValueError("invalid mode")
+    if request.get("capture", "screen") not in {"screen", "app"}:
+        raise ValueError("invalid capture")
+    target = request.get("target")
+    if target is not None and (type(target) not in (int, str) or isinstance(target, str) and len(target) > 256):
+        raise ValueError("invalid target")
     argv = ["run", "--display", str(display)]
     if voice:
         argv.append("--voice")
@@ -58,7 +67,7 @@ def run_arguments(request: dict):
         value = request.get(name, "").strip()
         if value:
             argv.extend(("--" + name, value))
-    argv.extend(("--live", "--yes-live") if request.get("live", False) else ("--dry-run",))
+    argv.extend(("--live", "--yes-live") if mode == "drive" else ("--dry-run",))
     args = cli.build_parser().parse_args(argv)
     cfg = cli._config_from_args(args)
     # A frozen desktop may run from Program Files, where CWD isn't writable.
@@ -69,7 +78,11 @@ def run_arguments(request: dict):
         cfg.runs_dir = str(Path(cfg.data_dir) / "runs")
     if args.live and split_spec(cfg.provider)[0] == "fake":
         raise ValueError("Demo uses scripted actions; choose a real model before enabling live input")
+    # Keep task text as the initial turn when the same session also enables PTT.
+    args.text = text
     cfg.dry_run = not args.live
+    if request.get("live_provider", "").strip():
+        cfg.live_provider = request["live_provider"].strip()
     return args, cfg
 
 
@@ -77,8 +90,6 @@ async def run_request(request: dict, source: TextIO, events: Events) -> int:
     args, cfg = run_arguments(request)
     loop = asyncio.get_running_loop()
     messages: asyncio.Queue = asyncio.Queue()
-    pending: dict[int, asyncio.Future[bool]] = {}
-    serial = 0
 
     def read_messages() -> None:
         try:
@@ -93,54 +104,67 @@ async def run_request(request: dict, source: TextIO, events: Events) -> int:
             pass
         finally:
             try:
-                loop.call_soon_threadsafe(messages.put_nowait, {"type": "stop"})
+                loop.call_soon_threadsafe(messages.put_nowait, {"type": "disconnect"})
             except RuntimeError:  # the run already finished and the loop closed
                 pass
 
-    async def confirm(cmd, verdict) -> bool:
-        nonlocal serial
-        from .safety.gate import describe_command
-
-        serial += 1
-        identifier = serial
-        answer = loop.create_future()
-        pending[identifier] = answer
-        events.emit("confirm", id=identifier, action=describe_command(cmd), reason=verdict.reason)
-        try:
-            return await asyncio.wait_for(answer, timeout=60)
-        except TimeoutError:
-            return False
-        finally:
-            pending.pop(identifier, None)
-
     threading.Thread(target=read_messages, name="desktop-control", daemon=True).start()
-    task = asyncio.create_task(cli._run_async(args, cfg, printer=events.log, confirm=confirm))
+    client = WindowsSession(cfg, events)
     reader = None
     try:
-        while not task.done():
-            reader = asyncio.create_task(messages.get())
-            done, _ = await asyncio.wait((reader, task), return_when=asyncio.FIRST_COMPLETED)
-            if task in done:
-                reader.cancel()
-                await asyncio.gather(reader, return_exceptions=True)
-                break
+        options = dict(request)
+        options.setdefault("drive_consent", request.get("live") is True)
+        await client.open(options)
+        if request.get("realtime"):
+            await client.handle(dict(type="live.start", provider=request.get("live_provider")))
+        elif args.text and args.text.strip():
+            await client.handle(dict(type="text", text=args.text))
+        elif request.get("voice") and not request.get("keep_alive"):
+            await client.handle(dict(type="voice.start"))
+        keep_alive = request.get("keep_alive", False) or request.get("realtime", False)
+        while True:
+            if reader is None:
+                reader = asyncio.create_task(messages.get())
+            job = client.session.job or client.session.transcription
+            waiters = [reader]
+            changed = None
+            if hasattr(client, "changed"):
+                client.changed.clear()
+                changed = asyncio.create_task(client.changed.wait())
+                waiters.append(changed)
+            if not keep_alive and job is not None:
+                if job.done():
+                    if changed is not None:
+                        changed.cancel()
+                        await asyncio.gather(changed, return_exceptions=True)
+                    await job
+                    return 1 if client.session.stopped else 0
+                waiters.append(job)
+            done, _ = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+            if changed is not None and changed not in done:
+                changed.cancel()
+                await asyncio.gather(changed, return_exceptions=True)
+            if reader not in done:
+                continue
             message = reader.result()
-            if message.get("type") == "stop":
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+            reader = None
+            kind = message.get("type")
+            if kind in ("shutdown", "disconnect"):
+                events.log("Stopped; held input and session resources released.")
+                return 130 if kind == "disconnect" else 0
+            try:
+                await client.handle(message)
+            except (ValueError, OSError, RuntimeError, KeyError) as exc:
+                events.log(str(exc))
+                events.emit("error", message=redact(str(exc)))
+            if kind == "stop" and not keep_alive:
                 events.log("Stopped; held input and session resources released.")
                 return 130
-            if message.get("type") == "confirm":
-                future = pending.get(message.get("id"))
-                if future is not None and not future.done():
-                    future.set_result(message.get("approved") is True)
-        return await task
     finally:
         if reader is not None:
             reader.cancel()
-        if not task.done():
-            task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+            await asyncio.gather(reader, return_exceptions=True)
+        await client.close()
 
 
 def main() -> int:

@@ -773,6 +773,23 @@ def frontmost_target() -> Target | None:
         return None
 
 
+def owns_point(target: Target, x: float, y: float) -> bool:
+    """Check the visible window under a Drive point against the bound PID."""
+    if sys.platform != "win32" or not validate_target(target):
+        return False
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    hwnd = user32.WindowFromPoint(wintypes.POINT(round(x), round(y)))
+    pid = wintypes.DWORD()
+    if not hwnd or not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)):
+        return False
+    return pid.value == target.pid and validate_target(target)
+
+
 # ------------------------------------------------------- geometry / text
 
 

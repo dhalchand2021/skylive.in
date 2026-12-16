@@ -48,5 +48,7 @@ def test_windows_doctor_permission_rows_need_no_macos_fixes():
 
     rows = _perm_checks_windows()
     names = [name for name, _status, _why in rows]
-    assert names == ["Screen capture", "Input injection", "Microphone"]
-    assert all(status not in {"MISSING", "DENIED"} for _name, status, _why in rows)
+    assert names == ["Interactive desktop", "Displays", "Screen capture", "Input hooks",
+                     "Input injection", "Microphone privacy", "Microphone"]
+    assert "Screen Recording" not in names and "Accessibility" not in names
+    assert dict((name, status) for name, status, _why in rows)["Input injection"] in {"limited", "MISSING"}

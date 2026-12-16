@@ -1,5 +1,0 @@
-
-[Errno 2] No such file or directory: 'C:\\Users\\ANDYSPONGE\\Desktop\\梓山湖书柜\\赫山中学工作目录\\赫山中学1\\赫山中学\\1号柜1区5层.jpg'
-Can not load UIAutomationCore.dll.
-1, You may need to install Windows Update KB971513 if your OS is Windows XP, see https://github.com/yinkaisheng/WindowsUpdateKB971513ForIUIAutomation
-2, You need to use an UIAutomationInitializerInThread object if use uiautomation in a thread, see demos/uiautomation_in_thread.py

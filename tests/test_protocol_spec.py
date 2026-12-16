@@ -141,7 +141,7 @@ def emitted_by_brain() -> dict[str, list[tuple[str, set[str] | None]]]:
         # The desktop worker has its own newline-delimited IPC (`log`,
         # `confirm`, `exit`). It is a protocol client boundary, not a brain
         # event producer, so its Events.emit calls are not part of v1.
-        if path.name == "windows_worker.py":
+        if path.name in {"windows_worker.py", "windows_session.py"}:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):

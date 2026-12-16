@@ -10,6 +10,7 @@
   <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
+  <img src="https://img.shields.io/badge/Windows-10%2F11-blue?logo=windows" alt="Windows 10 or 11">
 </p>
 
 <p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
@@ -18,16 +19,17 @@
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
 </p>
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+Freefall is a voice and screen agent for macOS and Windows that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
-## Windows desktop preview (this branch)
+## Windows desktop client (this branch)
 
-This branch adds a Windows 10/11 desktop program on top of the existing Python
-Windows input and capture backends. It includes a task window, native system
-tray, Ctrl+Alt+Space to show the window, display selection, microphone input,
-Windows Credential Manager, per-user AppData paths, action confirmations and a
-graceful Stop button. Each task starts in dry-run unless you explicitly enable
-live input. Demo needs no model key.
+This branch includes a Windows 10/11 x64 desktop client that uses the same brain
+and v1 session protocol as the other Freefall clients. Its four modes are
+Dry-run, Guide, UI Automation Background and consented Drive. It also supports
+Private capture of a selected app, task history and controls, the companion
+overlay, MCP access to the active session, Realtime Live, push to talk, spoken
+replies, a system tray and Windows Credential Manager. The offline Demo needs no
+model key.
 
 ```powershell
 # From a source checkout with Python 3.11+ and the Windows Python Launcher:
@@ -43,9 +45,10 @@ including `FreefallWorker.exe` and `_internal`. The bundle's `Install.ps1` adds 
 current-user Start Menu shortcut. See [Windows 安装和使用](docs/Windows.md) for
 credentials, configuration, supported modes, tests, building and uninstalling.
 
-The Windows preview offers dry-run and live foreground control. The Swift
-companion overlay, Guide, Private capture and UI Automation Background mode
-remain macOS/Rust-client work; they are not offered by this desktop shell.
+Private capture and UI Automation depend on the target app exposing usable
+accessibility data and window content. Their limits, Windows-specific behavior,
+portable installation and verification steps are documented in the
+[Windows guide](docs/Windows.md).
 
 ## Try it in 60 seconds
 
@@ -399,7 +402,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** This branch provides the [Windows desktop preview](#windows-desktop-preview-this-branch) for Windows 10/11. macOS 14+ retains the Swift application below. The Rust Windows/Linux clients in `clients/` remain experimental.
+**Windows or Linux?** This branch provides the [Windows desktop client](#windows-desktop-client-this-branch) for Windows 10/11. macOS 14+ retains the Swift application below. The Rust Windows/Linux clients in `clients/` remain experimental.
 
 ## Roadmap
 

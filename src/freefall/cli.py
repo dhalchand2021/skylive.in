@@ -429,10 +429,8 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
                  host_app: str = "your terminal app") -> list[str]:
     """Plain-word fixes for what `doctor` found. Empty list = nothing to fix."""
     fixes: list[str] = []
-    windows_rows = {"Interactive desktop", "Input hooks", "Microphone privacy"}
-    windows_checks = any(name in windows_rows for name, _status, _why in perms)
     for name, status, _why in perms:
-        if sys.platform == "win32" and windows_checks:
+        if sys.platform == "win32":
             if name == "Interactive desktop" and status != "ok":
                 fixes.append("Unlock Windows and run Freefall in the signed-in interactive desktop session.")
             elif name == "Microphone" and status == "DENIED":

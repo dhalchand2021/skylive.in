@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
 
@@ -45,6 +46,12 @@ def test_doctor_explains_missing_permissions_and_keys(monkeypatch):
     perms = [("Screen Recording", "MISSING", ""), ("Accessibility", "ok", ""), ("Microphone", "DENIED", "")]
     fixes = doctor_fixes(perms, set(), set(), Config(), host_app="Terminal")
     text = "\n".join(fixes)
+    if sys.platform == "win32":
+        assert len(fixes) == 2
+        assert "Windows Settings > Privacy & security > Microphone" in text
+        assert "Screen Recording is off" not in text
+        assert "No model is reachable" in text and "fake:demo" in text
+        return
     assert len(fixes) == 3
     assert "Screen Recording is off" in text and "turn on Terminal" in text
     assert "Privacy_ScreenCapture" in text
