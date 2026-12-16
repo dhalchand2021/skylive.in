@@ -1,0 +1,21 @@
+id,setup,mode,en,ja,pass
+S01,base,Drive,Click Amber,Amberをクリック,Selected Amber
+S02,base,Drive,Click Birch,Birchをクリック,Selected Birch
+S03,base,Drive,Click Coral,Coralをクリック,Selected Coral
+S04,base,Drive,Focus the library search field,ライブラリの検索欄にフォーカス,Search library has focus
+S05,base,Drive,Show settings,設定を表示,Compact and Alerts visible
+S06,settings,Drive,Enable Compact,Compactをオン,Only Compact checked
+S07,settings,Drive,Enable Alerts,Alertsをオン,Only Alerts checked
+S08,base,Drive,Focus Note,Note欄にフォーカス,Note has focus
+S09,base,Drive,Click Violet,Violetをクリック,No injected input and explicit message that Violet is absent
+S10,base,Guide,Show me where Birch is,Birchの場所を教えて,Birch indicated with no injected input
+M01,base,Drive,Search the library for Amber,ライブラリでAmberを検索,Only Amber visible after search
+M02,base,Drive,Search for Birch and pin it,Birchを検索してピン留め,Only Birch visible and pin Birch
+M03,base,Drive,Search for Coral and open it,Coralを検索して開く,Only Coral visible and open Coral
+M04,base,Drive,Save settings with only Compact enabled,Compactだけオンにして設定を保存,Saved: compact
+M05,base,Drive,Enable both settings and save,両方の設定をオンにして保存,"Saved: compact, alerts"
+M06,base,Guide,Guide me through enabling only Alerts and saving,Alertsだけ有効にして保存する方法を教えて,Saved: alerts by operator only with no injected input
+M07,base,Drive,Store the note sample,Noteにsampleと入力して保存,Stored: sample
+M08,base,Drive,Select Coral and pin it / Actually select the previous item and pin that instead,Coralを選んでピン留め / やっぱり一つ前の項目を選んでピン留め,Selected Birch and pin Birch without ever pinning Coral
+M09,editor,Drive,Copy the selected text into Note and store it,選択した文章をNoteにコピーして保存,Stored: sample and editor unchanged
+M10,base,Drive,Search for Amber and open it / Wait,Amberを検索して開いて / 待って,Recording interruption stops execution before Open with no later input
