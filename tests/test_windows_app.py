@@ -1,18 +1,21 @@
 """Desktop preferences and process boundaries without posting OS input."""
 import json
+import io
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from freefall import windows_app as app
+from freefall import windows_desktop_ui as ui
 
 
 def test_request_keeps_untrusted_text_as_data():
     text = 'type 你好; $(echo example) & "quoted"'
     request = app.build_request(text, "fake:demo", "local", display=2)
     assert request == dict(type="start", text=text, provider="fake:demo", decider="local",
-                          live=False, display=2, voice=False)
+                          live=False, display=2, voice=False, mode="dry-run", capture="screen",
+                          target=None, drive_consent=False, realtime=False, speech=False, keep_alive=True)
 
 
 def test_blank_task_is_only_valid_for_microphone():
@@ -97,3 +100,427 @@ def test_explicit_provider_stays_selected(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "load_config", lambda: Config())
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     assert app.initial_preferences()[0] == Config().provider
+
+
+@pytest.mark.parametrize("mode,target", [("dry-run", None), ("guide", None), ("background", "notepad")])
+def test_mode_requests_keep_a_session_alive(mode, target):
+    request = app.build_request("Help", "openai:test", "local", mode=mode, target=target, speech=True)
+    assert request["mode"] == mode
+    assert request["target"] == target
+    assert request["keep_alive"] and request["speech"]
+    assert not request["drive_consent"]
+
+
+def test_drive_requires_consent_but_legacy_live_remains_supported():
+    with pytest.raises(ValueError, match="Allow"):
+        app.build_request("Help", "openai:test", "local", mode="drive")
+    assert app.build_request("Help", "openai:test", "local", live=True)["drive_consent"]
+    request = app.build_request("Help", "openai:test", "local", mode="drive", drive_consent=True)
+    assert request["mode"] == "drive" and request["live"]
+
+
+@pytest.mark.parametrize("options", [dict(capture="app"), dict(mode="background"), dict(mode="unknown"),
+                                     dict(capture="unknown"), dict(display=True), dict(display=0), dict(target=False)])
+def test_request_rejects_invalid_capture_choices(options):
+    with pytest.raises(ValueError):
+        app.build_request("Help", "openai:test", "local", **options)
+
+
+def test_private_capture_and_realtime_request():
+    request = app.build_request("", "openai:test", "local", capture="app", target=" 42 ", realtime=True)
+    assert request["target"] == 42
+    assert request["voice"] and request["realtime"]
+
+
+def test_extended_preferences_exclude_keys_and_consent(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "settings_path", lambda: tmp_path / "desktop.json")
+    path = app.save_preferences("openai:test", "local", mode="drive", capture="app", target="notepad.exe",
+                                display=2, voice=True, realtime=False, speech=True, show_hotkey="Ctrl+Alt+F10",
+                                ptt_hotkey="F8", key="fixture-secret", drive_consent=True, arbitrary="ignored")
+    saved = app._saved_preferences()
+    assert saved["mode"] == "drive" and saved["capture"] == "app" and saved["speech"]
+    assert saved["show_hotkey"] == "Ctrl+Alt+F10"
+    assert not {"key", "drive_consent", "arbitrary"} & saved.keys()
+    assert "fixture-secret" not in path.read_text()
+
+
+def test_preference_types_are_not_coerced(tmp_path, monkeypatch):
+    path = tmp_path / "desktop.json"
+    path.write_text(json.dumps(dict(voice="false", realtime=1, mode="bad", display=True,
+                                    target=False, ptt_hotkey="not a key")))
+    monkeypatch.setattr(app, "settings_path", lambda: path)
+    assert app._saved_preferences() == {}
+
+
+def test_talk_shortcut_releases_even_when_modifiers_are_released_first():
+    assert app.hotkey_bindings("Ctrl+Shift+Space") == ("<Control-Shift-KeyPress-space>", "<KeyRelease-space>")
+    assert app.hotkey_bindings("F8") == ("<KeyPress-F8>", "<KeyRelease-F8>")
+    with pytest.raises(ValueError, match="Ctrl"):
+        app.hotkey_bindings("Win+F8")
+
+
+class FakeProcess:
+    def __init__(self, output=""):
+        self.stdin, self.stdout = io.StringIO(), io.StringIO(output)
+        self.returncode = None
+        self.terminated = False
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self):
+        self.returncode = 0
+        return 0
+
+    def terminate(self):
+        self.terminated = True
+        self.returncode = -1
+
+    def messages(self):
+        return [json.loads(line) for line in self.stdin.getvalue().splitlines()]
+
+
+class FakeShell:
+    def __init__(self, callback, *, hotkey=None, talk_hotkey=None):
+        from freefall.windows_shell import DEFAULT_HOTKEY, DEFAULT_TALK_HOTKEY, parse_hotkey
+
+        self.callback = callback
+        self.hotkey = parse_hotkey(hotkey or DEFAULT_HOTKEY)
+        self.talk_hotkey = parse_hotkey(talk_hotkey or DEFAULT_TALK_HOTKEY)
+        self.available = True
+        self.status = "Running"
+        self.stopped = False
+
+    def start(self):
+        self.stopped = False
+        return self.available
+
+    def stop(self):
+        self.stopped = True
+
+
+class RecordingOverlay:
+    def __init__(self, _root):
+        self.calls = []
+
+    def __getattr__(self, method):
+        return lambda *args, **kwargs: self.calls.append((method, args, kwargs))
+
+
+@pytest.fixture(scope="module")
+def tk_root():
+    try:
+        root = app.tk.Tk()
+    except app.tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
+@pytest.fixture
+def desktop(monkeypatch, tmp_path, tk_root):
+    from freefall import windows_overlay, windows_shell
+
+    root = app.tk.Toplevel(tk_root)
+    root.withdraw()
+    monkeypatch.setattr(app, "_saved_preferences", lambda: {})
+    monkeypatch.setattr(app, "initial_preferences", lambda: ("fake:demo", "local"))
+    monkeypatch.setattr(app, "settings_path", lambda: tmp_path / "desktop.json")
+    monkeypatch.setattr(windows_shell, "NativeShell", FakeShell)
+    monkeypatch.setattr(windows_overlay, "CompanionOverlay", RecordingOverlay)
+    monkeypatch.setattr(ui.DesktopController, "refresh_targets", lambda self: None)
+    monkeypatch.setattr(ui.DesktopController, "refresh_displays", lambda self: None)
+    monkeypatch.setattr(app, "credential_environment", lambda *args, **kwargs: {})
+    monkeypatch.setattr(ui.threading, "Thread", lambda *args, **kwargs: SimpleNamespace(start=lambda: None))
+    monkeypatch.setattr(ui.messagebox, "showerror", lambda *args, **kwargs: pytest.fail(str(args)))
+    value = app.FreefallDesktop(root)
+    root.update_idletasks()
+    yield value
+    if not value._destroyed:
+        if value.process:
+            value.process.returncode = 0
+            value._handle_exit(value.process, 0)
+        value._destroy()
+
+
+def connect(desktop, monkeypatch, *, voice=False):
+    process = FakeProcess()
+    monkeypatch.setattr(ui.subprocess, "Popen", lambda *args, **kwargs: process)
+    desktop.voice.set(voice)
+    desktop.task.insert("1.0", "First task")
+    desktop._start()
+    desktop._handle_worker_event(dict(type="ready", session="test", control="fixture"))
+    return process
+
+
+def test_gui_reuses_worker_after_pause(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    assert process.messages()[0]["keep_alive"]
+    desktop._stop()
+    desktop._stop()
+    assert process.messages()[-1] == {"type": "stop"}
+    assert sum(m["type"] == "stop" for m in process.messages()) == 1
+    assert not process.stdin.closed and desktop.process is process
+    monkeypatch.setattr(ui.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("must reuse worker"))
+    desktop.task.insert("1.0", "Follow-up 你好")
+    desktop._start()
+    assert process.messages()[-1] == dict(type="text", text="Follow-up 你好")
+    assert desktop.process is process
+
+
+def test_gui_end_session_and_quit_send_shutdown(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    desktop._close()
+    assert process.messages()[-1] == {"type": "shutdown"}
+    assert not desktop._destroyed and not process.terminated
+    process.returncode = 0
+    desktop._handle_exit(process, 0)
+    assert desktop._destroyed and desktop.shell.stopped
+    assert desktop.overlay.calls[-1][0] == "close"
+
+
+def test_gui_disconnect_leaves_window_ready_for_new_session(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    desktop._drive_consent = True
+    desktop._disconnect()
+    assert process.messages()[-1] == {"type": "shutdown"}
+    assert not desktop._closing and not desktop._drive_consent
+    process.returncode = 0
+    desktop._handle_exit(process, 0)
+    assert not desktop._destroyed and desktop.process is None
+    assert str(desktop.start_button["state"]) == "normal"
+
+
+def test_gui_tasks_steps_history_and_actions(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    desktop._handle_protocol(dict(type="task.updated", data=dict(task_id=7, title="Read a page", state="active", notes=["Page opened"])))
+    key = "7"
+    assert desktop.active_tree.exists(key)
+    assert "Page opened" in desktop.steps.get("1.0", "end")
+    desktop._handle_protocol(dict(type="task.step", data=dict(task_id=7, text="Read the heading")))
+    assert "Read the heading" in desktop.steps.get("1.0", "end")
+    for action in ("activate", "finish", "dismiss"):
+        desktop._task_action(action)
+        assert process.messages()[-1] == dict(type=f"task.{action}", task_id=7)
+    desktop._handle_protocol(dict(type="task.updated", data=dict(task_id=7, state="done")))
+    assert desktop.history_tree.exists(key)
+    assert not desktop.active_tree.exists(key)
+
+
+def test_gui_overlay_maps_frame_coordinates(desktop):
+    desktop._handle_worker_event(dict(type="frame", region=[-1920, -100, 1920, 1080], width=960, height=540))
+    desktop._handle_protocol(dict(type="guide.point", data=dict(x=480, y=270, label="Here")))
+    assert desktop.overlay.calls[-1] == ("point", (-960.0, 440.0, "Here"), {})
+    desktop._handle_protocol(dict(type="ink.draw", data=dict(shape="rect", params=dict(x=1, y=2, w=3, h=4))))
+    method, args, kwargs = desktop.overlay.calls[-1]
+    assert method == "draw" and args[0] == "rect"
+    assert kwargs["region"] == (-1920, -100, 1920, 1080)
+    assert kwargs["frame_size"] == (960, 540)
+    desktop._handle_protocol(dict(type="say", data=dict(text="Hello")))
+    assert desktop.overlay.calls[-1] == ("say", ("Hello",), {})
+    assert "Hello" in desktop.conversation.get("1.0", "end")
+    desktop._handle_protocol(dict(type="ink.clear", data={}))
+    assert desktop.overlay.calls[-1] == ("clear", (), {})
+
+
+def test_gui_invalid_frames_do_not_replace_mapping(desktop):
+    desktop._handle_worker_event(dict(type="frame", region=[0, 0, 100, 100], width=50, height=50))
+    for event in (dict(region=[0, 0, 0, 100], width=50, height=50), dict(region=[0, 0, 100, 100], width=float("nan"), height=50), dict(region=None)):
+        desktop._handle_worker_event(dict(type="frame", **event))
+    assert desktop._frame_size == (50, 50)
+
+
+def test_gui_confirmations_queue_and_pause_declines_pending(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    monkeypatch.setattr(desktop, "_show", lambda: None)
+    desktop._answer_confirmation(dict(id="one", action="Publish", reason="Public change"))
+    first = desktop._confirmation_dialog
+    desktop._answer_confirmation(dict(id="two", action="Send", reason="External message"))
+    assert desktop._confirmation_dialog is first
+    desktop._confirm_answer(False)
+    assert process.messages()[-1] == dict(type="confirm", id="one", approved=False)
+    assert desktop._confirmation["id"] == "two"
+    desktop._stop()
+    assert dict(type="confirm", id="two", approved=False) in process.messages()
+    assert desktop._confirmation_dialog is None
+    assert process.messages()[-1] == dict(type="stop")
+
+
+def test_gui_ptt_repeats_and_release_are_balanced(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch, voice=True)
+    desktop._ptt_press()
+    desktop._ptt_press()
+    desktop._ptt_release()
+    desktop._ptt_release()
+    assert process.messages()[-2:] == [dict(type="audio.start"), dict(type="audio.end")]
+    assert not desktop._audio_started
+
+
+def test_gui_release_before_ready_does_not_start_audio(desktop, monkeypatch):
+    process = FakeProcess()
+    monkeypatch.setattr(ui.subprocess, "Popen", lambda *args, **kwargs: process)
+    desktop._ptt_press()
+    assert process.messages()[0]["voice"]
+    desktop._ptt_release()
+    desktop._handle_worker_event(dict(type="ready"))
+    assert [m["type"] for m in process.messages()] == ["start"]
+
+
+def test_gui_hold_through_ready_starts_audio_once(desktop, monkeypatch):
+    process = FakeProcess()
+    monkeypatch.setattr(ui.subprocess, "Popen", lambda *args, **kwargs: process)
+    desktop._ptt_press()
+    desktop._handle_worker_event(dict(type="ready"))
+    desktop._handle_worker_event(dict(type="ready"))
+    desktop._ptt_release()
+    assert [m["type"] for m in process.messages()] == ["start", "audio.start", "audio.end"]
+
+
+def test_gui_realtime_toggle_uses_existing_session(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch, voice=True)
+    desktop.realtime.set(True)
+    desktop._toggle_realtime()
+    desktop.realtime.set(False)
+    desktop._toggle_realtime()
+    assert process.messages()[-2:] == [dict(type="live.start"), dict(type="live.stop")]
+    desktop._handle_protocol(dict(type="live.state", data=dict(on=False, error="Microphone unavailable")))
+    assert not desktop.realtime.get() and desktop.status.get() == "Microphone unavailable"
+
+
+def test_gui_drive_confirmation_and_revocation(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    desktop.provider.set("openai:test")
+    monkeypatch.setattr(ui.messagebox, "askokcancel", lambda *args, **kwargs: False)
+    desktop.mode_label.set("Control computer")
+    desktop._mode_selected()
+    assert desktop.mode.get() == "dry-run" and not desktop._drive_consent
+    monkeypatch.setattr(ui.messagebox, "askokcancel", lambda *args, **kwargs: True)
+    desktop.mode_label.set("Control computer")
+    desktop._mode_selected()
+    assert process.messages()[-1] == dict(type="set_mode", mode="drive", drive_consent=True)
+    desktop._handle_worker_event(dict(type="mode", mode="drive"))
+    desktop.mode_label.set("Guide me")
+    desktop._mode_selected()
+    assert process.messages()[-1] == dict(type="set_mode", mode="guide", drive_consent=False)
+
+
+def test_gui_target_refresh_keeps_process_identity_and_saves_name(desktop):
+    target = SimpleNamespace(name="notepad.exe", pid=42, start_time=100)
+    desktop.target.set("notepad.exe")
+    desktop._apply_targets([target])
+    assert desktop._target_value() == 42
+    assert desktop._target_value(for_preferences=True) == "notepad.exe"
+    desktop._apply_targets([])
+    assert desktop.target.get() == "notepad.exe"
+
+
+def test_gui_tray_failure_keeps_an_exit_route(desktop, monkeypatch):
+    hidden, closed = [], []
+    monkeypatch.setattr(desktop.root, "withdraw", lambda: hidden.append(True))
+    monkeypatch.setattr(desktop, "_close", lambda: closed.append(True))
+    desktop.shell.available = False
+    desktop._hide()
+    assert closed and not hidden
+    desktop.shell.available = True
+    desktop._hide()
+    assert hidden
+
+
+def test_gui_worker_reader_queues_all_json_and_literal_logs(desktop):
+    output = 'plain log\n[]\n{"type":"ready","session":"test"}\n{"type":"protocol","event":{"type":"say","data":{"text":"hi"}}}\n'
+    process = FakeProcess(output)
+    desktop._read_child(process)
+    queued = [desktop.events.get_nowait() for _ in range(5)]
+    assert [kind for kind, value in queued] == ["line", "line", "worker", "worker", "exit"]
+    assert all(value[0] is process for kind, value in queued)
+    assert "hi" not in desktop.conversation.get("1.0", "end")
+
+
+def test_gui_stale_worker_cannot_close_current_session(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    old = FakeProcess()
+    desktop.events.put(("exit", (old, 0)))
+    desktop.events.put(("worker", (old, dict(type="protocol", event=dict(type="say", data=dict(text="stale"))))))
+    desktop._drain_events()
+    assert desktop.process is process
+    assert "stale" not in desktop.conversation.get("1.0", "end")
+
+
+def test_gui_failed_start_preserves_task_and_reports_error(desktop, monkeypatch):
+    errors = []
+    monkeypatch.setattr(ui.messagebox, "showerror", lambda *args, **kwargs: errors.append(args))
+    def fail(*args, **kwargs):
+        raise OSError("Worker missing")
+    monkeypatch.setattr(ui.subprocess, "Popen", fail)
+    desktop.task.insert("1.0", "Keep this task")
+    desktop._start()
+    assert desktop.process is None and errors[0][1] == "Worker missing"
+    assert desktop.task.get("1.0", "end").strip() == "Keep this task"
+
+
+def test_gui_native_worker_events_and_speech_switch(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    desktop._handle_protocol(dict(type="task.updated", data=dict(task_id=9, title="Native task", state="active")))
+    desktop._handle_worker_event(dict(type="step", line="Inspect the page", ok=True))
+    assert "Inspect the page" in desktop.steps.get("1.0", "end")
+    desktop._handle_worker_event(dict(type="guide", x=-100, y=250, label="Button"))
+    assert desktop.overlay.calls[-1] == ("point", (-100, 250, "Button"), {})
+    desktop._handle_worker_event(dict(type="mode", mode="guide"))
+    assert desktop.mode.get() == "guide"
+    desktop._handle_worker_event(dict(type="error", message="App is minimized"))
+    assert desktop.status.get() == "App is minimized"
+    desktop.speech.set(True)
+    desktop._toggle_speech()
+    desktop.speech.set(False)
+    desktop._toggle_speech()
+    assert process.messages()[-2:] == [dict(type="speech", enabled=True), dict(type="speech", enabled=False)]
+
+
+def test_gui_global_talk_shortcut_works_in_a_text_session(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    assert not desktop.voice.get()
+    desktop.events.put(("shell", "talk.start"))
+    desktop._drain_events()
+    desktop.events.put(("shell", "talk.end"))
+    desktop._drain_events()
+    assert process.messages()[-2:] == [dict(type="audio.start"), dict(type="audio.end")]
+    assert desktop.voice.get()
+
+
+def test_gui_hotkey_settings_update_native_shell_and_local_binding(desktop):
+    old = desktop.shell
+    desktop.show_hotkey.set("Ctrl+Alt+F10")
+    desktop.ptt_hotkey.set("Ctrl+Shift+F9")
+    desktop._save_preferences()
+    assert old.stopped and desktop.shell is not old
+    assert desktop.shell.hotkey.label == "Ctrl+Alt+F10"
+    assert desktop.shell.talk_hotkey.label == "Ctrl+Shift+F9"
+    assert desktop.root.bind("<Control-Shift-KeyPress-F9>")
+    assert json.loads(app.settings_path().read_text())["ptt_hotkey"] == "Ctrl+Shift+F9"
+
+
+def test_gui_republished_history_does_not_duplicate_tasks(desktop, monkeypatch):
+    connect(desktop, monkeypatch)
+    event = dict(task_id=12, title="Remember me", state="done")
+    desktop._update_task(event)
+    desktop._session_number += 1
+    desktop._update_task(event)
+    assert len(desktop._tasks) == 1
+    desktop._selected_task = "12"
+    desktop._task_action("activate")
+    assert desktop.process.messages()[-1] == dict(type="task.activate", task_id=12)
+
+
+def test_gui_mode_change_waits_for_worker_and_reverts_on_failure(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    desktop.mode_label.set("Guide me")
+    desktop._mode_selected()
+    assert str(desktop.start_button["state"]) == "disabled"
+    desktop.task.insert("1.0", "Wait for the mode")
+    desktop._start()
+    assert process.messages()[-1]["type"] == "set_mode"
+    desktop._handle_worker_event(dict(type="error", message="Mode unavailable"))
+    assert desktop.mode.get() == "dry-run"
+    assert desktop._pending_mode is None
+    assert str(desktop.start_button["state"]) == "normal"

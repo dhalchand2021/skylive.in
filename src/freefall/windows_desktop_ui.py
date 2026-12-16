@@ -1,0 +1,1113 @@
+"""Tk layout and views for the Windows companion. No worker or audio I/O."""
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import messagebox, ttk
+from collections import deque
+import json
+import math
+import os
+from pathlib import Path
+import queue
+import subprocess
+import threading
+import time
+
+from .config import Config, split_spec
+
+MODES = {"Plan only": "dry-run", "In the app": "background", "Control computer": "drive", "Guide me": "guide"}
+CAPTURES = {"Screen": "screen", "Private · selected app": "app"}
+
+
+class DesktopLayout:
+    @staticmethod
+    def _label(options: dict[str, str], value: str) -> str:
+        return next(label for label, code in options.items() if code == value)
+
+    def _build_ui(self) -> None:
+        style = ttk.Style(self.root)
+        if "vista" in style.theme_names():
+            style.theme_use("vista")
+        style.configure("TLabel", font=("Segoe UI", 10))
+        style.configure("TButton", font=("Segoe UI", 10), padding=(10, 5))
+        style.configure("Title.TLabel", font=("Segoe UI", 25, "bold"))
+        style.configure("Section.TLabel", font=("Segoe UI", 11, "bold"))
+        style.configure("Hint.TLabel", foreground="#566478", font=("Segoe UI", 9))
+        style.configure("Treeview", font=("Segoe UI", 10), rowheight=30)
+        style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
+        outer = ttk.Frame(self.root, padding=(24, 18))
+        outer.pack(fill="both", expand=True)
+        header = ttk.Frame(outer)
+        header.pack(fill="x", pady=(0, 14))
+        ttk.Label(header, text="Freefall", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="Your computer, with a companion.", style="Hint.TLabel").pack(side="left", padx=18)
+        ttk.Button(header, text="Quit", command=self._close).pack(side="right")
+        ttk.Label(header, textvariable=self.session_clock, style="Hint.TLabel").pack(side="right", padx=12)
+        notebook = ttk.Notebook(outer)
+        notebook.pack(fill="both", expand=True)
+        workspace, settings = ttk.Frame(notebook, padding=16), ttk.Frame(notebook, padding=20)
+        notebook.add(workspace, text="Workspace")
+        notebook.add(settings, text="Settings")
+        self._build_workspace(workspace)
+        self._build_settings(settings)
+        ttk.Label(outer, textvariable=self.status, wraplength=900).pack(anchor="w", pady=(12, 0))
+
+    def _build_workspace(self, parent: ttk.Frame) -> None:
+        choices = ttk.Frame(parent)
+        choices.pack(fill="x")
+        choices.columnconfigure(1, weight=1)
+        choices.columnconfigure(3, weight=1)
+        ttk.Label(choices, text="Help me").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        self.mode_choice = ttk.Combobox(choices, textvariable=self.mode_label, values=tuple(MODES), state="readonly", width=20)
+        self.mode_choice.grid(row=0, column=1, sticky="ew", padx=(0, 24))
+        self.mode_choice.bind("<<ComboboxSelected>>", self._mode_selected)
+        ttk.Label(choices, text="Share").grid(row=0, column=2, sticky="w", padx=(0, 10))
+        self.capture_choice = ttk.Combobox(choices, textvariable=self.capture_label, values=tuple(CAPTURES), state="readonly", width=25)
+        self.capture_choice.grid(row=0, column=3, sticky="ew")
+        self.capture_choice.bind("<<ComboboxSelected>>", self._capture_selected)
+        self._session_widgets.append((self.capture_choice, "readonly"))
+        ttk.Label(choices, textvariable=self.mode_hint, style="Hint.TLabel", wraplength=400).grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(5, 10), padx=(0, 18))
+        ttk.Label(choices, textvariable=self.capture_hint, style="Hint.TLabel", wraplength=400).grid(
+            row=1, column=2, columnspan=2, sticky="w", pady=(5, 10))
+        target_row = ttk.Frame(parent)
+        target_row.pack(fill="x", pady=(0, 14))
+        ttk.Label(target_row, text="App").pack(side="left", padx=(0, 10))
+        self.target_choice = ttk.Combobox(target_row, textvariable=self.target, width=35)
+        self.target_choice.pack(side="left", fill="x", expand=True)
+        self.refresh_button = ttk.Button(target_row, text="Refresh", command=self.refresh_targets)
+        self.refresh_button.pack(side="left", padx=(6, 18))
+        ttk.Label(target_row, text="Display").pack(side="left")
+        self.display_choice = ttk.Combobox(target_row, textvariable=self.display, width=5, state="readonly", values=("1",))
+        self.display_choice.pack(side="left", padx=(8, 0))
+        self._session_widgets.extend(((self.target_choice, "normal"), (self.refresh_button, "normal"), (self.display_choice, "readonly")))
+        ttk.Label(parent, text="What would you like to do?", style="Section.TLabel").pack(anchor="w")
+        self.task = tk.Text(parent, height=3, wrap="word", font=("Segoe UI", 11), undo=True,
+                            relief="solid", borderwidth=1, padx=12, pady=10)
+        self.task.pack(fill="x", pady=(7, 9))
+        controls = ttk.Frame(parent)
+        controls.pack(fill="x")
+        self.start_button = ttk.Button(controls, text="Send task", command=self._start)
+        self.start_button.pack(side="left")
+        self.stop_button = ttk.Button(controls, text="Pause", command=self._stop, state="disabled")
+        self.stop_button.pack(side="left", padx=6)
+        self.talk_button = ttk.Button(controls, text="Hold to talk")
+        self.talk_button.pack(side="left", padx=(0, 12))
+        self.talk_button.bind("<ButtonPress-1>", self._ptt_press)
+        self.talk_button.bind("<ButtonRelease-1>", self._ptt_release)
+        self.realtime_check = ttk.Checkbutton(controls, text="Continuous conversation", variable=self.realtime, command=self._toggle_realtime)
+        self.realtime_check.pack(side="left")
+        self.end_button = ttk.Button(controls, text="End session", command=self._disconnect, state="disabled")
+        self.end_button.pack(side="right")
+        ttk.Label(parent, textvariable=self.talk_hint, style="Hint.TLabel").pack(anchor="w", pady=(7, 12))
+        panes = ttk.Panedwindow(parent, orient="horizontal")
+        panes.pack(fill="both", expand=True)
+        tasks_panel, detail_panel = ttk.Frame(panes), ttk.Frame(panes)
+        panes.add(tasks_panel, weight=2)
+        panes.add(detail_panel, weight=3)
+        self.task_tabs = ttk.Notebook(tasks_panel)
+        self.task_tabs.pack(fill="both", expand=True)
+        self.active_tree = self._task_tree(self.task_tabs, "Tasks")
+        self.history_tree = self._task_tree(self.task_tabs, "History")
+        task_actions = ttk.Frame(tasks_panel)
+        task_actions.pack(fill="x", pady=(8, 0))
+        self.activate_button = ttk.Button(task_actions, text="Resume", command=lambda: self._task_action("activate"), state="disabled")
+        self.finish_button = ttk.Button(task_actions, text="Finish", command=lambda: self._task_action("finish"), state="disabled")
+        self.dismiss_button = ttk.Button(task_actions, text="Dismiss", command=lambda: self._task_action("dismiss"), state="disabled")
+        for button in (self.activate_button, self.finish_button, self.dismiss_button):
+            button.pack(side="left", padx=(0, 4))
+        detail = ttk.Notebook(detail_panel)
+        detail.pack(fill="both", expand=True, padx=(12, 0))
+        conversation_frame, steps_frame, activity_frame = (ttk.Frame(detail, padding=10) for _ in range(3))
+        detail.add(conversation_frame, text="Conversation")
+        detail.add(steps_frame, text="Steps")
+        detail.add(activity_frame, text="Activity")
+        self.conversation = self._text_view(conversation_frame, "Segoe UI", 10)
+        ttk.Label(steps_frame, textvariable=self.task_title, style="Section.TLabel", wraplength=420).pack(anchor="w", pady=(0, 8))
+        self.steps = self._text_view(steps_frame, "Segoe UI", 10)
+        self.log = self._text_view(activity_frame, "Consolas", 9)
+        self._append_text(self.conversation, "Describe a task above, or hold the talk button to speak.\n")
+
+    def _build_settings(self, parent: ttk.Frame) -> None:
+        parent.columnconfigure(1, weight=1)
+        ttk.Label(parent, text="Models", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        for row, label, variable, values in (
+            (1, "Planner", self.provider, ("fake:demo", "openrouter:google/gemini-3.1-flash-lite", "openai:gpt-6-luna", "ollama:llama3")),
+            (2, "Safety checker", self.decider, ("local", "openai:gpt-6-luna", "structured:openrouter:google/gemini-3.1-flash-lite")),
+        ):
+            ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 18), pady=5)
+            entry = ttk.Combobox(parent, textvariable=variable, values=values)
+            entry.grid(row=row, column=1, sticky="ew", pady=5)
+            self._session_widgets.append((entry, "normal"))
+        ttk.Label(parent, text="Voice", style="Section.TLabel").grid(row=3, column=0, columnspan=2, sticky="w", pady=(18, 8))
+        voice_row = ttk.Frame(parent)
+        voice_row.grid(row=4, column=0, columnspan=2, sticky="w")
+        for text, variable in (("Enable microphone", self.voice), ("Speak replies", self.speech)):
+            check = ttk.Checkbutton(voice_row, text=text, variable=variable,
+                                    command=self._toggle_speech if variable is self.speech else None)
+            check.pack(side="left", padx=(0, 24))
+            if variable is not self.speech:
+                self._session_widgets.append((check, "normal"))
+        ttk.Label(parent, text="Model, capture and microphone settings apply to the next session.", style="Hint.TLabel").grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Label(parent, text="Keyboard shortcuts", style="Section.TLabel").grid(row=6, column=0, columnspan=2, sticky="w", pady=(20, 8))
+        for row, label, variable in ((7, "Show Freefall", self.show_hotkey), (8, "Hold to talk", self.ptt_hotkey)):
+            ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=5)
+            ttk.Entry(parent, textvariable=variable).grid(row=row, column=1, sticky="ew", pady=5)
+        ttk.Label(parent, text="Hold the talk shortcut or the button, then release to send your speech.",
+                  style="Hint.TLabel", wraplength=780).grid(row=9, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Label(parent, text="API keys", style="Section.TLabel").grid(row=10, column=0, columnspan=2, sticky="w", pady=(20, 8))
+        credentials = ttk.Frame(parent)
+        credentials.grid(row=11, column=0, columnspan=2, sticky="ew")
+        ttk.Combobox(credentials, textvariable=self.key_vendor, state="readonly", width=17,
+                     values=("openrouter", "openai", "anthropic", "gemini", "openai-compatible", "typesafe", "deepgram", "dashscope")).pack(side="left", padx=(0, 8))
+        ttk.Entry(credentials, textvariable=self.key, show="•").pack(side="left", fill="x", expand=True)
+        ttk.Button(credentials, text="Save key", command=self._save_key).pack(side="left", padx=6)
+        ttk.Button(credentials, text="Forget key", command=self._forget_key).pack(side="left")
+        ttk.Label(parent, text="Saved keys stay in Windows Credential Manager.", style="Hint.TLabel").grid(
+            row=12, column=0, columnspan=2, sticky="w", pady=(6, 14))
+        ttk.Button(parent, text="Save settings", command=self._save_preferences).grid(row=13, column=0, columnspan=2, sticky="w")
+
+    def _task_tree(self, parent: ttk.Notebook, label: str) -> ttk.Treeview:
+        frame = ttk.Frame(parent)
+        parent.add(frame, text=label)
+        tree = ttk.Treeview(frame, columns=("state",), selectmode="browse", height=6)
+        tree.heading("#0", text="Task")
+        tree.heading("state", text="Status")
+        tree.column("#0", width=190, minwidth=130)
+        tree.column("state", width=80, minwidth=70, stretch=False)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        tree.bind("<<TreeviewSelect>>", lambda _event: self._select_task(tree))
+        return tree
+
+    @staticmethod
+    def _text_view(parent: ttk.Frame, family: str, size: int) -> tk.Text:
+        frame = ttk.Frame(parent)
+        frame.pack(fill="both", expand=True)
+        view = tk.Text(frame, state="disabled", wrap="word", font=(family, size), height=7, relief="flat", padx=7, pady=6)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=view.yview)
+        view.configure(yscrollcommand=scroll.set)
+        view.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        return view
+
+    @staticmethod
+    def _append_text(widget: tk.Text, text: str, *, replace: bool = False) -> None:
+        widget.configure(state="normal")
+        if replace:
+            widget.delete("1.0", "end")
+        widget.insert("end", text)
+        lines = int(widget.index("end-1c").split(".")[0])
+        if lines > 600:
+            widget.delete("1.0", f"{lines - 600}.0")
+        widget.see("end")
+        widget.configure(state="disabled")
+
+    def _update_hints(self) -> None:
+        self.mode_hint.set({"dry-run": "Preview the plan before taking action.", "background": "Work inside the selected app.",
+                            "drive": "Use the mouse and keyboard. Press Esc twice to pause.", "guide": "Show where to go, one step at a time."}[self.mode.get()])
+        self.capture_hint.set("Share only the selected app's windows." if self.capture.get() == "app" else "Share the selected display.")
+        self.talk_hint.set(f"Ctrl+Enter sends a task · Hold {self.ptt_hotkey.get()} to talk")
+
+    def _refresh_tasks(self) -> None:
+        for tree in (self.active_tree, self.history_tree):
+            children = tree.get_children()
+            if children:
+                tree.delete(*children)
+        for key, record in reversed(tuple(self._tasks.items())):
+            state = str(record.get("state", "queued"))
+            historical = state == "done" or record.get("dismissed") or record["session"] != self._session_number
+            tree = self.history_tree if historical else self.active_tree
+            label = {"active": "Working", "queued": "Queued", "stopped": "Paused", "done": "Finished"}.get(state, state.title())
+            tree.insert("", "end", iid=key, text=str(record.get("title", "Untitled task")), values=(label,))
+            if key == self._selected_task:
+                tree.selection_set(key)
+        self._render_steps()
+        self._task_buttons()
+
+    def _select_task(self, tree: ttk.Treeview) -> None:
+        selected = tree.selection()
+        if selected and selected[0] in self._tasks:
+            self._selected_task = selected[0]
+            self._render_steps()
+            self._task_buttons()
+
+    def _render_steps(self) -> None:
+        record = self._tasks.get(self._selected_task or "")
+        if not record:
+            return
+        self.task_title.set(str(record.get("title", "Task")))
+        notes = record.get("notes", [])
+        if not isinstance(notes, list):
+            notes = [str(notes)]
+        items = list(dict.fromkeys(str(item) for item in [*record.get("steps", []), *notes] if item))
+        self._append_text(self.steps, "\n\n".join(f"{i}. {item}" for i, item in enumerate(items, 1))
+                          or "Steps will appear here as the task progresses.", replace=True)
+
+    def _task_buttons(self) -> None:
+        record = self._tasks.get(self._selected_task or "")
+        enabled = bool(record and self._worker_ready and self._running() and not (self._closing or self._disconnecting))
+        self.activate_button.configure(state="normal" if enabled else "disabled")
+        current = enabled and record["session"] == self._session_number
+        for button in (self.finish_button, self.dismiss_button):
+            button.configure(state="normal" if current else "disabled")
+
+
+class DesktopController(DesktopLayout):
+    def __init__(self, root: tk.Tk) -> None:
+        from . import windows_app as app
+        from .windows_shell import DEFAULT_HOTKEY, DEFAULT_TALK_HOTKEY, NativeShell, parse_hotkey
+
+        self._app, self.root = app, root
+        root.title("Freefall")
+        root.geometry("1080x850")
+        root.minsize(900, 720)
+        self.events: queue.Queue[tuple[str, object]] = queue.Queue()
+        self.process: subprocess.Popen[str] | None = None
+        self._write_lock = threading.Lock()
+        self._closing = self._disconnecting = self._destroyed = False
+        self._worker_ready = self._stop_requested = self._drive_consent = False
+        self._ptt_held = self._audio_started = False
+        self._confirmation_dialog = self._confirmation_timer = self._confirmation = None
+        self._confirmations: deque[dict] = deque()
+        self._drain_timer = self._shutdown_timer = None
+        self._tasks: dict[str, dict] = {}
+        self._selected_task: str | None = None
+        self._session_number = 0
+        self._session_started = None
+        self._frame_region = self._frame_size = None
+        self._clock, self._targets = {}, {}
+        self._target_refreshing = False
+        self._ptt_bindings = None
+        self._session_widgets = []
+        saved = app._saved_preferences()
+        provider, decider = app.initial_preferences()
+        self.provider, self.decider = tk.StringVar(root, provider), tk.StringVar(root, decider)
+        self.mode = tk.StringVar(root, saved.get("mode", "dry-run"))
+        self.live = tk.BooleanVar(root, self.mode.get() == "drive")
+        self.capture = tk.StringVar(root, saved.get("capture", "screen"))
+        self.mode_label = tk.StringVar(root, self._label(MODES, self.mode.get()))
+        self.capture_label = tk.StringVar(root, self._label(CAPTURES, self.capture.get()))
+        self._accepted_mode = self.mode.get()
+        self._pending_mode = None
+        self.voice = tk.BooleanVar(root, saved.get("voice", False))
+        self.realtime = tk.BooleanVar(root, saved.get("realtime", False))
+        self.speech = tk.BooleanVar(root, saved.get("speech", False))
+        self.display = tk.StringVar(root, str(saved.get("display", 1)))
+        self.target = tk.StringVar(root, str(saved.get("target") or ""))
+        self.show_hotkey = tk.StringVar(root, saved.get("show_hotkey", DEFAULT_HOTKEY))
+        self.ptt_hotkey = tk.StringVar(root, saved.get("ptt_hotkey", DEFAULT_TALK_HOTKEY))
+        if parse_hotkey(self.show_hotkey.get()) == parse_hotkey(self.ptt_hotkey.get()):
+            self.ptt_hotkey.set(DEFAULT_TALK_HOTKEY)
+            if parse_hotkey(self.show_hotkey.get()) == parse_hotkey(DEFAULT_TALK_HOTKEY):
+                self.show_hotkey.set(DEFAULT_HOTKEY)
+        self.key, self.key_vendor = tk.StringVar(root), tk.StringVar(root, "openrouter")
+        self.status = tk.StringVar(root, "Ready when you are")
+        self.session_clock = tk.StringVar(root, "No session")
+        self.mode_hint, self.capture_hint = tk.StringVar(root), tk.StringVar(root)
+        self.task_title = tk.StringVar(root, "Select a task to see its steps")
+        self.talk_hint = tk.StringVar(root)
+        self._build_ui()
+        self.refresh_displays()
+        try:
+            self._bind_ptt(self.ptt_hotkey.get())
+        except (ValueError, tk.TclError):
+            self.ptt_hotkey.set(DEFAULT_TALK_HOTKEY)
+            self._bind_ptt(DEFAULT_TALK_HOTKEY)
+        self.overlay = None
+        try:
+            from .windows_overlay import CompanionOverlay
+
+            self.overlay = CompanionOverlay(root)
+            self.overlay.status("Idle")
+        except (OSError, RuntimeError, tk.TclError) as exc:
+            self.log_line(f"The desktop companion could not open: {exc}")
+        self.shell = NativeShell(self._shell_event, hotkey=self.show_hotkey.get(), talk_hotkey=self.ptt_hotkey.get())
+        if not self.shell.start():
+            self.log_line(f"System tray unavailable: {self.shell.status}")
+            self.status.set("Freefall stays open because its tray icon is unavailable.")
+        root.protocol("WM_DELETE_WINDOW", self._hide)
+        root.bind("<Control-Return>", self._submit_shortcut, add="+")
+        root.bind("<FocusOut>", self._focus_out, add="+")
+        root.bind("<Unmap>", self._unmap, add="+")
+        self.refresh_targets()
+        self._drain_timer = root.after(75, self._drain_events)
+
+    def _running(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def _shell_event(self, action: str) -> None:
+        self.events.put(("shell", action))
+
+    def refresh_displays(self) -> None:
+        from .capture.displays import list_displays
+
+        try:
+            values = tuple(str(i + 1) for i in range(len(list_displays()))) or ("1",)
+        except (OSError, RuntimeError):
+            values = ("1",)
+        self.display_choice.configure(values=values)
+        if self.display.get() not in values:
+            self.display.set(values[0])
+
+    def refresh_targets(self) -> None:
+        if self._target_refreshing or self._running() or self._closing:
+            return
+        self._target_refreshing = True
+        self.refresh_button.configure(state="disabled")
+
+        def discover() -> None:
+            try:
+                from .windows_accessibility import list_targets
+
+                self.events.put(("targets", [t for t in list_targets() if t.pid != os.getpid()]))
+            except Exception as exc:
+                self.events.put(("targets_error", str(exc)))
+
+        threading.Thread(target=discover, name="freefall-apps", daemon=True).start()
+
+    def _apply_targets(self, targets: list) -> None:
+        previous = self._targets.get(self.target.get())
+        query = self.target.get()
+        self._targets = {f"{t.name} · {t.pid}": t for t in targets}
+        self.target_choice.configure(values=tuple(self._targets))
+        for label, target in self._targets.items():
+            if (previous is not None and (target.pid, target.start_time) == (previous.pid, previous.start_time)
+                    or previous is None and query.casefold() in {target.name.casefold(), str(target.pid)}):
+                self.target.set(label)
+                break
+        else:
+            if previous is not None:
+                self.target.set(previous.name)
+        self._target_refreshing = False
+        self.refresh_button.configure(state="disabled" if self._running() else "normal")
+
+    def _target_value(self, *, for_preferences: bool = False) -> int | str | None:
+        target = self._targets.get(self.target.get())
+        if target is not None:
+            return target.name if for_preferences else target.pid
+        return self._app.normalize_target(self.target.get())
+
+    def _capture_selected(self, _event=None) -> None:
+        self.capture.set(CAPTURES[self.capture_label.get()])
+        self._update_hints()
+
+    def _confirm_drive(self) -> bool:
+        if self.mode.get() != "drive":
+            return True
+        if split_spec(self.provider.get())[0] == "fake":
+            messagebox.showinfo("Choose a model", "Choose a connected planner in Settings to control your computer.", parent=self.root)
+            return False
+        if not self._drive_consent:
+            self._drive_consent = messagebox.askokcancel(
+                "Allow computer control?", "Freefall will use your mouse and keyboard for this session. "
+                "Your input pauses it, and pressing Esc twice stops the current task. Allow control?", parent=self.root)
+        return self._drive_consent
+
+    def _mode_selected(self, _event=None) -> None:
+        selected = MODES[self.mode_label.get()]
+        self.mode.set(selected)
+        try:
+            if selected == "background" and self._target_value() is None:
+                raise ValueError("Choose an app before using In the app mode.")
+            if selected == "drive" and not self._confirm_drive():
+                self.mode.set(self._accepted_mode)
+                self.mode_label.set(self._label(MODES, self._accepted_mode))
+                return
+            if selected != "drive":
+                self._drive_consent = False
+            if self._running():
+                self._send(dict(type="set_mode", mode=selected, drive_consent=self._drive_consent))
+                self._pending_mode = selected
+        except (ValueError, OSError) as exc:
+            self.mode.set(self._accepted_mode)
+            self.mode_label.set(self._label(MODES, self._accepted_mode))
+            self.status.set(str(exc))
+            return
+        if not self._running():
+            self._accepted_mode = selected
+        self.live.set(selected == "drive")
+        self._update_hints()
+        self._set_controls()
+
+    def _key_name(self) -> str:
+        names = Config().key_envs.get(self.key_vendor.get(), [])
+        if not names:
+            raise ValueError("Choose a key provider first.")
+        return names[0]
+
+    def _save_key(self) -> None:
+        from .windows_credentials import set_key
+
+        try:
+            set_key(self._key_name(), self.key.get())
+        except (OSError, ValueError, RuntimeError) as exc:
+            messagebox.showerror("Could not save key", str(exc), parent=self.root)
+            return
+        self.key.set("")
+        self.status.set("Key saved in Windows Credential Manager")
+
+    def _forget_key(self) -> None:
+        from .windows_credentials import delete_key
+
+        try:
+            delete_key(self._key_name())
+        except (OSError, ValueError, RuntimeError) as exc:
+            messagebox.showerror("Could not forget key", str(exc), parent=self.root)
+            return
+        self.key.set("")
+        self.status.set("Saved key removed")
+
+    def log_line(self, text: str) -> None:
+        text = self._app._ANSI.sub("", str(text)).rstrip("\r\n")
+        if text:
+            self._append_text(self.log, text + "\n")
+
+    def _bind_ptt(self, value: str) -> None:
+        bindings = self._app.hotkey_bindings(value)
+        if self._ptt_bindings:
+            for binding in self._ptt_bindings:
+                self.root.unbind(binding)
+        self.root.bind(bindings[0], self._ptt_press)
+        self.root.bind(bindings[1], self._ptt_release)
+        self._ptt_bindings = bindings
+        self._update_hints()
+
+    def _save_preferences(self) -> None:
+        from .windows_shell import NativeShell, parse_hotkey
+
+        try:
+            show, talk = parse_hotkey(self.show_hotkey.get()), parse_hotkey(self.ptt_hotkey.get())
+            self._app.hotkey_bindings(talk.label)
+            if show == talk:
+                raise ValueError("Choose different shortcuts for showing Freefall and talking.")
+            if talk.label == "Ctrl+Enter":
+                raise ValueError("Ctrl+Enter sends a task. Choose another talk shortcut.")
+            if not self.provider.get().strip() or not self.decider.get().strip():
+                raise ValueError("Choose a planner and a safety checker.")
+            old_shell = self.shell
+            self._ptt_release()
+            if show != old_shell.hotkey or talk != old_shell.talk_hotkey:
+                old_shell.stop()
+                candidate = NativeShell(self._shell_event, hotkey=show, talk_hotkey=talk)
+                if not candidate.start():
+                    detail = candidate.status
+                    candidate.stop()
+                    old_shell.start()
+                    self.show_hotkey.set(old_shell.hotkey.label)
+                    raise ValueError(detail)
+                self.shell = candidate
+            self.show_hotkey.set(show.label)
+            self.ptt_hotkey.set(talk.label)
+            self._bind_ptt(talk.label)
+            self._app.save_preferences(self.provider.get(), self.decider.get(), mode=self.mode.get(), capture=self.capture.get(),
+                                       target=self._target_value(for_preferences=True), display=int(self.display.get()),
+                                       voice=self.voice.get(), realtime=self.realtime.get(), speech=self.speech.get(),
+                                       show_hotkey=show.label, ptt_hotkey=talk.label)
+        except (OSError, ValueError, RuntimeError, tk.TclError) as exc:
+            messagebox.showerror("Could not save settings", str(exc), parent=self.root)
+            return
+        self.status.set("Settings saved")
+
+    def _set_controls(self) -> None:
+        running = self._running()
+        busy = self._closing or self._disconnecting or self._pending_mode is not None or running and not self._worker_ready
+        self.start_button.configure(state="disabled" if busy else "normal")
+        self.stop_button.configure(state="normal" if running and self._worker_ready and not busy and not self._stop_requested else "disabled")
+        self.end_button.configure(state="normal" if running and not busy else "disabled")
+        self.mode_choice.configure(state="disabled" if busy else "readonly")
+        for widget, state in self._session_widgets:
+            widget.configure(state="disabled" if running or self._closing else state)
+        if self._target_refreshing:
+            self.refresh_button.configure(state="disabled")
+        for widget in (self.talk_button, self.realtime_check):
+            widget.configure(state="normal" if not busy else "disabled")
+        self._task_buttons()
+
+    def _submit_shortcut(self, _event=None) -> str:
+        self._start()
+        return "break"
+
+    def _start(self) -> None:
+        if self._closing or self._disconnecting or self._pending_mode is not None or self._running() and not self._worker_ready:
+            return
+        text = self.task.get("1.0", "end").strip()
+        if not text:
+            self.status.set("Describe a task, or hold the talk button to speak.")
+            self.task.focus_set()
+            return
+        if not self._confirm_drive():
+            return
+        try:
+            if self._running():
+                self._send(dict(type="text", text=text))
+            else:
+                self._begin_session(text)
+        except (OSError, ValueError, RuntimeError) as exc:
+            messagebox.showerror("Could not start Freefall", str(exc), parent=self.root)
+            self._set_controls()
+            return
+        self._stop_requested = False
+        self.task.delete("1.0", "end")
+        self._append_text(self.conversation, f"You\n{text}\n\n")
+        self.status.set("Working on your task")
+        self._set_controls()
+
+    def _begin_session(self, text: str = "", *, microphone: bool = False) -> None:
+        if self._running():
+            return
+        voice = self.voice.get() or microphone or self.realtime.get()
+        request = self._app.build_request(text, self.provider.get(), self.decider.get(), display=int(self.display.get()),
+                                         voice=voice, mode=self.mode.get(), capture=self.capture.get(), target=self._target_value(),
+                                         drive_consent=self._drive_consent, realtime=self.realtime.get(), speech=self.speech.get())
+        env = self._app.credential_environment(self.provider.get(), self.decider.get(), include_stt=True,
+                                               include_live=True, include_speech=self.speech.get())
+        process = subprocess.Popen(self._app.worker_command(), cwd=Path.home(), env=env, stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                   errors="replace", bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.process = process
+        self.voice.set(voice)
+        self._worker_ready = self._stop_requested = self._disconnecting = False
+        self._session_number += 1
+        self._frame_region = self._frame_size = None
+        self._clock = {}
+        self._session_started = time.monotonic()
+        threading.Thread(target=self._read_child, args=(process,), name="freefall-output", daemon=True).start()
+        try:
+            self._send(request)
+        except OSError:
+            if process.stdin:
+                process.stdin.close()
+            raise
+        self.status.set("Connecting…")
+        self._refresh_tasks()
+        self._set_controls()
+
+    def _read_child(self, process: subprocess.Popen[str]) -> None:
+        try:
+            if process.stdout is not None:
+                for line in process.stdout:
+                    try:
+                        event = json.loads(line)
+                        if not isinstance(event, dict):
+                            raise ValueError
+                    except ValueError:
+                        self.events.put(("line", (process, line)))
+                    else:
+                        self.events.put(("worker", (process, event)))
+        finally:
+            self.events.put(("exit", (process, process.wait())))
+
+    def _send(self, message: dict) -> None:
+        with self._write_lock:
+            process = self.process
+            if process is None or process.stdin is None or process.poll() is not None:
+                raise OSError("The session has ended. Send a task to reconnect.")
+            try:
+                process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+                process.stdin.flush()
+            except (OSError, ValueError) as exc:
+                raise OSError("The connection to this session has closed.") from exc
+
+    def _handle_worker_event(self, event: dict) -> None:
+        kind = event.get("type")
+        if kind == "log":
+            self.log_line(event.get("text", ""))
+        elif kind == "confirm":
+            self._answer_confirmation(event)
+        elif kind == "protocol":
+            self._handle_protocol(event.get("event"))
+        elif kind == "frame":
+            region, width, height = event.get("region"), event.get("width"), event.get("height")
+            if (isinstance(region, (list, tuple)) and len(region) == 4
+                    and all(type(v) in (int, float) and math.isfinite(v) for v in (*region, width, height))
+                    and region[2] > 0 and region[3] > 0 and width > 0 and height > 0):
+                self._frame_region, self._frame_size = tuple(region), (width, height)
+        elif kind == "ready":
+            self._worker_ready = True
+            modes = event.get("modes")
+            if isinstance(modes, list) and modes:
+                labels = tuple(label for label, mode in MODES.items() if mode in modes)
+                if labels:
+                    self.mode_choice.configure(values=labels)
+            self.status.set("Connected · ready for your next task")
+            self._set_controls()
+            if self._ptt_held:
+                self._start_audio()
+        elif kind == "exit":
+            self.log_line(f"Session ended ({event.get('code', 0)}).")
+        elif kind == "step":
+            self._record_step(str(event.get("line", "")), event.get("task_id"))
+            if event.get("ok") is False:
+                self.log_line(str(event.get("error", "The step did not complete.")))
+        elif kind == "guide":
+            self._point(event, str(event.get("label", "")), global_coordinates=True)
+        elif kind == "ink":
+            self._overlay_call("draw", event.get("shape", "rect"), event.get("params", {}),
+                               color=event.get("color", "#4285ff"), ttl_ms=event.get("ttl_ms", 1200),
+                               region=event.get("region", self._frame_region),
+                               frame_size=event.get("frame_size", self._frame_size))
+        elif kind == "mode":
+            self._handle_protocol(dict(type="computer.mode.updated", data=event))
+        elif kind == "error":
+            self._handle_protocol(dict(type="error", data=event))
+
+    def _overlay_call(self, method: str, *args, **kwargs) -> None:
+        if self.overlay is not None:
+            try:
+                getattr(self.overlay, method)(*args, **kwargs)
+            except (OSError, ValueError, TypeError, tk.TclError) as exc:
+                self.log_line(f"Companion: {exc}")
+
+    def _point(self, target, label: str = "", *, global_coordinates: bool = False) -> None:
+        if isinstance(target, dict):
+            x, y = target.get("x"), target.get("y")
+        elif isinstance(target, (list, tuple)) and len(target) >= 2:
+            x, y = target[:2]
+        else:
+            return
+        if not all(type(v) in (int, float) and math.isfinite(v) for v in (x, y)):
+            return
+        if not global_coordinates:
+            from .windows_overlay import map_frame_point
+
+            x, y = map_frame_point(x, y, region=self._frame_region, frame_size=self._frame_size)
+        self._overlay_call("point", x, y, label)
+
+    def _handle_protocol(self, event) -> None:
+        if not isinstance(event, dict) or not isinstance(event.get("data", {}), dict):
+            return
+        kind, data = event.get("type"), event.get("data", {})
+        if kind == "computer.label.updated":
+            label = str(data.get("label", "Ready"))
+            self.status.set(label)
+            self._overlay_call("status", label)
+            if label.casefold() in {"idle", "ready", "done", "stopped", "paused"}:
+                self._stop_requested = False
+                self._set_controls()
+        elif kind == "computer.safety.started":
+            self._overlay_call("status", "Verifying")
+        elif kind == "task.updated":
+            self._update_task(data)
+        elif kind in {"task.step", "task.step.updated", "task.step.started", "task.step.finished"}:
+            self._record_step(data.get("text", data.get("label", data.get("line", ""))), data.get("task_id"))
+        elif kind == "computer.commands":
+            for command in data.get("cmds", []):
+                if isinstance(command, dict):
+                    self._record_step(command.get("line", ""))
+                    if command.get("mode", self.mode.get()) == "guide":
+                        self._point(command.get("target"), str(command.get("line", "")))
+        elif kind == "ink.draw":
+            self._overlay_call("draw", data.get("shape", "rect"), data.get("params", {}),
+                               color=data.get("color", "#4285ff"), ttl_ms=data.get("ttl_ms", 1200),
+                               region=self._frame_region, frame_size=self._frame_size)
+        elif kind in {"ink.clear", "computer.ink.clear"}:
+            self._overlay_call("clear")
+        elif kind in {"guide.point", "computer.point", "point"}:
+            self._point(data.get("target", data), str(data.get("label", "")), global_coordinates=data.get("global") is True)
+        elif kind == "say":
+            text = str(data.get("text", "")).strip()
+            if text:
+                self._append_text(self.conversation, f"Freefall\n{text}\n\n")
+                self._overlay_call("say", text)
+                self._record_step(text)
+        elif kind in {"input.text.final", "input.text.transcribed", "transcript.final"}:
+            text = str(data.get("text", "")).strip()
+            if text:
+                self._append_text(self.conversation, f"You\n{text}\n\n")
+        elif kind == "live.state":
+            self.realtime.set(data.get("on") is True)
+            detail = str(data.get("error") or ("Continuous conversation is on" if self.realtime.get() else "Continuous conversation is off"))
+            self.status.set(detail)
+            if data.get("error"):
+                self.log_line(detail)
+                self._overlay_call("status", "Error", detail)
+        elif kind in {"clock.sync", "clock.pong", "session.clock"}:
+            self._clock = dict(data)
+        elif kind == "error":
+            text = str(data.get("message", "Something went wrong. Try sending your task again."))
+            if self._pending_mode is not None:
+                self._pending_mode = None
+                self.mode.set(self._accepted_mode)
+                self.mode_label.set(self._label(MODES, self._accepted_mode))
+                self.live.set(self._accepted_mode == "drive")
+                self._drive_consent = False
+                self._update_hints()
+                self._set_controls()
+            self.status.set(text)
+            self.log_line(text)
+            self._overlay_call("status", "Error", text)
+        elif kind == "computer.mode.updated" and data.get("mode") in MODES.values():
+            self._pending_mode = None
+            self.mode.set(data["mode"])
+            self.mode_label.set(self._label(MODES, data["mode"]))
+            self._accepted_mode = data["mode"]
+            if data["mode"] != "drive":
+                self._drive_consent = False
+            self.live.set(data["mode"] == "drive")
+            self._update_hints()
+            self._set_controls()
+
+    def _update_task(self, data: dict) -> None:
+        task_id = data.get("task_id")
+        if not isinstance(task_id, (str, int)) or isinstance(task_id, bool):
+            return
+        key = str(task_id)
+        record = self._tasks.setdefault(key, dict(task_id=task_id, session=self._session_number, steps=[]))
+        record["session"] = self._session_number
+        record.update({name: data[name] for name in ("title", "state", "notes") if name in data})
+        if data.get("state") in {"active", "queued"}:
+            record.pop("dismissed", None)
+        if self._selected_task is None or data.get("state") == "active":
+            self._selected_task = key
+        while len(self._tasks) > 100:
+            removable = next((k for k, v in self._tasks.items() if k != self._selected_task and v.get("state") not in {"active", "queued"}), None)
+            if removable is None:
+                break
+            del self._tasks[removable]
+        self._refresh_tasks()
+
+    def _record_step(self, text, task_id=None) -> None:
+        if not isinstance(text, str) or not text.strip():
+            return
+        key = str(task_id) if task_id is not None else next(
+            (key for key, record in self._tasks.items() if record.get("session") == self._session_number and record.get("state") == "active"), None)
+        if key in self._tasks:
+            steps = self._tasks[key]["steps"]
+            if not steps or steps[-1] != text:
+                steps.append(text)
+                del steps[:-100]
+            if self._selected_task == key:
+                self._render_steps()
+
+    def _task_action(self, action: str) -> None:
+        record = self._tasks.get(self._selected_task or "")
+        if (record is None or not self._worker_ready or self._closing or self._disconnecting
+                or self._pending_mode is not None):
+            return
+        if action == "activate" and not self._confirm_drive():
+            return
+        try:
+            self._send(dict(type=f"task.{action}", task_id=record["task_id"]))
+            if action == "dismiss":
+                record["dismissed"] = True
+                self._refresh_tasks()
+        except OSError as exc:
+            self.status.set(str(exc))
+
+    def _answer_confirmation(self, prompt: dict) -> None:
+        if not self._running():
+            return
+        if self._stop_requested or self._closing or self._disconnecting:
+            try:
+                self._send(dict(type="confirm", id=prompt.get("id"), approved=False))
+            except OSError:
+                pass
+            return
+        self._confirmations.append(prompt)
+        self._show_confirmation()
+
+    def _show_confirmation(self) -> None:
+        if self._confirmation_dialog is not None or not self._confirmations:
+            return
+        self._show()
+        prompt = self._confirmations.popleft()
+        self._confirmation = prompt
+        dialog = tk.Toplevel(self.root)
+        self._confirmation_dialog = dialog
+        dialog.title("Review action · Freefall")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        ttk.Label(dialog, text="Allow this action?", font=("Segoe UI", 14, "bold"), padding=(22, 20, 22, 6)).pack(anchor="w")
+        ttk.Label(dialog, text=f"{prompt.get('action', '')}\n\n{prompt.get('reason', '')}", padding=(22, 6, 22, 20), wraplength=530).pack(anchor="w")
+        buttons = ttk.Frame(dialog, padding=(20, 0, 20, 20))
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="Cancel action", command=lambda: self._confirm_answer(False)).pack(side="right")
+        ttk.Button(buttons, text="Allow action", command=lambda: self._confirm_answer(True)).pack(side="right", padx=8)
+        dialog.protocol("WM_DELETE_WINDOW", lambda: self._confirm_answer(False))
+        self._confirmation_timer = self.root.after(59000, lambda: self._confirm_answer(False))
+        self._overlay_call("status", "Waiting", "Review the requested action")
+        dialog.lift()
+
+    def _confirm_answer(self, approved: bool, *, show_next: bool = True) -> None:
+        prompt = self._confirmation
+        if prompt is None:
+            return
+        self._dismiss_confirmation()
+        try:
+            self._send(dict(type="confirm", id=prompt.get("id"), approved=approved))
+        except OSError:
+            self.log_line("The session ended before your answer was sent.")
+        if show_next:
+            self._show_confirmation()
+
+    def _dismiss_confirmation(self) -> None:
+        if self._confirmation_timer:
+            self.root.after_cancel(self._confirmation_timer)
+            self._confirmation_timer = None
+        if self._confirmation_dialog:
+            self._confirmation_dialog.destroy()
+            self._confirmation_dialog = None
+        self._confirmation = None
+
+    def _cancel_confirmations(self) -> None:
+        self._confirm_answer(False, show_next=False)
+        while self._confirmations:
+            prompt = self._confirmations.popleft()
+            try:
+                self._send(dict(type="confirm", id=prompt.get("id"), approved=False))
+            except OSError:
+                break
+        self._confirmations.clear()
+
+    def _start_audio(self) -> None:
+        if self._audio_started or not self._worker_ready or not self._ptt_held:
+            return
+        try:
+            self._send({"type": "audio.start"})
+        except OSError as exc:
+            self.status.set(str(exc))
+            self._ptt_held = False
+            return
+        self._audio_started = True
+        self.talk_button.configure(text="Listening… release to send")
+        self.status.set("Listening · release to send")
+        self._overlay_call("status", "Listening")
+
+    def _ptt_press(self, _event=None) -> str:
+        if (self._ptt_held or self._closing or self._disconnecting or self.realtime.get()
+                or self._pending_mode is not None):
+            return "break"
+        if not self._confirm_drive():
+            return "break"
+        self._ptt_held = True
+        try:
+            if not self._running():
+                self._begin_session(microphone=True)
+            self.voice.set(True)
+            self._start_audio()
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._ptt_held = False
+            self.status.set(str(exc))
+            self.log_line(str(exc))
+        return "break"
+
+    def _ptt_release(self, _event=None) -> str:
+        self._ptt_held = False
+        if self._audio_started:
+            self._audio_started = False
+            try:
+                self._send({"type": "audio.end"})
+                self.status.set("Processing your speech…")
+            except OSError as exc:
+                self.status.set(str(exc))
+        self.talk_button.configure(text="Hold to talk")
+        return "break"
+
+    def _focus_out(self, _event=None) -> None:
+        def release_if_outside() -> None:
+            if not self._destroyed and self.root.focus_displayof() is None:
+                self._ptt_release()
+
+        self.root.after_idle(release_if_outside)
+
+    def _unmap(self, event) -> None:
+        if event.widget is self.root:
+            self._ptt_release()
+
+    def _toggle_realtime(self) -> None:
+        if self._closing or self._disconnecting or self._pending_mode is not None:
+            return
+        desired = self.realtime.get()
+        if desired and not self._confirm_drive():
+            self.realtime.set(False)
+            return
+        self._ptt_release()
+        if self._running():
+            self.voice.set(True)
+        try:
+            if not self._running():
+                if desired:
+                    self._begin_session(microphone=True)
+            else:
+                if desired:
+                    self.voice.set(True)
+                self._send({"type": "live.start" if desired else "live.stop"})
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.realtime.set(False)
+            self.status.set(str(exc))
+            self.log_line(str(exc))
+
+    def _toggle_speech(self) -> None:
+        if self._running() and not (self._closing or self._disconnecting):
+            try:
+                self._send(dict(type="speech", enabled=self.speech.get()))
+            except OSError as exc:
+                self.speech.set(not self.speech.get())
+                self.status.set(str(exc))
+
+    def _stop(self) -> None:
+        if not self._running() or self._stop_requested or self._closing or self._disconnecting:
+            return
+        self._ptt_release()
+        self.realtime.set(False)
+        self._stop_requested = True
+        self._cancel_confirmations()
+        try:
+            self._send({"type": "stop"})
+        except OSError as exc:
+            self.status.set(str(exc))
+            self._stop_requested = False
+        else:
+            self.status.set("Pausing the task…")
+            self._overlay_call("clear")
+        self._set_controls()
+
+    def _disconnect(self) -> None:
+        if self._running() and not self._disconnecting:
+            self._request_shutdown()
+
+    def _request_shutdown(self) -> None:
+        self._disconnecting = True
+        self._ptt_release()
+        self._cancel_confirmations()
+        self.realtime.set(False)
+        self._drive_consent = False
+        try:
+            self._send({"type": "shutdown"})
+        except OSError as exc:
+            self.log_line(str(exc))
+            if self.process and self.process.stdin:
+                self.process.stdin.close()
+        self.status.set("Ending the session…")
+        self._set_controls()
+        if self._shutdown_timer:
+            self.root.after_cancel(self._shutdown_timer)
+        self._shutdown_timer = self.root.after(10000, self._shutdown_slow)
+
+    def _shutdown_slow(self) -> None:
+        self._shutdown_timer = None
+        if self._running():
+            self._show()
+            self.status.set("Freefall is still finishing. Choose Quit again to close it now.")
+
+    def _close(self) -> None:
+        if self._destroyed:
+            return
+        if not self._running():
+            self._destroy()
+            return
+        if self._closing:
+            if messagebox.askokcancel("Close Freefall now?", "The session is still finishing. Close it now?", parent=self.root):
+                try:
+                    self.process.terminate()
+                except OSError as exc:
+                    self.log_line(str(exc))
+            return
+        self._closing = True
+        self._request_shutdown()
+
+    def _show(self) -> None:
+        self.root.deiconify()
+        self.root.lift()
+
+    def _hide(self) -> None:
+        self._ptt_release()
+        if getattr(self.shell, "available", False):
+            self.root.withdraw()
+        else:
+            self._close()
+
+    def _handle_exit(self, process: subprocess.Popen[str], code: int) -> None:
+        if process is not self.process:
+            return
+        if self._shutdown_timer:
+            self.root.after_cancel(self._shutdown_timer)
+            self._shutdown_timer = None
+        for stream in (process.stdin, process.stdout):
+            if stream:
+                stream.close()
+        self.process = None
+        self._worker_ready = self._stop_requested = self._disconnecting = False
+        self._pending_mode = None
+        self._ptt_held = self._audio_started = self._drive_consent = False
+        self._session_started = None
+        self._frame_region = self._frame_size = None
+        self.realtime.set(False)
+        self.mode_choice.configure(values=tuple(MODES))
+        self.talk_button.configure(text="Hold to talk")
+        self._dismiss_confirmation()
+        self._confirmations.clear()
+        for record in self._tasks.values():
+            if record["session"] == self._session_number and record.get("state") in {"active", "queued"}:
+                record["state"] = "stopped"
+        self.log_line(f"Session closed (exit code {code}).")
+        self.status.set("Session ended · send a task to reconnect" if code == 0 else "The session ended unexpectedly. See Activity for details.")
+        self.session_clock.set("No session")
+        self._overlay_call("clear")
+        self._overlay_call("status", "Idle" if code == 0 else "Error")
+        self._refresh_tasks()
+        self._set_controls()
+        if self._closing:
+            self._destroy()
+
+    def _drain_events(self) -> None:
+        self._drain_timer = None
+        if self._destroyed:
+            return
+        for _ in range(200):
+            try:
+                kind, value = self.events.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                if kind in {"worker", "line", "exit"}:
+                    process, payload = value
+                    if process is not self.process:
+                        continue
+                    if kind == "worker":
+                        self._handle_worker_event(payload)
+                    elif kind == "line":
+                        self.log_line(payload)
+                    else:
+                        self._handle_exit(process, payload)
+                elif kind == "targets":
+                    self._apply_targets(value)
+                elif kind == "targets_error":
+                    self._target_refreshing = False
+                    self.refresh_button.configure(state="disabled" if self._running() else "normal")
+                    self.log_line(f"Could not refresh apps: {value}")
+                elif kind == "shell":
+                    if value == "show":
+                        self._show()
+                    elif value == "stop":
+                        self._stop()
+                    elif value == "quit":
+                        self._close()
+                    elif value in {"talk.start", "ptt.start", "audio.start"}:
+                        self._ptt_press()
+                    elif value in {"talk.end", "ptt.stop", "audio.end"}:
+                        self._ptt_release()
+            except (OSError, ValueError, TypeError, tk.TclError) as exc:
+                self.log_line(f"Could not update the session: {exc}")
+            if self._destroyed:
+                return
+        if self._session_started is not None:
+            seconds = int(time.monotonic() - self._session_started)
+            self.session_clock.set(f"Session {seconds // 60:02d}:{seconds % 60:02d}")
+        self._drain_timer = self.root.after(75, self._drain_events)
+
+    def _destroy(self) -> None:
+        if self._destroyed:
+            return
+        self._destroyed = True
+        self._dismiss_confirmation()
+        for timer in (self._drain_timer, self._shutdown_timer):
+            if timer:
+                self.root.after_cancel(timer)
+        self._overlay_call("close")
+        self.shell.stop()
+        self.root.destroy()
