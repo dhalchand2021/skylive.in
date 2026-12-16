@@ -58,6 +58,8 @@ make app                      # Python brain in .venv + Freefall.app, one comman
 open app/build/Freefall.app
 ```
 
+A source build also runs on macOS 13.3 or later (Intel or Apple silicon) with the Swift 5.8 Command Line Tools: `make app` sees the older Swift and builds with `app/scripts/build-legacy.sh`. The download above needs macOS 14 and Apple silicon. On macOS 13 the Swift tests do not run (they need Swift 6), and the command-line capture uses mss, or Quartz when `--exclude-app` is given.
+
 **First open of the DMG.** Freefall is not signed with an Apple Developer ID yet, so macOS blocks the first open:
 
 1. Drag Freefall to Applications and open it once. macOS says it cannot check it.
@@ -258,7 +260,7 @@ Live mode is a preview. Results with real models are still being measured, and t
   <img src="assets/freefall-app-onboarding-light.png" alt="Freefall onboarding, step 4 of 6: Pick a model, with a provider menu, the model name, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
 </p>
 
-Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
+Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later; a source build also runs on macOS 13). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
 
 ```bash
 make app                             # .venv brain + app/build/Freefall.app, ad-hoc signed

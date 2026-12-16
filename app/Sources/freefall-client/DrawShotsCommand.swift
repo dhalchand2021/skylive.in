@@ -112,7 +112,7 @@ enum DrawShotsCommand {
         let light = args.options["fixture"].flatMap { DrawShots.loadPNG(URL(fileURLWithPath: $0)) }
         let dark = args.options["fixture-dark"].flatMap { DrawShots.loadPNG(URL(fileURLWithPath: $0)) } ?? light
         _ = NSApplication.shared
-        MainActor.assumeIsolated {
+        assumeMainActor {
             for (name, var scene) in shots() {
                 if name == "hover-close" { scene.hover = scene.items.first?.id }
                 guard let img = DrawShots.scene(scene, fixture: scene.dark ? dark : light, size: size, windowOrigin: window) else {

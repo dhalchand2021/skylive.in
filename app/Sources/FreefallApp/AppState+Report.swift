@@ -18,11 +18,12 @@ extension AppState {
     func reportFacts(now: Date = Date()) -> DiagnosticReport.Facts {
         let account = BrainLaunch.provider(named: provider).keyAccount
         let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
-        let brainState: String = switch status {
-        case .off: "off"
-        case .connecting: "connecting"
-        case .connected: "connected"
-        case .unreachable(let why): "unreachable (\(why))"
+        let brainState: String
+        switch status {
+        case .off: brainState = "off"
+        case .connecting: brainState = "connecting"
+        case .connected: brainState = "connected"
+        case .unreachable(let why): brainState = "unreachable (\(why))"
         }
         let last = tasks.first.map {
             DiagnosticReport.LastTask(state: $0.state, mode: $0.mode, steps: $0.steps.count, seconds: $0.duration)

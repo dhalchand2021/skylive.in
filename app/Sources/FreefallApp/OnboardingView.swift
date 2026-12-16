@@ -80,7 +80,7 @@ struct OnboardingView: View {
             guideTask?.cancel()
             state.testVoice?.stop()
         }
-        .onChange(of: flow.step) { _, step in if !isStatic { remember(step) } }
+        .onChange(of: flow.step) { step in if !isStatic { remember(step) } }
         // Back from System Settings: pick up a switch turned on there.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             mic.refresh()
@@ -580,7 +580,7 @@ struct OnboardingView: View {
         guideTask = Task { @MainActor in
             for phase in GuidePhase.script {
                 withAnimation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.8)) { guide = phase }
-                AccessibilityNotification.Announcement(phase.caption).post()
+                announceForAccessibility(phase.caption)
                 do { try await Task.sleep(for: .milliseconds(reduceMotion ? 700 : 1100)) } catch { return }
             }
             if state.voiceOn { state.playTestReply("Found one result: Jev Lindqvist.") }

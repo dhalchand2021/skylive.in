@@ -1589,11 +1589,12 @@ final class PermissionsModel: ObservableObject {
     }
     /// This app's grants as `InputReadiness` reads them (no prompt).
     static var current: InputReadiness.Permissions {
-        let mic: InputReadiness.Microphone = switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: .allowed
-        case .denied: .denied
-        case .restricted: .restricted
-        default: .notAsked
+        let mic: InputReadiness.Microphone
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: mic = .allowed
+        case .denied: mic = .denied
+        case .restricted: mic = .restricted
+        default: mic = .notAsked
         }
         return InputReadiness.Permissions(screenRecording: CGPreflightScreenCaptureAccess(),
                                           accessibility: AXIsProcessTrusted(), microphone: mic)
