@@ -1,7 +1,8 @@
 """#129: copy what is on screen as CSV, JSON or a Markdown table.
 
 The planner writes `data csv|json|markdown "..."`; the brain checks the
-shape, merges later lines (whole-row dedupe), gives one repair turn and then
+shape, merges later lines (keeping repeated rows, dropping only the scroll
+overlap), gives one repair turn and then
 a plain error, and sends the result to the client as `data.result`. Fake
 model, synthetic frames, dry run: nothing is typed or clicked.
 """
@@ -86,11 +87,13 @@ def test_markdown_table_or_list():
             extract.parse("markdown", bad)
 
 
-def test_merge_drops_whole_rows_already_there_and_keeps_the_header_once():
+def test_merge_keeps_repeated_rows_drops_only_the_overlap_and_keeps_the_header_once():
     first, added = extract.merge(None, extract.parse("csv", "a,b\n1,2\n1,2\n3,4"))
-    assert first.rows == [["a", "b"], ["1", "2"], ["3", "4"]] and added == 2
+    assert first.rows == [["a", "b"], ["1", "2"], ["1", "2"], ["3", "4"]] and added == 3
     more, added = extract.merge(first, extract.parse("csv", "a,b\n3,4\n3,5\n5,6"))
-    assert more.render() == "a,b\n1,2\n3,4\n3,5\n5,6" and added == 2
+    assert more.render() == "a,b\n1,2\n1,2\n3,4\n3,5\n5,6" and added == 2
+    again, added = extract.merge(more, extract.parse("csv", "a,b\n1,2\n7,8"))
+    assert again.render().endswith("5,6\n1,2\n7,8") and added == 2
     with pytest.raises(extract.DataError, match="header changed"):
         extract.merge(more, extract.parse("csv", "x,y\n7,8"))
     with pytest.raises(extract.DataError, match="keep that format"):
@@ -98,6 +101,29 @@ def test_merge_drops_whole_rows_already_there_and_keeps_the_header_once():
     j, _ = extract.merge(None, extract.parse("json", '[{"a": 1}]'))
     j, added = extract.merge(j, extract.parse("json", '[{"a": 1}, {"a": 2}]'))
     assert json.loads(j.render()) == [{"a": 1}, {"a": 2}] and added == 1
+
+
+@pytest.mark.parametrize(
+    "fmt, text",
+    [
+        ("csv", "Item,Qty\nPen,1\nPen,1\nPen,1"),
+        ("json", '[{"Item": "Pen", "Qty": 1}, {"Item": "Pen", "Qty": 1}, {"Item": "Pen", "Qty": 1}]'),
+        ("markdown", "| Item | Qty |\n|---|---|\n| Pen | 1 |\n| Pen | 1 |\n| Pen | 1 |"),
+    ],
+)
+def test_three_identical_rows_export_as_three_rows(fmt, text):
+    data, added = extract.merge(None, extract.parse(fmt, text))
+    assert data.count == 3 and added == 3
+    out = data.render()
+    if fmt == "csv":
+        assert out.splitlines().count("Pen,1") == 3
+    elif fmt == "json":
+        assert json.loads(out) == [{"Item": "Pen", "Qty": 1}] * 3
+    else:
+        assert out.splitlines().count("| Pen | 1 |") == 3
+    brain, rec, result = run_brain([data_line(fmt, text) + '\ndone "Copied"\n'])
+    assert result.status == "done" and result.data == out
+    assert [c.args["rows"] for c in rec.seen if c.verb == "data"] == [3]
 
 
 # ------------------------------------------------------------- brain loop

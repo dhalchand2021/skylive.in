@@ -494,7 +494,7 @@ Coordinates are screenshot pixels; the executor maps them to screen points. When
 
 For models that use a 0–1000 grid, Guide scales each point of a pen or marker stroke to the screenshot. It clips the bounds of boxes, highlights, ellipses and eraser marks to the frame. If both ends of a line or arrow land on one pixel, Guide rejects it.
 
-**Copy what is on screen.** Ask "copy this table as CSV" or "give me this list as JSON". The model answers with one `data` line. The brain checks it (CSV rows of one width, JSON that parses, a Markdown table or list) and asks for one fix if it does not check out, then stops with a plain error. Data gathered over several scrolls is merged without repeated rows. The Mac app shows the result with Copy and Save; the command line prints it.
+**Copy what is on screen.** Ask "copy this table as CSV" or "give me this list as JSON". The model answers with one `data` line. The brain checks it (CSV rows of one width, JSON that parses, a Markdown table or list) and asks for one fix if it does not check out, then stops with a plain error. Data gathered over several scrolls is merged: rows seen again after a scroll are dropped, while identical rows in the table are all kept. The Mac app shows the result with Copy and Save; the command line prints it.
 
 ## What leaves your computer
 

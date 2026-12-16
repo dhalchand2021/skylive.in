@@ -52,7 +52,7 @@ class Data:
         return max(0, len(self.rows) - (1 if self.table else 0))
 
     def body(self) -> list:
-        """The rows or items later lines are deduplicated against."""
+        """The rows or items a later line is lined up against."""
         if self.format == "json":
             return self.value if isinstance(self.value, list) else [self.value]
         return self.rows[1:] if self.table else self.rows
@@ -149,8 +149,11 @@ def _key(item: Any) -> str:
 
 def merge(old: Data | None, new: Data) -> tuple[Data, int]:
     """Add the rows of new to old. Returns the merged data and how many rows
-    (or JSON items) were new. A row equal to one already there, cell for
-    cell, is dropped."""
+    (or JSON items) were new.
+
+    Identical rows are real data and are all kept. Only the overlap between
+    two lines is dropped: after a scroll, the longest run at the end of old
+    that the new line starts with is the part that was already copied."""
     if old is None:
         if new.format == "json" and not isinstance(new.value, list):
             return new, 1
@@ -166,12 +169,11 @@ def merge(old: Data | None, new: Data) -> tuple[Data, int]:
         raise DataError(f"this task's data is a Markdown {'table' if old.table else 'list'}; keep that shape")
     elif new.table and new.rows[0] != old.rows[0]:
         raise DataError("the header changed; continue under the same header as before")
-    seen = {_key(r) for r in old.body()}
-    added = []
-    for item in new.body():
-        if _key(item) not in seen:
-            seen.add(_key(item))
-            added.append(item)
+    have = [_key(r) for r in old.body()]
+    incoming = new.body()
+    keys = [_key(r) for r in incoming]
+    overlap = next((k for k in range(min(len(have), len(keys)), 0, -1) if have[len(have) - k :] == keys[:k]), 0)
+    added = incoming[overlap:]
     if new.format == "json":
         merged = Data("json", value=old.value + added)
     else:
