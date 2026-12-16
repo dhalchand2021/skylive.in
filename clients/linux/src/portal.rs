@@ -6,10 +6,11 @@
 //!   The user picks the source in the compositor's dialog.
 //! - RemoteDesktop (drive mode): keyboard and pointer, in the same session
 //!   as the screencast so absolute pointer positions map to the stream.
-//! - Grants persist: a full-screen ScreenCast or a RemoteDesktop session asks
-//!   the portal to keep the grant until the user revokes it, and the next run
-//!   passes the restore token it got, so the dialog shows once. A Private
-//!   mode window pick is never kept: each run's window is a fresh pick.
+//! - Grants persist: a full-screen ScreenCast session (and a RemoteDesktop
+//!   session, only with `--remember-drive`) asks the portal to keep the grant
+//!   until the user revokes it, and the next run passes the restore token it
+//!   got, so the dialog shows once. A Private mode window pick is never kept:
+//!   each run's window is a fresh pick. `--forget-grants` deletes the tokens.
 //! - GlobalShortcuts: the stop shortcut (see `monitor`).
 
 use std::path::PathBuf;
@@ -73,9 +74,11 @@ impl Grant {
     }
 
     /// Whether to ask the portal to keep this grant: never for a Private
-    /// mode window pick, and only where the interface version takes it.
-    pub fn persists(self, version: u32, private: bool) -> bool {
-        !private && version >= self.min_version()
+    /// mode window pick, only where the interface version takes it, and a
+    /// Drive mode (RemoteDesktop) grant only when the user opted in with
+    /// `--remember-drive`: without it Drive mode asks every time.
+    pub fn persists(self, version: u32, private: bool, remember_drive: bool) -> bool {
+        !private && version >= self.min_version() && (self == Grant::ScreenCast || remember_drive)
     }
 }
 
@@ -83,8 +86,8 @@ impl Grant {
 /// it does not persist). They go into SelectSources for a ScreenCast
 /// session and into SelectDevices for a RemoteDesktop one: a RemoteDesktop
 /// session's SelectSources must not carry them.
-pub fn persist_options(grant: Grant, version: u32, private: bool, restore: Option<&str>) -> Opts {
-    if !grant.persists(version, private) {
+pub fn persist_options(grant: Grant, version: u32, private: bool, remember_drive: bool, restore: Option<&str>) -> Opts {
+    if !grant.persists(version, private, remember_drive) {
         return Vec::new();
     }
     let mut o = vec![("persist_mode", Opt::U32(PERSIST_UNTIL_REVOKED))];
@@ -528,7 +531,7 @@ mod tests {
 
     #[test]
     fn builds_option_dicts_and_persists_only_whole_screen_grants() {
-        let sc = |private, version, restore| persist_options(Grant::ScreenCast, version, private, restore);
+        let sc = |private, version, restore| persist_options(Grant::ScreenCast, version, private, false, restore);
         // Full screen on ScreenCast v4+: kept until revoked, restored with the token.
         let full = select_sources_options("t1", false, true, sc(false, 5, Some("tok")));
         assert_eq!(get(&full, "types"), Some(&Opt::U32(SOURCE_MONITOR)));
@@ -548,13 +551,23 @@ mod tests {
         assert_eq!(get(&private, "restore_token"), None);
         // ScreenCast before v4 has no persist_mode.
         assert!(sc(false, 3, Some("tok")).is_empty());
-        // RemoteDesktop: v2+ persists in SelectDevices.
-        let rd = select_devices_options("t4", persist_options(Grant::RemoteDesktop, 2, false, Some("r")));
+        // RemoteDesktop (Drive mode): never kept unless the user opted in.
+        assert!(persist_options(Grant::RemoteDesktop, 2, false, false, Some("r")).is_empty());
+        let asks = select_devices_options("t5", persist_options(Grant::RemoteDesktop, 2, false, false, Some("r")));
+        assert_eq!(get(&asks, "persist_mode"), None);
+        assert_eq!(get(&asks, "restore_token"), None);
+        // Opted in: v2+ persists in SelectDevices.
+        let rd = select_devices_options("t4", persist_options(Grant::RemoteDesktop, 2, false, true, Some("r")));
         assert_eq!(get(&rd, "types"), Some(&Opt::U32(DEVICE_KEYBOARD | DEVICE_POINTER)));
         assert_eq!(get(&rd, "persist_mode"), Some(&Opt::U32(PERSIST_UNTIL_REVOKED)));
         assert_eq!(get(&rd, "restore_token"), Some(&Opt::Str("r".into())));
-        assert!(persist_options(Grant::RemoteDesktop, 1, false, Some("r")).is_empty());
-        assert!(persist_options(Grant::RemoteDesktop, 2, true, Some("r")).is_empty());
+        assert!(persist_options(Grant::RemoteDesktop, 1, false, true, Some("r")).is_empty());
+        assert!(persist_options(Grant::RemoteDesktop, 2, true, true, Some("r")).is_empty());
+        // Private mode is never kept, opted in or not.
+        assert!(!Grant::ScreenCast.persists(5, true, true));
+        assert!(!Grant::RemoteDesktop.persists(5, true, true));
+        // The full-screen ScreenCast grant does not need the opt-in.
+        assert!(Grant::ScreenCast.persists(4, false, false));
     }
 
     #[test]

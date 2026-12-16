@@ -210,7 +210,7 @@ fn xvfb_end_to_end() {
             .read_line(&mut line)
             .unwrap();
         let port = line.trim().strip_prefix("PORT ").unwrap().to_string();
-        let real = freefall_linux::real_backends(Mode::DryRun, Some("freefall-fixture")).unwrap_or_else(|err| {
+        let real = freefall_linux::real_backends(Mode::DryRun, Some("freefall-fixture"), false).unwrap_or_else(|err| {
             let x11 = X11::connect().unwrap().candidates(&ProcProbe);
             let atspi = DbusSource::connect().map(|mut d| d.app_names()).unwrap_or_default();
             panic!("{err}\nX11 candidates: {x11:?}\nAT-SPI apps: {atspi:?}")

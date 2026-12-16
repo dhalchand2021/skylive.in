@@ -19,6 +19,7 @@ use zbus::blocking::Connection;
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value};
 
+use crate::grants;
 use crate::input::{self, Op};
 use crate::keysyms;
 use crate::monitor;
@@ -155,8 +156,9 @@ impl Portal {
 
     /// Start a screencast (and, for drive mode, remote input in the same
     /// session). Shows the compositor's picker, unless a restore token from
-    /// an earlier run brings back a kept grant (never in Private mode).
-    pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
+    /// an earlier run brings back a kept grant (never in Private mode; for
+    /// drive mode only with `remember_drive`).
+    pub fn start(mut self, private: bool, remote: bool, remember_drive: bool) -> Result<PortalSession, String> {
         const SC: &str = "org.freedesktop.portal.ScreenCast";
         const RD: &str = "org.freedesktop.portal.RemoteDesktop";
         let (grant, iface) = if remote {
@@ -165,9 +167,21 @@ impl Portal {
             (portal::Grant::ScreenCast, SC)
         };
         let version = self.version(iface);
-        let persists = grant.persists(version, private);
-        let restore = if persists { load_token(grant) } else { None };
-        let persist = || portal::persist_options(grant, version, private, restore.as_deref());
+        let store = grants::TokenStore::from_env();
+        let persists = grant.persists(version, private, remember_drive);
+        if remote
+            && !remember_drive
+            && let Some(store) = &store
+        {
+            // Drive mode without the opt-in asks every time: drop a grant
+            // kept by an earlier opted-in run.
+            let _ = store.forget(portal::Grant::RemoteDesktop);
+        }
+        let restore = match (&store, persists) {
+            (Some(store), true) => store.load(grant),
+            _ => None,
+        };
+        let persist = || portal::persist_options(grant, version, private, remember_drive, restore.as_deref());
         let session = self.create_session(iface)?;
         let handle = ObjectPath::from(&session);
         if remote {
@@ -193,8 +207,8 @@ impl Portal {
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         let results = self.request(iface, "Start", &token, &(&handle, "", o))?;
-        if persists && let Some(Value::Str(t)) = results.get("restore_token").map(|v| unwrap(v)) {
-            save_token(grant, t.as_str());
+        if persists && let Some(store) = &store {
+            keep_token(store, grant, results.get("restore_token").map(|v| unwrap(v)));
         }
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
@@ -244,38 +258,22 @@ fn to_dict(o: &portal::Opts) -> Options<'_> {
         .collect()
 }
 
-fn token_path(grant: portal::Grant) -> Option<std::path::PathBuf> {
-    portal::token_path(grant, &|k| std::env::var(k).ok())
-}
-
-fn load_token(grant: portal::Grant) -> Option<String> {
-    let t = std::fs::read_to_string(token_path(grant)?).ok()?;
-    let t = t.trim();
-    (!t.is_empty()).then(|| t.to_string())
-}
-
-/// Keep a restore token for the next run. It brings back a screen grant
-/// without a dialog, so only the user may read it (0600, in a 0700
-/// directory). Best effort: without it the next run shows the dialog.
-fn save_token(grant: portal::Grant, token: &str) {
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-    let Some(path) = token_path(grant) else { return };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+/// Keep the token Start returned for the next run. Without one (the user
+/// did not choose to remember, or the backend declined) the old token can
+/// no longer be used: delete it rather than send it on every run. Best
+/// effort: when it is not kept, the next run shows the dialog.
+fn keep_token(store: &grants::TokenStore, grant: portal::Grant, token: Option<&Value>) {
+    match token {
+        Some(Value::Str(t)) if !t.trim().is_empty() => {
+            if let Err(err) = store.save(grant, t.as_str()) {
+                eprintln!("freefall: the screen grant is not kept ({err}); the next run shows the dialog");
+                let _ = store.forget(grant);
+            }
+        }
+        _ => {
+            let _ = store.forget(grant);
+        }
     }
-    let Ok(mut f) = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-    else {
-        return;
-    };
-    // An older file keeps its mode on open: set it again.
-    let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
-    let _ = f.write_all(token.as_bytes());
 }
 
 fn parse_streams(v: &Value) -> Vec<Stream> {

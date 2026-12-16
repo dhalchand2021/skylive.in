@@ -40,7 +40,8 @@ headless binaries refuse it).
 
 ```
 freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
-               [--max-width N]
+               [--max-width N] [--remember-drive]
+freefall-linux --forget-grants
 ```
 
 Screenshots are scaled down by a whole factor to at most 1920 px wide.
@@ -77,10 +78,31 @@ CPU reads directly. Tiled DMA-BUF layouts are not offered. If the compositor
 and Freefall find no format in common, PipeWire's error ("no more input
 formats") stops capture at once instead of after the 5 seconds.
 The portal keeps a full-screen ScreenCast grant (ScreenCast version 4 or
-later) and a drive-mode RemoteDesktop grant (version 2 or later) until the
-user revokes it: the restore token is kept in `$XDG_STATE_HOME/freefall/`
-(mode 0600), so the dialog shows on the first run only. A Private-mode window
-pick is never kept.
+later) until the user revokes it, so the dialog shows on the first run only.
+A Private-mode window pick is never kept. Drive mode's RemoteDesktop grant
+(version 2 or later) is kept only when you pass `--remember-drive`; without
+it Drive mode shows the dialog every time and any grant an earlier
+`--remember-drive` run kept is deleted. The restore tokens are kept in
+`$XDG_STATE_HOME/freefall/` (or `~/.local/state/freefall/`): each file is
+written to a new 0600 file and renamed into place, links are never followed,
+and the folder is set to 0700. A folder or file that another user owns, or
+that has group or other bits, is not used: the dialog shows instead. When the
+portal returns no token (you did not choose to remember), the old one is
+deleted. To forget every kept grant:
+
+```
+freefall-linux --forget-grants
+```
+
+A restored session is the same portal session as one approved in the
+dialog, only without the dialog: the consent step before the first frame
+still runs (it asks unless these recipients were accepted before or `--yes`
+is given) and prints the sharing notice on every run, the compositor shows
+its screen-sharing (and remote-control) indicator while the session is open
+as it does for any portal session, and the stop shortcut still stops
+everything. The stop shortcut is bound in its
+own GlobalShortcuts session on every run, apart from the restored grant, and
+acting modes are refused without it.
 
 `--private NAME` matches /proc comm, the executable name, X11 WM_CLASS or the
 AT-SPI application name; two running instances are refused (use `pid:N`).
