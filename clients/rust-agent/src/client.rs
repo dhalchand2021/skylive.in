@@ -33,7 +33,7 @@ pub fn query_vision_sse(
         model,
         "",
         "You are a desktop GUI agent on a 1280x720 screen. Output ONLY one Freefall command on the first line: `click <x> <y>` (integers in 0..1279, 0..719). No explanation, no markdown.",
-        jpeg_bytes,
+        &[jpeg_bytes],
         goal,
         max_tokens,
         timeout,
@@ -50,7 +50,7 @@ pub fn query_vision_sse_url(
     model: &str,
     api_key: &str,
     system_prompt: &str,
-    jpeg_bytes: &[u8],
+    frames: &[&[u8]],
     goal: &str,
     max_tokens: u32,
     timeout: Duration,
@@ -65,8 +65,14 @@ pub fn query_vision_sse_url(
         format!("{trimmed}/v1/chat/completions")
     };
 
-    let b64 = base64::engine::general_purpose::STANDARD.encode(jpeg_bytes);
-    let data_url = format!("data:image/jpeg;base64,{b64}");
+    let mut content: Vec<_> = frames
+        .iter()
+        .map(|bytes| {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+            json!({"type":"image_url","image_url":{"url":format!("data:image/jpeg;base64,{b64}")}})
+        })
+        .collect();
+    content.push(json!({"type":"text","text":goal}));
 
     let mut payload = json!({
         "model": model,
@@ -74,10 +80,7 @@ pub fn query_vision_sse_url(
             { "role": "system", "content": system_prompt },
             {
                 "role": "user",
-                "content": [
-                    {"type": "image_url", "image_url": {"url": data_url}},
-                    {"type": "text", "text": goal}
-                ]
+                "content":content
             }
         ],
         "temperature": 0.0,
