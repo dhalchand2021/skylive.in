@@ -134,39 +134,74 @@ class DesktopLayout:
         for row, label, variable, values in (
             (1, "Planner", self.provider, ("fake:demo", "openrouter:google/gemini-3.1-flash-lite", "openai:gpt-6-luna", "ollama:llama3")),
             (2, "Safety checker", self.decider, ("local", "openai:gpt-6-luna", "structured:openrouter:google/gemini-3.1-flash-lite")),
+            (3, "Live provider", self.live_provider, ("gemini-live:gemini-4-live", "openai-realtime:gpt-4o-realtime-preview")),
         ):
             ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 18), pady=5)
             entry = ttk.Combobox(parent, textvariable=variable, values=values)
             entry.grid(row=row, column=1, sticky="ew", pady=5)
             self._session_widgets.append((entry, "normal"))
-        ttk.Label(parent, text="Voice", style="Section.TLabel").grid(row=3, column=0, columnspan=2, sticky="w", pady=(18, 8))
+        ttk.Label(parent, text="Voice", style="Section.TLabel").grid(row=4, column=0, columnspan=2, sticky="w", pady=(18, 8))
         voice_row = ttk.Frame(parent)
-        voice_row.grid(row=4, column=0, columnspan=2, sticky="w")
-        for text, variable in (("Enable microphone", self.voice), ("Speak replies", self.speech)):
-            check = ttk.Checkbutton(voice_row, text=text, variable=variable,
-                                    command=self._toggle_speech if variable is self.speech else None)
-            check.pack(side="left", padx=(0, 24))
-            if variable is not self.speech:
-                self._session_widgets.append((check, "normal"))
-        ttk.Label(parent, text="Model, capture and microphone settings apply to the next session.", style="Hint.TLabel").grid(
-            row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        ttk.Label(parent, text="Keyboard shortcuts", style="Section.TLabel").grid(row=6, column=0, columnspan=2, sticky="w", pady=(20, 8))
-        for row, label, variable in ((7, "Show Freefall", self.show_hotkey), (8, "Hold to talk", self.ptt_hotkey)):
+        voice_row.grid(row=5, column=0, columnspan=2, sticky="w")
+        speech_check = ttk.Checkbutton(voice_row, text="Speak replies", variable=self.speech,
+                                       command=self._toggle_speech)
+        speech_check.pack(side="left", padx=(0, 24))
+        voice_options = ttk.Frame(parent)
+        voice_options.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        ttk.Label(voice_options, text="Engine").pack(side="left", padx=(0, 6))
+        self.speech_engine_choice = ttk.Combobox(voice_options, textvariable=self.speech_engine, state="readonly", width=12,
+                                                 values=("system", "openai"))
+        self.speech_engine_choice.pack(side="left", padx=(0, 16))
+        self.speech_engine_choice.bind("<<ComboboxSelected>>", self._speech_engine_changed)
+        ttk.Label(voice_options, text="Voice name").pack(side="left", padx=(0, 6))
+        self.speech_voice_choice = ttk.Combobox(voice_options, textvariable=self.tts_voice, width=18)
+        self.speech_voice_choice.pack(side="left", padx=(0, 16))
+        self._speech_engine_changed()
+        ttk.Label(voice_options, text="Rate").pack(side="left", padx=(0, 6))
+        rate_choice = ttk.Spinbox(voice_options, textvariable=self.speech_rate, from_=0.0, to=1.0,
+                                  increment=0.1, width=5)
+        rate_choice.pack(side="left")
+        self._session_widgets.extend(((self.speech_engine_choice, "readonly"),
+                                      (self.speech_voice_choice, "normal"), (rate_choice, "normal")))
+        ttk.Label(parent, text="Microphone input starts only while you hold to talk or use Live. Voice name accepts an installed SAPI name or an OpenAI voice; blank uses the default.",
+                  style="Hint.TLabel").grid(row=7, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        ttk.Label(parent, text="Keyboard shortcuts", style="Section.TLabel").grid(row=8, column=0, columnspan=2, sticky="w", pady=(18, 8))
+        for row, label, variable in ((9, "Show Freefall", self.show_hotkey), (10, "Hold to talk", self.ptt_hotkey)):
             ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=5)
             ttk.Entry(parent, textvariable=variable).grid(row=row, column=1, sticky="ew", pady=5)
         ttk.Label(parent, text="Hold the talk shortcut or the button, then release to send your speech.",
-                  style="Hint.TLabel", wraplength=780).grid(row=9, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        ttk.Label(parent, text="API keys", style="Section.TLabel").grid(row=10, column=0, columnspan=2, sticky="w", pady=(20, 8))
+                  style="Hint.TLabel", wraplength=780).grid(row=11, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Label(parent, text="API keys", style="Section.TLabel").grid(row=12, column=0, columnspan=2, sticky="w", pady=(18, 8))
         credentials = ttk.Frame(parent)
-        credentials.grid(row=11, column=0, columnspan=2, sticky="ew")
+        credentials.grid(row=13, column=0, columnspan=2, sticky="ew")
         ttk.Combobox(credentials, textvariable=self.key_vendor, state="readonly", width=17,
                      values=("openrouter", "openai", "anthropic", "gemini", "openai-compatible", "typesafe", "deepgram", "dashscope")).pack(side="left", padx=(0, 8))
         ttk.Entry(credentials, textvariable=self.key, show="•").pack(side="left", fill="x", expand=True)
         ttk.Button(credentials, text="Save key", command=self._save_key).pack(side="left", padx=6)
         ttk.Button(credentials, text="Forget key", command=self._forget_key).pack(side="left")
         ttk.Label(parent, text="Saved keys stay in Windows Credential Manager.", style="Hint.TLabel").grid(
-            row=12, column=0, columnspan=2, sticky="w", pady=(6, 14))
-        ttk.Button(parent, text="Save settings", command=self._save_preferences).grid(row=13, column=0, columnspan=2, sticky="w")
+            row=14, column=0, columnspan=2, sticky="w", pady=(6, 8))
+        ttk.Label(parent, text="Safety", style="Section.TLabel").grid(row=15, column=0, columnspan=2, sticky="w", pady=(8, 5))
+        confirmations = ttk.Checkbutton(parent, text="Ask before sending, deleting, paying or entering a password",
+                                        variable=self.confirm_risky)
+        confirmations.grid(row=16, column=0, columnspan=2, sticky="w", pady=4)
+        tolerance_row = ttk.Frame(parent)
+        tolerance_row.grid(row=17, column=0, columnspan=2, sticky="w", pady=4)
+        ttk.Label(tolerance_row, text="Pointer tolerance").pack(side="left", padx=(0, 12))
+        tolerance_choice = ttk.Combobox(tolerance_row, textvariable=self.pointer_tolerance, state="readonly", width=14,
+                                        values=("sensitive", "standard", "assistive"))
+        tolerance_choice.pack(side="left")
+        self._session_widgets.extend(((confirmations, "normal"), (tolerance_choice, "readonly")))
+        ttk.Button(parent, text="Save settings", command=self._save_preferences).grid(row=18, column=0, columnspan=2, sticky="w", pady=(8, 0))
+
+    def _speech_engine_changed(self, _event=None) -> None:
+        if self.speech_engine.get() == "openai":
+            values = ("", "alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer")
+        else:
+            values = ("", *getattr(self, "_system_voice_names", ()))
+        self.speech_voice_choice.configure(values=values)
+        if self.tts_voice.get() not in values:
+            self.tts_voice.set("")
 
     def _task_tree(self, parent: ttk.Notebook, label: str) -> ttk.Treeview:
         frame = ttk.Frame(parent)
@@ -255,6 +290,11 @@ class DesktopLayout:
         for button in (self.finish_button, self.dismiss_button):
             button.configure(state="normal" if current else "disabled")
 
+    def _task_is_active(self) -> bool:
+        return any(record.get("session") == self._session_number
+                   and record.get("state") in {"active", "queued"}
+                   for record in self._tasks.values())
+
 
 class DesktopController(DesktopLayout):
     def __init__(self, root: tk.Tk) -> None:
@@ -285,8 +325,10 @@ class DesktopController(DesktopLayout):
         self._ptt_release_bindings = ()
         self._session_widgets = []
         saved = app._saved_preferences()
+        defaults = app.load_config()
         provider, decider = app.initial_preferences()
         self.provider, self.decider = tk.StringVar(root, provider), tk.StringVar(root, decider)
+        self.live_provider = tk.StringVar(root, saved.get("live_provider", defaults.live_provider))
         self.mode = tk.StringVar(root, saved.get("mode", "dry-run"))
         self.live = tk.BooleanVar(root, self.mode.get() == "drive")
         self.capture = tk.StringVar(root, saved.get("capture", "screen"))
@@ -294,9 +336,19 @@ class DesktopController(DesktopLayout):
         self.capture_label = tk.StringVar(root, self._label(CAPTURES, self.capture.get()))
         self._accepted_mode = self.mode.get()
         self._pending_mode = None
-        self.voice = tk.BooleanVar(root, saved.get("voice", False))
         self.realtime = tk.BooleanVar(root, saved.get("realtime", False))
         self.speech = tk.BooleanVar(root, saved.get("speech", False))
+        self.speech_engine = tk.StringVar(root, saved.get("speech_voice", "system"))
+        self.tts_voice = tk.StringVar(root, saved.get("tts_voice", ""))
+        self.speech_rate = tk.DoubleVar(root, saved.get("speech_rate", 0.5))
+        self.confirm_risky = tk.BooleanVar(root, saved.get("confirmations", defaults.confirmations))
+        self.pointer_tolerance = tk.StringVar(root, saved.get("pointer_tolerance", "standard"))
+        try:
+            from .windows_audio import system_voice_names
+
+            self._system_voice_names = system_voice_names()
+        except Exception:
+            self._system_voice_names = ()
         self.display = tk.StringVar(root, str(saved.get("display", 1)))
         self.target = tk.StringVar(root, str(saved.get("target") or ""))
         self.show_hotkey = tk.StringVar(root, saved.get("show_hotkey", DEFAULT_HOTKEY))
@@ -501,6 +553,12 @@ class DesktopController(DesktopLayout):
                 raise ValueError("Ctrl+Enter sends a task. Choose another talk shortcut.")
             if not self.provider.get().strip() or not self.decider.get().strip():
                 raise ValueError("Choose a planner and a safety checker.")
+            self._app.build_request("Settings validation", self.provider.get(), self.decider.get(), display=int(self.display.get()),
+                mode=self.mode.get(), capture=self.capture.get(), target=self._target_value(for_preferences=True),
+                drive_consent=True, realtime=self.realtime.get(), speech=self.speech.get(),
+                live_provider=self.live_provider.get(), speech_voice=self.speech_engine.get(),
+                tts_voice=self.tts_voice.get(), speech_rate=self.speech_rate.get(),
+                confirmations=self.confirm_risky.get(), pointer_tolerance=self.pointer_tolerance.get())
             old_shell = self.shell
             self._ptt_release()
             if show != old_shell.hotkey or talk != old_shell.talk_hotkey:
@@ -518,7 +576,10 @@ class DesktopController(DesktopLayout):
             self._bind_ptt(talk.label)
             self._app.save_preferences(self.provider.get(), self.decider.get(), mode=self.mode.get(), capture=self.capture.get(),
                                        target=self._target_value(for_preferences=True), display=int(self.display.get()),
-                                       voice=self.voice.get(), realtime=self.realtime.get(), speech=self.speech.get(),
+                                       realtime=self.realtime.get(), speech=self.speech.get(),
+                                       live_provider=self.live_provider.get(), speech_voice=self.speech_engine.get(),
+                                       tts_voice=self.tts_voice.get(), speech_rate=self.speech_rate.get(),
+                                       confirmations=self.confirm_risky.get(), pointer_tolerance=self.pointer_tolerance.get(),
                                        show_hotkey=show.label, ptt_hotkey=talk.label)
         except (OSError, ValueError, RuntimeError, tk.TclError) as exc:
             messagebox.showerror("Could not save settings", str(exc), parent=self.root)
@@ -528,7 +589,8 @@ class DesktopController(DesktopLayout):
     def _set_controls(self) -> None:
         running = self._running()
         busy = self._closing or self._disconnecting or self._pending_mode is not None or running and not self._worker_ready
-        self.start_button.configure(state="disabled" if busy else "normal")
+        task_busy = self._task_is_active()
+        self.start_button.configure(state="disabled" if busy or task_busy else "normal")
         self.stop_button.configure(state="normal" if running and self._worker_ready and not busy and not self._stop_requested else "disabled")
         self.end_button.configure(state="normal" if running and not busy else "disabled")
         self.mode_choice.configure(state="disabled" if busy else "readonly")
@@ -536,8 +598,8 @@ class DesktopController(DesktopLayout):
             widget.configure(state="disabled" if running or self._closing else state)
         if self._target_refreshing:
             self.refresh_button.configure(state="disabled")
-        for widget in (self.talk_button, self.realtime_check):
-            widget.configure(state="normal" if not busy else "disabled")
+        self.talk_button.configure(state="normal" if not busy and not task_busy else "disabled")
+        self.realtime_check.configure(state="normal" if not busy else "disabled")
         self._task_buttons()
 
     def _submit_shortcut(self, _event=None) -> str:
@@ -546,6 +608,9 @@ class DesktopController(DesktopLayout):
 
     def _start(self) -> None:
         if self._closing or self._disconnecting or self._pending_mode is not None or self._running() and not self._worker_ready:
+            return
+        if self._task_is_active():
+            self.status.set("A task is already running. Pause it before starting another.")
             return
         text = self.task.get("1.0", "end").strip()
         if not text:
@@ -572,17 +637,20 @@ class DesktopController(DesktopLayout):
     def _begin_session(self, text: str = "", *, microphone: bool = False) -> None:
         if self._running():
             return
-        voice = self.voice.get() or microphone or self.realtime.get()
+        voice = microphone or self.realtime.get()
         request = self._app.build_request(text, self.provider.get(), self.decider.get(), display=int(self.display.get()),
                                          voice=voice, mode=self.mode.get(), capture=self.capture.get(), target=self._target_value(),
-                                         drive_consent=self._drive_consent, realtime=self.realtime.get(), speech=self.speech.get())
+                                         drive_consent=self._drive_consent, realtime=self.realtime.get(), speech=self.speech.get(),
+                                         live_provider=self.live_provider.get(), speech_voice=self.speech_engine.get(),
+                                         tts_voice=self.tts_voice.get(), speech_rate=self.speech_rate.get(),
+                                         confirmations=self.confirm_risky.get(), pointer_tolerance=self.pointer_tolerance.get())
         env = self._app.credential_environment(self.provider.get(), self.decider.get(), include_stt=True,
-                                               include_live=True, include_speech=self.speech.get())
+                                               include_live=True, include_speech=self.speech.get(),
+                                               live_provider=self.live_provider.get())
         process = subprocess.Popen(self._app.worker_command(), cwd=Path.home(), env=env, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                    errors="replace", bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.process = process
-        self.voice.set(voice)
         self._worker_ready = self._stop_requested = self._disconnecting = False
         self._session_number += 1
         self._frame_region = self._frame_size = None
@@ -782,6 +850,7 @@ class DesktopController(DesktopLayout):
                 break
             del self._tasks[removable]
         self._refresh_tasks()
+        self._set_controls()
 
     def _record_step(self, text, task_id=None) -> None:
         if not isinstance(text, str) or not text.strip():
@@ -894,13 +963,15 @@ class DesktopController(DesktopLayout):
         if (self._ptt_held or self._closing or self._disconnecting or self.realtime.get()
                 or self._pending_mode is not None):
             return "break"
+        if self._task_is_active():
+            self.status.set("Pause the current task before starting push to talk.")
+            return "break"
         if not self._confirm_drive():
             return "break"
         self._ptt_held = True
         try:
             if not self._running():
                 self._begin_session(microphone=True)
-            self.voice.set(True)
             self._start_audio()
         except (OSError, ValueError, RuntimeError) as exc:
             self._ptt_held = False
@@ -939,15 +1010,11 @@ class DesktopController(DesktopLayout):
             self.realtime.set(False)
             return
         self._ptt_release()
-        if self._running():
-            self.voice.set(True)
         try:
             if not self._running():
                 if desired:
                     self._begin_session(microphone=True)
             else:
-                if desired:
-                    self.voice.set(True)
                 self._send({"type": "live.start" if desired else "live.stop"})
         except (OSError, ValueError, RuntimeError) as exc:
             self.realtime.set(False)

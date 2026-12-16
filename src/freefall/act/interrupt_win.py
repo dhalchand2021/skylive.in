@@ -74,12 +74,15 @@ def key_event(wparam: int, info: KBDLLHOOKSTRUCT) -> tuple[str, int, bool] | Non
     return "key_down", int(info.vkCode), int(info.dwExtraInfo) == OUR_TAG
 
 
-def mouse_event(wparam: int, info: MSLLHOOKSTRUCT) -> tuple[str, bool] | None:
-    """(kind, tagged) for the mouse messages the tap cares about, else None."""
+def mouse_event(wparam: int, info: MSLLHOOKSTRUCT) -> tuple | None:
+    """Mouse event kind and tag, plus physical pointer coordinates for motion."""
     kind = MOUSE_KINDS.get(wparam)
     if kind is None:
         return None
-    return kind, int(info.dwExtraInfo) == OUR_TAG
+    tagged = int(info.dwExtraInfo) == OUR_TAG
+    if kind == "mouse_move":
+        return kind, tagged, float(info.pt.x), float(info.pt.y)
+    return kind, tagged
 
 
 def _api():
@@ -129,8 +132,8 @@ def run_hook(monitor) -> None:
             try:
                 parsed = mouse_event(int(wparam), MSLLHOOKSTRUCT.from_address(int(lparam)))
                 if parsed:
-                    kind, tagged = parsed
-                    monitor.handle(kind, None, tagged)
+                    kind, tagged, *position = parsed
+                    monitor.handle(kind, None, tagged, position=tuple(position) if position else None)
             except Exception:
                 pass
         return user32.CallNextHookEx(None, n_code, wparam, lparam)

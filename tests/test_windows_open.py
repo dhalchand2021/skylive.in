@@ -380,6 +380,16 @@ def test_default_launcher_calls_startfile_with_one_path(tmp_path, monkeypatch):
     assert calls == [(str(folder),)]
 
 
+def test_background_launcher_requests_no_foreground_activation(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(open_win.os, "startfile", lambda *args, **kwargs: calls.append((args, kwargs)), raising=False)
+    target = OpenTarget("folder", str(tmp_path), "fixture folder")
+
+    open_win.launch_open_target(target, no_activate=True)
+
+    assert calls == [((str(tmp_path),), {"show_cmd": 4})]
+
+
 def test_executor_live_open_on_windows_launches_and_marks_injected(monkeypatch):
     monkeypatch.setattr(executor_module.sys, "platform", "win32")
     target = OpenTarget("folder", r"C:\Users\Test\Downloads", "known_folder")

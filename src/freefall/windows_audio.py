@@ -46,6 +46,25 @@ def _load_sounddevice():
     return sounddevice
 
 
+def system_voice_names() -> tuple[str, ...]:
+    """Return installed SAPI voice descriptions without opening audio devices."""
+    if sys.platform != "win32":
+        return ()
+    import comtypes
+    import comtypes.client
+
+    comtypes.CoInitialize()
+    speaker = voices = None
+    try:
+        speaker = comtypes.client.CreateObject("SAPI.SpVoice", dynamic=True)
+        voices = speaker.GetVoices()
+        return tuple(voices.Item(index).GetDescription() for index in range(voices.Count))
+    finally:
+        voices = None
+        speaker = None
+        comtypes.CoUninitialize()
+
+
 def _setting(cfg: Any, name: str, default: Any = None) -> Any:
     return cfg.get(name, default) if isinstance(cfg, Mapping) else getattr(cfg, name, default)
 

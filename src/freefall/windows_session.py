@@ -7,14 +7,16 @@ away from Tk and permit shutdown without waiting for an unresponsive target.
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from concurrent.futures import Future
 from functools import partial
 import json
+import math
 import os
 from pathlib import Path
 import queue
 import threading
+import time
 
 from .act.backend import make_input_backend
 from .act.executor import Executor
@@ -75,6 +77,49 @@ class NativeLane:
         self.jobs.put_nowait(None)
 
 
+class ActionGate:
+    """Linearize native side effects with Stop and session shutdown."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.epoch = 0
+        self.closed = False
+
+    def invalidate(self):
+        # If an OS/UIA side effect is already inside perform(), wait for that
+        # operation to finish before Stop returns. Later side effects see the
+        # new epoch and are rejected, even when their native read is still in
+        # progress on a lane thread.
+        with self.lock:
+            self.epoch += 1
+
+    def perform(self, epoch, callback):
+        with self.lock:
+            if self.closed or epoch != self.epoch:
+                return False, None
+            return True, callback()
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.epoch += 1
+
+
+def _commands_with_frame_seq(event):
+    """Apply the protocol batch frame fallback to each command item."""
+    data = event.get("data", {})
+    batch_seq = data.get("frame_seq")
+    result = []
+    for original in data.get("cmds", []):
+        if not isinstance(original, dict):
+            continue
+        item = dict(original)
+        if "frame_seq" not in item and "seq" not in item and type(batch_seq) is int:
+            item["frame_seq"] = batch_seq
+        result.append(item)
+    return result
+
+
 class DesktopBrainSession(Session):
     """Apply native lifecycle checks to every entry, including MCP calls."""
 
@@ -100,7 +145,10 @@ class DesktopBrainSession(Session):
         if op == "act":
             self.idle()
             self.owner.rearm()
-        return await super().call(op, **args)
+        result = await super().call(op, **args)
+        if op == "set_mode":
+            self.owner.events.emit("mode", mode=self.mode)
+        return result
 
     async def live_start(self, provider=None):
         self.owner.rearm()
@@ -138,6 +186,7 @@ class WindowsSession:
         self.control = self.capture_task = self.dispatch_task = self.action_task = None
         self.hooks_available = False
         self.killswitch = KillSwitch()
+        self.action_gate = ActionGate()
         self.epoch = 0
         self.frames = OrderedDict()
         self.tables = OrderedDict()
@@ -148,6 +197,11 @@ class WindowsSession:
         self.closed = False
         self.speech = True
         self.speech_voice = "system"
+        self.tts_voice = ""
+        self.speech_rate = 0.5
+        self.pointer_tolerance = "standard"
+        self._pointer_moves = deque()
+        self._pointer_lock = threading.Lock()
         self.capture_error = None
         self._last_frame_event = self._last_state = None
         self.loop = None
@@ -155,6 +209,10 @@ class WindowsSession:
     async def open(self, options, *, control=True):
         self.loop = asyncio.get_running_loop()
         self.speech, self.speech_voice = options.get("speech", True), options.get("speech_voice", "system")
+        self.tts_voice = options.get("tts_voice", "")
+        self.speech_rate = float(options.get("speech_rate", 0.5))
+        self.pointer_tolerance = options.get("pointer_tolerance", "standard")
+        self.session.confirmations = options.get("confirmations") is not False
         mode = options.get("mode", "drive" if options.get("live") else "dry-run")
         if mode not in MODES:
             raise ValueError("Unknown input mode")
@@ -169,6 +227,7 @@ class WindowsSession:
             jpeg_quality=self.cfg.jpeg_quality, exclude_apps=self.cfg.exclude_bundle_ids)
         await self.capture_lane.call(self.capture.start)
         self.monitor = self.monitor_factory(self.killswitch, on_user_input=self._physical_input,
+            on_mouse_move=self._pointer_move,
             on_kill=lambda: self._schedule_interrupt("escape")).start()
         self.hooks_available = not self.monitor.error
         if self.monitor.error:
@@ -182,6 +241,7 @@ class WindowsSession:
         await self.session.create(dict(
             client="Freefall Windows/0.2", mode=mode, modes=modes, input_backend="Win32/UIA",
             drive_consent=options.get("drive_consent") is True,
+            confirmations=options.get("confirmations") is not False,
             target_app=self.target.name if self.target is not None else None,
             capture=options.get("capture", "screen"), capabilities=capabilities,
             displays=[dict(id=display.display_id, width_pt=display.width_pt,
@@ -217,14 +277,40 @@ class WindowsSession:
             self.loop.call_soon_threadsafe(lambda: asyncio.create_task(self.interrupt(scope)))
 
     def _physical_input(self, kind):
-        if self.session.mode != "drive" or self.closed:
+        if self.session.mode not in {"drive", "dry-run"} or self.closed:
             return
         if (self.session.job is not None and not self.session.job.done()) or self.session.live is not None:
             self.killswitch.trigger("User input")
             self._schedule_interrupt(kind)
 
+    def _pointer_move(self, x, y):
+        if self.session.mode not in {"drive", "dry-run"} or self.closed:
+            return
+        if not ((self.session.job is not None and not self.session.job.done()) or self.session.live is not None):
+            with self._pointer_lock:
+                self._pointer_moves.clear()
+            return
+        threshold, window, distance = {
+            "sensitive": (2, 0.25, 0),
+            "standard": (3, 0.25, 0),
+            "assistive": (3, 0.5, 48),
+        }.get(self.pointer_tolerance, (3, 0.25, 0))
+        now = time.monotonic()
+        with self._pointer_lock:
+            while self._pointer_moves and now - self._pointer_moves[0][0] > window:
+                self._pointer_moves.popleft()
+            self._pointer_moves.append((now, float(x), float(y)))
+            if len(self._pointer_moves) < threshold:
+                return
+            first = self._pointer_moves[0]
+            if distance and math.hypot(float(x) - first[1], float(y) - first[2]) < distance:
+                return
+            self._pointer_moves.clear()
+        self._physical_input("mouse_move")
+
     def invalidate_input(self, reason):
         self.epoch += 1
+        self.action_gate.invalidate()
         self.killswitch.trigger(reason)
         released = []
         if self.executor is not None:
@@ -247,6 +333,8 @@ class WindowsSession:
             raise ValueError("Waiting for a fresh screen frame")
         if self.executor is not None:
             self.executor.release_all()
+        with self._pointer_lock:
+            self._pointer_moves.clear()
         self.killswitch = KillSwitch()
         if self.monitor is not None:
             self.monitor.killswitch = self.killswitch
@@ -293,7 +381,7 @@ class WindowsSession:
             if self.executor is not None:
                 self.executor.release_all()
         elif kind == "say" and self.speech:
-            self._audio().speak(data.get("text", ""), voice=self.speech_voice, cfg=self.cfg)
+            self._audio().speak(data.get("text", ""), voice=self.speech_voice, cfg=self._speech_config())
         elif kind == "error":
             self.events.log(data.get("message", "Task failed"))
 
@@ -305,7 +393,7 @@ class WindowsSession:
                 data["query_id"] = event["data"]["query_id"]
                 await self.session.receive(json.dumps(dict(type="ax.result", data=data)))
                 continue
-            for item in event["data"].get("cmds", []):
+            for item in _commands_with_frame_seq(event):
                 self.action_task = asyncio.create_task(self.execute(item, epoch=epoch))
                 try:
                     result = await self.action_task
@@ -469,11 +557,17 @@ class WindowsSession:
                     return deny(result.error)
         elif cmd.verb in MUTATING or cmd.verb in {"move", "release"}:
             if mode == "background" and cmd.verb == "open":
-                from .act.executor import ExecResult
+                from .act import open_win
 
-                result = await self._executor(True)._execute_open(cmd, ExecResult(cmd))
-                if result.error:
-                    return deny(result.error)
+                try:
+                    target = open_win.resolve_open_target(cmd.args.get("text", ""))
+                    allowed, _ = self.action_gate.perform(
+                        epoch, lambda: open_win.launch_open_target(target, no_activate=True)
+                    )
+                    if not allowed:
+                        return deny("interrupted")
+                except Exception as exc:
+                    return deny(str(exc) or type(exc).__name__)
             elif mode == "background":
                 result = await self.ax_lane.call(self._background, epoch, cmd, frame)
                 if result.get("ok") is not True:
@@ -516,12 +610,14 @@ class WindowsSession:
     def _background(self, epoch, cmd, frame):
         if epoch != self.epoch or self.killswitch.stopped:
             return dict(ok=False, error="interrupted")
-        return self.ax.background(self.target, cmd, frame.meta["region"], [frame.width, frame.height])
+        return self.ax.background(self.target, cmd, frame.meta["region"], [frame.width, frame.height],
+            perform=lambda callback: self.action_gate.perform(epoch, callback))
 
     def _element_action(self, epoch, cmd):
         if epoch != self.epoch or self.killswitch.stopped:
             return dict(ok=False, error="interrupted")
-        return self.ax.act(self.target, cmd.args["element"], cmd.verb, cmd.args.get("text", ""))
+        return self.ax.act(self.target, cmd.args["element"], cmd.verb, cmd.args.get("text", ""),
+            perform=lambda callback: self.action_gate.perform(epoch, callback))
 
     def _audio(self):
         if self.audio is None:
@@ -532,6 +628,17 @@ class WindowsSession:
             self.audio = factory(lambda pcm: self.loop.call_soon_threadsafe(self._feed_audio, pcm),
                 lambda error: self.events.log(f"Audio: {error}"))
         return self.audio
+
+    def _speech_config(self):
+        return dict(
+            engine=self.speech_voice,
+            voice=self.tts_voice or None,
+            rate=self.speech_rate,
+            enabled=self.speech,
+            api_key=lambda vendor: self.cfg.api_key(vendor),
+            key_envs=self.cfg.key_envs,
+            base_url=lambda vendor: self.cfg.base_urls.get(vendor),
+        )
 
     def _feed_audio(self, pcm):
         if not self.closed:
@@ -562,7 +669,6 @@ class WindowsSession:
             await self.session.stop()
             self.session.consent = message.get("drive_consent") is True
             await self.session.call("set_mode", mode=message.get("mode"))
-            self.events.emit("mode", mode=self.session.mode)
         elif kind in {"task.activate", "task.dismiss", "task.finish"}:
             await self.session.receive(json.dumps(dict(type=kind, data=dict(task_id=message.get("task_id")))))
         elif kind == "audio.start":
@@ -610,6 +716,7 @@ class WindowsSession:
         if self.closed:
             return
         self.closed = True
+        self.action_gate.close()
         self.invalidate_input("Session closed")
         self.hub.sessions.discard(self.session)
         if self.control is not None:

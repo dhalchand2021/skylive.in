@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import sys
+import threading
 
 import pytest
 from PIL import Image
@@ -72,13 +73,16 @@ class Accessibility:
     def elements(self, *args):
         return [dict(n=1, role="AXButton", title="Owned button", x=10, y=8, w=30, h=20)]
 
-    def background(self, target, cmd, region, size):
-        self.actions.append((target, cmd.verb, list(region), list(size)))
-        return dict(ok=True, via="test-uia")
+    def background(self, target, cmd, region, size, *, perform=None):
+        action = (target, cmd.verb, list(region), list(size))
+        allowed, _ = (True, self.actions.append(action)) if perform is None else perform(lambda: self.actions.append(action))
+        return dict(ok=allowed, via="test-uia" if allowed else None,
+                    error=None if allowed else "interrupted")
 
-    def act(self, target, element, verb, text):
-        self.actions.append((target, verb, element, text))
-        return dict(ok=True)
+    def act(self, target, element, verb, text, *, perform=None):
+        action = (target, verb, element, text)
+        allowed, _ = (True, self.actions.append(action)) if perform is None else perform(lambda: self.actions.append(action))
+        return dict(ok=allowed, error=None if allowed else "interrupted")
 
 
 def make_client(tmp_path, **overrides):
@@ -123,6 +127,84 @@ def test_private_background_uses_bound_uia_and_never_creates_global_input(tmp_pa
     asyncio.run(run())
 
 
+def test_speech_and_confirmation_preferences_reach_the_shared_session(tmp_path):
+    async def run():
+        c = make_client(tmp_path)
+        try:
+            await c.open(dict(mode="dry-run", speech=True, speech_voice="openai", tts_voice="coral",
+                               speech_rate=0.7, confirmations=False), control=False)
+            assert c.session.confirmations is False
+            settings = c._speech_config()
+            assert settings["engine"] == "openai" and settings["voice"] == "coral"
+            assert settings["rate"] == 0.7 and settings["enabled"] is True
+        finally:
+            await c.close()
+    asyncio.run(run())
+
+
+def test_stopped_session_fences_a_uiA_action_waiting_before_its_side_effect(tmp_path):
+    class PausingAccessibility(Accessibility):
+        def __init__(self):
+            super().__init__()
+            self.started = threading.Event()
+            self.release = threading.Event()
+
+        def background(self, target, cmd, region, size, *, perform=None):
+            self.started.set()
+            assert self.release.wait(3)
+            return super().background(target, cmd, region, size, perform=perform)
+
+    async def run():
+        ax = PausingAccessibility()
+        c = make_client(tmp_path, accessibility=ax)
+        try:
+            await c.open(dict(mode="background", target=37, capture="app", speech=False), control=False)
+            action = asyncio.create_task(c.execute(command(c, "click 20 15")))
+            assert await asyncio.to_thread(ax.started.wait, 2)
+            await c.session.stop()
+            ax.release.set()
+            reply = await action
+            assert not reply["ok"] and reply["error"] == "interrupted"
+            assert ax.actions == []
+        finally:
+            ax.release.set()
+            await c.close()
+    asyncio.run(run())
+
+
+def test_stop_waits_for_an_already_committed_uia_side_effect(tmp_path):
+    from freefall.windows_session import ActionGate
+
+    gate = ActionGate()
+    entered, release = threading.Event(), threading.Event()
+    order = []
+
+    def side_effect():
+        entered.set()
+        assert release.wait(3)
+        order.append("effect")
+
+    action = threading.Thread(target=lambda: gate.perform(0, side_effect), daemon=True)
+    action.start()
+    assert entered.wait(2)
+    stop_attempted = threading.Event()
+
+    def stop():
+        stop_attempted.set()
+        gate.invalidate()
+        order.append("stop-returned")
+
+    stopper = threading.Thread(target=stop, daemon=True)
+    stopper.start()
+    assert stop_attempted.wait(2)
+    release.set()
+    action.join(2)
+    stopper.join(2)
+    assert order == ["effect", "stop-returned"]
+    assert gate.perform(0, lambda: order.append("stale")) == (False, None)
+    assert order == ["effect", "stop-returned"]
+
+
 def test_guide_marks_are_global_and_mutating_input_is_refused(tmp_path):
     async def run():
         c = make_client(tmp_path, backend_factory=lambda _: pytest.fail("Guide constructed an input backend"))
@@ -133,6 +215,25 @@ def test_guide_marks_are_global_and_mutating_input_is_refused(tmp_path):
             assert marks[-1] == dict(x=-1836.0, y=-56.0, label="Here")
             assert (await c.execute(command(c, "click 10 5")))["error"] == "guide_mode"
             assert (await c.execute(command(c, "open Downloads")))["error"] == "guide_mode"
+        finally:
+            await c.close()
+    asyncio.run(run())
+
+
+def test_dry_run_pointer_takeover_uses_standard_and_assistive_thresholds(tmp_path):
+    async def run():
+        c = make_client(tmp_path)
+        interrupted = []
+        try:
+            await c.open(dict(mode="dry-run", pointer_tolerance="assistive", speech=False), control=False)
+            c.session.job = asyncio.create_task(asyncio.sleep(30))
+            c._schedule_interrupt = interrupted.append
+            for point in ((0, 0), (10, 0), (20, 0)):
+                c._pointer_move(*point)
+            assert interrupted == []
+            c._pointer_move(60, 0)
+            assert interrupted == ["mouse_move"]
+            assert c.killswitch.stopped
         finally:
             await c.close()
     asyncio.run(run())
@@ -217,9 +318,25 @@ def test_mcp_uses_the_same_session_and_confirm_id_is_not_interchangeable(tmp_pat
             assert not answer.done()
             await c.handle(dict(type="confirm", id="owned-confirm", approved=False))
             assert answer.result() is False
+            await c.session.call("set_mode", mode="guide")
+            assert any(kind == "mode" and data["mode"] == "guide" for kind, data in c.events.items)
         finally:
             await c.close()
     asyncio.run(run())
+
+
+def test_protocol_batch_frame_sequence_is_inherited_only_when_command_has_none():
+    from freefall.windows_session import _commands_with_frame_seq
+
+    event = dict(type="computer.commands", data=dict(frame_seq=12, cmds=[
+        {"cmd_id": "a"}, {"cmd_id": "b", "seq": 11},
+        {"cmd_id": "c", "frame_seq": 10}, "malformed",
+    ]))
+    assert _commands_with_frame_seq(event) == [
+        {"cmd_id": "a", "frame_seq": 12},
+        {"cmd_id": "b", "seq": 11},
+        {"cmd_id": "c", "frame_seq": 10},
+    ]
 
 
 def test_real_brain_roundtrip_over_native_transport_is_offline(tmp_path):

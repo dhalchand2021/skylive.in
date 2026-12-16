@@ -1212,6 +1212,13 @@ def _verify_text(
     return False
 
 
+def _run_action(perform, callback):
+    """Run the final UIA side effect through an optional session fence."""
+    if perform is None:
+        return True, callback()
+    return perform(callback)
+
+
 def _focus_control(control: Any) -> bool:
     setter = _read_attr(control, "SetFocus", None)
     if not callable(setter):
@@ -1278,11 +1285,15 @@ def _perform_press(
     *,
     allow_focus: bool,
     invoke_first: bool = False,
+    perform=None,
 ) -> tuple[dict[str, Any], bool]:
     attempted_any = False
     last_error = "no_ax_action: the element has no non-activating press pattern"
     for way in _press_ways(role, allow_focus=allow_focus, invoke_first=invoke_first):
-        attempted, ok, result = _try_press_way(control, way)
+        allowed, outcome = _run_action(perform, lambda: _try_press_way(control, way))
+        if not allowed:
+            return {"ok": False, "error": "interrupted"}, attempted_any
+        attempted, ok, result = outcome
         attempted_any = attempted_any or attempted
         if ok:
             return {"ok": True, "via": result}, True
@@ -1293,7 +1304,7 @@ def _perform_press(
     return {"ok": False, "error": last_error}, False
 
 
-def _type_text(control: Any, text: str) -> dict[str, Any]:
+def _type_text(control: Any, text: str, *, perform=None) -> dict[str, Any]:
     value_pattern = _get_pattern(control, "value")
     text_pattern = _get_pattern(control, "text")
     legacy_pattern = _get_pattern(control, "legacy")
@@ -1313,7 +1324,11 @@ def _type_text(control: Any, text: str) -> dict[str, Any]:
         if before is None:
             return {"ok": False, "error": "no_ax_action: cannot read the current field value"}
         wanted = f"{before}{text}"
-        _, accepted = _pattern_call(value_pattern, "SetValue", wanted)
+        allowed, (_attempted, accepted) = _run_action(
+            perform, lambda: _pattern_call(value_pattern, "SetValue", wanted)
+        )
+        if not allowed:
+            return {"ok": False, "error": "interrupted"}
         if accepted:
             if _verify_text(
                 control,
@@ -1343,7 +1358,11 @@ def _type_text(control: Any, text: str) -> dict[str, Any]:
     if before is None:
         return {"ok": False, "error": "no_ax_action: cannot read the current field value"}
     wanted = f"{before}{text}"
-    _, accepted = _pattern_call(legacy_pattern, "SetValue", wanted)
+    allowed, (_attempted, accepted) = _run_action(
+        perform, lambda: _pattern_call(legacy_pattern, "SetValue", wanted)
+    )
+    if not allowed:
+        return {"ok": False, "error": "interrupted"}
     if not accepted:
         return {"ok": False, "error": "no_ax_action: the element did not accept the text"}
     if _verify_text(
@@ -1731,6 +1750,8 @@ class Accessibility:
         element: dict[str, Any],
         verb: str,
         text: str = "",
+        *,
+        perform=None,
     ) -> dict[str, Any]:
         """Act on a listed element using UIA patterns and re-check it first."""
 
@@ -1787,7 +1808,10 @@ class Accessibility:
                 return {"ok": False, "error": "element_disabled"}
 
             if verb == "el_focus":
-                if _focus_control(selected.control):
+                allowed, focused = _run_action(perform, lambda: _focus_control(selected.control))
+                if not allowed:
+                    return {"ok": False, "error": "interrupted"}
+                if focused:
                     return {"ok": True, "via": "ax-focus"}
                 return {"ok": False, "error": "no_ax_action: focus failed"}
             if verb == "el_press":
@@ -1795,9 +1819,10 @@ class Accessibility:
                     selected.control,
                     selected.role,
                     allow_focus=True,
+                    perform=perform,
                 )
                 return result
-            return _type_text(selected.control, text)
+            return _type_text(selected.control, text, perform=perform)
 
     def background(
         self,
@@ -1805,6 +1830,8 @@ class Accessibility:
         cmd: Any,
         region: list[int] | tuple[int, int, int, int],
         size: list[int] | tuple[int, int],
+        *,
+        perform=None,
     ) -> dict[str, Any]:
         """Run a non-activating command in background mode without input fallback."""
 
@@ -1818,13 +1845,14 @@ class Accessibility:
         verb, args = parts
 
         if verb in {"el_press", "click"} and isinstance(args.get("element"), dict):
-            return self.act(target, args["element"], "el_press")
+            return self.act(target, args["element"], "el_press", perform=perform)
         if verb in {"el_type", "type"} and isinstance(args.get("element"), dict):
             return self.act(
                 target,
                 args["element"],
                 "el_type",
                 str(args.get("text", "")),
+                perform=perform,
             )
         if verb in {"el_focus", "focus"}:
             return {
@@ -1850,12 +1878,14 @@ class Accessibility:
                     region_values,
                     size_values,
                     roots,
+                    perform,
                 )
             if verb == "type":
                 return self._background_type(
                     target,
                     args,
                     roots,
+                    perform,
                 )
             if verb == "scroll":
                 return self._background_scroll(
@@ -1864,6 +1894,7 @@ class Accessibility:
                     region_values,
                     size_values,
                     roots,
+                    perform,
                 )
             return {
                 "ok": False,
@@ -1877,6 +1908,7 @@ class Accessibility:
         region: tuple[float, float, float, float],
         size: tuple[float, float],
         roots: list[Any],
+        perform=None,
     ) -> dict[str, Any]:
         x = _as_int(args.get("x"))
         y = _as_int(args.get("y"))
@@ -1920,6 +1952,7 @@ class Accessibility:
                 candidate.role,
                 allow_focus=False,
                 invoke_first=True,
+                perform=perform,
             )
             if result.get("ok"):
                 return result
@@ -1932,6 +1965,7 @@ class Accessibility:
         target: Target,
         args: dict[str, Any],
         roots: list[Any],
+        perform=None,
     ) -> dict[str, Any]:
         text = args.get("text", "")
         if not isinstance(text, str) or not text:
@@ -1956,7 +1990,7 @@ class Accessibility:
             return {"ok": False, "error": "invalid_target"}
         if not selected.enabled:
             return {"ok": False, "error": "element_disabled"}
-        return _type_text(selected.control, text)
+        return _type_text(selected.control, text, perform=perform)
 
     def _background_scroll(
         self,
@@ -1965,6 +1999,7 @@ class Accessibility:
         region: tuple[float, float, float, float],
         size: tuple[float, float],
         roots: list[Any],
+        perform=None,
     ) -> dict[str, Any]:
         x = _as_int(args.get("x"))
         y = _as_int(args.get("y"))
@@ -2006,12 +2041,12 @@ class Accessibility:
                 continue
             if not self._target_valid(target):
                 return {"ok": False, "error": "invalid_target"}
-            _attempted, ok = _pattern_call(
-                pattern,
-                "Scroll",
-                horizontal_amount,
-                vertical_amount,
+            allowed, (_attempted, ok) = _run_action(
+                perform,
+                lambda: _pattern_call(pattern, "Scroll", horizontal_amount, vertical_amount),
             )
+            if not allowed:
+                return {"ok": False, "error": "interrupted"}
             if ok:
                 return {"ok": True, "via": "ax-scroll"}
         return {

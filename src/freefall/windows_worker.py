@@ -37,12 +37,19 @@ def run_arguments(request: dict):
     """Validate the UI request before constructing any live backend."""
     if not isinstance(request, dict) or request.get("type") != "start":
         raise ValueError("expected a start request")
-    for name in ("text", "provider", "decider", "stt", "live_provider", "speech_voice"):
+    for name in ("text", "provider", "decider", "stt", "live_provider", "speech_voice", "tts_voice", "pointer_tolerance"):
         if name in request and (not isinstance(request[name], str) or len(request[name]) > 12000):
             raise ValueError(f"invalid {name}")
-    for name in ("live", "voice", "drive_consent", "realtime", "speech", "keep_alive"):
+    for name in ("live", "voice", "drive_consent", "realtime", "speech", "keep_alive", "confirmations"):
         if name in request and not isinstance(request[name], bool):
             raise ValueError(f"invalid {name}")
+    if request.get("speech_voice", "system") not in {"system", "openai"}:
+        raise ValueError("invalid speech_voice")
+    if request.get("pointer_tolerance", "standard") not in {"sensitive", "standard", "assistive"}:
+        raise ValueError("invalid pointer_tolerance")
+    speech_rate = request.get("speech_rate", 0.5)
+    if isinstance(speech_rate, bool) or not isinstance(speech_rate, (int, float)) or not 0 <= speech_rate <= 1:
+        raise ValueError("invalid speech_rate")
     display = request.get("display", 1)
     if type(display) is not int or not 0 <= display <= 64:
         raise ValueError("invalid display")
@@ -115,10 +122,10 @@ async def run_request(request: dict, source: TextIO, events: Events) -> int:
         options = dict(request)
         options.setdefault("drive_consent", request.get("live") is True)
         await client.open(options)
+        if args.text and args.text.strip():
+            await client.handle(dict(type="text", text=args.text))
         if request.get("realtime"):
             await client.handle(dict(type="live.start", provider=request.get("live_provider")))
-        elif args.text and args.text.strip():
-            await client.handle(dict(type="text", text=args.text))
         elif request.get("voice") and not request.get("keep_alive"):
             await client.handle(dict(type="voice.start"))
         keep_alive = request.get("keep_alive", False) or request.get("realtime", False)

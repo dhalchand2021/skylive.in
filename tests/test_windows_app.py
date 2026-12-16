@@ -15,7 +15,9 @@ def test_request_keeps_untrusted_text_as_data():
     request = app.build_request(text, "fake:demo", "local", display=2)
     assert request == dict(type="start", text=text, provider="fake:demo", decider="local",
                           live=False, display=2, voice=False, mode="dry-run", capture="screen",
-                          target=None, drive_consent=False, realtime=False, speech=False, keep_alive=True)
+                          target=None, drive_consent=False, realtime=False, speech=False, keep_alive=True,
+                          live_provider="", speech_voice="system", tts_voice="", speech_rate=0.5,
+                          confirmations=True, pointer_tolerance="standard")
 
 
 def test_blank_task_is_only_valid_for_microphone():
@@ -136,10 +138,16 @@ def test_extended_preferences_exclude_keys_and_consent(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "settings_path", lambda: tmp_path / "desktop.json")
     path = app.save_preferences("openai:test", "local", mode="drive", capture="app", target="notepad.exe",
                                 display=2, voice=True, realtime=False, speech=True, show_hotkey="Ctrl+Alt+F10",
-                                ptt_hotkey="F8", key="fixture-secret", drive_consent=True, arbitrary="ignored")
+                                ptt_hotkey="F8", live_provider="openai-realtime:test", speech_voice="openai",
+                                tts_voice="coral", speech_rate=0.7, confirmations=False,
+                                pointer_tolerance="assistive", key="fixture-secret", drive_consent=True,
+                                arbitrary="ignored")
     saved = app._saved_preferences()
     assert saved["mode"] == "drive" and saved["capture"] == "app" and saved["speech"]
     assert saved["show_hotkey"] == "Ctrl+Alt+F10"
+    assert saved["live_provider"] == "openai-realtime:test" and saved["speech_voice"] == "openai"
+    assert saved["tts_voice"] == "coral" and saved["speech_rate"] == 0.7
+    assert saved["confirmations"] is False and saved["pointer_tolerance"] == "assistive"
     assert not {"key", "drive_consent", "arbitrary"} & saved.keys()
     assert "fixture-secret" not in path.read_text()
 
@@ -244,10 +252,9 @@ def desktop(monkeypatch, tmp_path, tk_root):
         value._destroy()
 
 
-def connect(desktop, monkeypatch, *, voice=False):
+def connect(desktop, monkeypatch):
     process = FakeProcess()
     monkeypatch.setattr(ui.subprocess, "Popen", lambda *args, **kwargs: process)
-    desktop.voice.set(voice)
     desktop.task.insert("1.0", "First task")
     desktop._start()
     desktop._handle_worker_event(dict(type="ready", session="test", control="fixture"))
@@ -348,13 +355,27 @@ def test_gui_confirmations_queue_and_pause_declines_pending(desktop, monkeypatch
 
 
 def test_gui_ptt_repeats_and_release_are_balanced(desktop, monkeypatch):
-    process = connect(desktop, monkeypatch, voice=True)
+    process = connect(desktop, monkeypatch)
     desktop._ptt_press()
     desktop._ptt_press()
     desktop._ptt_release()
     desktop._ptt_release()
     assert process.messages()[-2:] == [dict(type="audio.start"), dict(type="audio.end")]
     assert not desktop._audio_started
+
+
+def test_gui_does_not_drop_ptt_or_text_while_a_task_is_active(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    desktop._update_task(dict(task_id="active", title="Working", state="active"))
+    assert str(desktop.talk_button["state"]) == "disabled"
+    assert str(desktop.start_button["state"]) == "disabled"
+    desktop._ptt_press()
+    desktop.task.insert("1.0", "Keep this for later")
+    desktop._start()
+    assert desktop.task.get("1.0", "end").strip() == "Keep this for later"
+    assert not any(message.get("type") in {"audio.start", "text"} for message in process.messages())
+    desktop._update_task(dict(task_id="active", title="Working", state="done"))
+    assert str(desktop.talk_button["state"]) == "normal"
 
 
 def test_gui_release_before_ready_does_not_start_audio(desktop, monkeypatch):
@@ -378,7 +399,7 @@ def test_gui_hold_through_ready_starts_audio_once(desktop, monkeypatch):
 
 
 def test_gui_realtime_toggle_uses_existing_session(desktop, monkeypatch):
-    process = connect(desktop, monkeypatch, voice=True)
+    process = connect(desktop, monkeypatch)
     desktop.realtime.set(True)
     desktop._toggle_realtime()
     desktop.realtime.set(False)
@@ -479,13 +500,12 @@ def test_gui_native_worker_events_and_speech_switch(desktop, monkeypatch):
 
 def test_gui_global_talk_shortcut_works_in_a_text_session(desktop, monkeypatch):
     process = connect(desktop, monkeypatch)
-    assert not desktop.voice.get()
+    assert process.messages()[0]["voice"] is False
     desktop.events.put(("shell", "talk.start"))
     desktop._drain_events()
     desktop.events.put(("shell", "talk.end"))
     desktop._drain_events()
     assert process.messages()[-2:] == [dict(type="audio.start"), dict(type="audio.end")]
-    assert desktop.voice.get()
 
 
 def test_gui_hotkey_settings_update_native_shell_and_local_binding(desktop):

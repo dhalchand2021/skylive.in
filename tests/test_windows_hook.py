@@ -30,7 +30,7 @@ def test_mouse_event_filtering():
     from freefall.act import interrupt_win as I
 
     info = I.MSLLHOOKSTRUCT(wintypes.POINT(10, 20), 0, 0, 0, 0)
-    assert I.mouse_event(I.WM_MOUSEMOVE, info) == ("mouse_move", False)
+    assert I.mouse_event(I.WM_MOUSEMOVE, info) == ("mouse_move", False, 10.0, 20.0)
     assert I.mouse_event(I.WM_LBUTTONDOWN, info) == ("mouse_down", False)
     assert I.mouse_event(I.WM_RBUTTONDOWN, info) == ("mouse_down", False)
     assert I.mouse_event(I.WM_MBUTTONDOWN, info) == ("mouse_down", False)
@@ -39,7 +39,19 @@ def test_mouse_event_filtering():
     assert I.mouse_event(I.WM_MOUSEHWHEEL, info) == ("scroll", False)
     assert I.mouse_event(0x0202, info) is None  # button up: not part of the tap
     info.dwExtraInfo = OUR_TAG
-    assert I.mouse_event(I.WM_MOUSEMOVE, info) == ("mouse_move", True)
+    assert I.mouse_event(I.WM_MOUSEMOVE, info) == ("mouse_move", True, 10.0, 20.0)
+
+
+def test_monitor_passes_mouse_motion_coordinates_to_tolerance_callback():
+    from freefall.act.interrupt import UserInputMonitor
+    from freefall.safety.killswitch import KillSwitch
+
+    moves, events = [], []
+    mon = UserInputMonitor(KillSwitch(), on_user_input=events.append,
+                           on_mouse_move=lambda x, y: moves.append((x, y)))
+    mon.handle("mouse_move", None, tagged=False, now=1.0, position=(125.0, -40.0))
+    assert moves == [(125.0, -40.0)]
+    assert events == []
 
 
 def test_esc_keycode_is_windows_vk_escape():

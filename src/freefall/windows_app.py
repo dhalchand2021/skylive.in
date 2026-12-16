@@ -42,7 +42,7 @@ def _clean_preferences(value: object) -> dict:
         return {}
     clean = {
         key: value[key].strip()
-        for key in ("provider", "decider", "show_hotkey", "ptt_hotkey")
+        for key in ("provider", "decider", "show_hotkey", "ptt_hotkey", "live_provider", "tts_voice")
         if isinstance(value.get(key), str) and value[key].strip()
     }
     for key in ("show_hotkey", "ptt_hotkey"):
@@ -53,13 +53,19 @@ def _clean_preferences(value: object) -> dict:
                 clean[key] = parse_hotkey(clean[key]).label
             except ValueError:
                 clean.pop(key)
-    clean.update({key: value[key] for key in ("voice", "realtime", "speech") if type(value.get(key)) is bool})
+    clean.update({key: value[key] for key in ("realtime", "speech", "confirmations") if type(value.get(key)) is bool})
     if value.get("mode") in MODES.values():
         clean["mode"] = value["mode"]
     if value.get("capture") in CAPTURES.values():
         clean["capture"] = value["capture"]
     if type(value.get("display")) is int and value["display"] > 0:
         clean["display"] = value["display"]
+    if value.get("speech_voice") in {"system", "openai"}:
+        clean["speech_voice"] = value["speech_voice"]
+    if type(value.get("speech_rate")) in (int, float) and 0 <= value["speech_rate"] <= 1:
+        clean["speech_rate"] = float(value["speech_rate"])
+    if value.get("pointer_tolerance") in {"sensitive", "standard", "assistive"}:
+        clean["pointer_tolerance"] = value["pointer_tolerance"]
     if "target" in value:
         try:
             clean["target"] = normalize_target(value["target"])
@@ -117,7 +123,9 @@ def build_request(task: str, provider: str, decider: str, *, live: bool = False,
                   display: int = 1, voice: bool = False, mode: str | None = None,
                   capture: str = "screen", target: int | str | None = None,
                   drive_consent: bool | None = None, realtime: bool = False,
-                  speech: bool = False) -> dict:
+                  speech: bool = False, live_provider: str = "", speech_voice: str = "system",
+                  tts_voice: str = "", speech_rate: float = 0.5, confirmations: bool = True,
+                  pointer_tolerance: str = "standard") -> dict:
     """Task data travels over the child's stdin, never through a shell."""
     task = task.strip()
     provider, decider = provider.strip(), decider.strip()
@@ -125,6 +133,17 @@ def build_request(task: str, provider: str, decider: str, *, live: bool = False,
         raise ValueError("Enter a task or use the microphone.")
     if not provider or not decider:
         raise ValueError("Choose a planner and safety checker.")
+    live_provider, tts_voice = live_provider.strip(), tts_voice.strip()
+    if len(live_provider) > 12000 or len(tts_voice) > 256:
+        raise ValueError("Live provider or speech voice is too long.")
+    if speech_voice not in {"system", "openai"}:
+        raise ValueError("Choose the system or OpenAI speech engine.")
+    if isinstance(speech_rate, bool) or not isinstance(speech_rate, (int, float)) or not 0 <= speech_rate <= 1:
+        raise ValueError("Speech rate must be from 0 to 1.")
+    if type(confirmations) is not bool:
+        raise ValueError("Confirmations must be enabled or disabled.")
+    if pointer_tolerance not in {"sensitive", "standard", "assistive"}:
+        raise ValueError("Choose a pointer tolerance.")
     selected_mode = mode if mode is not None else ("drive" if live else "dry-run")
     consent = drive_consent is True or (drive_consent is None and mode is None and live is True)
     if selected_mode not in MODES.values():
@@ -142,6 +161,9 @@ def build_request(task: str, provider: str, decider: str, *, live: bool = False,
                 mode=selected_mode, capture=capture, target=target,
                 drive_consent=selected_mode == "drive" and consent, voice=bool(voice or realtime),
                 realtime=bool(realtime), speech=bool(speech), keep_alive=True,
+                live_provider=live_provider, speech_voice=speech_voice, tts_voice=tts_voice,
+                speech_rate=float(speech_rate), confirmations=confirmations,
+                pointer_tolerance=pointer_tolerance,
                 live=selected_mode == "drive")
 
 
@@ -165,7 +187,8 @@ def worker_command() -> list[str]:
 
 
 def credential_environment(provider: str, decider: str, *, include_stt: bool = False,
-                           include_live: bool = False, include_speech: bool = False) -> dict[str, str]:
+                           include_live: bool = False, include_speech: bool = False,
+                           live_provider: str | None = None) -> dict[str, str]:
     """Saved credentials are handed only to the worker, never logged."""
     from .cli import _key_vendor
     from .windows_credentials import get_key
@@ -176,7 +199,7 @@ def credential_environment(provider: str, decider: str, *, include_stt: bool = F
     if include_stt:
         specs.append(cfg.stt)
     if include_live:
-        specs.extend((cfg.live_provider, cfg.grounder))
+        specs.extend((live_provider or cfg.live_provider, cfg.grounder))
     if include_speech:
         specs.append(getattr(cfg, "tts", ""))
     for vendor in dict.fromkeys(_key_vendor(spec) for spec in specs if spec):

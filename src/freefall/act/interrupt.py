@@ -24,10 +24,12 @@ class UserInputMonitor:
         killswitch: KillSwitch,
         on_user_input: Callable[[str], None] | None = None,
         on_kill: Callable[[], None] | None = None,
+        on_mouse_move: Callable[[float, float], None] | None = None,
     ):
         self.killswitch = killswitch
         self.on_user_input = on_user_input
         self.on_kill = on_kill
+        self.on_mouse_move = on_mouse_move
         self.last_user_input: float | None = None  # time.monotonic
         self.user_events = 0
         self.error: str | None = None
@@ -36,7 +38,8 @@ class UserInputMonitor:
         self._ready = threading.Event()
 
     # Exposed for tests: feed a synthetic event description.
-    def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None) -> None:
+    def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None,
+               position: tuple[float, float] | None = None) -> None:
         if tagged:
             return
         now = time.monotonic() if now is None else now
@@ -46,7 +49,9 @@ class UserInputMonitor:
                 return
         self.last_user_input = now
         self.user_events += 1
-        if self.on_user_input:
+        if kind == "mouse_move" and position is not None and self.on_mouse_move:
+            self.on_mouse_move(float(position[0]), float(position[1]))
+        elif self.on_user_input:
             self.on_user_input(kind)
 
     def idle_for(self) -> float:

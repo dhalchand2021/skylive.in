@@ -53,10 +53,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -D
 
 | 功能 | 行为及限制 |
 | --- | --- |
-| Dry-run | 读取当前画面并规划，记录拟执行命令，不注入输入。离线 Demo 仅用于此模式。 |
+| Dry-run | 读取当前画面并规划，记录拟执行命令，不注入输入。执行中真实键盘/点击/滚轮操作会中断；指针移动按下方容差判定。离线 Demo 仅用于此模式。 |
 | Guide | 通过屏幕标记、指引和任务记录提供协助；不会代替用户点击/打字。 |
-| Drive | 需要每次会话明确允许控制；使用 SendInput，真实用户操作会中断，Esc 一秒内两次急停。钩子不可用时拒绝 Drive。 |
-| Background | 必须选择目标 app，通过 UIA 的受支持元素操作处理目标；无元素/不支持的操作会报错，不退回全屏坐标注入。 |
+| Drive | 需要每次会话明确允许控制；使用 SendInput，真实用户键鼠操作会中断，Esc 一秒内两次急停。钩子不可用时拒绝 Drive。 |
+| Background | 必须选择目标 app，通过 UIA 的受支持元素操作处理目标；无元素/不支持的操作会报错，不退回全屏坐标注入。用户可继续操作其他 app；打开 app/文件夹时向 Windows 请求不切换前台。 |
 | Private | 选择目标 app，使用 UIA 列举其窗口，再以 MSS 桌面采集与 PrintWindow 窗口内容合成目标画面；采集失败不退回整屏，也不会写入截图文件。最小化、受保护内容、某些 GPU/UWP 渲染和多窗口场景可能没有可用帧；当前不使用 Windows.Graphics.Capture。 |
 | 任务 | 同一 worker 保持 v1 Session，多轮文本、任务状态/备注、停止和已有任务操作共用会话与 SQLite 数据。 |
 | MCP | `freefall mcp` 通过 stdio 暴露观察、任务、act 与 stop 等工具；桌面会话运行时连接其本地 v1 控制端点，无会话时使用本地 Session。Drive 仍需桌面明确授权。 |
@@ -70,6 +70,8 @@ UIA 能力依赖目标 app 暴露的 accessibility 元素，不保证每个应�
 
 托盘菜单提供显示主窗口、停止任务和退出。关闭主窗口会隐藏到托盘；托盘不可用时关闭会退出。
 显示快捷键和按住说话的快捷键可以在设置中调整；注册冲突会报告，不作为已成功注册处理。
+设置可以选择实时 Live provider、系统 SAPI 或 OpenAI 语音、音色与速度，并可开关高风险操作确认。
+指针容差有三档：Sensitive（2 次移动）、Standard（3 次/0.25 秒）和 Assistive（3 次/0.5 秒且直线移动至少 48 像素）。键盘、点击与滚轮输入不受容差影响。Dry-run 与 Drive 会在用户接管时中断；Background 允许用户继续操作其他应用。任务执行期间，提交按钮和 PTT 暂停使用；正在编辑的文本保留，待当前任务结束后可发送。
 
 在界面保存的 provider 密钥使用当前用户的 Windows Credential Manager；桌面设置只保存模型、
 模式、快捷键等偏好，不保存密钥或 Drive 许可。worker 通过进程环境获得所需密钥，日志会脱敏。
@@ -86,13 +88,14 @@ $env:OPENAI_API_KEY = '你的密钥'
 
 ## PTT、语音输出与 Live
 
-PTT 按住录音、松开提交 STT，与桌面的持续会话共用任务状态。实时语音（Live）使用所选
+PTT 按住录音、松开提交 STT，与桌面的持续会话共用任务状态。实时语音（Live）使用设置中的
 实时 provider，把麦克风 PCM 送往实时会话，并处理返回的音频/文字/工具事件。
 Live 需要相应 provider、模型及密钥，离线 Demo 冒烟不验证云端服务。
 
 音频使用 24 kHz、mono、PCM16 的 sounddevice RawInputStream/RawOutputStream 路径，
 不依赖 numpy；便携包默认带 PortAudio。系统 TTS 使用 SAPI 和 Windows 已安装语音，
-可选云端 TTS 需要对应配置与密钥。缺少系统语音、没有音频设备、设备独占或隐私设置禁用
+可选 OpenAI 云端 TTS 需要对应配置与密钥；音色可从安装的 SAPI 语音或 OpenAI 音色中选择，
+语速可调。缺少系统语音、没有音频设备、设备独占或隐私设置禁用
 会报告实际错误；打包成功不代表该机器的麦克风/扬声器或每个云端 provider 已可用。
 
 可在 Windows 设置中允许桌面应用使用麦克风；某些远程/服务会话没有可打开的音频设备。

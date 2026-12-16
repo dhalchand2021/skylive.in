@@ -31,6 +31,17 @@ def test_fake_never_runs_live():
         worker.run_arguments(dict(type="start", text="hi", provider="fake:demo", live=True))
 
 
+def test_session_preferences_are_validated_and_live_provider_is_applied():
+    args, config = worker.run_arguments(dict(type="start", text="hi", provider="openai:test",
+        live_provider="openai-realtime:test", speech_voice="openai", tts_voice="coral", speech_rate=0.8,
+        confirmations=False, pointer_tolerance="assistive"))
+    assert args.text == "hi" and config.live_provider == "openai-realtime:test"
+    for invalid in (dict(speech_voice="invalid"), dict(speech_rate=True), dict(speech_rate=1.1),
+                    dict(pointer_tolerance="invalid"), dict(confirmations="false")):
+        with pytest.raises(ValueError):
+            worker.run_arguments(dict(type="start", text="hi", **invalid))
+
+
 def test_worker_defaults_to_dry_run_and_user_run_folder(tmp_path):
     args, config = worker.run_arguments(dict(type="start", text="hi"))
     assert not args.live and config.dry_run
@@ -53,6 +64,21 @@ def test_persistent_voice_session_waits_for_explicit_talk_input(monkeypatch):
     status = asyncio.run(worker.run_request(dict(type="start", voice=True, keep_alive=True),
         io.StringIO('{"type":"shutdown"}\n'), worker.Events(io.StringIO())))
     assert status == 0 and messages == []
+
+
+def test_start_text_is_preserved_when_realtime_is_also_requested(monkeypatch):
+    messages = []
+
+    class Client(LegacyTestClient):
+        async def handle(self, message):
+            messages.append(message)
+
+    monkeypatch.setattr(worker, "WindowsSession", lambda cfg, events: Client(cfg, events))
+    status = asyncio.run(worker.run_request(
+        dict(type="start", text="First task", realtime=True, keep_alive=True),
+        io.StringIO('{"type":"shutdown"}\n'), worker.Events(io.StringIO())))
+    assert status == 0
+    assert messages == [dict(type="text", text="First task"), dict(type="live.start", provider=None)]
 
 
 @pytest.mark.parametrize("source", ['{"type":"stop"}\n', ""])

@@ -539,11 +539,14 @@ def launch_open_target(
     target: OpenTarget,
     *,
     launcher: Callable[[str], object] | None = None,
+    no_activate: bool = False,
 ) -> None:
     """Launch a resolved target with no shell and no extra arguments.
 
-    The default launcher is ``os.startfile(path)``. A custom launcher is
-    accepted for tests; it also receives only the single validated path.
+    The default launcher is ``os.startfile(path)``. In Background mode,
+    ``no_activate`` asks the Windows shell to show the target without taking
+    foreground focus. A custom launcher is accepted for tests; it receives
+    only the single validated path.
     """
     if launcher is not None:
         launcher(_validate_target_lexically(target))
@@ -561,7 +564,11 @@ def launch_open_target(
         raise OpenError("os.startfile is not available on this platform")
     # One path argument only. os.startfile invokes ShellExecute without a
     # command interpreter, so no quoting, expansion, or argument parsing occurs.
-    startfile(path)
+    # SW_SHOWNOACTIVATE preserves the foreground app in Background mode.
+    if no_activate:
+        startfile(path, show_cmd=4)
+    else:
+        startfile(path)
 
 
 def open_windows_target(
