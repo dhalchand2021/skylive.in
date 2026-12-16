@@ -1,7 +1,7 @@
 //! `freefall-windows windows` and `freefall-windows elements <app>`: show on
-//! this terminal what process identity and UI Automation read, so the built
-//! backends can be checked on a real machine before capture and input exist.
-//! Nothing is sent anywhere and nothing is acted on.
+//! this terminal what process identity and UI Automation read. The `windows`
+//! and `elements` commands are read-only diagnostics; session capture and
+//! input use the real Windows backends.
 
 use crate::{proc, wnd};
 

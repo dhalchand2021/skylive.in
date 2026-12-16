@@ -12,11 +12,13 @@
 //!   target's windows; password fields are never read. Background-mode
 //!   actions through UIA patterns (Invoke, Toggle, SelectionItem,
 //!   ExpandCollapse, Value, Focus), without the pointer. Built.
-//! - capture ([`capture`]): full-screen pixels from the selected monitor;
-//!   Private mode renders only the bound process's windows and composites
-//!   them on black. No target window means no frame.
-//! - input ([`input`]): tagged SendInput records in Drive mode. Background
-//!   mode remains UI Automation only.
+//! - capture ([`capture`]): full-screen pixels from the selected monitor via
+//!   Win32 GDI; Private mode uses PrintWindow for bound-process windows and
+//!   composites their allowed rectangles on black. A failed or stale target
+//!   render produces no private frame.
+//! - input ([`input`]): tagged SendInput records in Drive mode, with a fresh
+//!   pid plus creation-time check for a private target before each batch.
+//!   Background mode remains UI Automation only.
 //!
 //! `freefall-windows --fake` remains available for a no-capture protocol run.
 //! `freefall-windows windows` and `freefall-windows elements <app>` inspect
@@ -45,7 +47,7 @@ pub fn real_backends() -> Result<Backends, String> {
     {
         wnd::dpi_aware();
         Ok(Backends {
-            capture: Box::new(capture::WindowsCapture::new()),
+            capture: Box::new(capture::WindowsCapture::new()?),
             ax: Box::new(uia_win::UiaAccessibility::new()?),
             input: Box::new(input::WindowsInput),
             probe: Box::new(proc::WinProbe),

@@ -7,10 +7,10 @@
 //! the wire protocol.
 
 use std::ffi::c_void;
-use std::mem::{size_of, transmute};
+use std::mem::size_of;
 
 use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::privacy::{CapturePlan, WindowInfo};
+use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
 
 use crate::wnd;
@@ -26,7 +26,7 @@ const CAPTUREBLT: u32 = 0x4000_0000;
 const DIB_RGB_COLORS: u32 = 0;
 const BI_RGB: u32 = 0;
 const PW_RENDERFULLCONTENT: u32 = 2;
-const MAX_FRAME_PIXELS: u64 = 100_000_000;
+const MAX_FRAME_PIXELS: u64 = 16_000_000;
 const PIXEL_FORMAT_24BPP_RGB: i32 = 0x0002_1808;
 const STREAM_SEEK_SET: u32 = 0;
 const STREAM_SEEK_END: u32 = 2;
@@ -101,7 +101,13 @@ impl Bounds {
             return None;
         }
         let out = Self { left: left as i32, top: top as i32, right: right as i32, bottom: bottom as i32 };
-        (out.right > out.left && out.bottom > out.top).then_some(out)
+        out.valid().then_some(out)
+    }
+
+    fn valid(self) -> bool {
+        let width = i64::from(self.right) - i64::from(self.left);
+        let height = i64::from(self.bottom) - i64::from(self.top);
+        width > 0 && width <= i64::from(i32::MAX) && height > 0 && height <= i64::from(i32::MAX)
     }
 
     fn intersect(self, other: Self) -> Option<Self> {
@@ -132,6 +138,7 @@ struct Monitor {
     id: u32,
     bounds: Bounds,
     primary: bool,
+    device: [u16; 32],
 }
 
 impl Monitor {
@@ -153,6 +160,7 @@ unsafe extern "system" {
     fn GetDC(hwnd: Hwnd) -> Hdc;
     fn ReleaseDC(hwnd: Hwnd, dc: Hdc) -> i32;
     fn PrintWindow(hwnd: Hwnd, dc: Hdc, flags: u32) -> i32;
+    fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
 }
 
 #[link(name = "gdi32")]
@@ -178,10 +186,15 @@ unsafe extern "system" fn collect_monitor(monitor: Hmonitor, _dc: Hdc, _rect: *m
         device: [0; 32],
     };
     if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+        let bounds = Bounds { left: info.monitor.left, top: info.monitor.top, right: info.monitor.right, bottom: info.monitor.bottom };
+        if !bounds.valid() {
+            return 1;
+        }
         out.push(Monitor {
             id: 0,
-            bounds: Bounds { left: info.monitor.left, top: info.monitor.top, right: info.monitor.right, bottom: info.monitor.bottom },
+            bounds,
             primary: info.flags & 1 != 0,
+            device: info.device,
         });
     }
     1
@@ -214,9 +227,7 @@ struct Bitmap {
 
 impl Bitmap {
     fn new(width: i32, height: i32) -> Result<Self, String> {
-        if width <= 0 || height <= 0 || (width as u64) * (height as u64) > MAX_FRAME_PIXELS {
-            return Err("capture dimensions are outside the supported range".into());
-        }
+        frame_layout(width as usize, height as usize)?;
         let screen = unsafe { GetDC(std::ptr::null_mut()) };
         if screen.is_null() {
             return Err("GetDC could not access the interactive desktop".into());
@@ -251,8 +262,8 @@ impl Bitmap {
             unsafe { SelectObject(self.dc, self.old) };
             self.selected = false;
         }
-        let stride = ((self.width as usize * 3) + 3) & !3;
-        let mut pixels = vec![0u8; stride * self.height as usize];
+        let (_, bytes) = frame_layout(self.width as usize, self.height as usize)?;
+        let mut pixels = vec![0u8; bytes];
         let mut info = BitmapInfo {
             header: BitmapInfoHeader {
                 size: size_of::<BitmapInfoHeader>() as u32,
@@ -304,6 +315,29 @@ fn stride(width: usize) -> usize {
     (width * 3 + 3) & !3
 }
 
+fn frame_layout(width: usize, height: usize) -> Result<(usize, usize), String> {
+    let pixels = (width as u64).checked_mul(height as u64);
+    if width == 0 || height == 0 || !matches!(pixels, Some(n) if n <= MAX_FRAME_PIXELS) {
+        return Err("capture dimensions are outside the supported range".into());
+    }
+    let row = width
+        .checked_mul(3)
+        .and_then(|n| n.checked_add(3))
+        .map(|n| n & !3)
+        .ok_or("capture row size overflow")?;
+    let bytes = row.checked_mul(height).ok_or("capture buffer size overflow")?;
+    Ok((row, bytes))
+}
+
+fn window_is_bound(hwnd: Hwnd, binding: TargetBinding) -> bool {
+    let mut pid = 0u32;
+    if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid != binding.pid {
+        return false;
+    }
+    use freefall_client_core::privacy::ProcessProbe;
+    crate::proc::WinProbe.start_time(pid) == Some(binding.start_time)
+}
+
 fn capture_display(bounds: Bounds) -> Result<(Vec<u8>, usize, usize), String> {
     let mut bitmap = Bitmap::new(bounds.width(), bounds.height())?;
     if unsafe {
@@ -315,12 +349,20 @@ fn capture_display(bounds: Bounds) -> Result<(Vec<u8>, usize, usize), String> {
     Ok((bitmap.pixels()?, stride(bounds.width() as usize), bounds.width() as usize))
 }
 
-fn capture_window(hwnd: isize, bounds: Bounds) -> Result<(Vec<u8>, usize, usize), String> {
+fn capture_window(hwnd: isize, bounds: Bounds, owner: TargetBinding) -> Result<(Vec<u8>, usize, usize), String> {
     let mut bitmap = Bitmap::new(bounds.width(), bounds.height())?;
-    if unsafe { PrintWindow(hwnd as Hwnd, bitmap.dc, PW_RENDERFULLCONTENT) } == 0 {
+    let hwnd = hwnd as Hwnd;
+    if !window_is_bound(hwnd, owner) {
+        return Err("target window ownership changed before PrintWindow".into());
+    }
+    if unsafe { PrintWindow(hwnd, bitmap.dc, PW_RENDERFULLCONTENT) } == 0 {
         return Err("PrintWindow could not render a target window".into());
     }
-    Ok((bitmap.pixels()?, stride(bounds.width() as usize), bounds.width() as usize))
+    let pixels = bitmap.pixels()?;
+    if !window_is_bound(hwnd, owner) {
+        return Err("target window ownership changed during PrintWindow".into());
+    }
+    Ok((pixels, stride(bounds.width() as usize), bounds.width() as usize))
 }
 
 fn composite(
@@ -400,11 +442,15 @@ impl Drop for GdiImage {
 
 unsafe fn stream_method<T: Copy>(stream: *mut IStream, index: usize) -> T {
     let entry = unsafe { *(*stream).vtable.add(index) };
-    unsafe { transmute::<*const c_void, T>(entry) }
+    assert_eq!(size_of::<T>(), size_of::<*const c_void>());
+    unsafe { std::mem::transmute_copy::<*const c_void, T>(&entry) }
 }
 
 fn encode_jpeg(pixels: &[u8], width: usize, height: usize) -> Result<Vec<u8>, String> {
-    let stride_bytes = stride(width);
+    let (stride_bytes, expected_bytes) = frame_layout(width, height)?;
+    if pixels.len() != expected_bytes || stride_bytes > i32::MAX as usize {
+        return Err("capture buffer does not match its dimensions".into());
+    }
     let (mut token, input) = (
         0usize,
         GdiplusStartupInput { version: 1, debug_callback: std::ptr::null_mut(), suppress_background_thread: 0, suppress_external_codecs: 0 },
@@ -464,18 +510,16 @@ pub struct WindowsCapture {
 }
 
 impl WindowsCapture {
-    pub fn new() -> Self {
-        Self { monitors: monitors() }
+    pub fn new() -> Result<Self, String> {
+        let monitors = monitors();
+        if monitors.is_empty() {
+            return Err("Windows reports no available display".into());
+        }
+        Ok(Self { monitors })
     }
 
     fn monitor(&self, display: u32) -> Option<Monitor> {
         self.monitors.iter().copied().find(|m| m.id == display)
-    }
-}
-
-impl Default for WindowsCapture {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -492,8 +536,17 @@ impl Capture for WindowsCapture {
         wnd::list().into_iter().map(|w| w.info).collect()
     }
 
+    fn resolve_target(&self, query: &str) -> Option<(freefall_client_core::privacy::TargetBinding, String)> {
+        let windows = wnd::list();
+        wnd::resolve(&windows, query, &crate::proc::image_path)
+    }
+
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let monitor = self.monitor(display).ok_or("unknown display")?;
+        let current = monitors().into_iter().find(|m| m.id == display).ok_or("selected display is no longer available")?;
+        if current.bounds != monitor.bounds || current.device != monitor.device {
+            return Err("selected display changed; start a new session".into());
+        }
         let region = Bounds::from_xywh(plan.region).ok_or("invalid capture region")?;
         let monitor_region = region.intersect(monitor.bounds).ok_or("capture region is outside the selected display")?;
         if monitor_region != region {
@@ -501,33 +554,42 @@ impl Capture for WindowsCapture {
         }
         let width = region.width() as usize;
         let height = region.height() as usize;
-        let raw = if let (Some(owner), Some(keep)) = (plan.owner, plan.keep.as_ref()) {
-            let row = stride(width);
-            let mut canvas = vec![0u8; row * height]; // private mode starts black
-            let mut captured = 0usize;
-            // EnumWindows is front-to-back; compose in reverse so the front
-            // target window is the last one painted where target windows overlap.
-            let mut windows = wnd::list();
-            windows.reverse();
-            for window in windows.into_iter().filter(|w| w.info.owner == owner && w.info.on_screen) {
-                let Some(window_bounds) = Bounds::from_xywh(window.info.rect) else { continue };
-                let Ok((pixels, _source_stride, _source_width)) = capture_window(window.hwnd, window_bounds) else { continue };
-                for allowed_rect in keep {
-                    if let Some(allowed) = Bounds::from_xywh(*allowed_rect) {
-                        composite(&mut canvas, region, &pixels, window_bounds, allowed);
-                        if window_bounds.intersect(allowed).and_then(|r| r.intersect(region)).is_some() {
+        if (width as u64) * (height as u64) > MAX_FRAME_PIXELS {
+            return Err("capture region exceeds the brain's 16 megapixel frame limit".into());
+        }
+        let raw = match (plan.owner, plan.keep.as_ref(), plan.windows) {
+            (Some(owner), Some(keep), Some(window_count)) if !keep.is_empty() && window_count > 0 => {
+                let (_, bytes) = frame_layout(width, height)?;
+                let mut canvas = vec![0u8; bytes]; // private mode starts black
+                let allowed: Vec<Bounds> = keep
+                    .iter()
+                    .map(|rect| Bounds::from_xywh(*rect).ok_or("invalid private capture mask"))
+                    .collect::<Result<_, _>>()?;
+                let mut captured = 0usize;
+                // EnumWindows is front-to-back; compose in reverse so the front
+                // target window is the last one painted where target windows overlap.
+                let mut windows = wnd::list();
+                windows.reverse();
+                for window in windows.into_iter().filter(|w| w.info.owner == owner && w.info.on_screen) {
+                    let window_bounds = Bounds::from_xywh(window.info.rect).ok_or("invalid target window bounds")?;
+                    if !allowed.iter().any(|rect| window_bounds.intersect(*rect).and_then(|r| r.intersect(region)).is_some()) {
+                        continue;
+                    }
+                    let (pixels, _source_stride, _source_width) = capture_window(window.hwnd, window_bounds, owner)?;
+                    for rect in &allowed {
+                        composite(&mut canvas, region, &pixels, window_bounds, *rect);
+                        if window_bounds.intersect(*rect).and_then(|r| r.intersect(region)).is_some() {
                             captured += 1;
                         }
                     }
                 }
+                if captured == 0 {
+                    return Err("no target window could be rendered".into());
+                }
+                canvas
             }
-            if captured == 0 {
-                return Err("no target window could be rendered".into());
-            }
-            canvas
-        } else {
-            let (pixels, _, _) = capture_display(region)?;
-            pixels
+            (None, None, None) => capture_display(region)?.0,
+            _ => return Err("invalid capture plan".into()),
         };
         let jpeg = encode_jpeg(&raw, width, height)?;
         Ok(Frame {
@@ -563,5 +625,14 @@ mod tests {
         assert_eq!(Bounds::from_xywh([1.0, 2.0, 3.0, 4.0]), Some(Bounds { left: 1, top: 2, right: 4, bottom: 6 }));
         assert!(Bounds::from_xywh([f64::NAN, 0.0, 2.0, 2.0]).is_none());
         assert!(Bounds::from_xywh([0.0, 0.0, 0.0, 2.0]).is_none());
+        assert!(Bounds::from_xywh([i32::MIN as f64, 0.0, u32::MAX as f64, 1.0]).is_none());
+    }
+
+    #[test]
+    fn frame_layout_checks_pixel_limits_and_row_padding() {
+        assert_eq!(frame_layout(1, 1), Ok((4, 4)));
+        assert_eq!(frame_layout(2, 2), Ok((8, 16)));
+        assert!(frame_layout(0, 1).is_err());
+        assert!(frame_layout(100_000_001, 1).is_err());
     }
 }

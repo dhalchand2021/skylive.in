@@ -79,7 +79,12 @@ pub fn is_extended(key: &str) -> bool {
 /// desktop (`origin`, `size` from SM_X/YVIRTUALSCREEN, SM_CX/CYVIRTUALSCREEN),
 /// aiming inside the target pixel.
 pub fn absolute(point: f64, origin: i32, size: i32) -> Result<i32, String> {
-    let pixel = point.floor() as i64 - origin as i64;
+    if !point.is_finite() {
+        return Err("pointer coordinate is not finite".into());
+    }
+    let pixel = (point.floor() as i64)
+        .checked_sub(i64::from(origin))
+        .ok_or("pointer coordinate is outside the addressable Windows desktop")?;
     if !(0 < size && size <= 65536 && 0 <= pixel && pixel < size as i64) {
         return Err("pointer outside the addressable Windows desktop".into());
     }
@@ -112,6 +117,17 @@ fn buttons(b: Button) -> (u32, u32) {
 /// Planned events to SendInput records. Keys that need the target's layout
 /// are refused here; the real backend resolves them first.
 pub fn records(events: &[PlannedEvent], screen: VirtualScreen) -> Result<Vec<Record>, String> {
+    records_with_layout(events, screen, |c| Err(format!("key {c:?} needs the target's keyboard layout")))
+}
+
+/// Plan events using a caller-supplied mapping for punctuation whose virtual
+/// key depends on the active keyboard layout. The resolver should refuse any
+/// mapping that would require an extra modifier.
+pub fn records_with_layout(
+    events: &[PlannedEvent],
+    screen: VirtualScreen,
+    mut resolve_layout: impl FnMut(char) -> Result<u16, String>,
+) -> Result<Vec<Record>, String> {
     let mut out = Vec::new();
     for e in events {
         match e {
@@ -139,7 +155,7 @@ pub fn records(events: &[PlannedEvent], screen: VirtualScreen) -> Result<Vec<Rec
             PlannedEvent::KeyDown { key } | PlannedEvent::KeyUp { key } => {
                 let vk = match virtual_key(key)? {
                     Vk::Code(vk) => vk,
-                    Vk::NeedsLayout(c) => return Err(format!("key {c:?} needs the target's keyboard layout")),
+                    Vk::NeedsLayout(c) => resolve_layout(c)?,
                 };
                 let mut flags = if is_extended(key) { KEYEVENTF_EXTENDEDKEY } else { 0 };
                 if matches!(e, PlannedEvent::KeyUp { .. }) {
@@ -186,6 +202,9 @@ mod tests {
         assert!(absolute(1920.0, 0, 1920).is_err());
         assert!(absolute(-1.0, 0, 1920).is_err());
         assert!(absolute(0.0, 0, 70000).is_err());
+        assert!(absolute(f64::NAN, 0, 1920).is_err());
+        assert!(absolute(f64::INFINITY, 0, 1920).is_err());
+        assert!(absolute(-1.0e300, 1920, 1920).is_err());
     }
 
     #[test]
@@ -209,5 +228,9 @@ mod tests {
         }
         assert_eq!(records(&ev(PlannedEvent::Scroll { dx: 0, dy: 273 }), screen).unwrap().len(), 1);
         assert!(records(&ev(PlannedEvent::KeyDown { key: ";".into() }), screen).is_err());
+        assert_eq!(
+            records_with_layout(&ev(PlannedEvent::KeyDown { key: ";".into() }), screen, |_| Ok(0xBA)).unwrap(),
+            vec![Record::Key { vk: 0xBA, scan: 0, flags: 0 }]
+        );
     }
 }
