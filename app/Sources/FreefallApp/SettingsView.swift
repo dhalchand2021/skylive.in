@@ -21,7 +21,6 @@ struct SettingsView: View {
     }
 
     @ObservedObject var state: AppState
-    @ViewState var pane: Pane? = .general
     @StateObject var mic = MicrophonePermission()
     @StateObject var appNotes = AppNotesModel()
     @ViewState var reportNote: String?
@@ -32,7 +31,7 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(Pane.allCases, selection: $pane) { p in
+            List(Pane.allCases, selection: $state.settingsPane) { p in
                 Label {
                     Text(p.rawValue).font(T.body)
                 } icon: {
@@ -45,7 +44,7 @@ struct SettingsView: View {
             .navigationSplitViewColumnWidth(170)
         } detail: {
             Group {
-                switch pane ?? .general {
+                switch state.settingsPane ?? .general {
                 case .general: general
                 case .models: models
                 case .safety: safety
@@ -58,7 +57,7 @@ struct SettingsView: View {
             .formStyle(.grouped)
             .toggleStyle(CanopySwitch())
             .safeAreaInset(edge: .top, spacing: 0) {
-                Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
+                Text((state.settingsPane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.top, 14)
             }
@@ -71,7 +70,8 @@ struct SettingsView: View {
         Form {
             Section(header: FormHeader("Behaviour")) {
                 LabeledContent("Input mode") {
-                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
+                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent) { state.settingsPane = .safety }
+                        .frame(width: 320)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {

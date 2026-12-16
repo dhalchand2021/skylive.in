@@ -31,14 +31,29 @@ struct Keycap: View {
 }
 
 /// Dry-run | Background | Drive | Guide, styled like the mock (white selected segment on a sunken track).
+/// Drive is dimmed until "Allow Drive mode" is on; choosing it then calls `driveLocked`,
+/// which shows that setting, and the mode stays as it was.
 struct ModeSegments: View {
+    /// The tooltip of the dimmed Drive segment: where the setting is, and why it is off by default.
+    static let driveLockedHelp = "Turn on Allow Drive mode in Settings > Safety (it uses your real mouse and keyboard)"
+    /// What VoiceOver adds after "Drive" while it is dimmed.
+    static let driveLockedHint = "Off until you turn on Allow Drive mode, because it uses your real mouse and keyboard. Opens that setting."
+
     @Binding var mode: InputMode
     var driveAllowed: Bool
+    var driveLocked: () -> Void = {}
+
+    func locked(_ m: InputMode) -> Bool { m == .drive && !driveAllowed }
+
+    func choose(_ m: InputMode) {
+        if locked(m) { driveLocked() } else { mode = m }
+    }
+
     var body: some View {
         HStack(spacing: 2) {
             ForEach(InputMode.allCases, id: \.self) { m in
-                let disabled = m == .drive && !driveAllowed
-                Button { if !disabled { mode = m } } label: {
+                let disabled = locked(m)
+                Button { choose(m) } label: {
                     Text(m.title)
                         .font(.system(size: 12, weight: mode == m ? .semibold : .regular))
                         .foregroundStyle(disabled ? P.ink3 : P.ink)
@@ -53,8 +68,9 @@ struct ModeSegments: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
+                .help(disabled ? Self.driveLockedHelp : m.note)
                 .accessibilityLabel(m.title)
+                .accessibilityHint(disabled ? Self.driveLockedHint : "")
                 .accessibilityAddTraits(mode == m ? .isSelected : [])
             }
         }

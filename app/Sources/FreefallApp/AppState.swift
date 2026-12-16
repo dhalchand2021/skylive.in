@@ -172,6 +172,8 @@ final class AppState: ObservableObject {
         set { defaults.set(newValue, forKey: "providerPickedForMe") }
     }
     var pickingFirstModel = false
+    /// The pane Settings shows (not saved). The dimmed Drive segment sets it to Safety, where Allow Drive mode is.
+    @Published var settingsPane: SettingsView.Pane? = .general
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall asks only before quitting an app or closing a window
