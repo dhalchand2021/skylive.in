@@ -626,6 +626,7 @@ pub struct TaskEntry {
     pub title: String,
     pub cmd: String,
     pub ok: bool,
+    pub preview: bool,
     pub latency_ms: f64,
 }
 
@@ -1141,14 +1142,25 @@ fn run_vision_turn(
         let allow_live =
             !force_dry_run && st.config.disclosure_accepted && st.config.mode == "live" && st.config.drive_consent;
         let mut vm = vmouse.lock().unwrap();
-        if let Some((cmd_str, reply_str)) = try_instant_command(&user_text, allow_live, &mut vm) {
+        if let Some((cmd_str, ok)) = try_instant_command(&user_text, allow_live, &mut vm) {
             drop(vm);
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             let gen = {
                 st.reset_gen += 1;
                 let gen = st.reset_gen;
-                st.phase = "done".into();
-                st.label_text = cmd_str.clone();
+                let reply_str = if !allow_live {
+                    format!("Preview: {cmd_str}")
+                } else if ok {
+                    format!("Executed: {cmd_str}")
+                } else {
+                    format!("Input failed: {cmd_str}")
+                };
+                st.phase = if allow_live && !ok {
+                    "error".into()
+                } else {
+                    "done".into()
+                };
+                st.label_text = reply_str.clone();
                 st.bubble_style = "say".into();
                 st.bubble_text = reply_str.clone();
                 st.ai_reply = reply_str;
@@ -1161,7 +1173,8 @@ fn run_vision_turn(
                     TaskEntry {
                         title: user_text.chars().take(40).collect(),
                         cmd: cmd_str,
-                        ok: true,
+                        ok,
+                        preview: !allow_live,
                         latency_ms: (ms * 10.0).round() / 10.0,
                     },
                 );
@@ -1506,169 +1519,215 @@ fn run_vision_turn(
                         schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(5));
                     }
                 }
-                let ok_entry = st.safety_status == "safe";
-                st.recent.insert(
-                    0,
-                    TaskEntry {
-                        title: user_text.chars().take(40).collect(),
-                        cmd: cmd_line.clone(),
-                        ok: ok_entry,
-                        latency_ms: (elapsed_ms * 10.0).round() / 10.0,
-                    },
-                );
-                st.recent.truncate(6);
+                let preview = !allow_live && st.safety_status == "safe" && !cmd_line.eq_ignore_ascii_case("done");
+                if preview {
+                    st.phase = "done".into();
+                    st.label_text = "Preview".into();
+                    st.ai_reply = format!("Preview: {cmd_line}");
+                    st.bubble_text = st.ai_reply.clone();
+                }
+                if should_continue {
+                    st.ai_reply = "Sending input".into();
+                    st.bubble_text = st.ai_reply.clone();
+                } else {
+                    let ok_entry = st.safety_status == "safe" && cmd_line.eq_ignore_ascii_case("done");
+                    st.recent.insert(
+                        0,
+                        TaskEntry {
+                            title: user_text.chars().take(40).collect(),
+                            cmd: cmd_line.clone(),
+                            ok: ok_entry,
+                            preview,
+                            latency_ms: (elapsed_ms * 10.0).round() / 10.0,
+                        },
+                    );
+                    st.recent.truncate(6);
+                }
                 st.updated_seq += 1;
             }
 
             if !state.lock().unwrap().owns(id) {
                 return false;
             }
-            if voice_on {
-                speak_reply_async(reply_line, voice_lang);
-            }
-
-            // Serialize admission and dispatch with abort. Recheck after cursor travel.
-            let mut guard = state.lock().unwrap();
-            if !guard.can_dispatch(id)
-                || (risky && guard.config.confirm_risky && approved_focus.is_none())
-                || !target_matches()
-            {
+            if matches!(live_action, LiveAction::None) {
+                if voice_on {
+                    let message = state.lock().unwrap().bubble_text.clone();
+                    speak_reply_async(message, voice_lang);
+                }
                 return false;
             }
-            if matches!(
-                live_action,
-                LiveAction::Click(..) | LiveAction::RightClick(..) | LiveAction::DoubleClick(..) | LiveAction::Move(..)
-            ) {
-                let Some((x, y)) = query_cursor_pos() else {
-                    return false;
-                };
-                guard.observe_cursor(x, y);
-                if !guard.can_dispatch(id) {
+            let dispatched = (|| {
+                // Serialize admission and dispatch with abort. Recheck after cursor travel.
+                let mut guard = state.lock().unwrap();
+                if !guard.can_dispatch(id)
+                    || (risky && guard.config.confirm_risky && approved_focus.is_none())
+                    || !target_matches()
+                {
                     return false;
                 }
-            }
-            match live_action {
-                LiveAction::None => {}
-                LiveAction::Move(cx, cy) => {
-                    if hypr_ipc(&format!("dispatch movecursor {cx} {cy}"))
-                        .as_deref()
-                        .map(str::trim)
-                        == Some("ok")
-                    {
+                if matches!(
+                    live_action,
+                    LiveAction::Click(..)
+                        | LiveAction::RightClick(..)
+                        | LiveAction::DoubleClick(..)
+                        | LiveAction::Move(..)
+                ) {
+                    let Some((x, y)) = query_cursor_pos() else {
+                        return false;
+                    };
+                    guard.observe_cursor(x, y);
+                    if !guard.can_dispatch(id) {
+                        return false;
+                    }
+                }
+                match live_action {
+                    LiveAction::None => {}
+                    LiveAction::Move(cx, cy) => {
+                        if hypr_ipc(&format!("dispatch movecursor {cx} {cy}"))
+                            .as_deref()
+                            .map(str::trim)
+                            == Some("ok")
+                        {
+                            guard.cursor_x = cx;
+                            guard.cursor_y = cy;
+                            guard.cursor_known = true;
+                        } else {
+                            return false;
+                        }
+                    }
+                    LiveAction::Click(cx, cy) | LiveAction::RightClick(cx, cy) | LiveAction::DoubleClick(cx, cy) => {
+                        if hypr_ipc(&format!("dispatch movecursor {cx} {cy}"))
+                            .as_deref()
+                            .map(str::trim)
+                            != Some("ok")
+                        {
+                            return false;
+                        }
                         guard.cursor_x = cx;
                         guard.cursor_y = cy;
                         guard.cursor_known = true;
-                    }
-                }
-                LiveAction::Click(cx, cy) | LiveAction::RightClick(cx, cy) | LiveAction::DoubleClick(cx, cy) => {
-                    if hypr_ipc(&format!("dispatch movecursor {cx} {cy}"))
-                        .as_deref()
-                        .map(str::trim)
-                        != Some("ok")
-                    {
-                        return false;
-                    }
-                    guard.cursor_x = cx;
-                    guard.cursor_y = cy;
-                    guard.cursor_known = true;
-                    drop(guard);
-                    let clicks = if matches!(live_action, LiveAction::DoubleClick(..)) {
-                        2
-                    } else {
-                        1
-                    };
-                    for i in 0..clicks {
-                        thread::sleep(Duration::from_millis(if i == 0 { 18 } else { 45 }));
-                        let mut current = state.lock().unwrap();
-                        if !current.owns(id) {
-                            return false;
-                        }
-                        let Some((x, y)) = query_cursor_pos() else {
-                            return false;
-                        };
-                        current.observe_cursor(x, y);
-                        if !current.can_dispatch(id)
-                            || (risky && current.config.confirm_risky && approved_focus.is_none())
-                            || !target_matches()
-                        {
-                            return false;
-                        }
-                        let mut vm = vmouse.lock().unwrap();
-                        let Some(m) = vm.as_mut() else {
-                            return false;
-                        };
-                        let result = if matches!(live_action, LiveAction::RightClick(..)) {
-                            m.right_click()
+                        drop(guard);
+                        let clicks = if matches!(live_action, LiveAction::DoubleClick(..)) {
+                            2
                         } else {
-                            m.left_click()
+                            1
                         };
-                        if result.is_err() {
-                            return false;
+                        for i in 0..clicks {
+                            thread::sleep(Duration::from_millis(if i == 0 { 18 } else { 45 }));
+                            let mut current = state.lock().unwrap();
+                            if !current.owns(id) {
+                                return false;
+                            }
+                            let Some((x, y)) = query_cursor_pos() else {
+                                return false;
+                            };
+                            current.observe_cursor(x, y);
+                            if !current.can_dispatch(id)
+                                || (risky && current.config.confirm_risky && approved_focus.is_none())
+                                || !target_matches()
+                            {
+                                return false;
+                            }
+                            let mut vm = vmouse.lock().unwrap();
+                            let Some(m) = vm.as_mut() else {
+                                return false;
+                            };
+                            let result = if matches!(live_action, LiveAction::RightClick(..)) {
+                                m.right_click()
+                            } else {
+                                m.left_click()
+                            };
+                            if result.is_err() {
+                                return false;
+                            }
                         }
                     }
-                }
-                LiveAction::Scroll(delta) => {
-                    drop(guard);
-                    for _ in 0..delta.unsigned_abs().min(20) {
-                        let current = state.lock().unwrap();
-                        if !current.can_dispatch(id)
-                            || (risky && current.config.confirm_risky && approved_focus.is_none())
-                            || !target_matches()
-                        {
-                            return false;
-                        }
-                        if !vmouse
-                            .lock()
-                            .unwrap()
-                            .as_mut()
-                            .is_some_and(|m| m.scroll(delta.signum()).is_ok())
-                        {
-                            return false;
+                    LiveAction::Scroll(delta) => {
+                        drop(guard);
+                        for _ in 0..delta.unsigned_abs().min(20) {
+                            let current = state.lock().unwrap();
+                            if !current.can_dispatch(id)
+                                || (risky && current.config.confirm_risky && approved_focus.is_none())
+                                || !target_matches()
+                            {
+                                return false;
+                            }
+                            if !vmouse
+                                .lock()
+                                .unwrap()
+                                .as_mut()
+                                .is_some_and(|m| m.scroll(delta.signum()).is_ok())
+                            {
+                                return false;
+                            }
                         }
                     }
-                }
-                action @ (LiveAction::Press(_) | LiveAction::Type(_)) => {
-                    guard.typing = match action {
-                        LiveAction::Press(chord) => spawn_key_chord(&chord),
-                        LiveAction::Type(text) => Proc::new("wtype").arg("--").arg(text).spawn().ok(),
-                        _ => unreachable!(),
-                    };
-                    drop(guard);
-                    let deadline = Instant::now() + Duration::from_secs(10);
-                    let (mut st, ok) = loop {
-                        let mut st = state.lock().unwrap();
-                        if !st.owns(id) {
-                            return false;
-                        }
-                        if !st.can_dispatch(id) || Instant::now() >= deadline {
-                            st.stop_typing();
-                            break (st, false);
-                        }
-                        match st.typing.as_mut().map(Child::try_wait) {
-                            Some(Ok(Some(status))) => {
-                                st.typing = None;
-                                break (st, status.success());
+                    action @ (LiveAction::Press(_) | LiveAction::Type(_)) => {
+                        guard.typing = match action {
+                            LiveAction::Press(chord) => spawn_key_chord(&chord),
+                            LiveAction::Type(text) => Proc::new("wtype").arg("--").arg(text).spawn().ok(),
+                            _ => unreachable!(),
+                        };
+                        drop(guard);
+                        let deadline = Instant::now() + Duration::from_secs(10);
+                        let ok = loop {
+                            let mut st = state.lock().unwrap();
+                            if !st.owns(id) {
+                                return false;
                             }
-                            Some(Ok(None)) => {
-                                drop(st);
-                                thread::sleep(Duration::from_millis(2));
-                            }
-                            _ => {
+                            if !st.can_dispatch(id) || Instant::now() >= deadline {
                                 st.stop_typing();
-                                break (st, false);
+                                break false;
                             }
-                        }
-                    };
-                    st.phase = if ok { "done".into() } else { "error".into() };
-                    st.label_text = if ok { "Done".into() } else { "Type failed".into() };
-                    st.updated_seq += 1;
-                    schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(4));
-                    if !ok {
-                        return false;
+                            match st.typing.as_mut().map(Child::try_wait) {
+                                Some(Ok(Some(status))) => {
+                                    st.typing = None;
+                                    break status.success();
+                                }
+                                Some(Ok(None)) => {
+                                    drop(st);
+                                    thread::sleep(Duration::from_millis(2));
+                                }
+                                _ => {
+                                    st.stop_typing();
+                                    break false;
+                                }
+                            }
+                        };
+                        return ok;
                     }
                 }
+                true
+            })();
+            let mut st = state.lock().unwrap();
+            if !st.owns(id) || st.reset_gen != gen {
+                return false;
             }
-            should_continue
+            st.recent.insert(
+                0,
+                TaskEntry {
+                    title: user_text.chars().take(40).collect(),
+                    cmd: cmd_line,
+                    ok: dispatched,
+                    preview: false,
+                    latency_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                },
+            );
+            st.recent.truncate(6);
+            st.phase = if dispatched { "done".into() } else { "error".into() };
+            st.label_text = if dispatched {
+                "Input sent".into()
+            } else {
+                "Input failed".into()
+            };
+            st.ai_reply = if dispatched { reply_line } else { st.label_text.clone() };
+            st.bubble_text = st.ai_reply.clone();
+            st.updated_seq += 1;
+            if voice_on {
+                speak_reply_async(st.bubble_text.clone(), voice_lang);
+            }
+            schedule_idle_reset(Arc::clone(&state), gen, Duration::from_secs(4));
+            dispatched && should_continue
         }
         Err(e) => {
             let mut st = state.lock().unwrap();
@@ -2026,7 +2085,7 @@ fn handle_client(
             "recent": g.recent.iter().map(|t| json!({
                 "title": t.title,
                 "cmd": t.cmd,
-                "ok": t.ok,
+                "ok": t.ok, "preview":t.preview,
                 "latency_ms": t.latency_ms
             })).collect::<Vec<_>>(),
             "updated_seq": g.updated_seq
