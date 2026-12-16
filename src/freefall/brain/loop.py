@@ -314,6 +314,18 @@ def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
     return keys in GLOBAL_COMBOS[resolve_platform(platform)]
 
 
+# Why the frames cannot show an app that `open` just ran on (client report),
+# and what the user can do about it (#1051).
+UNSEEN_WINDOW = {
+    "covered": "its window is behind other windows (Background mode does not bring it forward)",
+    "other_display": "its window is on another display than the one you see",
+}
+UNSEEN_FIX = {
+    "covered": "bring it to the front, or to switch to Drive mode",
+    "other_display": "move its window to this display",
+}
+
+
 def same_app(opened: str, front: str) -> bool:
     """Is `front` (the frontmost app's name) what `open "opened"` asked for?
     Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder."""
@@ -508,6 +520,8 @@ class Brain:
         self._stroke_points = 0
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
+        # `open "..."` lines whose window the frames could not show, by name (#1051).
+        self._unseen_opens: dict[str, int] = {}
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
@@ -1507,7 +1521,12 @@ class Brain:
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
-            if self.cfg.background and res.opened_kind == "app":
+            if res.opened_window in UNSEEN_WINDOW:
+                # The client saw that no frame can show the opened app's
+                # window: say so instead of the Background hint below, which
+                # would tell the model to carry on in a window it cannot see.
+                self._note_unseen_window(cmd, res.opened_window)
+            elif self.cfg.background and res.opened_kind == "app":
                 # Background never brings an app forward, so the next
                 # screenshot still shows the old app in front. Without this a
                 # model opened the app again and again ("switch to safari"
@@ -1521,6 +1540,22 @@ class Brain:
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
+
+    def _note_unseen_window(self, cmd: Command, view: str) -> None:
+        """`open "App"` ran but the frames cannot show App's window: say so,
+        or the planner repeats open and a shortcut, waiting for a window
+        that never appears (#1051)."""
+        key = cmd.args["text"].strip().lower()
+        n = self._unseen_opens[key] = self._unseen_opens.get(key, 0) + 1
+        msg = (
+            f"{cmd.as_written} ran, but {UNSEEN_WINDOW[view]}, so your screenshots will not show it "
+            "and opening it again changes nothing. Do not wait for it to appear. "
+            f"If the task needs to see it, say so and ask the user to {UNSEEN_FIX[view]}."
+        )
+        if n > 1:
+            msg += f" (Opened {n} times in this task.)"
+        self.feedback.append(msg)
+        self._log("open_unseen", view=view, times=n)
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
         # A release counts too: a declined `release mouse` lets go where the

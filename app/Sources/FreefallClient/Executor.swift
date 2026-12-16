@@ -93,6 +93,16 @@ public final class Executor {
         return Self.clickStack(info, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
     }
 
+    /// Every on-screen window, front to back, marked when `pid` owns it: what
+    /// WindowView judges after `open`. Replaceable in tests.
+    public lazy var openedStack: (pid_t) -> [StackedWindow] = { [unowned self] pid in
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        let own = OwnWindows.snapshot()
+        return Self.clickStack(info, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
+    }
+
     /// The windows a HID click can land on, front to back, from
     /// CGWindowListCopyWindowInfo rows (already front to back, all layers):
     /// floating panels, banners, the Dock, menus and popovers count like any
@@ -276,7 +286,7 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
-        if case .open(let name) = cmd { return open(name) }
+        if case .open(let name) = cmd { return open(name, mapping: mapping) }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
@@ -789,7 +799,7 @@ public final class Executor {
     /// Background opens without bringing anything forward; drive brings it
     /// forward. A session with a target app opens only that app. Drive
     /// reports only the opened app's display name for verification.
-    func open(_ name: String) -> ExecOutcome {
+    func open(_ name: String, mapping: Mapping? = nil) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
@@ -859,6 +869,15 @@ public final class Executor {
         if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
+        }
+        // Can the frames show it? Background leaves windows where they are,
+        // so behind another window or on another display it never appears
+        // (#1051). Drive brings it forward after this returns: only the
+        // display is settled now.
+        if case .app(let path) = target, let m = mapping, let pid = runningPID(path),
+           let view = WindowView.of(stack: openedStack(pid), area: (m.display.x, m.display.y, m.display.widthPt, m.display.heightPt)),
+           mode == .background || view == .otherDisplay {
+            observed["window"] = view.rawValue
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
     }

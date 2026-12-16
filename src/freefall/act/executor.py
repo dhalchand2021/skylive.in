@@ -41,6 +41,9 @@ class ExecResult:
     opened_app: str | None = None
     # What an `open` opened, as the client reports it: app | folder | url | draft.
     opened_kind: str | None = None
+    # After `open "App"`: "covered" or "other_display" when the client saw
+    # that the frames cannot show the app's window (#1051), "shown", or None.
+    opened_window: str | None = None
 
 
 class Executor:
