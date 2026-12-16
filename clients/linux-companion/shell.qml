@@ -794,8 +794,8 @@ ShellRoot {
                         width: 22; height: 22; radius: root.uiRadius
                         color: stopHover.containsMouse ? root.theme.dangerFill : "transparent"
                         border.color: root.cutaway; border.width: 1
-                        Text { anchors.centerIn: parent; text: "■"; color: root.cutaway; font.family: root.uiFont; font.pixelSize: 9 }
-                        MouseArea { id: stopHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/abort") }
+                        Text { anchors.centerIn: parent; text: root.phase === "paused" ? "▶" : "■"; color: root.cutaway; font.family: root.uiFont; font.pixelSize: 9 }
+                        MouseArea { id: stopHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction(root.phase === "paused" ? "/resume" : "/abort") }
                     }
 
                     // Settings gear
