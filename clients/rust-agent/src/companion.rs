@@ -683,6 +683,39 @@ pub struct CompanionState {
     pub recent: Vec<TaskEntry>,
     pub updated_seq: u64,
     pub reset_gen: u64,
+    /// Consecutive tracker ticks with >= PAUSE_MOVE_THRESHOLD_PX displacement;
+    /// only a sustained move pauses the session (Round-1 QA finding #3).
+    pub pause_streak: u8,
+}
+
+/// Sustained-cursor displacement needed before an external move may pause the
+/// session (Round-1 QA finding #3: a single jitter tick must not end a batch).
+const PAUSE_MOVE_THRESHOLD_PX: i32 = 24;
+/// Consecutive tracker ticks with >= PAUSE_MOVE_THRESHOLD_PX displacement that
+/// constitute a sustained move before pausing.
+const PAUSE_STREAK_TICKS: u8 = 2;
+
+/// Advance the sustained-move streak: a tick counts when its displacement from
+/// the previous tick reaches PAUSE_MOVE_THRESHOLD_PX; a quiet tick resets it.
+/// Returns true once PAUSE_STREAK_TICKS consecutive ticks have accumulated.
+fn sustained_move_tick(streak: &mut u8, prev: (i32, i32), next: (i32, i32)) -> bool {
+    let moved_far = prev.0.abs_diff(next.0) >= PAUSE_MOVE_THRESHOLD_PX as u32
+        || prev.1.abs_diff(next.1) >= PAUSE_MOVE_THRESHOLD_PX as u32;
+    if moved_far {
+        *streak = streak.saturating_add(1);
+    } else {
+        *streak = 0;
+    }
+    *streak >= PAUSE_STREAK_TICKS
+}
+
+/// QA batches opt out of the auto-pause via FREEFALL_QA_NO_PAUSE; the decision
+/// is still logged so every pause remains attributable.
+fn qa_pause_suppressed() -> bool {
+    std::env::var("FREEFALL_QA_NO_PAUSE")
+        .ok()
+        .map(|v| !v.trim().is_empty() && v.trim() != "0")
+        .unwrap_or(false)
 }
 
 impl CompanionState {
@@ -725,13 +758,30 @@ impl CompanionState {
 
     fn observe_cursor(&mut self, x: i32, y: i32) {
         let changed = self.cursor_known && (self.cursor_x, self.cursor_y) != (x, y);
+        if changed {
+            sustained_move_tick(&mut self.pause_streak, (self.cursor_x, self.cursor_y), (x, y));
+        } else {
+            self.pause_streak = 0;
+        }
         self.cursor_known = true;
         self.cursor_x = x;
         self.cursor_y = y;
         // Allow the user to reach the confirmation buttons while input is blocked.
         if changed && self.pending_confirm.is_none() && self.phase != "listening" {
             if let Some(a) = self.session.active() {
-                if self.can_dispatch(a.id) {
+                if qa_pause_suppressed() {
+                    // QA batches must survive incidental cursor jitter; log the
+                    // suppression so every pause decision stays attributable.
+                    eprintln!(
+                        "[freefall] observe_cursor: pause suppressed (FREEFALL_QA_NO_PAUSE) for session {:?}",
+                        a.id
+                    );
+                } else if self.can_dispatch(a.id) && self.pause_streak >= PAUSE_STREAK_TICKS {
+                    eprintln!(
+                        "[freefall] observe_cursor: pausing session {:?} after {} sustained cursor ticks",
+                        a.id,
+                        self.pause_streak
+                    );
                     self.end(a.id);
                     self.paused = true;
                     self.reset_gen += 1;
@@ -801,6 +851,13 @@ fn hypr_socket_path() -> Option<String> {
     let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
     let xdg = std::env::var("XDG_RUNTIME_DIR").ok()?;
     Some(format!("{xdg}/hypr/{sig}/.socket.sock"))
+}
+
+/// Hyprland >= 0.57 Lua dispatch form for a cursor warp. The classic
+/// `dispatch movecursor x y` is rejected by Hyprland's Lua parser since 0.57
+/// (`error: ')' expected near '<n>'`), which aborts every click dispatch.
+fn hypr_move_cursor_cmd(cx: i32, cy: i32) -> String {
+    format!("dispatch hl.dsp.cursor.move({{x={cx}, y={cy}}})")
 }
 
 fn hypr_ipc(cmd: &str) -> Option<String> {
@@ -1819,7 +1876,7 @@ fn run_vision_turn(
                     match live_action {
                         LiveAction::None => {}
                         LiveAction::Move(cx, cy) => {
-                            if hypr_ipc(&format!("dispatch movecursor {cx} {cy}"))
+                            if hypr_ipc(&hypr_move_cursor_cmd(cx, cy))
                                 .as_deref()
                                 .map(str::trim)
                                 == Some("ok")
@@ -1834,7 +1891,7 @@ fn run_vision_turn(
                         LiveAction::Click(cx, cy)
                         | LiveAction::RightClick(cx, cy)
                         | LiveAction::DoubleClick(cx, cy) => {
-                            if hypr_ipc(&format!("dispatch movecursor {cx} {cy}"))
+                            if hypr_ipc(&hypr_move_cursor_cmd(cx, cy))
                                 .as_deref()
                                 .map(str::trim)
                                 != Some("ok")
@@ -2842,6 +2899,7 @@ fn initial_state(sw: i32, sh: i32, cfg: FreefallConfig) -> CompanionState {
         recent: Vec::new(),
         updated_seq: 0,
         reset_gen: 0,
+        pause_streak: 0,
     }
 }
 
@@ -2916,6 +2974,26 @@ pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_cursor_uses_hyprland_lua_dispatch() {
+        assert_eq!(
+            hypr_move_cursor_cmd(12, 34),
+            "dispatch hl.dsp.cursor.move({x=12, y=34})"
+        );
+    }
+
+    #[test]
+    fn sustained_move_needs_threshold_and_streak() {
+        let mut streak = 0u8;
+        assert!(!sustained_move_tick(&mut streak, (100, 100), (106, 100)));
+        assert_eq!(streak, 0);
+        assert!(!sustained_move_tick(&mut streak, (100, 100), (200, 100)));
+        assert_eq!(streak, 1);
+        assert!(sustained_move_tick(&mut streak, (200, 100), (260, 100)));
+        assert!(!sustained_move_tick(&mut streak, (260, 100), (262, 100)));
+        assert_eq!(streak, 0);
+    }
 
     #[test]
     #[ignore = "requires espeak-ng with English and Japanese voices"]
@@ -3107,7 +3185,11 @@ mod tests {
                 let mut st = state.lock().unwrap();
                 let id = st.session.start(Input::Text).unwrap();
                 let t = Instant::now();
+                // Sustained displacement (>= PAUSE_MOVE_THRESHOLD_PX on two
+                // consecutive ticks) is what pauses the session now.
                 st.observe_cursor(11, 10);
+                st.observe_cursor(60, 10);
+                st.observe_cursor(120, 10);
                 assert!(st.paused && !st.can_dispatch(id));
                 samples[1].push(t.elapsed());
             }
