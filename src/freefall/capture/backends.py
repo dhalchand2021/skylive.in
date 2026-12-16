@@ -3,6 +3,8 @@
 - ScreenCaptureKit (macOS 14+): SCScreenshotManager with an SCContentFilter
   that can exclude apps by bundle id. The GPU scales to the target size, so a
   5K display costs about the same as a 1280 px one.
+- Quartz (macOS 13): CGWindowListCreateImageFromArray without the excluded
+  apps' windows. Scales on CPU.
 - mss: portable fallback (CGWindowListCreateImage on macOS). Scales on CPU.
 """
 
@@ -52,7 +54,11 @@ class SCKBackend:
     name = "screencapturekit"
 
     def __init__(self, exclude_bundle_ids: list[str] | None = None, shows_cursor: bool = True):
-        import ScreenCaptureKit  # noqa: F401  (import check)
+        import ScreenCaptureKit
+
+        # The framework is there from macOS 12.3, the screenshot call from 14.
+        if not hasattr(ScreenCaptureKit, "SCScreenshotManager"):
+            raise CaptureError("SCScreenshotManager needs macOS 14")
 
         self.exclude = set(exclude_bundle_ids or [])
         self.shows_cursor = shows_cursor
@@ -110,6 +116,45 @@ class SCKBackend:
         return _cgimage_to_pil(image)
 
 
+class QuartzBackend:
+    """macOS 13: no SCScreenshotManager. CGWindowListCreateImageFromArray draws
+    the on-screen windows, leaving out those of the excluded apps."""
+
+    name = "quartz"
+
+    def __init__(self, exclude_bundle_ids: list[str] | None = None):
+        import Quartz  # noqa: F401  (import check)
+
+        self.exclude = set(exclude_bundle_ids or [])
+
+    def _excluded_pids(self) -> set[int]:
+        from AppKit import NSWorkspace
+
+        return {
+            int(a.processIdentifier())
+            for a in NSWorkspace.sharedWorkspace().runningApplications()
+            if a.bundleIdentifier() in self.exclude
+        }
+
+    def grab(self, display: DisplayGeometry, max_edge: int) -> Image.Image:
+        import Quartz as Q
+
+        rect = Q.CGRectMake(display.x, display.y, display.width_pt, display.height_pt)
+        if self.exclude:
+            pids = self._excluded_pids()
+            # Front to back, as the window server lists them.
+            info = Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly, Q.kCGNullWindowID) or []
+            ids = tuple(int(w[Q.kCGWindowNumber]) for w in info if int(w.get(Q.kCGWindowOwnerPID, -1)) not in pids)
+            image = Q.CGWindowListCreateImageFromArray(rect, ids, Q.kCGWindowImageDefault)
+        else:
+            image = Q.CGWindowListCreateImage(
+                rect, Q.kCGWindowListOptionOnScreenOnly, Q.kCGNullWindowID, Q.kCGWindowImageDefault
+            )
+        if image is None:
+            raise CaptureError("capture failed (Screen Recording permission?)")
+        return downscale(_cgimage_to_pil(image), max_edge)
+
+
 class MSSBackend:
     name = "mss"
 
@@ -152,6 +197,12 @@ def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = No
             return SCKBackend(exclude_bundle_ids)
         except Exception as exc:  # pyobjc missing or macOS < 14
             errors.append(f"sck: {exc}")
+    # macOS 13 with apps to leave out: mss cannot exclude, Quartz can.
+    if sys.platform == "darwin" and (prefer == "quartz" or (prefer == "auto" and exclude_bundle_ids)):
+        try:
+            return QuartzBackend(exclude_bundle_ids)
+        except Exception as exc:
+            errors.append(f"quartz: {exc}")
     if prefer in ("auto", "mss"):
         try:
             return MSSBackend()
