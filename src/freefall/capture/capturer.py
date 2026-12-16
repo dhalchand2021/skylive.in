@@ -10,8 +10,30 @@ from PIL import Image
 
 from ..clock import SessionClock
 from ..types import DisplayGeometry, Frame
-from .gate import ChangeGate, encode_jpeg
+from .backends import CaptureError
+from .gate import ChangeGate, encode_jpeg, fit_size
 from .ring import FrameRing
+
+
+def frame_problem(img: Image.Image, display: DisplayGeometry, max_edge: int) -> str | None:
+    """What is wrong with a frame the backend returned, or None.
+
+    Both backends promise an RGB image already at the target size. A frame that
+    is smaller or clipped covers a different part of the screen than the display
+    the planner's coordinates are normalised against, so every click lands off.
+    """
+    if img.mode != "RGB":
+        return f"the backend returned a {img.mode} frame, not RGB"
+    # The whole display, at its pixel size or at its point size: both cover the
+    # same area. Anything else is a clipped or resized frame.
+    points = fit_size(int(display.width_pt), int(display.height_pt), max_edge)
+    pixels = fit_size(int(display.width_pt * display.scale), int(display.height_pt * display.scale), max_edge)
+    if img.size not in (points, pixels):
+        return (
+            f"the backend returned a {img.width}x{img.height} frame for a display that is "
+            f"{pixels[0]}x{pixels[1]} pixels; a clipped frame puts every click in the wrong place"
+        )
+    return None
 
 
 class Capturer:
@@ -53,6 +75,9 @@ class Capturer:
         img: Image.Image = self.backend.grab(self.display, self.max_edge)
         t1 = time.monotonic()
         self.stats["grabs"] += 1
+        problem = frame_problem(img, self.display, self.max_edge)
+        if problem is not None:
+            raise CaptureError(problem)
         self.stats["grab_ms"] = round((t1 - t0) * 1000, 1)
         keep, changed, score = self.gate.check(img, t)
         if not keep:
