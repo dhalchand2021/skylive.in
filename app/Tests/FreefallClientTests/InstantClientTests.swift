@@ -176,8 +176,11 @@ import Testing
         #expect(e.execute(.open(target: "Calculator"), mapping: nil).ok)
         #expect(opens.calls.first?.1 == false)  // Background: not brought forward
         #expect(e.lastPID == nil && e.launchingPath == "/System/Applications/Calculator.app")
+        // Background type now verifies delivery through AX; this offline fake
+        // app has no readable field, so the post is reported unverified.
+        e.isAccessibilityTrusted = { false }
         let typed = e.execute(.type(text: "2+2="), mapping: nil)
-        #expect(typed.ok && typed.via == "pid-events")
+        #expect(!typed.ok && typed.error == "type_unverified" && typed.via == "pid-events")
         #expect(!poster.log.isEmpty && poster.log.allSatisfy { $0.1 == .process(4343) })
         #expect(e.lastPID == 4343 && e.launchingPath == nil)
 
