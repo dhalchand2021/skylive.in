@@ -1,7 +1,9 @@
 mod client;
 mod companion;
+mod geometry;
 mod os_actions;
 mod safety;
+mod targeting;
 mod uinput;
 
 use jpeg_encoder::{ColorType, Encoder};
