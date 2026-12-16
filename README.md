@@ -20,6 +20,33 @@
 
 Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
+## Windows desktop preview (this branch)
+
+This branch adds a Windows 10/11 desktop program on top of the existing Python
+Windows input and capture backends. It includes a task window, native system
+tray, Ctrl+Alt+Space to show the window, display selection, microphone input,
+Windows Credential Manager, per-user AppData paths, action confirmations and a
+graceful Stop button. Each task starts in dry-run unless you explicitly enable
+live input. Demo needs no model key.
+
+```powershell
+# From a source checkout with Python 3.11+ and the Windows Python Launcher:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Dev
+.\.venv\Scripts\python.exe -m freefall.windows_app
+
+# Build a portable Windows x64 EXE folder and ZIP, including Python:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
+```
+
+Open `dist/Freefall/Freefall.exe` from a built bundle. Keep the complete folder,
+including `FreefallWorker.exe` and `_internal`. The bundle's `Install.ps1` adds a
+current-user Start Menu shortcut. See [Windows 安装和使用](docs/Windows.md) for
+credentials, configuration, supported modes, tests, building and uninstalling.
+
+The Windows preview offers dry-run and live foreground control. The Swift
+companion overlay, Guide, Private capture and UI Automation Background mode
+remain macOS/Rust-client work; they are not offered by this desktop shell.
+
 ## Try it in 60 seconds
 
 You need macOS 14 or later, the Command Line Tools (`xcode-select --install`, no Xcode) and Python 3.11+ or [uv](https://docs.astral.sh/uv/).
@@ -372,7 +399,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Freefall is macOS 14 or later. Windows is in progress: an experimental, untested Windows CLI exists for contributors, see [issue #63](https://github.com/walidboulanouar/freefall/issues/63).
+**Windows or Linux?** This branch provides the [Windows desktop preview](#windows-desktop-preview-this-branch) for Windows 10/11. macOS 14+ retains the Swift application below. The Rust Windows/Linux clients in `clients/` remain experimental.
 
 ## Roadmap
 

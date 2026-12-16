@@ -81,9 +81,15 @@ def list_displays() -> list[DisplayGeometry]:
     return found
 
 
-def cursor_position() -> tuple[float, float]:
+def cursor_position() -> tuple[float, float] | None:
+    """Return the desktop cursor in physical pixels, or None without an input desktop.
+
+    GetCursorPos can fail in service and other non-interactive sessions. That
+    means there is no usable cursor position to report; callers that need a
+    default display can fall back to the primary monitor.
+    """
     ensure_dpi_aware()
     point = wintypes.POINT()
     if not user32.GetCursorPos(ctypes.byref(point)):
-        raise OSError(ctypes.get_last_error(), "GetCursorPos failed")
+        return None
     return float(point.x), float(point.y)

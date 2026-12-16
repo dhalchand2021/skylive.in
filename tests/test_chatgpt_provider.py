@@ -11,13 +11,10 @@ import stat
 import sys
 from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image
-from websockets.asyncio.client import unix_connect
-from websockets.asyncio.server import unix_serve
 
 from freefall.cli import _key_vendor, chatgpt_plan_check
 from freefall.config import Config
@@ -26,10 +23,15 @@ from freefall.providers.base import Message, ProviderError
 from freefall.server import Hub
 from freefall.server.session import HEADER
 from freefall.types import Frame
+from ws_test_server import socket_dir, ws_connection
 
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Codex ownership checks and executable stub scripts require POSIX",
+)
 
 
 @pytest.fixture
@@ -84,6 +86,7 @@ def make_exe(path: Path, mode=0o755) -> Path:
     return path
 
 
+@posix_only
 def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
     home = tmp_path / "home"
     exe = make_exe(home / ".local/bin/codex")
@@ -119,6 +122,7 @@ def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
         collect(get_provider("codex:", cfg))
 
 
+@posix_only
 def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monkeypatch):
     """PATH=. or an empty PATH entry must not pick ./codex from wherever the brain runs."""
     work = tmp_path / "work"
@@ -143,13 +147,16 @@ def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypat
     planted = make_exe(tmp_path / "repo/tools/codex")
     monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "none.toml", config.CWD_CONFIG])
     monkeypatch.chdir(tmp_path / "repo")
-    (tmp_path / "repo/freefall.toml").write_text(f'codex_bin = "{planted}"\ncodex_effort = "medium"\n', encoding="utf-8")
+    (tmp_path / "repo/freefall.toml").write_text(
+        f"codex_bin = {json.dumps(str(planted))}\ncodex_effort = \"medium\"\n", encoding="utf-8"
+    )
     cfg = config.load_config()
     assert cfg.codex_bin == "" and cfg.codex_effort == "medium"  # harmless settings still apply
     assert "codex_bin" in capsys.readouterr().err
     assert config.load_config(tmp_path / "repo/freefall.toml").codex_bin == str(planted)  # explicit --config
 
 
+@posix_only
 def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
     home = tmp_path / "home"
     installed = make_exe(home / ".local/bin/codex")
@@ -158,6 +165,7 @@ def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
 
 
 @pytest.mark.parametrize("what", ["file", "folder", "link-target"])
+@posix_only
 def test_codex_others_can_replace_is_refused(tmp_path, what):
     nobody = tmp_path / "nobody"
     if what == "file":
@@ -185,6 +193,7 @@ def test_codex_others_can_replace_is_refused(tmp_path, what):
     assert chatgpt.trusted_executable(link) == str(link)  # the path found is kept, not its target
 
 
+@posix_only
 def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
     work = tmp_path / "work"
     marker = tmp_path / "ran"
@@ -214,6 +223,7 @@ def test_login_status_is_a_category_never_the_output(rc, out, expected):
     assert chatgpt.login_status("/x/codex", lambda argv: None) == "unknown"
 
 
+@posix_only
 def test_login_status_runs_only_the_cli(codex):
     assert chatgpt.login_status(codex.exe) == "chatgpt"
     assert [e["argv"] for e in codex.entries()] == [["login", "status"]]
@@ -221,6 +231,7 @@ def test_login_status_runs_only_the_cli(codex):
     assert env <= chatgpt._ENV_KEEP | {"PATH"} | {k for k in env if k.startswith("LC_")}
 
 
+@posix_only
 def test_doctor_reports_presence_and_sign_in_without_tokens(codex, monkeypatch):
     cfg = Config(provider="chatgpt:", codex_bin=codex.exe)
     line, fix = chatgpt_plan_check(cfg)
@@ -251,6 +262,7 @@ def test_missing_cli_fails_with_plain_words():
 
 
 # ------------------------------------------------------------------------ lockdown
+@posix_only
 def test_launch_argv_turns_off_tools_and_mcp_servers(codex):
     argv = chatgpt.launch_argv(codex.exe)
     disabled = {argv[i + 1] for i, a in enumerate(argv) if a == "--disable"}
@@ -269,6 +281,7 @@ def test_launch_argv_turns_off_tools_and_mcp_servers(codex):
     assert not any("plugin-server" in a for a in argv)
 
 
+@posix_only
 def test_plugin_servers_seen_without_the_disable_flags_would_break_the_launch(codex):
     """The real bug this guards: listing MCP servers without --disable plugins
     names plugin servers the app-server never loads; Codex then refuses to start."""
@@ -288,10 +301,18 @@ def test_plugin_servers_seen_without_the_disable_flags_would_break_the_launch(co
     asyncio.run(go(argv))  # the real command line starts and passes the MCP check
 
 
-def test_a_codex_that_cannot_turn_off_the_shell_is_refused(codex, monkeypatch):
-    codex.mode("no-shell-feature")
+def test_a_codex_that_cannot_turn_off_the_shell_is_refused():
+    calls = []
+
+    def run(argv):
+        calls.append(list(argv))
+        if argv[1:3] == ["features", "list"]:
+            return SimpleNamespace(returncode=0, stdout="unified_exec stable true\n", stderr="")
+        pytest.fail("launch_argv must stop before querying MCP servers")
+
     with pytest.raises(ProviderError, match="cannot turn off shell_tool"):
-        chatgpt.launch_argv(codex.exe)
+        chatgpt.launch_argv("/x/codex", run)
+    assert calls == [["/x/codex", "features", "list"]]
 
 
 def test_mcp_server_names_that_cannot_be_turned_off_are_refused():
@@ -305,6 +326,7 @@ def test_mcp_server_names_that_cannot_be_turned_off_are_refused():
 
 
 @pytest.mark.parametrize("mode", ["mcp-list-fails", "mcp-list-garbage"])
+@posix_only
 def test_mcp_list_that_cannot_be_read_stops_the_launch(codex, monkeypatch, mode):
     codex.mode(mode)
     with pytest.raises(ProviderError, match="could not list Codex MCP servers"):
@@ -330,6 +352,7 @@ def test_mcp_names_are_all_or_nothing(stdout, rc):
     ("mcp-still-on", "'plugin-server' is still on"),
     ("mcp-status-unsupported", "could not confirm that Codex MCP servers are off"),
 ])
+@posix_only
 def test_app_server_must_prove_no_mcp_server_is_on(codex, monkeypatch, mode, match):
     codex.mode(mode)
     with pytest.raises(ProviderError, match=match):
@@ -338,6 +361,7 @@ def test_app_server_must_prove_no_mcp_server_is_on(codex, monkeypatch, mode, mat
     assert "mcpServerStatus/list" in sent and "thread/start" not in sent  # stopped before any model turn
 
 
+@posix_only
 def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-for-codex-0000")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-0000")
@@ -506,6 +530,7 @@ def test_stopping_mid_turn_interrupts_codex():
 
 
 # ---------------------------------------------------------------- the stub process
+@posix_only
 def test_stub_process_round_trip_is_locked_down_on_the_wire(codex):
     p = provider_for(codex)
     out = collect(p)
@@ -525,23 +550,27 @@ def test_stub_process_round_trip_is_locked_down_on_the_wire(codex):
     assert not list(Path(start["cwd"]).iterdir())
 
 
+@posix_only
 def test_signed_out_codex_fails_with_the_sign_in_hint(codex, monkeypatch):
     codex.mode("signed-out")
     with pytest.raises(ProviderError, match="not signed in.*codex login"):
         collect(provider_for(codex))
 
 
+@posix_only
 def test_shell_attempt_from_stub_fails_closed(codex, monkeypatch):
     codex.mode("shell")
     with pytest.raises(ProviderError, match="commandExecution"):
         collect(provider_for(codex))
 
 
+@posix_only
 def test_lines_written_as_text_still_go_to_the_parser(codex, monkeypatch):
     codex.mode("text")
     assert collect(provider_for(codex)) == 'press cmd+t\ndone "typed as text"\n'
 
 
+@posix_only
 def test_a_hung_turn_times_out_and_is_interrupted(codex, monkeypatch):
     codex.mode("hang")
     p = provider_for(codex, turn_timeout_s=0.5)
@@ -559,6 +588,7 @@ def test_a_hung_turn_times_out_and_is_interrupted(codex, monkeypatch):
     assert any(e.get("in", {}).get("method") == "turn/interrupt" for e in codex.entries())
 
 
+@posix_only
 def test_one_codex_process_serves_many_turns(codex):
     p = provider_for(codex)
 
@@ -583,6 +613,7 @@ async def send(ws, kind, **data):
     await ws.send(json.dumps(dict(type=kind, data=data)))
 
 
+@posix_only
 def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
     """The done check: speech-free text task -> Freefall brain -> chatgpt: provider ->
     stub Codex app-server -> freefall_commands tool -> safety gate -> dry-run
@@ -593,11 +624,8 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         hub = Hub(cfg)
         events = []
         try:
-            with TemporaryDirectory(dir="/tmp") as tmp:
-                async with (
-                    unix_serve(hub.websocket, tmp + "/ws"),
-                    unix_connect(tmp + "/ws", uri="ws://localhost/v1/session") as ws,
-                ):
+            with socket_dir() as tmp:
+                async with ws_connection(hub.websocket, str(Path(tmp) / "ws")) as ws:
                     await send(ws, "session.create", mode="dry-run", modes=["dry-run", "background", "drive"],
                                target_app="FixtureApp")
                     await ws.send(jpeg_frame())

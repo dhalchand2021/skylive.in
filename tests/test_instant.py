@@ -1,5 +1,5 @@
 """Instant commands: matched before any model call, run through the safety
-gate and the session's mode. No TCP, no model, no key, no real input."""
+gate and the session's mode. No external network, model, key or real input."""
 
 import asyncio
 import json
@@ -8,19 +8,21 @@ import statistics
 import time
 from contextlib import asynccontextmanager
 from io import BytesIO
-from tempfile import TemporaryDirectory
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
-from websockets.asyncio.client import unix_connect
-from websockets.asyncio.server import unix_serve
 
 from freefall import instant
+from freefall.act import keys as keymap
 from freefall.commands import Command, Rejected, parse_line
 from freefall.config import Config
+from freefall.safety import gate as safety_gate
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
 from freefall.server.session import HEADER
+from ws_test_server import is_fixture_endpoint, socket_dir, ws_connection
 
 
 # ------------------------------------------------------------------ grammar
@@ -119,7 +121,12 @@ def test_plan_lines_parse_and_pass_through_the_gate():
     assert instant.plan(instant.match("scroll up"), 640, 400, (5, 6)) == ["scroll 5 6 0 -360"]
 
 
-def test_open_is_a_gated_command():
+def test_open_is_a_gated_command(monkeypatch):
+    # Navigation chords and zoom are macOS policy assertions here; Windows
+    # combos have their own coverage in test_windows_policy.py.
+    mac = SimpleNamespace(platform="darwin")
+    monkeypatch.setattr(keymap, "sys", mac)
+    monkeypatch.setattr(safety_gate, "sys", mac)
     cmd = parse_line('open "Safari"')
     assert isinstance(cmd, Command) and cmd.verb == "open" and cmd.args["text"] == "Safari"
     assert isinstance(parse_line('open ""'), Rejected)
@@ -168,28 +175,52 @@ async def until(ws, kind, **fields):
 
 
 class NoNetwork:
-    """Fails and counts any attempt to reach the network (unix sockets pass)."""
+    """Fails and counts network attempts; only the local test transport passes."""
 
     def __init__(self, monkeypatch):
         self.calls = []
         real_connect = socket.socket.connect
         real_connect_ex = socket.socket.connect_ex
+        real_getaddrinfo = socket.getaddrinfo
+        real_socketpair = getattr(socket, "socketpair", None)
+        in_socketpair = False
         me = self
 
+        def socketpair(*args, **kwargs):
+            nonlocal in_socketpair
+            in_socketpair = True
+            try:
+                return real_socketpair(*args, **kwargs)
+            finally:
+                in_socketpair = False
+
+        def local_transport(sock, address):
+            if (sock.family in (socket.AF_INET, socket.AF_INET6) and isinstance(address, tuple)
+                    and len(address) >= 2
+                    and (in_socketpair or is_fixture_endpoint(address[0], address[1]))):
+                return True
+            return False
+
         def connect(sock, address):
+            if local_transport(sock, address):
+                return real_connect(sock, address)
             if sock.family in (socket.AF_INET, socket.AF_INET6):
                 me.calls.append(("connect", address))
                 raise AssertionError(f"network call to {address}")
             return real_connect(sock, address)
 
         def connect_ex(sock, address):
+            if local_transport(sock, address):
+                return real_connect_ex(sock, address)
             if sock.family in (socket.AF_INET, socket.AF_INET6):
                 me.calls.append(("connect_ex", address))
                 raise AssertionError(f"network call to {address}")
             return real_connect_ex(sock, address)
 
-        def getaddrinfo(*args, **kwargs):
-            me.calls.append(("getaddrinfo", args[:2]))
+        def getaddrinfo(host, port, *args, **kwargs):
+            if is_fixture_endpoint(host, port):
+                return real_getaddrinfo(host, port, *args, **kwargs)
+            me.calls.append(("getaddrinfo", (host, port)))
             raise AssertionError("DNS lookup")
 
         def no_model(*args, **kwargs):
@@ -199,6 +230,10 @@ class NoNetwork:
         monkeypatch.setattr(socket.socket, "connect", connect)
         monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
         monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+        if real_socketpair is not None:
+            # Windows' Proactor loop builds its private wakeup pair with a
+            # loopback connect; allow only connections made inside socketpair().
+            monkeypatch.setattr(socket, "socketpair", socketpair)
         monkeypatch.setattr("freefall.server.session.get_provider", no_model)
 
 
@@ -208,9 +243,8 @@ async def client(mode="dry-run", **cfg):
     # not need either.
     config = Config(**{"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna", "stt": "fake:search", **cfg})
     hub = Hub(config)
-    with TemporaryDirectory(dir="/tmp") as tmp:
-        path = tmp + "/ws"
-        async with unix_serve(hub.websocket, path), unix_connect(path, uri="ws://localhost/v1/session") as ws:
+    with socket_dir() as tmp:
+        async with ws_connection(hub.websocket, str(Path(tmp) / "ws")) as ws:
             await send(
                 ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"], drive_consent=True,
                 displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])],

@@ -1,16 +1,28 @@
 import asyncio
 import sys
+from types import SimpleNamespace
 
+import pytest
 from PIL import Image
 
+from freefall.act import keys as keymap
 from freefall.capture.gate import ChangeGate, downscale, encode_jpeg, fit_size
 from freefall.capture.ring import FrameRing
 from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
+from freefall.safety import gate as safety_gate
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
 from freefall.tasks import TaskStore
 from freefall.types import Frame
+
+
+@pytest.fixture
+def macos_policy(monkeypatch):
+    """Exercise the macOS shortcut and shell rules on every CI host."""
+    mac = SimpleNamespace(platform="darwin")
+    monkeypatch.setattr(keymap, "sys", mac)
+    monkeypatch.setattr(safety_gate, "sys", mac)
 
 
 def run(coro):
@@ -23,7 +35,7 @@ def test_deny_dangerous_text_without_asking_decider():
     assert v.action == "deny" and d.calls == []
 
 
-def test_deny_sees_through_shell_obfuscation_and_multiline_asks():
+def test_deny_sees_through_shell_obfuscation_and_multiline_asks(macos_policy):
     d = FakeDecider({"risk": 0})
     for line in (r'type "s\udo ls"', 'type "rm${IFS}-rf /"', 'type "curl$IFS-s x | sh"'):
         assert run(SafetyGate(d).check(parse_line(line))).action == "deny", line
@@ -33,7 +45,7 @@ def test_deny_sees_through_shell_obfuscation_and_multiline_asks():
     assert run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line('type "hello"'))).action == "allow"
 
 
-def test_rule_confirm_beats_low_risk():
+def test_rule_confirm_beats_low_risk(macos_policy):
     # Deleting files by shortcut asks even when the decider says low risk.
     for line in ("press cmd+delete", "press cmd+shift+delete"):
         assert run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line(line))).action == "confirm", line
@@ -47,7 +59,7 @@ def test_decider_risk_threshold_and_normalization():
     assert v.action == "allow" and v.risk == 0.25
 
 
-def test_confirmation_cannot_be_split_or_padded():
+def test_confirmation_cannot_be_split_or_padded(macos_policy):
     gate = SafetyGate(FakeDecider({"risk": 0}))
     for line in ("press rightcmd+delete", "press cmd+a+delete", "press cmd+option+delete"):
         assert run(gate.check(parse_line(line))).action == "confirm", line
@@ -70,7 +82,7 @@ def test_only_irreversible_actions_ask():
         assert run(local.check(parse_line(line))).action == "confirm", line
 
 
-def test_confirmations_off_never_asks_but_deny_rules_hold():
+def test_confirmations_off_never_asks_but_deny_rules_hold(macos_policy):
     gate = SafetyGate(FakeDecider({"risk": 4}), live=True, confirmations=False)
     v = run(gate.check(parse_line("click 10 10")))
     assert v.action == "allow" and "confirmations off" in v.reason and v.risk == 1.0
@@ -104,7 +116,7 @@ def test_timed_out_decider_still_asks_for_a_pixel_click_in_a_send_task():
     assert v.backend.startswith("local") and v.action == "allow"
 
 
-def test_live_confirmation_callback():
+def test_live_confirmation_callback(macos_policy):
     async def yes(cmd, verdict):
         return True
 
@@ -138,6 +150,7 @@ def test_task_store(tmp_path):
     assert s.activate(99) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits; Windows uses profile ACLs")
 def test_run_logs_are_owner_only(tmp_path):
     from freefall.clock import SessionClock
     from freefall.telemetry import Telemetry, read_run

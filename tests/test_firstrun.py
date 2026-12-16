@@ -297,5 +297,5 @@ def test_cli_live_without_a_terminal_aborts_cleanly(monkeypatch, capsys):
     def no_tty(prompt=""):
         raise EOFError
     monkeypatch.setattr("builtins.input", no_tty)
-    assert main(["run", "--live", "--provider", "openai:gpt-test", "--text", "hi", "--no-tap"]) == 2
+    assert main(["run", "--live", "--provider", "openai:gpt-test", "--text", "hi"]) == 2
     assert "no terminal" in capsys.readouterr().out

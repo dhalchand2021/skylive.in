@@ -138,6 +138,11 @@ def emitted_by_brain() -> dict[str, list[tuple[str, set[str] | None]]]:
     """event -> [(where, keyword names or None when **kwargs hide them)]."""
     out: dict[str, list] = {}
     for path in sorted(PKG.rglob("*.py")):
+        # The desktop worker has its own newline-delimited IPC (`log`,
+        # `confirm`, `exit`). It is a protocol client boundary, not a brain
+        # event producer, so its Events.emit calls are not part of v1.
+        if path.name == "windows_worker.py":
+            continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):

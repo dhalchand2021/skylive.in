@@ -12,18 +12,23 @@
 //!   target's windows; password fields are never read. Background-mode
 //!   actions through UIA patterns (Invoke, Toggle, SelectionItem,
 //!   ExpandCollapse, Value, Focus), without the pointer. Built.
-//! - capture: Windows.Graphics.Capture. Full screen: one monitor item.
-//!   Private mode: one item per top-level window of the bound process,
-//!   composited and masked; no window, no frame. Not built yet.
-//! - input: SendInput ([`keys`]) only in drive mode. Not built yet.
+//! - capture ([`capture`]): full-screen pixels from the selected monitor;
+//!   Private mode renders only the bound process's windows and composites
+//!   them on black. No target window means no frame.
+//! - input ([`input`]): tagged SendInput records in Drive mode. Background
+//!   mode remains UI Automation only.
 //!
-//! Until capture and input exist, [`real_backends`] says so and the binary
-//! runs with `--fake`. `freefall-windows windows` and `freefall-windows
-//! elements <app>` show what the built parts read on this machine.
+//! `freefall-windows --fake` remains available for a no-capture protocol run.
+//! `freefall-windows windows` and `freefall-windows elements <app>` inspect
+//! the native process and accessibility backends.
 
 pub mod diag;
 pub mod keys;
 pub mod proc;
+#[cfg(windows)]
+pub mod capture;
+#[cfg(windows)]
+pub mod input;
 pub mod uia;
 #[cfg(windows)]
 pub mod uia_win;
@@ -33,9 +38,21 @@ use freefall_client_core::backend::Backends;
 
 pub const CLIENT_NAME: &str = "freefall-windows/0.1";
 
-/// The Windows backends. Capture and input are not built yet.
+/// Connect the real Windows capture, accessibility, input and process
+/// backends to the shared session protocol.
 pub fn real_backends() -> Result<Backends, String> {
-    Err("the Windows capture and input backends are not built yet; run with --fake \
-         (or `freefall-windows windows` / `elements <app>` to try process identity and UI Automation)"
-        .into())
+    #[cfg(windows)]
+    {
+        wnd::dpi_aware();
+        Ok(Backends {
+            capture: Box::new(capture::WindowsCapture::new()),
+            ax: Box::new(uia_win::UiaAccessibility::new()?),
+            input: Box::new(input::WindowsInput),
+            probe: Box::new(proc::WinProbe),
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        Err("the real Windows backends run on Windows; use --fake for a protocol-only run".into())
+    }
 }

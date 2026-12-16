@@ -1,7 +1,7 @@
 """Guide mode: explain, point and draw, never act.
 
-No TCP, no model calls, no OS input: the server runs on a unix socket, the
-planner is the scripted fake provider and the test plays the client.
+No external network, model calls or OS input: the server runs on the local test
+transport, the planner is the scripted fake provider and the test plays the client.
 """
 
 import asyncio

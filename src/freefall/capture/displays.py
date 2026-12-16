@@ -54,7 +54,7 @@ def list_displays() -> list[DisplayGeometry]:
     return _list_displays_quartz()
 
 
-def cursor_position() -> tuple[float, float]:
+def cursor_position() -> tuple[float, float] | None:
     if sys.platform == "win32":
         from .displays_win import cursor_position as _win_cursor
 
@@ -76,5 +76,8 @@ def pick_display(index: int = 0) -> DisplayGeometry:
         raise RuntimeError("no active display: the screen is asleep or locked, wake it and retry")
     if index > 0:
         return displays[min(index, len(displays)) - 1]
-    x, y = cursor_position()
+    position = cursor_position()
+    if position is None:
+        return displays[0]
+    x, y = position
     return display_at(x, y, displays) or displays[0]

@@ -51,6 +51,9 @@ pub struct WindowInfo {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CapturePlan {
+    /// Private mode's bound app instance. A backend uses this to obtain pixels
+    /// from that process's windows only and tags the resulting frame.
+    pub owner: Option<TargetBinding>,
     /// Area captured, `[x, y, w, h]` in global points.
     pub region: [f64; 4],
     /// Private mode: everything outside these rects (global points) is blacked out.
@@ -79,7 +82,7 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[WindowInfo]) -> Result<CapturePlan, Refusal> {
     let binding = match scope {
         CaptureScope::FullScreen { .. } => {
-            return Ok(CapturePlan { region: display_bounds, keep: None, windows: None });
+            return Ok(CapturePlan { owner: None, region: display_bounds, keep: None, windows: None });
         }
         CaptureScope::Private { binding, .. } => *binding,
     };
@@ -101,7 +104,7 @@ pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[W
     let p = CROP_PADDING_PT;
     let region = intersect([x1 - p, y1 - p, x2 - x1 + 2.0 * p, y2 - y1 + 2.0 * p], display_bounds)
         .ok_or(Refusal::NoTargetWindow)?;
-    Ok(CapturePlan { region, windows: Some(mine.len() as u32), keep: Some(mine) })
+    Ok(CapturePlan { owner: Some(binding), region, windows: Some(mine.len() as u32), keep: Some(mine) })
 }
 
 /// Answers whether a pid is still the same process.
@@ -254,7 +257,7 @@ mod tests {
     #[test]
     fn full_screen_is_the_default_scope_and_captures_the_display() {
         let plan = plan_capture(&CaptureScope::FullScreen { display: 1 }, [0.0, 0.0, 1920.0, 1080.0], &[]).unwrap();
-        assert_eq!(plan, CapturePlan { region: [0.0, 0.0, 1920.0, 1080.0], keep: None, windows: None });
+        assert_eq!(plan, CapturePlan { owner: None, region: [0.0, 0.0, 1920.0, 1080.0], keep: None, windows: None });
     }
 
     #[test]

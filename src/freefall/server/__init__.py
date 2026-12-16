@@ -20,12 +20,13 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..paths import resolve_data_dir
 from .dispatch import DryRunOnly
 from .session import Session
 
 
 def socket_path(port):
-    directory = Path.home() / ".freefall"
+    directory = resolve_data_dir()
     if sys.platform == "win32":
         directory.mkdir(parents=True, exist_ok=True)
         return directory / f"control-{port}.json"

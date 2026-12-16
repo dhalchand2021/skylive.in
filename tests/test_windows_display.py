@@ -18,6 +18,7 @@ def test_display_number_from_device_name():
 
 def test_windows_displays_and_cursor_are_physical_pixels():
     from freefall.capture.displays import list_displays, pick_display
+    from freefall.capture import displays_win
 
     displays = list_displays()
     assert displays, "expected at least one Windows display"
@@ -25,6 +26,16 @@ def test_windows_displays_and_cursor_are_physical_pixels():
     assert all(d.width_pt > 0 and d.height_pt > 0 and d.scale == 1.0 for d in displays)
     picked = pick_display(0)
     assert picked in displays
+
+    # Windows services and non-interactive sessions have no input desktop;
+    # GetCursorPos fails there and display auto-selection uses the primary.
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(displays_win.user32, "GetCursorPos", lambda _point: 0)
+        assert displays_win.cursor_position() is None
+        assert pick_display(0) == displays[0]
+    finally:
+        monkeypatch.undo()
 
 
 def test_windows_capture_backend_selection():

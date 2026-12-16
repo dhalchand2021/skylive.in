@@ -7,7 +7,7 @@ import errno
 import os
 import sys
 import time
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing
 from pathlib import Path
 
 from . import __version__
@@ -404,8 +404,12 @@ def cmd_doctor(args) -> int:
         for d in list_displays():
             main = " main" if d.is_main else ""
             print(f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x")
-        cx, cy = cursor_position()
-        print(f"  cursor at ({cx:.0f},{cy:.0f})")
+        position = cursor_position()
+        if position is None:
+            print("  cursor unavailable (no interactive input desktop)")
+        else:
+            cx, cy = position
+            print(f"  cursor at ({cx:.0f},{cy:.0f})")
     except Exception as exc:
         print(f"\nDisplays: error {exc}")
     print("\nProvider keys (env var names only, values never printed):")
@@ -454,7 +458,14 @@ def cmd_doctor(args) -> int:
 
 
 # ------------------------------------------------------------------------- run
-async def _run_async(args, cfg: Config) -> int:
+async def _run_async(args, cfg: Config, *, printer=None, confirm=None) -> int:
+    # Desktop cancellation can arrive during setup as well as during a model
+    # turn. Register resources immediately so every exit releases them.
+    async with AsyncExitStack() as resources:
+        return await _run_async_owned(args, cfg, resources, printer=printer, confirm=confirm)
+
+
+async def _run_async_owned(args, cfg: Config, resources, *, printer=None, confirm=None) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
@@ -473,8 +484,10 @@ async def _run_async(args, cfg: Config) -> int:
 
     live = bool(args.live)
     clock = SessionClock()
-    out = Printer(clock)
+    out = printer or Printer(clock)
     tele = Telemetry(cfg.runs_dir, clock)
+    resources.callback(tele.close)
+    resources.push_async_callback(aclose_all)
     out(f"freefall {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
     provider = get_provider(cfg.provider, cfg)
@@ -492,13 +505,13 @@ async def _run_async(args, cfg: Config) -> int:
         backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
-        tele.close()
         return 2
     ring = FrameRing(cfg.ring_size)
     capturer = Capturer(
         backend, display, clock, ring, fps=cfg.fps, max_edge=cfg.max_edge, jpeg_quality=cfg.jpeg_quality,
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
     )
+    resources.callback(capturer.stop)
     unit = "px" if sys.platform == "win32" else "pt"
     out(f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated")
@@ -507,10 +520,12 @@ async def _run_async(args, cfg: Config) -> int:
     killswitch = KillSwitch()
     exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
+    resources.callback(executor.release_all)
     gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
-                      confirm=terminal_confirm, live=live,
+                      confirm=confirm or terminal_confirm, live=live,
                       confirmations=cfg.confirmations and not getattr(args, "no_confirm", False))
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
+    resources.callback(tasks.close)
     from .act.ax import element_chain
 
     brain = Brain(
@@ -533,16 +548,12 @@ async def _run_async(args, cfg: Config) -> int:
             on_user_input=(lambda kind: loop.call_soon_threadsafe(brain.interrupt, f"user {kind}")) if live else None,
             on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
         ).start()
+        resources.callback(monitor.stop)
         brain.user_idle = monitor.idle_for
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:
                 out("refusing --live without the input monitor")
-                monitor.stop()
-                tasks.close()
-                tele.close()
-                await aclose_all()
-                capturer.stop()
                 return 2
         else:
             out("input tap on: Esc twice within 1 s stops everything" + ("; your input pauses the agent" if live else ""))
@@ -569,13 +580,9 @@ async def _run_async(args, cfg: Config) -> int:
         killswitch.trigger("Ctrl+C")
         raise
     finally:
-        executor.release_all()
-        capturer.stop()
-        if monitor:
-            monitor.stop()
         if voice_task:
             voice_task.cancel()
-        await aclose_all()
+            await asyncio.gather(voice_task, return_exceptions=True)
 
     if result.status == "unverified":
         out(f"result: unverified after {result.turns} turn(s), {result.commands} command(s); "
@@ -584,15 +591,13 @@ async def _run_async(args, cfg: Config) -> int:
     else:
         out(f"result: {result.status} after {result.turns} turn(s), {result.commands} command(s)"
             + (f": {result.summary}" if result.summary else "") + (f" [{result.error}]" if result.error else ""))
-    print("\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
-          "disp=dispatch app=app response fb=feedback")
-    print(timing_table(result.timings))
+    out("\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
+        "disp=dispatch app=app response fb=feedback")
+    out(timing_table(result.timings))
     cs = capturer.stats
-    print(f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
+    out(f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
           f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else ""))
-    print(f"log: {tele.path}")
-    tele.close()
-    tasks.close()
+    out(f"log: {tele.path}")
     ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     return 0 if result.status in ok else 1
 
