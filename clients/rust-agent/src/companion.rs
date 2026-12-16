@@ -839,6 +839,33 @@ fn pcm_tail_rms(pcm: &[u8], window_bytes: usize) -> f64 {
     }
 }
 
+#[derive(Default)]
+struct Endpoint {
+    consumed: usize,
+    voiced: usize,
+    quiet: usize,
+}
+
+impl Endpoint {
+    // 20 ms of mono signed 16-bit audio at 16 kHz. Count samples rather
+    // than wall time so stalls cannot be mistaken for silence.
+    fn ready(&mut self, pcm: &[u8]) -> bool {
+        for frame in pcm[self.consumed..].as_chunks::<640>().0 {
+            self.consumed += 640;
+            let energy = pcm_tail_rms(frame, 640);
+            if energy > 380.0 {
+                self.voiced += 1;
+            }
+            if energy < 220.0 {
+                self.quiet += 1;
+            } else {
+                self.quiet = 0;
+            }
+        }
+        self.voiced >= 4 && self.quiet >= 25
+    }
+}
+
 struct VoiceRecorder {
     child: Option<Child>,
     pcm_buf: Arc<Mutex<Vec<u8>>>,
@@ -868,7 +895,7 @@ fn pcm_to_wav_bytes(pcm: &[u8]) -> Vec<u8> {
 }
 
 /// Transcribe in-memory PCM directly over HTTP stdin pipe (zero disk I/O, zero 80ms sleep).
-fn transcribe_pcm(pcm: &[u8], stt_url: &str, stt_model: &str, lang: &str) -> Option<String> {
+fn transcribe_pcm(pcm: &[u8], stt_url: &str, stt_model: &str, lang: &str, partial: bool) -> Option<String> {
     if pcm.len() < 3200 {
         return None; // < 0.1s of 16kHz s16 mono
     }
@@ -887,7 +914,7 @@ fn transcribe_pcm(pcm: &[u8], stt_url: &str, stt_model: &str, lang: &str) -> Opt
         let mut args = vec![
             "-sf".to_string(),
             "--max-time".to_string(),
-            "15".to_string(),
+            if partial { "2" } else { "15" }.to_string(),
             "-X".to_string(),
             "POST".to_string(),
             ep,
@@ -926,6 +953,9 @@ fn transcribe_pcm(pcm: &[u8], stt_url: &str, stt_model: &str, lang: &str) -> Opt
         }
     }
 
+    if partial {
+        return None;
+    }
     // Fallback: write to private 0700 runtime dir for CLI voxtype
     let tmp = runtime_dir().join("fallback_stt.wav");
     std::fs::write(&tmp, &wav).ok()?;
@@ -2069,12 +2099,11 @@ fn start_voice(
     let vm_c = Arc::clone(vmouse);
     let started = Instant::now();
     thread::spawn(move || {
-        let mut saw_speech = false;
-        let mut silence_since: Option<Instant> = None;
-        let mut tick = 0u32;
+        let mut vad = Endpoint::default();
+        let mut last_partial = 0;
+        let mut partial: Option<thread::JoinHandle<()>> = None;
         loop {
-            thread::sleep(Duration::from_millis(300));
-            tick += 1;
+            thread::sleep(Duration::from_millis(40));
             let still_same = {
                 let r = rec_c.lock().unwrap();
                 r.active && r.session_id == session_id
@@ -2086,37 +2115,45 @@ fn start_voice(
                 stop_voice_and_run(&rec_c, &st_c, &vm_c, Some(session_id));
                 break;
             }
-            let snapshot = pcm_buf.lock().unwrap().clone();
-            // Auto-VAD silence detection in toggle mode: once user speaks and pauses 1.8s, auto-send!
-            if talk_mode == "toggle" && snapshot.len() >= 16000 {
-                let rms = pcm_tail_rms(&snapshot, 16000); // last 0.5s
-                if rms > 380.0 {
-                    saw_speech = true;
-                    silence_since = None;
-                } else if saw_speech && rms < 220.0 {
-                    let s = *silence_since.get_or_insert_with(Instant::now);
-                    if s.elapsed() >= Duration::from_millis(1800) {
-                        stop_voice_and_run(&rec_c, &st_c, &vm_c, Some(session_id));
-                        break;
-                    }
-                }
+            let pcm = pcm_buf.lock().unwrap();
+            if talk_mode == "toggle" && vad.ready(&pcm) {
+                drop(pcm);
+                stop_voice_and_run(&rec_c, &st_c, &vm_c, Some(session_id));
+                break;
             }
-            // Live partial transcript update every ~1.2s (every 4th 300ms tick)
-            if tick.is_multiple_of(4) {
-                if let Some(txt) = transcribe_pcm(&snapshot, &stt_url, &stt_model, &voice_lang) {
-                    let same_now = {
-                        let r = rec_c.lock().unwrap();
-                        r.active && r.session_id == session_id
-                    };
-                    let mut g = st_c.lock().unwrap();
-                    if same_now && g.owns(id) && g.phase == "listening" {
+            if pcm.len() < last_partial + 38400
+                || vad.quiet > 4
+                || partial.as_ref().is_some_and(|job| !job.is_finished())
+            {
+                continue;
+            }
+            last_partial = pcm.len();
+            let snapshot = pcm.clone();
+            drop(pcm);
+            let state = st_c.clone();
+            let recorder = rec_c.clone();
+            let (url, model, lang) = (stt_url.clone(), stt_model.clone(), voice_lang.clone());
+            partial = Some(thread::spawn(move || {
+                let current = || {
+                    let r = recorder.lock().unwrap();
+                    r.active && r.session_id == session_id
+                };
+                if !current() || !state.lock().unwrap().config.disclosure_accepted {
+                    return;
+                }
+                if let Some(txt) = transcribe_pcm(&snapshot, &url, &model, &lang, true) {
+                    if !current() {
+                        return;
+                    }
+                    let mut g = state.lock().unwrap();
+                    if g.owns(id) && g.phase == "listening" {
                         g.bubble_style = "transcript".into();
                         g.bubble_text = txt.clone();
                         g.live_transcript = txt;
                         g.updated_seq += 1;
                     }
                 }
-            }
+            }));
         }
     });
     true
@@ -2163,7 +2200,7 @@ fn stop_voice_and_run(
     let st = Arc::clone(state);
     let vm = Arc::clone(vmouse);
     thread::spawn(move || {
-        if let Some(txt) = transcribe_pcm(&pcm_snapshot, &stt_url, &stt_model, &voice_lang) {
+        if let Some(txt) = transcribe_pcm(&pcm_snapshot, &stt_url, &stt_model, &voice_lang, false) {
             run_event_driven_loop(id, Arc::clone(&st), vm, txt, 5, false);
             finish_worker(st, id);
         } else {
@@ -2728,6 +2765,58 @@ pub fn run_daemon(bind_addr: &str, host_port: String, model: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires espeak-ng with English and Japanese voices"]
+    fn synthetic_pauses() {
+        for (lang, prefix, suffix) in [("en", "Open", "settings"), ("ja", "設定を", "開いて")] {
+            let mut tails = Vec::new();
+            for i in 0..30 {
+                let mut pcm = Vec::new();
+                for word in [prefix, suffix] {
+                    if !pcm.is_empty() {
+                        pcm.extend(vec![0; 32 * (100 + i * 8)]);
+                    }
+                    let out = Proc::new("espeak-ng")
+                        .args(["-v", lang, "-z", "-s", &(150 + i).to_string(), "--stdout", word])
+                        .output()
+                        .unwrap();
+                    assert!(out.status.success());
+                    let hz = u32::from_le_bytes(out.stdout[24..28].try_into().unwrap()) as usize;
+                    let samples = out.stdout[44..].as_chunks::<2>().0;
+                    for j in 0..samples.len() * 16000 / hz {
+                        pcm.extend(samples[j * hz / 16000]);
+                    }
+                }
+                let end = pcm.len() / 32;
+                pcm.extend(vec![0; 32000]);
+                let mut vad = Endpoint::default();
+                let ms = (40..=pcm.len() / 32)
+                    .step_by(40)
+                    .find(|ms| vad.ready(&pcm[..ms * 32]))
+                    .unwrap();
+                assert!(ms >= end, "{lang} split at {ms} of {end}");
+                tails.push(ms - end);
+            }
+            tails.sort();
+            eprintln!("{lang} endpoint p50={} p95={} ms", tails[14], tails[28]);
+        }
+    }
+
+    #[test]
+    fn endpoint_counts_only_new_samples_and_tolerates_pauses() {
+        let mut vad = Endpoint::default();
+        let mut pcm = 1000i16.to_le_bytes().repeat(320 * 10);
+        pcm.extend(vec![0; 640 * 20]);
+        assert!(!vad.ready(&pcm));
+        assert!(!vad.ready(&pcm));
+        pcm.extend(1000i16.to_le_bytes().repeat(320 * 5));
+        pcm.extend(vec![0; 640 * 24]);
+        assert!(!vad.ready(&pcm));
+        pcm.extend(vec![0; 640]);
+        assert!(vad.ready(&pcm));
+        assert!(!Endpoint::default().ready(&vec![0; 640 * 100]));
+    }
 
     #[test]
     fn both_inputs_share_verified_steps_and_preview_policy() {
