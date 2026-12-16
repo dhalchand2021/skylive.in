@@ -161,16 +161,24 @@ def test_a_point_instruction_over_several_lines_stays_one_command_line():
             assert parsed.args["instruction"] == 'Click the "Apply" button below'
 
 
-@pytest.mark.parametrize("instruction", ["", "   ", "\n\t", "x" * 201])
-def test_a_point_instruction_the_lane_cannot_use_is_refused(instruction):
+@pytest.mark.parametrize(
+    "instruction, message",
+    [
+        # An empty line would otherwise reach the command parser and come back
+        # as "invalid command batch", which names neither the tool nor the argument.
+        ("", "point needs an instruction"),
+        ("   ", "point needs an instruction"),
+        ("\n\t", "point needs an instruction"),
+        ("x" * 201, "1 to 200 printable characters"),
+    ],
+)
+def test_a_point_instruction_the_lane_cannot_use_is_refused(instruction, message):
     async def run():
         bridge = RecordingBridge()
         async with tools(bridge) as c:
             result = await c.call_tool("freefall_point", {"instruction": instruction})
             assert result.isError
-            assert "1 to 200 printable characters" in result.content[0].text
+            assert message in result.content[0].text
             assert bridge.calls == []  # nothing reached the brain
-
-    asyncio.run(run())
 
     asyncio.run(run())

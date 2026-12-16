@@ -15,15 +15,12 @@ from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field, model_validator
 
-from ..commands import quote
+from ..commands import MAX_POINT_CHARS, quote
 from ..config import load_config
 from ..server import Session, socket_path
 from ..server.session import insert_text
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
-
-# The brain's `point` line: one short printable instruction (src/freefall/commands.py).
-POINT_CHARS = 200
 
 
 class LocalHTTP(FastMCP):
@@ -217,8 +214,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         text = insert_text(instruction)
         if not text:
             raise ValueError("point needs an instruction, e.g. 'Click the \"Apply\" button'")
-        if len(text) > POINT_CHARS:
-            raise ValueError(f"a point instruction must be 1 to {POINT_CHARS} printable characters on one line")
+        if len(text) > MAX_POINT_CHARS:
+            raise ValueError(f"a point instruction must be 1 to {MAX_POINT_CHARS} printable characters on one line")
         return await bridge.call("act", lines=["point " + quote(text)])
 
     @m.tool()
