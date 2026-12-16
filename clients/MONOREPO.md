@@ -50,10 +50,16 @@ make brain        # terminal 1: ws://127.0.0.1:8765/v1/session
 cargo run --manifest-path clients/Cargo.toml -p freefall-windows -- --fake --text "show me a dry run"
 ```
 
+The Windows client uses the real process id and creation time for
+`--private APP`, and enumerates the primary display as `1`. Pass `--display N`
+to select another monitor for either full-screen or Private capture. Background
+mode acts on numbered UI Automation elements; the headless CLI keeps Drive
+mode disabled until it has an app consent and interruption flow.
+
 ## Why Rust for Windows and Linux
 
-- It is strong on both OSes for capture (Windows.Graphics.Capture for a
-  monitor or one window; X11 Composite or the ScreenCast portal on Linux),
+- It is strong on both OSes for capture (GDI monitor capture and per-window
+  rendering on Windows; X11 Composite or the ScreenCast portal on Linux),
   for reading the target app's accessibility tree only (UI Automation,
   AT-SPI), and for acting without taking the user's pointer.
 - Every dependency stays pinned exactly: `=x.y.z` in Cargo.toml, checksums in
@@ -83,14 +89,16 @@ Windows, in order:
 1. Done: process identity (OpenProcess plus GetProcessTimes) and the
    top-level window list (visible, not cloaked; Store apps attributed to
    their own process), `proc.rs` and `wnd.rs`.
-2. Capture with Windows.Graphics.Capture: a monitor for full screen, one item
-   per target window for Private mode, D3D11 readback, JPEG.
+2. Done: GDI BitBlt captures the selected monitor. Private mode renders only
+   the target process's windows with PrintWindow, composites them over black
+   and encodes JPEG.
 3. Done: accessibility with UI Automation on the target's windows, one cache
    request, then `uia::to_ax` (`uia_win.rs`).
 4. Done: act without the pointer: Invoke, Toggle, SelectionItem,
    ExpandCollapse, Value, SetFocus (`uia_win.rs`).
-5. Drive mode only: `keys::records` to SendInput, refused while the user holds
-   a modifier; low-level hooks for Esc twice and user takeover.
+5. Partly done: `keys::records` posts tagged SendInput records and refuses while
+   the user holds a modifier. Low-level hooks for Esc twice and user takeover
+   remain.
 6. A Win32 fixture app with an end-to-end test, then an MSI with the brain.
 
 Linux, in order:

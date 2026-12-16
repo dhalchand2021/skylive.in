@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//!                  [--mode dry-run|background|drive] [--private NAME] [--display N] [--seconds N]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
@@ -25,12 +25,21 @@ pub struct Args {
     pub text: Option<String>,
     pub mode: Mode,
     pub private: Option<String>,
+    pub display: u32,
     pub fake: bool,
     pub seconds: u64,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { brain: DEFAULT_BRAIN_URL.into(), text: None, mode: Mode::DryRun, private: None, fake: false, seconds: 30 };
+    let mut a = Args {
+        brain: DEFAULT_BRAIN_URL.into(),
+        text: None,
+        mode: Mode::DryRun,
+        private: None,
+        display: 1,
+        fake: false,
+        seconds: 30,
+    };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -39,6 +48,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--text" => a.text = Some(value()?),
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background or drive")?,
             "--private" => a.private = Some(value()?),
+            "--display" => a.display = value()?.parse().map_err(|_| "display must be a positive number")?,
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--help" | "-h" => return Err(USAGE.into()),
@@ -48,10 +58,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
+    if a.display == 0 {
+        return Err("display must be a positive number".into());
+    }
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background] [--private NAME] [--display N] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding { pid: 4242, start_time: 1 };
@@ -94,8 +107,17 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
 pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String>, String> {
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.scope = CaptureScope::FullScreen { display: a.display };
     if let Some(name) = &a.private {
-        cfg.scope = CaptureScope::Private { display: 1, binding: FAKE_TARGET, name: name.clone() };
+        let (binding, target_name) = if a.fake {
+            (FAKE_TARGET, name.clone())
+        } else {
+            backends
+                .capture
+                .resolve_target(name)
+                .ok_or_else(|| format!("no on-screen window of {name:?}"))?
+        };
+        cfg.scope = CaptureScope::Private { display: a.display, binding, name: target_name };
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
@@ -141,7 +163,10 @@ mod tests {
     fn dry_run_is_the_default_and_drive_is_refused() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!((a.mode, a.fake, a.brain.as_str()), (Mode::DryRun, true, DEFAULT_BRAIN_URL));
+        assert_eq!(a.display, 1);
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert_eq!(parse_args(&s(&["--display", "2"])).unwrap().display, 2);
+        assert!(parse_args(&s(&["--display", "0"])).is_err());
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert_eq!(parse_args(&s(&["--mode", "background", "--private", "FixtureApp"])).unwrap().private.as_deref(), Some("FixtureApp"));

@@ -1,6 +1,7 @@
 """Issue #86: Background mode never plans global shortcuts, and `done` after
 `open "App"` is checked against the frontmost app."""
 import asyncio
+import sys
 
 from freefall.brain import prompt
 from freefall.brain.loop import global_shortcut, same_app
@@ -63,7 +64,17 @@ def test_same_app_matching():
     assert not same_app("Google Chrome", "Safari")
 
 
-def test_done_after_open_is_refused_while_another_app_is_in_front():
+def test_done_after_open_is_refused_while_another_app_is_in_front(monkeypatch):
+    if sys.platform == "win32":
+        # Exercise the brain's completion check independently of whether
+        # Chrome is installed on the host running this test.
+        from freefall.act import open_win
+
+        monkeypatch.setattr(
+            open_win,
+            "resolve_open_target",
+            lambda _name: open_win.OpenTarget("app", r"C:\Windows\System32\notepad.exe", "test"),
+        )
     scripts = ['open "Google Chrome"\ndone "Opened Google Chrome."\n',
                'open "Google Chrome"\ndone "Opened Google Chrome."\n']
     decider = FakeDecider({"risk": 0, "step_done": 0.95})  # the pixel judge alone would pass it

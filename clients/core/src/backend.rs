@@ -22,8 +22,13 @@ pub trait Capture {
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
+    /// Resolve an app name or process id to a visible app instance for
+    /// Private mode. Test backends may use a fixed fixture binding instead.
+    fn resolve_target(&self, _query: &str) -> Option<(TargetBinding, String)> {
+        None
+    }
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
-    /// Windows: Windows.Graphics.Capture (per window in Private mode).
+    /// Windows: GDI monitor capture; Private mode renders only target windows.
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
 }
