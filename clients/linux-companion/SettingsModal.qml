@@ -1,16 +1,16 @@
 import QtQuick
 import QtQuick.Layouts
 
-// Full macOS Freefall SettingsView.swift parity (7 panes: General, Models, Voice, Safety, Shortcuts, Privacy, About).
+// Omarchy-native Settings modal (7 panes: General, Models, Voice, Safety, Shortcuts, Privacy, About).
 Rectangle {
     id: win
-    width: 760
+    width: 780
     height: 640
-    radius: 14
-    color: "#1D1F26"
-    border.color: "#38FFFFFF"
-    border.width: 1
-    readonly property color subInk: "#C4C9D4"
+    radius: rootRef.uiRadius
+    color: rootRef.theme.bg
+    border.color: rootRef.theme.borderOuter
+    border.width: 2
+    readonly property color subInk: rootRef.theme.fg
 
     required property var rootRef
     property string activePane: "general" // general | models | voice | safety | shortcuts | privacy | about
@@ -166,61 +166,64 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
+        anchors.margins: 2
         spacing: 0
 
-        // Left Sidebar (7 panes matching macOS SettingsView.swift)
+        // Left Sidebar (Omarchy flat panel + 2px left accent bar)
         Rectangle {
-            Layout.preferredWidth: 180
+            Layout.preferredWidth: 196
             Layout.fillHeight: true
-            color: "#15171C"
-            radius: 14
+            color: rootRef.theme.bgDark
+            radius: 0
 
             Rectangle {
                 anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-                width: 14; color: "#15171C"
+                width: 1; color: rootRef.theme.borderSubtle
             }
 
             ColumnLayout {
-                anchors.fill: parent; anchors.margins: 12; spacing: 4
+                anchors.fill: parent; anchors.margins: 12; spacing: 3
 
                 RowLayout {
-                    Layout.fillWidth: true; Layout.bottomMargin: 8; spacing: 8
-                    Rectangle { width: 14; height: 14; radius: 7; color: rootRef.canopy; border.color: "#FFFFFF"; border.width: 1.2 }
-                    Text { text: "Freefall Settings"; color: rootRef.ink; font.pixelSize: 13; font.bold: true }
+                    Layout.fillWidth: true; Layout.bottomMargin: 10; spacing: 8
+                    Text { text: "\u{F058C}"; color: rootRef.canopy; font.family: rootRef.uiFont; font.pixelSize: 15 }
+                    Text { text: "FREEFALL"; color: rootRef.canopy; font.family: rootRef.uiFont; font.pixelSize: 13; font.bold: true }
                 }
 
                 Repeater {
                     model: [
-                        { id: "general",   label: "General",   badge: "⚙", col: "#6D7380" },
-                        { id: "models",    label: "Models",    badge: "◈", col: "#7EAFFF" },
-                        { id: "voice",     label: "Voice",     badge: "🎙", col: "#FF7246" },
-                        { id: "safety",    label: "Safety",    badge: "🛡", col: "#FFBB2E" },
-                        { id: "shortcuts", label: "Shortcuts", badge: "⌘", col: "#6D7380" },
-                        { id: "privacy",   label: "Privacy",   badge: "🔒", col: "#38C98B" },
-                        { id: "about",     label: "About",     badge: "i", col: "#6D7380" }
+                        { id: "general",   label: "General",   badge: "\u{F0493}" },
+                        { id: "models",    label: "Models",    badge: "\u{F06A9}" },
+                        { id: "voice",     label: "Voice",     badge: "\u{F036C}" },
+                        { id: "safety",    label: "Safety",    badge: "\u{F0498}" },
+                        { id: "shortcuts", label: "Shortcuts", badge: "\u{F030C}" },
+                        { id: "privacy",   label: "Privacy",   badge: "\u{F033E}" },
+                        { id: "about",     label: "About",     badge: "\u{F02FC}" }
                     ]
                     delegate: Rectangle {
-                        Layout.fillWidth: true; height: 32; radius: 8
+                        Layout.fillWidth: true; height: 32; radius: 0
                         property bool sel: win.activePane === modelData.id
-                        color: sel ? "#24FF7246" : (sideHover.containsMouse ? "#12FFFFFF" : "transparent")
+                        color: sel ? rootRef.theme.selectedFill : (sideHover.containsMouse ? rootRef.theme.hoverFill : "transparent")
+                        Rectangle {
+                            visible: sel
+                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                            width: 2; color: rootRef.canopy
+                        }
                         RowLayout {
-                            anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
-                            Rectangle {
-                                width: 20; height: 20; radius: 5; color: modelData.col
-                                Text { anchors.centerIn: parent; text: modelData.badge; color: "#FFFFFF"; font.pixelSize: 10; font.bold: true }
-                            }
-                            Text { text: modelData.label; color: sel ? rootRef.ink : rootRef.ink2; font.pixelSize: 13; font.weight: sel ? Font.DemiBold : Font.Normal; Layout.fillWidth: true }
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 8; spacing: 9
+                            Text { text: modelData.badge; color: sel ? rootRef.canopy : rootRef.ink3; font.family: rootRef.uiFont; font.pixelSize: 13 }
+                            Text { text: modelData.label; color: sel ? rootRef.ink : rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: sel; Layout.fillWidth: true }
                         }
                         MouseArea { id: sideHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: win.activePane = modelData.id }
                     }
                 }
 
                 Item { Layout.fillHeight: true }
-                Text { text: "$XDG_CONFIG_HOME/freefall"; color: rootRef.ink3; font.pixelSize: 9; font.family: "monospace" }
+                Text { text: "$XDG_CONFIG_HOME/freefall"; color: rootRef.ink3; font.pixelSize: 9; font.family: rootRef.uiFont }
             }
         }
 
-        // Right Detail Pane (Scrollable via Flickable for full macOS parity without clipping)
+        // Right Detail Pane
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -230,22 +233,24 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 Text {
-                    text: win.activePane === "general" ? "General"
-                        : win.activePane === "models" ? "Models & Local LLM"
-                        : win.activePane === "voice" ? "Voice"
-                        : win.activePane === "safety" ? "Safety"
-                        : win.activePane === "shortcuts" ? "Shortcuts"
-                        : win.activePane === "privacy" ? "Privacy"
-                        : "About Freefall"
-                    color: rootRef.ink; font.pixelSize: 17; font.bold: true; Layout.fillWidth: true
+                    text: (win.activePane === "general" ? "GENERAL"
+                        : win.activePane === "models" ? "MODELS & ENDPOINTS"
+                        : win.activePane === "voice" ? "VOICE"
+                        : win.activePane === "safety" ? "SAFETY"
+                        : win.activePane === "shortcuts" ? "SHORTCUTS"
+                        : win.activePane === "privacy" ? "PRIVACY"
+                        : "ABOUT FREEFALL")
+                    color: rootRef.canopy; font.family: rootRef.uiFont; font.pixelSize: 14; font.bold: true; Layout.fillWidth: true
                 }
                 Rectangle {
-                    width: 26; height: 26; radius: 13
-                    color: closeHover.containsMouse ? "#28FFFFFF" : "#14FFFFFF"
-                    Text { anchors.centerIn: parent; text: "×"; color: rootRef.ink; font.pixelSize: 16; font.bold: true }
+                    width: 26; height: 26; radius: 0
+                    color: closeHover.containsMouse ? rootRef.theme.hoverFill : rootRef.theme.cardFill
+                    border.color: rootRef.theme.borderSubtle; border.width: 1
+                    Text { anchors.centerIn: parent; text: "×"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 15; font.bold: true }
                     MouseArea { id: closeHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: rootRef.postAction("/window", { open: "none" }) }
                 }
             }
+            Rectangle { Layout.fillWidth: true; height: 1; color: rootRef.theme.borderSubtle }
 
             Flickable {
                 Layout.fillWidth: true
@@ -266,9 +271,9 @@ Rectangle {
                         visible: win.activePane === "general"
                         Layout.fillWidth: true; spacing: 10
 
-                        Text { text: "Input mode"; color: win.subInk; font.pixelSize: 13; font.bold: true }
+                        Text { text: "Input mode"; color: win.subInk; font.family: rootRef.uiFont; font.pixelSize: 13; font.bold: true }
                         Rectangle {
-                            Layout.fillWidth: true; Layout.preferredHeight: 34; radius: 8; color: "#15171C"; border.color: "#2EFFFFFF"; border.width: 1
+                            Layout.fillWidth: true; Layout.preferredHeight: 34; radius: 0; color: rootRef.theme.bgDark; border.color: rootRef.theme.borderSubtle; border.width: 1
                             RowLayout {
                                 anchors.fill: parent; anchors.margins: 3; spacing: 3
                                 Repeater {
@@ -278,32 +283,32 @@ Rectangle {
                                         { id: "live",    label: "Live (Drive)" }
                                     ]
                                     delegate: Rectangle {
-                                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 6
+                                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 0
                                         property bool active: rootRef.mode === modelData.id
                                         color: active ? (modelData.id === "live" ? "#4A202D" : "#323746") : "transparent"
                                         border.color: active ? (modelData.id === "live" ? rootRef.cutaway : "#40FFFFFF") : "transparent"
                                         border.width: active ? 1 : 0
-                                        Text { anchors.centerIn: parent; text: modelData.label; color: active ? "#FFFFFF" : win.subInk; font.pixelSize: 12; font.bold: active }
+                                        Text { anchors.centerIn: parent; text: modelData.label; color: active ? "#FFFFFF" : win.subInk; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: active }
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: rootRef.postAction("/config", { mode: modelData.id }) }
                                     }
                                 }
                             }
                         }
 
-                        Text { text: "Execution speed & pointer speed"; color: win.subInk; font.pixelSize: 13; font.bold: true }
+                        Text { text: "Execution speed & pointer speed"; color: win.subInk; font.family: rootRef.uiFont; font.pixelSize: 13; font.bold: true }
                         Rectangle {
-                            Layout.fillWidth: true; Layout.preferredHeight: 32; radius: 8; color: "#15171C"; border.color: "#2EFFFFFF"; border.width: 1
+                            Layout.fillWidth: true; Layout.preferredHeight: 32; radius: 0; color: rootRef.theme.bgDark; border.color: rootRef.theme.borderSubtle; border.width: 1
                             RowLayout {
                                 anchors.fill: parent; anchors.margins: 3; spacing: 3
                                 Repeater {
                                     model: ["careful", "normal", "fast"]
                                     delegate: Rectangle {
-                                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 6
+                                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 0
                                         property bool active: rootRef.cfgExecSpeed === modelData
                                         color: active ? "#323746" : "transparent"
                                         border.color: active ? "#40FFFFFF" : "transparent"
                                         border.width: active ? 1 : 0
-                                        Text { anchors.centerIn: parent; text: modelData.charAt(0).toUpperCase() + modelData.slice(1); color: active ? "#FFFFFF" : win.subInk; font.pixelSize: 12; font.bold: active }
+                                        Text { anchors.centerIn: parent; text: modelData.charAt(0).toUpperCase() + modelData.slice(1); color: active ? "#FFFFFF" : win.subInk; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: active }
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: rootRef.postAction("/config", { exec_speed: modelData, pointer_speed: modelData === "careful" ? "slow" : modelData }) }
                                     }
                                 }
@@ -320,22 +325,22 @@ Rectangle {
                                 { key: "update_daily",     title: "Check for updates once a day",    sub: "Notify when a newer release is available",                     val: rootRef.cfgUpdateDaily }
                             ]
                             delegate: Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 54; radius: 9; color: "#15171C"; border.color: "#28FFFFFF"
+                                Layout.fillWidth: true; Layout.preferredHeight: 54; radius: 0; color: rootRef.theme.bgDark; border.color: rootRef.theme.borderSubtle
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
                                     ColumnLayout {
                                         Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 2
-                                        Text { text: modelData.title; color: "#FFFFFF"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
-                                        Text { text: modelData.sub; color: win.subInk; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Text { text: modelData.title; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Text { text: modelData.sub; color: win.subInk; font.family: rootRef.uiFont; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
                                     }
                                     Rectangle {
-                                        Layout.preferredWidth: 44; Layout.preferredHeight: 24; Layout.alignment: Qt.AlignVCenter
-                                        radius: 12; color: modelData.val ? rootRef.canopy : "#3D4252"
+                                        Layout.preferredWidth: 38; Layout.preferredHeight: 18; Layout.alignment: Qt.AlignVCenter
+                                        radius: 0; color: modelData.val ? rootRef.canopy : "#3D4252"
                                         Rectangle {
-                                            width: 18; height: 18; radius: 9
+                                            width: 12; height: 12; radius: 0
                                             anchors.verticalCenter: parent.verticalCenter
                                             x: modelData.val ? (parent.width - width - 3) : 3
-                                            color: "#FFFFFF"
+                                            color: rootRef.ink
                                             Behavior on x { NumberAnimation { duration: 110 } }
                                         }
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { var o = {}; o[modelData.key] = !modelData.val; rootRef.postAction("/config", o); } }
@@ -345,14 +350,14 @@ Rectangle {
                         }
 
                         Rectangle {
-                            Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 9; color: "#15171C"; border.color: "#28FFFFFF"
+                            Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 0; color: rootRef.theme.bgDark; border.color: rootRef.theme.borderSubtle
                             RowLayout {
                                 anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
-                                Text { text: "First-run setup"; color: "#FFFFFF"; font.pixelSize: 13; font.weight: Font.Medium; Layout.fillWidth: true }
+                                Text { text: "First-run setup"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 13; font.weight: Font.Medium; Layout.fillWidth: true }
                                 Rectangle {
                                     Layout.preferredWidth: 156; Layout.preferredHeight: 30; Layout.alignment: Qt.AlignVCenter
-                                    radius: 7; color: "#28FF7246"; border.color: rootRef.canopy
-                                    Text { anchors.centerIn: parent; text: "Run onboarding again"; color: "#FFFFFF"; font.pixelSize: 12; font.bold: true }
+                                    radius: 0; color: rootRef.theme.selectedFill; border.color: rootRef.canopy
+                                    Text { anchors.centerIn: parent; text: "Run onboarding again"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: rootRef.postAction("/window", { open: "onboarding" }) }
                                 }
                             }
@@ -366,17 +371,17 @@ Rectangle {
                         visible: win.activePane === "models"
                         Layout.fillWidth: true; spacing: 9
 
-                        Text { text: "Connect to any OpenAI-compatible vision endpoint (local vLLM, llama.cpp, Ollama, or HTTPS cloud API)."; color: rootRef.ink2; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                        Text { text: "Connect to any OpenAI-compatible vision endpoint (local vLLM, llama.cpp, Ollama, or HTTPS cloud API)."; color: rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
 
-                        Text { text: "Base URL"; color: rootRef.ink; font.pixelSize: 12; font.bold: true }
+                        Text { text: "Base URL"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                         Rectangle {
-                            Layout.fillWidth: true; height: 34; radius: 8; color: "#15171C"; border.color: urlField.activeFocus ? rootRef.canopy : rootRef.hairline
+                            Layout.fillWidth: true; height: 34; radius: 0; color: rootRef.theme.bgDark; border.color: urlField.activeFocus ? rootRef.canopy : rootRef.hairline
                             TextInput { id: urlField; anchors.fill: parent; anchors.margins: 8; text: win.draftUrl; onTextEdited: win.draftUrl = text; color: rootRef.ink; font.pixelSize: 12; font.family: "monospace"; clip: true; selectByMouse: true }
                         }
 
                         RowLayout {
                             Layout.fillWidth: true; spacing: 6
-                            Text { text: "Presets:"; color: rootRef.ink3; font.pixelSize: 11 }
+                            Text { text: "Presets:"; color: rootRef.ink3; font.family: rootRef.uiFont; font.pixelSize: 11 }
                             Repeater {
                                 model: [
                                     { label: "vLLM :8000",      url: "http://127.0.0.1:8000/v1" },
@@ -384,61 +389,61 @@ Rectangle {
                                     { label: "Ollama :11434",   url: "http://127.0.0.1:11434/v1" }
                                 ]
                                 delegate: Rectangle {
-                                    width: pTxt.implicitWidth + 14; height: 22; radius: 6; color: "#18FFFFFF"; border.color: rootRef.hairline
-                                    Text { id: pTxt; anchors.centerIn: parent; text: modelData.label; color: rootRef.ink2; font.pixelSize: 10 }
+                                    width: pTxt.implicitWidth + 14; height: 22; radius: 0; color: "#18FFFFFF"; border.color: rootRef.hairline
+                                    Text { id: pTxt; anchors.centerIn: parent; text: modelData.label; color: rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 10 }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.draftUrl = modelData.url }
                                 }
                             }
                         }
 
-                        Text { text: "Model"; color: rootRef.ink; font.pixelSize: 12; font.bold: true }
+                        Text { text: "Model"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                         Rectangle {
-                            Layout.fillWidth: true; height: 34; radius: 8; color: "#15171C"; border.color: modelField.activeFocus ? rootRef.canopy : rootRef.hairline
+                            Layout.fillWidth: true; height: 34; radius: 0; color: rootRef.theme.bgDark; border.color: modelField.activeFocus ? rootRef.canopy : rootRef.hairline
                             TextInput { id: modelField; anchors.fill: parent; anchors.margins: 8; text: win.draftModel; onTextEdited: win.draftModel = text; color: rootRef.ink; font.pixelSize: 12; font.family: "monospace"; clip: true; selectByMouse: true }
                         }
 
                         // Credential management (matches macOS Keychain replace/clear flow — never echoes saved key)
                         RowLayout {
                             Layout.fillWidth: true
-                            Text { text: "API Key (optional for local servers)"; color: rootRef.ink; font.pixelSize: 12; font.bold: true; Layout.fillWidth: true }
-                            Text { visible: rootRef.cfgHasApiKey && !win.replacingKey; text: "Saved (0600)"; color: rootRef.landed; font.pixelSize: 11 }
+                            Text { text: "API Key (optional for local servers)"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true; Layout.fillWidth: true }
+                            Text { visible: rootRef.cfgHasApiKey && !win.replacingKey; text: "Saved (0600)"; color: rootRef.landed; font.family: rootRef.uiFont; font.pixelSize: 11 }
                         }
                         RowLayout {
                             visible: rootRef.cfgHasApiKey && !win.replacingKey
                             Layout.fillWidth: true; spacing: 8
                             Rectangle {
-                                width: 90; height: 28; radius: 7; color: "#18FFFFFF"; border.color: rootRef.hairline
-                                Text { anchors.centerIn: parent; text: "Replace"; color: rootRef.ink; font.pixelSize: 11 }
+                                width: 90; height: 28; radius: 0; color: "#18FFFFFF"; border.color: rootRef.hairline
+                                Text { anchors.centerIn: parent; text: "Replace"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 11 }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.replacingKey = true }
                             }
                             Rectangle {
-                                width: 90; height: 28; radius: 7; color: "#22FF5577"; border.color: rootRef.cutaway
-                                Text { anchors.centerIn: parent; text: "Clear key"; color: rootRef.cutaway; font.pixelSize: 11 }
+                                width: 90; height: 28; radius: 0; color: "#22FF5577"; border.color: rootRef.cutaway
+                                Text { anchors.centerIn: parent; text: "Clear key"; color: rootRef.cutaway; font.family: rootRef.uiFont; font.pixelSize: 11 }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.postConfigChecked({ clear_api_key: true }, "API key cleared") }
                             }
                         }
                         Rectangle {
                             visible: win.replacingKey || !rootRef.cfgHasApiKey
-                            Layout.fillWidth: true; height: 34; radius: 8; color: "#15171C"; border.color: keyField.activeFocus ? rootRef.canopy : rootRef.hairline
+                            Layout.fillWidth: true; height: 34; radius: 0; color: rootRef.theme.bgDark; border.color: keyField.activeFocus ? rootRef.canopy : rootRef.hairline
                             TextInput { id: keyField; anchors.fill: parent; anchors.margins: 8; text: win.draftApiKey; onTextEdited: win.draftApiKey = text; echoMode: TextInput.Password; color: rootRef.ink; font.pixelSize: 12; font.family: "monospace"; clip: true; selectByMouse: true }
                         }
 
                         RowLayout {
                             Layout.fillWidth: true; spacing: 10; Layout.topMargin: 4
                             Rectangle {
-                                width: 136; height: 34; radius: 8; color: "#18FFFFFF"; border.color: rootRef.sky
-                                Text { anchors.centerIn: parent; text: win.testBusy ? "Testing..." : "Test Connection"; color: rootRef.sky; font.pixelSize: 12; font.bold: true }
+                                width: 136; height: 34; radius: 0; color: "#18FFFFFF"; border.color: rootRef.sky
+                                Text { anchors.centerIn: parent; text: win.testBusy ? "Testing..." : "Test Connection"; color: rootRef.sky; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.runConnectionTest() }
                             }
                             Rectangle {
-                                width: 120; height: 34; radius: 8; color: rootRef.canopy
-                                Text { anchors.centerIn: parent; text: "Save"; color: "#FFFFFF"; font.pixelSize: 12; font.bold: true }
+                                width: 120; height: 34; radius: 0; color: rootRef.canopy
+                                Text { anchors.centerIn: parent; text: "Save"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.saveModels() }
                             }
                         }
 
                         Text { visible: win.testStatus.length > 0; text: win.testStatus; color: win.testOk ? rootRef.landed : rootRef.cutaway; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                        Text { visible: win.saveStatus.length > 0; text: win.saveStatus; color: win.saveOk ? rootRef.landed : rootRef.cutaway; font.pixelSize: 11; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                        Text { visible: win.saveStatus.length > 0; text: win.saveStatus; color: win.saveOk ? rootRef.landed : rootRef.cutaway; font.family: rootRef.uiFont; font.pixelSize: 11; wrapMode: Text.Wrap; Layout.fillWidth: true }
                     }
 
                     // =========================================================
@@ -448,28 +453,28 @@ Rectangle {
                         visible: win.activePane === "voice"
                         Layout.fillWidth: true; spacing: 9
 
-                        Text { text: "Speech-to-Text Base URL (OpenAI /v1/audio/transcriptions)"; color: rootRef.ink; font.pixelSize: 12; font.bold: true }
+                        Text { text: "Speech-to-Text Base URL (OpenAI /v1/audio/transcriptions)"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                         Rectangle {
-                            Layout.fillWidth: true; height: 34; radius: 8; color: "#15171C"; border.color: sttUrlField.activeFocus ? rootRef.canopy : rootRef.hairline
+                            Layout.fillWidth: true; height: 34; radius: 0; color: rootRef.theme.bgDark; border.color: sttUrlField.activeFocus ? rootRef.canopy : rootRef.hairline
                             TextInput { id: sttUrlField; anchors.fill: parent; anchors.margins: 8; text: win.draftSttUrl; onTextEdited: win.draftSttUrl = text; color: rootRef.ink; font.pixelSize: 12; font.family: "monospace"; clip: true; selectByMouse: true }
                         }
 
-                        Text { text: "STT Model"; color: rootRef.ink; font.pixelSize: 12; font.bold: true }
+                        Text { text: "STT Model"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                         Rectangle {
-                            Layout.fillWidth: true; height: 34; radius: 8; color: "#15171C"; border.color: sttModelField.activeFocus ? rootRef.canopy : rootRef.hairline
+                            Layout.fillWidth: true; height: 34; radius: 0; color: rootRef.theme.bgDark; border.color: sttModelField.activeFocus ? rootRef.canopy : rootRef.hairline
                             TextInput { id: sttModelField; anchors.fill: parent; anchors.margins: 8; text: win.draftSttModel; onTextEdited: win.draftSttModel = text; color: rootRef.ink; font.pixelSize: 12; font.family: "monospace"; clip: true; selectByMouse: true }
                         }
 
-                        Text { text: "Language"; color: rootRef.ink; font.pixelSize: 12; font.bold: true }
+                        Text { text: "Language"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                         RowLayout {
                             Layout.fillWidth: true; spacing: 6
                             Repeater {
                                 model: ["auto", "ja", "en", "zh", "ko"]
                                 delegate: Rectangle {
-                                    Layout.fillWidth: true; height: 28; radius: 7
+                                    Layout.fillWidth: true; height: 28; radius: 0
                                     property bool active: win.draftVoiceLang === modelData
                                     color: active ? "#26FF7246" : "#12FFFFFF"; border.color: active ? rootRef.canopy : rootRef.hairline
-                                    Text { anchors.centerIn: parent; text: modelData.toUpperCase(); color: active ? rootRef.ink : rootRef.ink2; font.pixelSize: 11; font.bold: active }
+                                    Text { anchors.centerIn: parent; text: modelData.toUpperCase(); color: active ? rootRef.ink : rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 11; font.bold: active }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.draftVoiceLang = modelData }
                                 }
                             }
@@ -481,18 +486,18 @@ Rectangle {
                                 { key: "voice_on",    title: "Speak replies",                sub: "Read assistant replies aloud (off by default)",                val: rootRef.cfgVoiceOn }
                             ]
                             delegate: Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 54; radius: 9; color: "#15171C"; border.color: "#28FFFFFF"
+                                Layout.fillWidth: true; Layout.preferredHeight: 54; radius: 0; color: rootRef.theme.bgDark; border.color: rootRef.theme.borderSubtle
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
                                     ColumnLayout {
                                         Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 2
-                                        Text { text: modelData.title; color: "#FFFFFF"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
-                                        Text { text: modelData.sub; color: win.subInk; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Text { text: modelData.title; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Text { text: modelData.sub; color: win.subInk; font.family: rootRef.uiFont; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
                                     }
                                     Rectangle {
-                                        Layout.preferredWidth: 44; Layout.preferredHeight: 24; Layout.alignment: Qt.AlignVCenter
-                                        radius: 12; color: modelData.val ? rootRef.canopy : "#3D4252"
-                                        Rectangle { width: 18; height: 18; radius: 9; anchors.verticalCenter: parent.verticalCenter; x: modelData.val ? (parent.width - width - 3) : 3; color: "#FFFFFF" }
+                                        Layout.preferredWidth: 38; Layout.preferredHeight: 18; Layout.alignment: Qt.AlignVCenter
+                                        radius: 0; color: modelData.val ? rootRef.canopy : "#3D4252"
+                                        Rectangle { width: 12; height: 12; radius: 0; anchors.verticalCenter: parent.verticalCenter; x: modelData.val ? (parent.width - width - 3) : 3; color: rootRef.ink }
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { var o = {}; o[modelData.key] = !modelData.val; rootRef.postAction("/config", o); } }
                                     }
                                 }
@@ -502,17 +507,17 @@ Rectangle {
                         RowLayout {
                             spacing: 10
                             Rectangle {
-                                width: 120; height: 32; radius: 8; color: rootRef.canopy
-                                Text { anchors.centerIn: parent; text: "Save Voice"; color: "#FFFFFF"; font.pixelSize: 12; font.bold: true }
+                                width: 120; height: 32; radius: 0; color: rootRef.canopy
+                                Text { anchors.centerIn: parent; text: "Save Voice"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.saveVoice() }
                             }
                             Rectangle {
-                                width: 130; height: 32; radius: 8; color: "#18FFFFFF"; border.color: rootRef.canopy
-                                Text { anchors.centerIn: parent; text: "🎙 Test Mic"; color: rootRef.ink; font.pixelSize: 12 }
+                                width: 130; height: 32; radius: 0; color: "#18FFFFFF"; border.color: rootRef.canopy
+                                Text { anchors.centerIn: parent; text: "🎙 Test Mic"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12 }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: rootRef.postAction("/voice/toggle") }
                             }
                         }
-                        Text { visible: win.saveStatus.length > 0; text: win.saveStatus; color: win.saveOk ? rootRef.landed : rootRef.cutaway; font.pixelSize: 11 }
+                        Text { visible: win.saveStatus.length > 0; text: win.saveStatus; color: win.saveOk ? rootRef.landed : rootRef.cutaway; font.family: rootRef.uiFont; font.pixelSize: 11 }
                     }
 
                     // =========================================================
@@ -528,18 +533,18 @@ Rectangle {
                                 { key: "drive_consent", title: "Allow Live (Drive) mode", sub: "Explicit opt-in before Live mode can type or act on your desktop", val: rootRef.cfgDriveConsent }
                             ]
                             delegate: Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 54; radius: 9; color: "#15171C"; border.color: "#28FFFFFF"
+                                Layout.fillWidth: true; Layout.preferredHeight: 54; radius: 0; color: rootRef.theme.bgDark; border.color: rootRef.theme.borderSubtle
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
                                     ColumnLayout {
                                         Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 2
-                                        Text { text: modelData.title; color: "#FFFFFF"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
-                                        Text { text: modelData.sub; color: win.subInk; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Text { text: modelData.title; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Text { text: modelData.sub; color: win.subInk; font.family: rootRef.uiFont; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
                                     }
                                     Rectangle {
-                                        Layout.preferredWidth: 44; Layout.preferredHeight: 24; Layout.alignment: Qt.AlignVCenter
-                                        radius: 12; color: modelData.val ? rootRef.canopy : "#3D4252"
-                                        Rectangle { width: 18; height: 18; radius: 9; anchors.verticalCenter: parent.verticalCenter; x: modelData.val ? (parent.width - width - 3) : 3; color: "#FFFFFF" }
+                                        Layout.preferredWidth: 38; Layout.preferredHeight: 18; Layout.alignment: Qt.AlignVCenter
+                                        radius: 0; color: modelData.val ? rootRef.canopy : "#3D4252"
+                                        Rectangle { width: 12; height: 12; radius: 0; anchors.verticalCenter: parent.verticalCenter; x: modelData.val ? (parent.width - width - 3) : 3; color: rootRef.ink }
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { var o = {}; o[modelData.key] = !modelData.val; rootRef.postAction("/config", o); } }
                                     }
                                 }
@@ -548,38 +553,38 @@ Rectangle {
 
                         // Countdown stepper (1..10 s)
                         Rectangle {
-                            Layout.fillWidth: true; height: 48; radius: 9; color: "#15171C"; border.color: rootRef.hairline
+                            Layout.fillWidth: true; height: 48; radius: 0; color: rootRef.theme.bgDark; border.color: rootRef.hairline
                             RowLayout {
                                 anchors.fill: parent; anchors.margins: 10; spacing: 8
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 1
-                                    Text { text: "Confirmation countdown"; color: rootRef.ink; font.pixelSize: 12; font.weight: Font.Medium }
-                                    Text { text: "Seconds to wait before cancelling unconfirmed actions"; color: rootRef.ink2; font.pixelSize: 10 }
+                                    Text { text: "Confirmation countdown"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.weight: Font.Medium }
+                                    Text { text: "Seconds to wait before cancelling unconfirmed actions"; color: rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 10 }
                                 }
                                 Rectangle {
-                                    width: 26; height: 26; radius: 6; color: "#18FFFFFF"
-                                    Text { anchors.centerIn: parent; text: "−"; color: rootRef.ink; font.pixelSize: 14; font.bold: true }
+                                    width: 26; height: 26; radius: 0; color: "#18FFFFFF"
+                                    Text { anchors.centerIn: parent; text: "−"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 14; font.bold: true }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: rootRef.postAction("/config", { countdown: Math.max(1, rootRef.cfgCountdown - 1) }) }
                                 }
                                 Text { text: rootRef.cfgCountdown + " s"; color: rootRef.ink; font.pixelSize: 12; font.family: "monospace"; font.bold: true }
                                 Rectangle {
-                                    width: 26; height: 26; radius: 6; color: "#18FFFFFF"
-                                    Text { anchors.centerIn: parent; text: "+"; color: rootRef.ink; font.pixelSize: 14; font.bold: true }
+                                    width: 26; height: 26; radius: 0; color: "#18FFFFFF"
+                                    Text { anchors.centerIn: parent; text: "+"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 14; font.bold: true }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: rootRef.postAction("/config", { countdown: Math.min(10, rootRef.cfgCountdown + 1) }) }
                                 }
                             }
                         }
 
-                        Text { text: "Pointer tolerance"; color: rootRef.ink2; font.pixelSize: 12; font.bold: true }
+                        Text { text: "Pointer tolerance"; color: rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                         RowLayout {
                             Layout.fillWidth: true; spacing: 6
                             Repeater {
                                 model: ["strict", "normal", "relaxed"]
                                 delegate: Rectangle {
-                                    Layout.fillWidth: true; height: 28; radius: 7
+                                    Layout.fillWidth: true; height: 28; radius: 0
                                     property bool active: rootRef.cfgPointerTolerance === modelData
                                     color: active ? "#22FF7246" : "#12FFFFFF"; border.color: active ? rootRef.canopy : rootRef.hairline
-                                    Text { anchors.centerIn: parent; text: modelData.charAt(0).toUpperCase() + modelData.slice(1); color: active ? rootRef.ink : rootRef.ink2; font.pixelSize: 11; font.bold: active }
+                                    Text { anchors.centerIn: parent; text: modelData.charAt(0).toUpperCase() + modelData.slice(1); color: active ? rootRef.ink : rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 11; font.bold: active }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: rootRef.postAction("/config", { pointer_tolerance: modelData }) }
                                 }
                             }
@@ -593,49 +598,49 @@ Rectangle {
                         visible: win.activePane === "shortcuts"
                         Layout.fillWidth: true; spacing: 9
 
-                        Text { text: "Customize global shortcuts. On Hyprland with bindings.lua, conflicts are checked and applied automatically."; color: rootRef.ink2; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                        Text { text: "Customize global shortcuts. On Hyprland with bindings.lua, conflicts are checked and applied automatically."; color: rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
 
-                        Text { text: "Talk key"; color: rootRef.ink; font.pixelSize: 12; font.bold: true }
+                        Text { text: "Talk key"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                         RowLayout {
                             Layout.fillWidth: true; spacing: 8
                             Rectangle {
-                                Layout.fillWidth: true; height: 34; radius: 8; color: "#15171C"; border.color: talkKeyInput.activeFocus ? rootRef.canopy : rootRef.hairline
+                                Layout.fillWidth: true; height: 34; radius: 0; color: rootRef.theme.bgDark; border.color: talkKeyInput.activeFocus ? rootRef.canopy : rootRef.hairline
                                 TextInput { id: talkKeyInput; anchors.fill: parent; anchors.margins: 8; text: win.draftTalkKey; onTextEdited: win.draftTalkKey = text; color: rootRef.ink; font.pixelSize: 12; font.family: "monospace"; clip: true; selectByMouse: true }
                             }
                             Repeater {
                                 model: [ { id: "hold", label: "Hold" }, { id: "toggle", label: "Toggle" } ]
                                 delegate: Rectangle {
-                                    width: 68; height: 34; radius: 8
+                                    width: 68; height: 34; radius: 0
                                     property bool sel: win.draftTalkMode === modelData.id
                                     color: sel ? "#26FF7246" : "#15171C"; border.color: sel ? rootRef.canopy : rootRef.hairline
-                                    Text { anchors.centerIn: parent; text: modelData.label; color: sel ? rootRef.ink : rootRef.ink2; font.pixelSize: 11; font.bold: sel }
+                                    Text { anchors.centerIn: parent; text: modelData.label; color: sel ? rootRef.ink : rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 11; font.bold: sel }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.draftTalkMode = modelData.id }
                                 }
                             }
                         }
 
-                        Text { text: "Open command panel"; color: rootRef.ink; font.pixelSize: 12; font.bold: true }
+                        Text { text: "Open command panel"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                         Rectangle {
-                            Layout.fillWidth: true; height: 34; radius: 8; color: "#15171C"; border.color: panelKeyInput.activeFocus ? rootRef.canopy : rootRef.hairline
+                            Layout.fillWidth: true; height: 34; radius: 0; color: rootRef.theme.bgDark; border.color: panelKeyInput.activeFocus ? rootRef.canopy : rootRef.hairline
                             TextInput { id: panelKeyInput; anchors.fill: parent; anchors.margins: 8; text: win.draftPanelKey; onTextEdited: win.draftPanelKey = text; color: rootRef.ink; font.pixelSize: 12; font.family: "monospace"; clip: true; selectByMouse: true }
                         }
 
-                        Text { text: "Stop / abort"; color: rootRef.ink; font.pixelSize: 12; font.bold: true }
+                        Text { text: "Stop / abort"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                         Rectangle {
-                            Layout.fillWidth: true; height: 34; radius: 8; color: "#15171C"; border.color: stopKeyInput.activeFocus ? rootRef.canopy : rootRef.hairline
+                            Layout.fillWidth: true; height: 34; radius: 0; color: rootRef.theme.bgDark; border.color: stopKeyInput.activeFocus ? rootRef.canopy : rootRef.hairline
                             TextInput { id: stopKeyInput; anchors.fill: parent; anchors.margins: 8; text: win.draftStopKey; onTextEdited: win.draftStopKey = text; color: rootRef.ink; font.pixelSize: 12; font.family: "monospace"; clip: true; selectByMouse: true }
                         }
 
                         RowLayout {
                             spacing: 10; Layout.topMargin: 4
                             Rectangle {
-                                width: 170; height: 34; radius: 8; color: rootRef.canopy
-                                Text { anchors.centerIn: parent; text: "Save & Apply"; color: "#FFFFFF"; font.pixelSize: 12; font.bold: true }
+                                width: 170; height: 34; radius: 0; color: rootRef.canopy
+                                Text { anchors.centerIn: parent; text: "Save & Apply"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.saveShortcuts() }
                             }
                             Rectangle {
-                                width: 130; height: 34; radius: 8; color: "#18FFFFFF"; border.color: rootRef.hairline
-                                Text { anchors.centerIn: parent; text: "Restore Defaults"; color: rootRef.ink2; font.pixelSize: 11 }
+                                width: 130; height: 34; radius: 0; color: "#18FFFFFF"; border.color: rootRef.hairline
+                                Text { anchors.centerIn: parent; text: "Restore Defaults"; color: rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 11 }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: {
@@ -657,16 +662,16 @@ Rectangle {
                         visible: win.activePane === "privacy"
                         Layout.fillWidth: true; spacing: 9
 
-                        Text { text: "What leaves your computer"; color: rootRef.ink2; font.pixelSize: 12; font.bold: true }
+                        Text { text: "What leaves your computer"; color: rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: true }
                         RowLayout {
                             Layout.fillWidth: true; spacing: 6
                             Repeater {
                                 model: [ { id: "screen", label: "Whole screen" }, { id: "app", label: "Private mode: one app" } ]
                                 delegate: Rectangle {
-                                    Layout.fillWidth: true; height: 30; radius: 7
+                                    Layout.fillWidth: true; height: 30; radius: 0
                                     property bool active: rootRef.cfgCaptureMode === modelData.id
                                     color: active ? "#22FF7246" : "#12FFFFFF"; border.color: active ? rootRef.canopy : rootRef.hairline
-                                    Text { anchors.centerIn: parent; text: modelData.label; color: active ? rootRef.ink : rootRef.ink2; font.pixelSize: 12; font.bold: active }
+                                    Text { anchors.centerIn: parent; text: modelData.label; color: active ? rootRef.ink : rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 12; font.bold: active }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: rootRef.postAction("/config", { capture_mode: modelData.id }) }
                                 }
                             }
@@ -674,7 +679,7 @@ Rectangle {
 
                         Rectangle {
                             visible: rootRef.cfgCaptureMode === "app"
-                            Layout.fillWidth: true; height: 34; radius: 8; color: "#15171C"; border.color: rootRef.hairline
+                            Layout.fillWidth: true; height: 34; radius: 0; color: rootRef.theme.bgDark; border.color: rootRef.hairline
                             TextInput {
                                 anchors.fill: parent; anchors.margins: 8
                                 text: win.draftPrivateApp
@@ -692,18 +697,18 @@ Rectangle {
                                 { key: "disclosure_accepted",    title: "Screen sharing disclosure accepted", sub: "Required before any screenshot is sent to " + rootRef.cfgLlmUrl, val: rootRef.cfgDisclosureAccepted }
                             ]
                             delegate: Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 54; radius: 9; color: "#15171C"; border.color: "#28FFFFFF"
+                                Layout.fillWidth: true; Layout.preferredHeight: 54; radius: 0; color: rootRef.theme.bgDark; border.color: rootRef.theme.borderSubtle
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
                                     ColumnLayout {
                                         Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 2
-                                        Text { text: modelData.title; color: "#FFFFFF"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
-                                        Text { text: modelData.sub; color: win.subInk; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Text { text: modelData.title; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Text { text: modelData.sub; color: win.subInk; font.family: rootRef.uiFont; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
                                     }
                                     Rectangle {
-                                        Layout.preferredWidth: 44; Layout.preferredHeight: 24; Layout.alignment: Qt.AlignVCenter
-                                        radius: 12; color: modelData.val ? rootRef.landed : "#3D4252"
-                                        Rectangle { width: 18; height: 18; radius: 9; anchors.verticalCenter: parent.verticalCenter; x: modelData.val ? (parent.width - width - 3) : 3; color: "#FFFFFF" }
+                                        Layout.preferredWidth: 38; Layout.preferredHeight: 18; Layout.alignment: Qt.AlignVCenter
+                                        radius: 0; color: modelData.val ? rootRef.landed : "#3D4252"
+                                        Rectangle { width: 12; height: 12; radius: 0; anchors.verticalCenter: parent.verticalCenter; x: modelData.val ? (parent.width - width - 3) : 3; color: rootRef.ink }
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { var o = {}; o[modelData.key] = !modelData.val; rootRef.postAction("/config", o); } }
                                     }
                                 }
@@ -719,11 +724,11 @@ Rectangle {
                         Layout.fillWidth: true; spacing: 10
                         RowLayout {
                             spacing: 12
-                            Rectangle { width: 36; height: 36; radius: 18; color: rootRef.canopy; border.color: "#FFFFFF"; border.width: 2 }
+                            Rectangle { width: 36; height: 36; radius: 18; color: rootRef.canopy; border.color: rootRef.ink; border.width: 2 }
                             ColumnLayout {
                                 spacing: 2
-                                Text { text: "Freefall for Linux"; color: rootRef.ink; font.pixelSize: 16; font.bold: true }
-                                Text { text: "Open source, model-agnostic desktop companion (Wayland / Quickshell + Rust)."; color: rootRef.ink2; font.pixelSize: 12 }
+                                Text { text: "Freefall for Linux"; color: rootRef.ink; font.family: rootRef.uiFont; font.pixelSize: 16; font.bold: true }
+                                Text { text: "Open source, model-agnostic desktop companion (Wayland / Quickshell + Rust)."; color: rootRef.ink2; font.family: rootRef.uiFont; font.pixelSize: 12 }
                             }
                         }
                         Text { text: "Active LLM endpoint: " + rootRef.cfgLlmUrl + " (" + rootRef.cfgModel + ")"; color: rootRef.ink3; font.pixelSize: 11; font.family: "monospace" }

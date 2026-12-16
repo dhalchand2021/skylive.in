@@ -11,22 +11,27 @@ import Quickshell.Wayland
 ShellRoot {
     id: root
 
-    // Freefall Theme.Palette (dark mode tokens from Theme.swift)
-    readonly property color canopy:       "#FF7246"
-    readonly property color canopyHi:     "#FF9C73"
-    readonly property color canopyDeep:   "#F0582B"
-    readonly property color sky:          "#7EAFFF"
-    readonly property color hold:         "#FFBB2E"
-    readonly property color holdDeep:     "#E8A010"
-    readonly property color cutaway:      "#FF5577"
-    readonly property color landed:       "#38C98B"
-    readonly property color ink:          "#F3F4F7"
-    readonly property color ink2:         "#A4A9B5"
-    readonly property color ink3:         "#6D7380"
-    readonly property color surface:      "#F01D1F26"
-    readonly property color surfaceSunken:"#15171C"
-    readonly property color pillBg:       "#E01E2028"
-    readonly property color hairline:     "#26FFFFFF"
+    // Live Omarchy theme palette (~/.local/state/omarchy/current/theme/colors.toml)
+    OmarchyTheme { id: theme }
+    readonly property alias theme: theme
+    readonly property int uiRadius: theme.radius
+    readonly property string uiFont: theme.fontFamily
+
+    readonly property color canopy:       theme.accent
+    readonly property color canopyHi:     Qt.lighter(theme.accent, 1.18)
+    readonly property color canopyDeep:   Qt.darker(theme.accent, 1.15)
+    readonly property color sky:          theme.cyan
+    readonly property color hold:         theme.yellow
+    readonly property color holdDeep:     theme.orange
+    readonly property color cutaway:      theme.red
+    readonly property color landed:       theme.green
+    readonly property color ink:          theme.fgBright
+    readonly property color ink2:         theme.fg
+    readonly property color ink3:         theme.fgDim
+    readonly property color surface:      theme.bg
+    readonly property color surfaceSunken:theme.bgDark
+    readonly property color pillBg:       theme.bg
+    readonly property color hairline:     theme.borderSubtle
 
     property string daemonUrl: "http://" + (Quickshell.env("FREEFALL_COMPANION_ADDR") || "127.0.0.1:8769")
     property int cursorX: 640
@@ -345,12 +350,12 @@ ShellRoot {
                 }
                 Text { text: root.confirmSummary; color: root.ink; font.pixelSize: 12; font.weight: Font.DemiBold }
                 Rectangle {
-                    width: 56; height: 24; radius: 12; color: "#1AFFFFFF"
+                    width: 56; height: 24; radius: 0; color: "#1AFFFFFF"
                     Text { anchors.centerIn: parent; text: "Cancel"; color: root.ink; font.pixelSize: 11; font.bold: true }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/confirm", { approved: false }) }
                 }
                 Rectangle {
-                    width: 48; height: 24; radius: 12; color: root.canopy
+                    width: 48; height: 24; radius: 0; color: root.canopy
                     Text { anchors.centerIn: parent; text: "Now"; color: "#FFFFFF"; font.pixelSize: 11; font.bold: true }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/confirm", { approved: true }) }
                 }
@@ -576,7 +581,7 @@ ShellRoot {
                 y: -6
                 width: Math.min(256, bubbleTxt.implicitWidth + 28)
                 height: Math.max(34, bubbleTxt.implicitHeight + 16)
-                radius: 14
+                radius: 0
                 color: root.surface
                 border.color: root.bubbleStyle === "transcript" ? root.canopy : root.hairline
                 border.width: root.bubbleStyle === "transcript" ? 1.2 : 0.8
@@ -655,19 +660,19 @@ ShellRoot {
         }
 
         // =====================================================================
-        // 3. Stationary Top-Right Popover (1:1 macOS PopoverView.swift layout, 360px wide)
+        // 3. Stationary Top-Right Popover (Omarchy-native styling, 360px wide)
         // =====================================================================
         Rectangle {
             id: popoverCard
             visible: root.expanded
             x: overlay.width - width - 16
-            y: 44
+            y: 40
             width: 360
             height: popCol.implicitHeight
-            radius: 14
-            color: "#1D1F26"
-            border.color: "#33FFFFFF"
-            border.width: 1
+            radius: root.uiRadius
+            color: root.surface
+            border.color: root.theme.borderOuter
+            border.width: 2
 
             function prettyKey(raw) {
                 return String(raw || "")
@@ -709,102 +714,110 @@ ShellRoot {
                             ctx.arc(16 * k, 16 * k, 9 * k, a0, a1, false);
                             ctx.closePath();
                             var g = ctx.createLinearGradient(3 * k, 3 * k, 25 * k, 25 * k);
-                            g.addColorStop(0.0, "#FF9C73");
-                            g.addColorStop(0.55, "#FF7246");
-                            g.addColorStop(1.0, "#F0582B");
+                            g.addColorStop(0.0, root.canopyHi.toString());
+                            g.addColorStop(0.55, root.canopy.toString());
+                            g.addColorStop(1.0, root.canopyDeep.toString());
                             ctx.fillStyle = g;
                             ctx.fill();
                             ctx.lineWidth = 1.2;
-                            ctx.strokeStyle = "rgba(255,255,255,0.92)";
+                            ctx.strokeStyle = root.ink.toString();
                             ctx.stroke();
                         }
                     }
 
                     Text {
-                        text: "Freefall"
-                        color: root.ink
+                        text: "FREEFALL"
+                        color: root.canopy
+                        font.family: root.uiFont
                         font.pixelSize: 13
-                        font.weight: Font.DemiBold
+                        font.bold: true
                         Layout.fillWidth: true
                     }
 
                     RowLayout {
                         spacing: 5
                         Rectangle {
-                            width: 6; height: 6; radius: 3
+                            width: 6; height: 6; radius: 0
                             color: root.phase === "idle" ? root.landed
                                  : root.phase === "error" ? root.cutaway
                                  : root.canopy
                         }
                         Text {
-                            text: root.phase === "idle" ? "Ready" : (root.labelText || root.phase)
+                            text: "[" + (root.phase === "idle" ? "READY" : (root.labelText || root.phase).toUpperCase()) + "]"
                             color: root.ink2
+                            font.family: root.uiFont
                             font.pixelSize: 11
-                            font.weight: Font.Medium
+                            font.bold: true
                         }
                     }
 
                     // Stop button (only when busy)
                     Rectangle {
                         visible: root.phase !== "idle"
-                        width: 22; height: 22; radius: 11
-                        color: stopHover.containsMouse ? "#38FF5577" : "#1FFF5577"
-                        Text { anchors.centerIn: parent; text: "■"; color: root.cutaway; font.pixelSize: 9 }
+                        width: 22; height: 22; radius: root.uiRadius
+                        color: stopHover.containsMouse ? root.theme.dangerFill : "transparent"
+                        border.color: root.cutaway; border.width: 1
+                        Text { anchors.centerIn: parent; text: "■"; color: root.cutaway; font.family: root.uiFont; font.pixelSize: 9 }
                         MouseArea { id: stopHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/abort") }
                     }
 
-                    // Settings gear (PopoverView.swift line 122)
+                    // Settings gear
                     Rectangle {
-                        width: 24; height: 24; radius: 6
-                        color: gearHover.containsMouse ? "#18FFFFFF" : "transparent"
-                        Text { anchors.centerIn: parent; text: "⚙"; color: root.ink2; font.pixelSize: 14 }
+                        width: 24; height: 24; radius: root.uiRadius
+                        color: gearHover.containsMouse ? root.theme.hoverFill : "transparent"
+                        border.color: gearHover.containsMouse ? root.hairline : "transparent"; border.width: 1
+                        Text { anchors.centerIn: parent; text: "\u{F0493}"; color: gearHover.containsMouse ? root.canopy : root.ink2; font.family: root.uiFont; font.pixelSize: 13 }
                         MouseArea { id: gearHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/window", { open: "settings" }) }
                     }
                 }
 
-                // 2. Sending status line (PopoverView.swift line 103)
+                Rectangle { Layout.fillWidth: true; height: 1; color: root.hairline }
+
+                // 2. Sending status line
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.bottomMargin: 10
+                    Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.topMargin: 10; Layout.bottomMargin: 8
                     spacing: 6
-                    Rectangle { width: 6; height: 6; radius: 3; color: root.canopy }
+                    Rectangle { width: 6; height: 6; radius: 0; color: root.canopy }
                     Text {
                         text: (root.cfgCaptureMode === "app" && root.cfgPrivateApp.length > 0
                                ? ("Private: " + root.cfgPrivateApp)
                                : "Whole screen") + " → " + root.cfgModel
                         color: root.ink2
-                        font.pixelSize: 12
+                        font.family: root.uiFont
+                        font.pixelSize: 11
                         elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
                 }
 
-                // 3. Ask Field (height 40, sunken #15171C, Canopy mic button)
+                // 3. Ask Field (Omarchy sharp input)
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.leftMargin: 14; Layout.rightMargin: 14
-                    height: 40
-                    radius: 8
+                    height: 38
+                    radius: root.uiRadius
                     color: root.surfaceSunken
                     border.color: askInput.activeFocus ? root.canopy : root.hairline
-                    border.width: askInput.activeFocus ? 1.4 : 0.7
+                    border.width: 1
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 6; anchors.rightMargin: 10
+                        anchors.leftMargin: 5; anchors.rightMargin: 10
                         spacing: 8
 
                         Rectangle {
-                            width: 28; height: 28; radius: 14
-                            color: root.phase === "listening" ? root.canopy
-                                 : micMouse.containsMouse ? "#24FF7246" : "transparent"
-                            border.color: root.canopy
-                            border.width: 1.2
+                            width: 26; height: 26; radius: root.uiRadius
+                            color: root.phase === "listening" ? root.cutaway
+                                 : micMouse.containsMouse ? root.theme.selectedFill : "transparent"
+                            border.color: root.phase === "listening" ? root.cutaway : root.canopy
+                            border.width: 1
                             Text {
                                 anchors.centerIn: parent
-                                text: root.phase === "listening" ? "■" : "🎙"
-                                color: root.phase === "listening" ? "#FFFFFF" : root.canopy
-                                font.pixelSize: root.phase === "listening" ? 10 : 12
+                                text: root.phase === "listening" ? "■" : "\u{F036C}"
+                                color: root.phase === "listening" ? root.theme.bgDeep : root.canopy
+                                font.family: root.uiFont
+                                font.pixelSize: root.phase === "listening" ? 10 : 13
                             }
                             MouseArea {
                                 id: micMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -816,7 +829,8 @@ ShellRoot {
                             id: askInput
                             Layout.fillWidth: true
                             color: root.ink
-                            font.pixelSize: 13
+                            font.family: root.uiFont
+                            font.pixelSize: 12
                             clip: true
                             selectByMouse: true
                             Keys.onReturnPressed: {
@@ -828,42 +842,43 @@ ShellRoot {
                             Keys.onEscapePressed: root.postAction("/toggle")
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: "Ask Freefall to do something"
+                                text: "Ask Freefall to do something..."
                                 color: root.ink3
-                                font.pixelSize: 13
+                                font.family: root.uiFont
+                                font.pixelSize: 12
                                 visible: askInput.text.length === 0
                             }
                         }
                     }
                 }
 
-                // 4. Compact Talk Hint (PopoverView.swift line 160)
+                // 4. Compact Talk Hint
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.leftMargin: 14; Layout.rightMargin: 14; Layout.topMargin: 7
                     spacing: 5
                     Text {
                         text: root.cfgTalkMode === "hold" ? "Hold" : "Press"
-                        color: root.ink2; font.pixelSize: 11
+                        color: root.ink3; font.family: root.uiFont; font.pixelSize: 11
                     }
                     Rectangle {
-                        width: talkCap.implicitWidth + 10; height: 19; radius: 5
-                        color: "#14FFFFFF"; border.color: "#22FFFFFF"; border.width: 0.7
+                        width: talkCap.implicitWidth + 10; height: 19; radius: root.uiRadius
+                        color: root.theme.cardFill; border.color: root.hairline; border.width: 1
                         Text {
                             id: talkCap; anchors.centerIn: parent
                             text: popoverCard.prettyKey(root.cfgTalkKey)
-                            color: root.ink; font.pixelSize: 11; font.weight: Font.Medium
+                            color: root.canopy; font.family: root.uiFont; font.pixelSize: 10; font.bold: true
                         }
                     }
                     Text {
                         text: "to talk from any app"
-                        color: root.ink2; font.pixelSize: 11
+                        color: root.ink3; font.family: root.uiFont; font.pixelSize: 11
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                     }
                 }
 
-                // 5. Unified macOS Mode Segmented Control + Note (PopoverView.swift line 216)
+                // 5. Mode Segmented Control + Note
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.leftMargin: 14; Layout.rightMargin: 14
@@ -873,37 +888,38 @@ ShellRoot {
                     Rectangle {
                         Layout.fillWidth: true
                         height: 30
-                        radius: 8
+                        radius: root.uiRadius
                         color: root.surfaceSunken
                         border.color: root.hairline
-                        border.width: 0.6
+                        border.width: 1
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.margins: 3
+                            anchors.margins: 2
                             spacing: 2
 
                             Repeater {
                                 model: [
-                                    { id: "dry-run", label: "Dry-run" },
-                                    { id: "guide",   label: "Guide" },
-                                    { id: "live",    label: "Live" }
+                                    { id: "dry-run", label: "DRY-RUN" },
+                                    { id: "guide",   label: "GUIDE" },
+                                    { id: "live",    label: "LIVE" }
                                 ]
                                 delegate: Rectangle {
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
-                                    radius: 6
+                                    radius: root.uiRadius
                                     property bool active: root.mode === modelData.id
-                                    color: active ? (modelData.id === "live" ? "#38FF5577" : "#2D313D") : "transparent"
-                                    border.color: active ? (modelData.id === "live" ? root.cutaway : "#28FFFFFF") : "transparent"
-                                    border.width: active ? 0.8 : 0
+                                    color: active ? (modelData.id === "live" ? root.theme.dangerFill : root.theme.selectedFill) : "transparent"
+                                    border.color: active ? (modelData.id === "live" ? root.cutaway : root.canopy) : "transparent"
+                                    border.width: active ? 1 : 0
 
                                     Text {
                                         anchors.centerIn: parent
                                         text: modelData.label
-                                        color: active ? root.ink : root.ink2
-                                        font.pixelSize: 12
-                                        font.weight: active ? Font.DemiBold : Font.Normal
+                                        color: active ? (modelData.id === "live" ? root.cutaway : root.canopy) : root.ink2
+                                        font.family: root.uiFont
+                                        font.pixelSize: 11
+                                        font.bold: active
                                     }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -920,11 +936,12 @@ ShellRoot {
                             : root.mode === "guide"   ? "Flies the Drop to show you where to click."
                             : "Acts directly on your desktop. Press Stop anytime."
                         color: root.ink2
-                        font.pixelSize: 12
+                        font.family: root.uiFont
+                        font.pixelSize: 11
                     }
                 }
 
-                // 6. Answer Card (PopoverView.swift line 228, only when present)
+                // 6. Answer Card (only when present)
                 Rectangle { visible: root.aiReply.length > 0; Layout.fillWidth: true; height: 1; color: root.hairline }
                 ColumnLayout {
                     visible: root.aiReply.length > 0
@@ -934,49 +951,54 @@ ShellRoot {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { text: "Answer"; color: root.ink2; font.pixelSize: 11; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                        Text { text: "ANSWER"; color: root.ink3; font.family: root.uiFont; font.pixelSize: 10; font.bold: true; Layout.fillWidth: true }
                         Text {
-                            text: "Dismiss"; color: root.canopy; font.pixelSize: 11
+                            text: "[DISMISS]"; color: root.canopy; font.family: root.uiFont; font.pixelSize: 10; font.bold: true
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/dismiss-answer") }
                         }
                     }
 
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: ansCol.implicitHeight + 18
-                        radius: 10
+                        implicitHeight: ansCol.implicitHeight + 16
+                        radius: root.uiRadius
                         color: root.surfaceSunken
+                        border.color: root.hairline
+                        border.width: 1
 
                         ColumnLayout {
                             id: ansCol
-                            anchors.fill: parent; anchors.margins: 9; spacing: 7
+                            anchors.fill: parent; anchors.margins: 8; spacing: 7
 
                             Text {
                                 Layout.fillWidth: true
                                 text: root.aiReply
                                 color: root.ink
-                                font.pixelSize: 13
+                                font.family: root.uiFont
+                                font.pixelSize: 12
                                 wrapMode: Text.Wrap
                             }
 
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 6
                                 Rectangle {
-                                    width: cpTxt.implicitWidth + 14; height: 22; radius: 6
-                                    color: cpHover.containsMouse ? "#20FFFFFF" : "#12FFFFFF"
-                                    Text { id: cpTxt; anchors.centerIn: parent; text: "Copy"; color: root.ink; font.pixelSize: 11 }
+                                    width: cpTxt.implicitWidth + 14; height: 22; radius: root.uiRadius
+                                    color: cpHover.containsMouse ? root.theme.hoverFill : root.theme.cardFill
+                                    border.color: root.hairline; border.width: 1
+                                    Text { id: cpTxt; anchors.centerIn: parent; text: "COPY"; color: root.ink; font.family: root.uiFont; font.pixelSize: 10; font.bold: true }
                                     MouseArea { id: cpHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/copy-answer") }
                                 }
                                 Rectangle {
                                     visible: root.plannedCmd.length > 0
-                                    width: cmdBadge.implicitWidth + 10; height: 22; radius: 6
-                                    color: "#167EAFFF"
-                                    Text { id: cmdBadge; anchors.centerIn: parent; text: root.plannedCmd; color: root.sky; font.pixelSize: 11; font.family: "monospace" }
+                                    width: cmdBadge.implicitWidth + 10; height: 22; radius: root.uiRadius
+                                    color: root.theme.selectedFill
+                                    border.color: root.sky; border.width: 1
+                                    Text { id: cmdBadge; anchors.centerIn: parent; text: root.plannedCmd; color: root.sky; font.family: root.uiFont; font.pixelSize: 10 }
                                 }
                                 Text {
                                     visible: root.lastLatencyMs > 0
                                     text: Math.round(root.lastLatencyMs) + " ms"
-                                    color: root.ink3; font.pixelSize: 10; font.family: "monospace"
+                                    color: root.ink3; font.family: root.uiFont; font.pixelSize: 10
                                     Layout.fillWidth: true; horizontalAlignment: Text.AlignRight
                                 }
                             }
@@ -984,7 +1006,7 @@ ShellRoot {
                     }
                 }
 
-                // 6.5 Recent Tasks (PopoverView.swift line 301)
+                // 6.5 Recent Tasks
                 Rectangle { Layout.fillWidth: true; height: 1; color: root.hairline }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -992,24 +1014,24 @@ ShellRoot {
                     Layout.topMargin: 10; Layout.bottomMargin: 10
                     spacing: 5
 
-                    Text { text: "Recent"; color: root.ink2; font.pixelSize: 11; font.weight: Font.DemiBold }
+                    Text { text: "RECENT"; color: root.ink3; font.family: root.uiFont; font.pixelSize: 10; font.bold: true }
                     Text {
                         visible: root.recentTasks.length === 0
                         text: "Nothing yet. Ask for something above."
-                        color: root.ink3; font.pixelSize: 12
+                        color: root.ink3; font.family: root.uiFont; font.pixelSize: 11
                     }
                     Repeater {
                         model: root.recentTasks.slice(0, 4)
                         delegate: RowLayout {
                             Layout.fillWidth: true; spacing: 6
-                            Rectangle { width: 6; height: 6; radius: 3; color: modelData.ok ? root.landed : root.cutaway }
-                            Text { text: modelData.title; color: root.ink; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
-                            Text { text: Math.round(modelData.latency_ms) + " ms"; color: root.ink3; font.pixelSize: 10; font.family: "monospace" }
+                            Rectangle { width: 6; height: 6; radius: 0; color: modelData.ok ? root.landed : root.cutaway }
+                            Text { text: modelData.title; color: root.ink; font.family: root.uiFont; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Text { text: Math.round(modelData.latency_ms) + " ms"; color: root.ink3; font.family: root.uiFont; font.pixelSize: 10 }
                         }
                     }
                 }
 
-                // 7. Footer (PopoverView.swift line 321: Onboarding | Settings  ...  Quit)
+                // 7. Footer (Omarchy monospace action bar)
                 Rectangle { Layout.fillWidth: true; height: 1; color: root.hairline }
                 RowLayout {
                     Layout.fillWidth: true
@@ -1018,22 +1040,28 @@ ShellRoot {
                     spacing: 14
 
                     Text {
-                        text: "Onboarding"
-                        color: obFootHover.containsMouse ? root.ink : root.ink2
-                        font.pixelSize: 12
+                        text: "ONBOARDING"
+                        color: obFootHover.containsMouse ? root.canopy : root.ink2
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        font.bold: true
                         MouseArea { id: obFootHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/window", { open: "onboarding" }) }
                     }
                     Text {
-                        text: "Settings"
-                        color: setFootHover.containsMouse ? root.ink : root.ink2
-                        font.pixelSize: 12
+                        text: "SETTINGS"
+                        color: setFootHover.containsMouse ? root.canopy : root.ink2
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        font.bold: true
                         MouseArea { id: setFootHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/window", { open: "settings" }) }
                     }
                     Item { Layout.fillWidth: true }
                     Text {
-                        text: "Quit"
-                        color: quitFootHover.containsMouse ? root.cutaway : root.ink2
-                        font.pixelSize: 12
+                        text: "QUIT"
+                        color: quitFootHover.containsMouse ? root.cutaway : root.ink3
+                        font.family: root.uiFont
+                        font.pixelSize: 11
+                        font.bold: true
                         MouseArea { id: quitFootHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.postAction("/quit") }
                     }
                 }
