@@ -27,7 +27,7 @@ from PIL import Image, ImageChops
 
 from .. import draw
 from ..audio.utterance import is_stop
-from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
+from ..commands import MAX_ACT_LINES, POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
@@ -54,7 +54,9 @@ Tools:
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
-ACT_LINE_LIMIT = 12
+# The shared act batch cap (src/freefall/commands.py): the brain refuses a bigger
+# batch too, so the number lives in one place.
+ACT_LINE_LIMIT = MAX_ACT_LINES
 OUT_RATE = 24_000  # the agent's voice, PCM16 mono, to the client
 # Agent voice counts as still playing this long after its estimated end:
 # the client starts playing a little after the audio arrives here.
