@@ -178,6 +178,7 @@ class BrainConfig:
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
+    settle_quiet_s: float = 0.0  # see Config.settle_quiet_s
     dry_run: bool = True
     verify_done: bool = True
     done_threshold: float = 0.5  # step_done below this: keep going, or report unverified
@@ -2179,6 +2180,14 @@ class Brain:
                         f"No visible screen change after {cmd.as_written}. "
                         "Verify the target position or try a different control."
                     )
+            cmd = self._last_mutating_cmd
+            if (
+                self.cfg.settle_quiet_s > 0
+                and not no_change
+                and cmd is not None
+                and (cmd.verb == "open" or (cmd.verb == "press" and "return" in cmd.args.get("keys", [])))
+            ):
+                await self._until_quiet(self.cfg.settle_quiet_s)
             self._last_mutating_cmd = None
         return no_change
 
@@ -2198,6 +2207,35 @@ class Brain:
             return True
         newest = self.ring.newest()
         return False if newest is not None and newest.seq > self._seq_at_mutation else None
+
+    async def _until_quiet(self, quiet_s: float, max_s: float = 3.0, loading_max_s: float = 8.0) -> None:
+        """Wait until no new changed frame has arrived for `quiet_s` (at most
+        `max_s`): the result of a Return or an open, not its first flicker (a
+        suggestion list closing). While the element list shows a browser's
+        "Stop loading" button the page is still loading, so keep waiting (at
+        most `loading_max_s` in all)."""
+        step = 0.1
+        last, still = getattr(self.ring, "changes", 0), 0.0
+        for i in range(int(max(max_s, loading_max_s) / step)):
+            await asyncio.sleep(step)
+            now = getattr(self.ring, "changes", 0)
+            if now != last:
+                last, still = now, 0.0
+            else:
+                still += step
+            loading = self._page_loading()
+            if (i + 1) * step >= max_s and not loading:
+                return
+            if still >= quiet_s and not loading:
+                return
+
+    def _page_loading(self) -> bool:
+        """The newest element table has a browser's stop-loading button."""
+        store = getattr(self, "elements", None)
+        table = getattr(store, "latest", None) if store is not None else None
+        if table is None:
+            return False
+        return any(element_name(el).strip().lower().startswith("stop loading") for el in table.elements.values())
 
     def _moved_since_mutation(self, client_t: float | None) -> bool:
         """The ring counted a changed frame since the last click or Return.
