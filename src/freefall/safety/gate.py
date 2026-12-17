@@ -1982,7 +1982,11 @@ class SafetyGate:
                 # than read nothing as "no risk".
                 v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
             elif score >= self.threshold:
-                v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
+                # The floor names what is asked about when it knows one
+                # (button "Send"): a direct pixel click then asks as
+                # `click X Y (button "Send")`, not a bare coordinate (#1573).
+                score_reason = f"risk {score:.2f} >= {self.threshold}"
+                v = Verdict("confirm", f"{floor}; {score_reason}" if floor else score_reason, score, ms, backend)
             elif floor:
                 # Floor: the decider's score varies from call to call. Live, the
                 # same press on button "Delete selected" scored 0.93, 0.70 and

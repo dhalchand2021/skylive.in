@@ -172,9 +172,9 @@ class WireGate(SafetyGate):
         # A floor on the target names what the line lands on: `press space
         # (button "Delete selected")`, `press #2 (button "OK" in dialog ...)`.
         target = (
-            verdict.reason.removeprefix("target is ")
+            verdict.reason.removeprefix("target is ").split("; risk ", 1)[0]
             if verdict.reason.startswith("target is ")
-            else (verdict.reason if verdict.reason.startswith("the focused element") else "")
+            else (verdict.reason.split("; risk ", 1)[0] if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         approved = await s.request(

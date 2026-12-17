@@ -366,6 +366,26 @@ def test_direct_click_in_a_dialog_an_earlier_line_opened_asks():
     asyncio.run(run())
 
 
+def test_direct_pixel_click_approved_runs_the_line():
+    # The ask names the element under the point (`button "Send"`), and an
+    # approved direct click then runs exactly the line the user confirmed.
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND))
+            await asyncio.sleep(0.05)
+            work = asyncio.create_task(s.call("act", lines=["click 19 68"]))
+            q = await until(ws, "confirm.request")  # asserts no computer.commands went out first
+            assert 'button "Send"' in q["summary"]
+            assert "; risk" not in q["summary"]  # the score stays out of the target name
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "click 19 68"
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            assert "ok" in (await work)[-1]
+
+    asyncio.run(run())
+
+
 def test_denied_element_text_never_reaches_the_client():
     async def run():
         async with client() as (ws, s):
