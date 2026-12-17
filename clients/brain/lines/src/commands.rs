@@ -261,15 +261,69 @@ fn unterminated_quote(text: &str) -> bool {
     true
 }
 
-fn clean(line: &str) -> String {
-    let s: String = line
+/// `_PLAIN_QUOTE_VERBS`: lines that read every smart quote as a plain one
+/// (no text, or an `open` name or link).
+const PLAIN_QUOTE_VERBS: &[&str] = &[
+    "move", "click", "double", "drag", "scroll", "press", "hold", "release", "wait", "inspect", "copy", "focus", "open",
+];
+
+/// The plain quote a smart quote stands for.
+fn smart(c: char) -> Option<char> {
+    match c {
+        '“' | '”' | '„' => Some('"'),
+        '‘' | '’' => Some('\''),
+        _ => None,
+    }
+}
+
+fn quote_kind(c: char) -> Option<char> {
+    if c == '"' || c == '\'' { Some(c) } else { smart(c) }
+}
+
+/// `_smart_delimiters`: the smart quotes around a line's text become plain
+/// ones and the rest stays as written (`type "It’s „gut“"` types the curly
+/// quotes). Lines without text, and `open` lines, read every smart quote as a
+/// plain one.
+fn smart_delimiters(line: &str) -> String {
+    let head = res().prefix.sub(strip(line), 1, |_| String::new());
+    let word: String = head
         .chars()
-        .map(|c| match c {
-            '“' | '”' | '„' => '"',
-            '‘' | '’' => '\'',
-            c => c,
-        })
+        .take_while(|c| c.is_ascii_alphabetic() || *c == '_')
         .collect();
+    let chars: Vec<char> = line.chars().collect();
+    if PLAIN_QUOTE_VERBS.contains(&alias(&word.to_ascii_lowercase()).as_str()) {
+        return chars.iter().map(|&c| smart(c).unwrap_or(c)).collect();
+    }
+    let mut out = chars.clone();
+    let mut slashes = 0;
+    for (i, &c) in chars.iter().enumerate() {
+        if let Some(q) = smart(c)
+            && slashes % 2 == 1
+        {
+            out[i] = q;
+        }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+    }
+    let Some(first) = chars.iter().position(|&c| quote_kind(c).is_some()) else {
+        return out.into_iter().collect();
+    };
+    if !(first == 0 || text::is_space(chars[first - 1]) || [':', '(', ','].contains(&chars[first - 1])) {
+        return out.into_iter().collect();
+    }
+    let kind = quote_kind(chars[first]);
+    let last = chars.iter().rposition(|&c| quote_kind(c) == kind).unwrap_or(first);
+    let kind = kind.unwrap_or('"');
+    if last > first {
+        out[first] = kind;
+        out[last] = kind;
+    } else if ['“', '„', '‘'].contains(&chars[first]) {
+        out[first] = kind;
+    }
+    out.into_iter().collect()
+}
+
+fn clean(line: &str) -> String {
+    let s = smart_delimiters(line);
     let r = res();
     let s = strip(&s).to_string();
     let s = r.prefix.sub(&s, 1, |_| String::new());

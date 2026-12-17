@@ -492,6 +492,9 @@ _CARET = re.compile(r"(?<![\"'/])\^")
 _CMD_QUOTE_CARET = re.compile(r"(/[cCkK]\s*+\")\^")
 
 
+SMART_QUOTES = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
+
+
 def windows_deny(text: str) -> bool:
     """WINDOWS_DENY_TEXT on the raw text, and again without cmd.exe's ^
     escapes, as the Unix check drops a backslash before a letter, and the
@@ -1728,29 +1731,33 @@ class SafetyGate:
     def text_rules(self, text: str) -> Verdict | None:
         """The deny and agent rules for typed text, on one `type` line or on
         the whole line typed before a Return (`typed_line`)."""
-        # The Windows check reads the raw text: normalize_for_deny drops
-        # backslashes, which are path separators on Windows.
-        joined = join_continuations(text)
-        if (
-            DENY_TEXT.search(normalize_for_deny(text))
-            or (joined != text and DENY_TEXT.search(normalize_for_deny(joined)))
-            or (self.platform == "windows" and windows_deny(text))
-        ):
-            return Verdict("deny", "dangerous shell text")
-        agent = starts_freefall_agent(text)
-        if agent == "deny":
+        # Typed text keeps smart quotes as written, and PowerShell reads them
+        # as quotes: the checks read them as plain quotes too.
+        texts = list(dict.fromkeys((text, text.translate(SMART_QUOTES))))
+        for t in texts:
+            # The Windows check reads the raw text: normalize_for_deny drops
+            # backslashes, which are path separators on Windows.
+            joined = join_continuations(t)
+            if (
+                DENY_TEXT.search(normalize_for_deny(t))
+                or (joined != t and DENY_TEXT.search(normalize_for_deny(joined)))
+                or (self.platform == "windows" and windows_deny(t))
+            ):
+                return Verdict("deny", "dangerous shell text")
+        agents = {starts_freefall_agent(t) for t in texts}
+        if "deny" in agents:
             return Verdict("deny", "starts another Freefall agent with its checks off")
         # After the agent deny: "sc stop WinDefend && freefall run
         # --yes-live x" is refused, not asked.
-        if self.platform == "windows" and windows_asks(text):
+        if self.platform == "windows" and any(windows_asks(t) for t in texts):
             return Verdict("confirm", DEFENDER_REASON)
-        if agent == "confirm":
+        if "confirm" in agents:
             return Verdict("confirm", "starts another Freefall agent")
         # A $'...' anywhere whose escape spells a letter or digit, as in
         # $'\x73'udo, asks, whatever the quoting around it. It catches what
         # the readings above may miss when escape codes spell the command;
         # see #358 and #378 for what it does not.
-        if ansi_c_spells_command(text):
+        if any(ansi_c_spells_command(t) for t in texts):
             return Verdict("confirm", ESCAPED_REASON)
         return None
 

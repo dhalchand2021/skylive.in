@@ -55,6 +55,17 @@ import Testing
         #expect(cmd("press cmd++") == .press(keys: ["cmd", "+"]))
     }
 
+    @Test func curlyQuotesInTextAreTyped() {
+        // Only the quotes around the text are syntax; the brain sends the
+        // line with the text as the model wrote it.
+        #expect(cmd(#"type "It’s „gut“""#) == .type(text: "It’s „gut“"))
+        #expect(cmd("type “It’s „gut“”") == .type(text: "It’s „gut“"))
+        #expect(cmd("type it’s Tom’s") == .type(text: "it’s Tom’s"))
+        #expect(cmd(#"type “say \”hi\"""#) == .type(text: #"say "hi""#))
+        #expect(cmd("say ‘it’s fine’") == .say(text: "it’s fine"))
+        #expect(cmd("press ’") == .press(keys: ["'"]))
+    }
+
     @Test func proseIsIgnored() {
         #expect(CommandParser.parse("I will click the search field now") == nil)
         #expect(CommandParser.parse("Type the query into the box") == nil)

@@ -90,3 +90,22 @@ def test_code_fences_and_flush():
     out = parse_all(text)
     assert [c.verb for c in out] == ["click", "press", "done"]
     assert [c.index for c in out] == [0, 1, 2]
+
+
+def test_curly_quotes_in_typed_text_are_kept():
+    # Only the quotes around the text are syntax; the text is typed as written.
+    assert cmd('type "It’s „gut“"').args == {"text": "It’s „gut“"}
+    assert cmd("type “It’s „gut“”").args == {"text": "It’s „gut“"}
+    assert cmd('type "It’s „gut“"').raw == 'type "It’s „gut“"'  # what the client parses again
+    assert cmd("type it’s Tom’s").args == {"text": "it’s Tom’s"}
+    assert cmd("say ‘it’s fine’").args == {"text": "it’s fine"}
+    assert cmd("done “Opened the “Downloads” folder”").args == {"text": "Opened the “Downloads” folder"}
+    assert cmd("task add “It’s „gut“”").args == {"op": "add", "text": "It’s „gut“"}
+    assert cmd("point 5 5 “Bob’s „x“”").args["label"] == "Bob’s „x“"
+    assert cmd("box 1 2 3 4 “It’s” color=red").args["label"] == "It’s"
+    # Still syntax: smart quotes around the text, an escaped smart quote, a
+    # cut-off string, and lines that carry no text.
+    assert cmd("type “smart quotes”").args == {"text": "smart quotes"}
+    assert cmd('type “say \\”hi\\""').args == {"text": 'say "hi"'}
+    assert "unterminated" in parse_line("type “abc").reason
+    assert cmd("press ’").args == {"keys": ["'"]}

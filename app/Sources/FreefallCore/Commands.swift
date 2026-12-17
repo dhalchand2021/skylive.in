@@ -190,11 +190,56 @@ public enum CommandParser {
         return out
     }
 
-    static func clean(_ line: String) -> String {
-        var s = line
-        for (a, b) in [("“", "\""), ("”", "\""), ("„", "\""), ("‘", "'"), ("’", "'")] {
-            s = s.replacingOccurrences(of: a, with: b)
+    /// Lines that read every smart quote as a plain one: no text, or an
+    /// `open` name or link.
+    static let plainQuoteVerbs: Set<String> = [
+        "move", "click", "double", "drag", "scroll", "press", "hold", "release", "wait", "inspect", "copy", "focus",
+        "open",
+    ]
+    static let smartQuotes: [Character: Character] = ["“": "\"", "”": "\"", "„": "\"", "‘": "'", "’": "'"]
+
+    static func quoteKind(_ c: Character) -> Character? {
+        c == "\"" || c == "'" ? c : smartQuotes[c]
+    }
+
+    /// The smart quotes around a line's text become plain ones and the rest
+    /// stays as written, so `type "It’s „gut“"` types the curly quotes (same
+    /// rule as `_smart_delimiters` in the brain). The opening quote is the
+    /// line's first quote when it starts a word, the closing one the last
+    /// quote of the same kind; a lone smart opening quote still opens a
+    /// string, and an escaped smart quote is an escaped plain one. Lines
+    /// without text, and `open` lines, read every smart quote as a plain one.
+    static func smartDelimiters(_ line: String) -> String {
+        var head = line.trimmingCharacters(in: .whitespaces)
+        if let r = head.range(of: #"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)"#, options: .regularExpression) {
+            head.removeSubrange(r)
         }
+        let word = String(head.prefix(while: { ($0.isASCII && $0.isLetter) || $0 == "_" })).lowercased()
+        let chars = Array(line)
+        if plainQuoteVerbs.contains(verbAliases[word] ?? word) {
+            return String(chars.map { smartQuotes[$0] ?? $0 })
+        }
+        var out = chars
+        var slashes = 0
+        for (i, c) in chars.enumerated() {
+            if let q = smartQuotes[c], slashes % 2 == 1 { out[i] = q }
+            slashes = c == "\\" ? slashes + 1 : 0
+        }
+        guard let first = chars.firstIndex(where: { quoteKind($0) != nil }), let kind = quoteKind(chars[first]),
+            first == 0 || chars[first - 1].isWhitespace || ":(,".contains(chars[first - 1])
+        else { return String(out) }
+        let last = chars.lastIndex(where: { quoteKind($0) == kind }) ?? first
+        if last > first {
+            out[first] = kind
+            out[last] = kind
+        } else if "“„‘".contains(chars[first]) {
+            out[first] = kind
+        }
+        return String(out)
+    }
+
+    static func clean(_ line: String) -> String {
+        var s = smartDelimiters(line)
         s = s.trimmingCharacters(in: .whitespaces)
         // strip one prefix: bullets, "1." / "1)", or backticks
         if let r = s.range(of: #"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)"#, options: .regularExpression) {

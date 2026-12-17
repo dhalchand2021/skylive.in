@@ -221,7 +221,26 @@ Parsed = Union[Command, Rejected]
 
 _PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
 _NUM = r"-?\d+(?:\.\d+)?"
-_SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
+_SMART = {"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"}
+_SMART_OPEN = "“„‘"
+# Verbs whose lines read every smart quote as a plain one: they carry no
+# text, or (open) a name or link, where a curly quote is a slip and a link
+# with one in it is refused as before.
+_PLAIN_QUOTE_VERBS = {
+    "move",
+    "click",
+    "double",
+    "drag",
+    "scroll",
+    "press",
+    "hold",
+    "release",
+    "wait",
+    "inspect",
+    "copy",
+    "focus",
+    "open",
+}
 
 
 def _unquote(text: str) -> str:
@@ -258,8 +277,45 @@ def _unterminated_quote(text: str) -> bool:
     return True
 
 
+def _quote_kind(ch: str) -> str | None:
+    return ch if ch in "\"'" else _SMART.get(ch)
+
+
+def _smart_delimiters(line: str) -> str:
+    """Write the smart quotes around a line's text as plain ones and keep the
+    rest as written: in `type "It’s „gut“"` the curly quotes are text to type.
+
+    The opening quote is the line's first quote, when it starts a word; the
+    closing one is the last quote of the same kind (double or single). A lone
+    smart opening quote still opens a string, so a cut-off `type “abc` stays
+    unterminated, and an escaped smart quote (`\\”`) is an escaped plain
+    quote. Lines without text (`press ’`) and `open` lines still read every
+    smart quote as a plain one."""
+    head = _PREFIX.sub("", line.strip(), count=1)
+    word = re.match(r"[A-Za-z_]+", head)
+    verb = word.group(0).lower() if word else ""
+    if VERB_ALIASES.get(verb, verb) in _PLAIN_QUOTE_VERBS:
+        return "".join(_SMART.get(ch, ch) for ch in line)
+    out = list(line)
+    slashes = 0
+    for i, ch in enumerate(line):
+        if ch in _SMART and slashes % 2:
+            out[i] = _SMART[ch]
+        slashes = slashes + 1 if ch == "\\" else 0
+    first = next((i for i, ch in enumerate(line) if _quote_kind(ch)), None)
+    if first is None or not (first == 0 or line[first - 1].isspace() or line[first - 1] in ":(,"):
+        return "".join(out)
+    kind = _quote_kind(line[first])
+    last = max(i for i, ch in enumerate(line) if _quote_kind(ch) == kind)
+    if last > first:
+        out[first] = out[last] = kind
+    elif line[first] in _SMART_OPEN:
+        out[first] = kind
+    return "".join(out)
+
+
 def _clean(line: str) -> str:
-    s = line.translate(_SMART).strip()
+    s = _smart_delimiters(line).strip()
     s = _PREFIX.sub("", s, count=1)
     s = s.rstrip("`").strip()
     # click(10, 20) / click 10,20 -> click 10 20
