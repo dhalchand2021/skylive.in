@@ -16,6 +16,7 @@ import pytest
 from freefall import datadir
 from freefall.app_notes import AppNotes
 from freefall.clock import SessionClock
+from freefall.tasks import TaskStore
 from freefall.telemetry import Telemetry
 
 
@@ -107,3 +108,29 @@ def test_reporting_writes_nothing(tmp_path):
     after = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}
     assert before == after
     assert stat.S_IMODE(tmp_path.stat().st_mode) == mode
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "data#1",
+        pytest.param("data?x", marks=pytest.mark.skipif(os.name == "nt", reason="no ? in Windows names")),
+        "data%41",
+        "data 100%",
+    ],
+)
+def test_a_folder_name_with_uri_characters_reads_the_real_task_store(tmp_path, name):
+    # The read-only open used a raw file: URI, so "#", "?" or "%" in the path
+    # ended it early: a healthy store read as broken, and mode=ro was lost,
+    # so an empty database was created next to the folder.
+    folder = tmp_path / name
+    store = TaskStore(folder / "tasks.sqlite")
+    store.add("Mail Sam")
+    store.close()
+    before = sorted(p.name for p in tmp_path.iterdir())
+
+    text = joined(datadir.report(folder))
+
+    assert "tasks, notes and history" in text
+    assert "cannot be" not in text
+    assert sorted(p.name for p in tmp_path.iterdir()) == before

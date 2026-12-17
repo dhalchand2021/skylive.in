@@ -117,7 +117,10 @@ def _tasks_problem(path: Path) -> str:
     if not path.exists():
         return ""
     try:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        # as_uri() percent-encodes the path: a raw "#", "?" or "%" in the data
+        # folder would end the path early, drop mode=ro and create an empty
+        # database next to the folder instead of reading this one.
+        db = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error as exc:
         return f"cannot be opened ({exc})"
     try:
