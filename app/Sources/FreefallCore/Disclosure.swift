@@ -19,6 +19,7 @@ public enum Disclosure {
         case "vercel": return "Vercel"
         case "groq": return "Groq"  // speech-to-text
         case "jev", "typesafe": return "TypeSafe"  // the Jev safety check
+        case "bivia": return "Articul8"  // the Bivia decision API
         default: return nil
         }
     }
@@ -143,6 +144,7 @@ public enum Disclosure {
         switch vendor {
         case "gemini-decision", "gemini": return "Google"  // gemini:gemini-decision-2 too
         case "jev", "typesafe": return rest.hasPrefix("openrouter:") ? "OpenRouter" : "TypeSafe"
+        case "bivia": return "Articul8"
         case "structured":
             guard let inner = rest.split(separator: ":").first else { return nil }
             return inner.lowercased() == "openai" ? nil : company(vendor: String(inner))

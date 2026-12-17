@@ -1,10 +1,10 @@
 """Decider contract: bounded, typed judgments answered by a fast backend.
 
 Backends: OpenAI Decisions API (`openai:<model>`), Google's Gemini Decisions
-API (`gemini-decision[:<model>]`), structured output on any
-provider (`structured:<provider spec>`), TypeSafe Jev (`jev:...`), Nemotron
-Decision on your own server (`nemotron[:<model>]`), and the
-offline `local` heuristic decider in `decide/local.py`.
+API (`gemini-decision[:<model>]`), Articul8 Bivia (`bivia[:<model>]`),
+structured output on any provider (`structured:<provider spec>`), TypeSafe Jev
+(`jev:...`), Nemotron Decision on your own server (`nemotron[:<model>]`), and
+the offline `local` heuristic decider in `decide/local.py`.
 
 Adapter convention: each backend module exposes
 `create(spec_rest: str, config) -> Decider`, where `spec_rest` is the decider

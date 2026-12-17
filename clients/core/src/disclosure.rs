@@ -40,6 +40,7 @@ fn company(vendor: &str) -> Option<&'static str> {
         "vercel" => "Vercel",
         "groq" => "Groq",
         "jev" | "typesafe" => "TypeSafe",
+        "bivia" => "Articul8",
         _ => return None,
     })
 }
@@ -291,6 +292,8 @@ mod tests {
             Some("OpenRouter")
         );
         assert_eq!(recipient("jev", &none).as_deref(), Some("TypeSafe"));
+        assert_eq!(recipient("bivia", &none).as_deref(), Some("Articul8"));
+        assert_eq!(recipient("bivia:dec-1", &none).as_deref(), Some("Articul8"));
         assert_eq!(recipient("groq:whisper-large-v3", &none).as_deref(), Some("Groq"));
         assert_eq!(recipient("whisper-local", &none), None);
         for local in ["parakeet:v3", "canary:180m-flash", "whisper:small", "off"] {
