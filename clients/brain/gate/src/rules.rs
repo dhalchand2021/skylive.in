@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 
 use crate::deny::{
-    DEFENDER_REASON, ESCAPED_REASON, ansi_c_spells_command, deny_text, normalize_for_deny, windows_asks,
+    DEFENDER_REASON, ESCAPED_REASON, ansi_c_spells_command, deny_text, join_continuations, normalize_for_deny, windows_asks,
     windows_deny_text,
 };
 
@@ -329,7 +329,13 @@ impl Rules {
             let text = cmd.text.as_deref().unwrap_or("");
             // The Windows check reads the raw text: normalize_for_deny drops
             // backslashes, which are path separators on Windows.
-            if deny_text(&normalize_for_deny(text)) || (self.platform == Platform::Windows && windows_deny_text(text)) {
+            // Python text_rules: deny on the text as typed and, when a
+            // backslash-newline joins lines, on the text joined the shell's way.
+            let joined = join_continuations(text);
+            if deny_text(&normalize_for_deny(text))
+                || (joined != text && deny_text(&normalize_for_deny(&joined)))
+                || (self.platform == Platform::Windows && windows_deny_text(text))
+            {
                 return Some(Verdict::new(Action::Deny, "dangerous shell text"));
             }
             // Python asks for a Defender change only after its Freefall
