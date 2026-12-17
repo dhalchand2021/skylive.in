@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import ctypes
 import sys
-from ctypes import wintypes
 from pathlib import Path
 
 # Marks our own injected events in dwExtraInfo so the input hook can tell
@@ -51,6 +50,10 @@ _TOKEN_USER = 1
 _WIN_LOCAL_SYSTEM_SID = 22
 _WIN_BUILTIN_ADMINISTRATORS_SID = 26
 _TRUSTED_INSTALLER_SID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+# OWNER RIGHTS applies only to the object's owner (used by Python 3.12.10+
+# os.mkdir(..., 0o700) and tempfile.mkdtemp() on Windows). Safe in DACL checks
+# once the object's owner itself has been verified as trusted.
+_OWNER_RIGHTS_SID = "S-1-3-4"
 _SE_FILE_OBJECT = 1
 _OWNER_SECURITY_INFORMATION = 0x00000001
 _DACL_SECURITY_INFORMATION = 0x00000004
@@ -76,7 +79,7 @@ _UNSAFE_WRITE_MASK = (
 
 
 class _SidAndAttributes(ctypes.Structure):
-    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", ctypes.c_uint32)]
 
 
 class _TokenUser(ctypes.Structure):
@@ -85,9 +88,9 @@ class _TokenUser(ctypes.Structure):
 
 class _AclSizeInformation(ctypes.Structure):
     _fields_ = [
-        ("AceCount", wintypes.DWORD),
-        ("AclBytesInUse", wintypes.DWORD),
-        ("AclBytesFree", wintypes.DWORD),
+        ("AceCount", ctypes.c_uint32),
+        ("AclBytesInUse", ctypes.c_uint32),
+        ("AclBytesFree", ctypes.c_uint32),
     ]
 
 
@@ -102,12 +105,12 @@ class _AceHeader(ctypes.Structure):
 class _AccessAllowedAce(ctypes.Structure):
     _fields_ = [
         ("Header", _AceHeader),
-        ("Mask", wintypes.DWORD),
-        ("SidStart", wintypes.DWORD),
+        ("Mask", ctypes.c_uint32),
+        ("SidStart", ctypes.c_uint32),
     ]
 
 
-_TRUSTED_SID_BUFFERS: list[ctypes.Array[ctypes.c_char]] | None = None
+_TRUSTED_SID_PAIR: tuple[list[ctypes.Array[ctypes.c_char]], list[ctypes.Array[ctypes.c_char]]] | None = None
 
 
 def _win32_security_dlls():
@@ -115,51 +118,51 @@ def _win32_security_dlls():
     kernel32.GetCurrentProcess.argtypes = []
     kernel32.GetCurrentProcess.restype = ctypes.c_void_p
     kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.restype = ctypes.c_int
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
     kernel32.LocalFree.restype = ctypes.c_void_p
 
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    advapi32.OpenProcessToken.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
-    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.OpenProcessToken.restype = ctypes.c_int
     advapi32.GetTokenInformation.argtypes = [
         ctypes.c_void_p,
-        wintypes.DWORD,
+        ctypes.c_uint32,
         ctypes.c_void_p,
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
     ]
-    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.restype = ctypes.c_int
     advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
-    advapi32.GetLengthSid.restype = wintypes.DWORD
-    advapi32.CopySid.argtypes = [wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
-    advapi32.CopySid.restype = wintypes.BOOL
+    advapi32.GetLengthSid.restype = ctypes.c_uint32
+    advapi32.CopySid.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+    advapi32.CopySid.restype = ctypes.c_int
     advapi32.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    advapi32.EqualSid.restype = wintypes.BOOL
+    advapi32.EqualSid.restype = ctypes.c_int
     advapi32.CreateWellKnownSid.argtypes = [
-        wintypes.DWORD,
+        ctypes.c_uint32,
         ctypes.c_void_p,
         ctypes.c_void_p,
-        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(ctypes.c_uint32),
     ]
-    advapi32.CreateWellKnownSid.restype = wintypes.BOOL
-    advapi32.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
-    advapi32.ConvertStringSidToSidW.restype = wintypes.BOOL
+    advapi32.CreateWellKnownSid.restype = ctypes.c_int
+    advapi32.ConvertStringSidToSidW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.ConvertStringSidToSidW.restype = ctypes.c_int
     advapi32.GetNamedSecurityInfoW.argtypes = [
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        wintypes.DWORD,
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
         ctypes.POINTER(ctypes.c_void_p),
         ctypes.POINTER(ctypes.c_void_p),
         ctypes.POINTER(ctypes.c_void_p),
         ctypes.POINTER(ctypes.c_void_p),
         ctypes.POINTER(ctypes.c_void_p),
     ]
-    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
-    advapi32.GetAclInformation.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD]
-    advapi32.GetAclInformation.restype = wintypes.BOOL
-    advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
-    advapi32.GetAce.restype = wintypes.BOOL
+    advapi32.GetNamedSecurityInfoW.restype = ctypes.c_uint32
+    advapi32.GetAclInformation.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+    advapi32.GetAclInformation.restype = ctypes.c_int
+    advapi32.GetAce.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.GetAce.restype = ctypes.c_int
     return kernel32, advapi32
 
 
@@ -173,20 +176,36 @@ def _copy_sid(advapi32, sid_ptr: ctypes.c_void_p) -> ctypes.Array[ctypes.c_char]
     return buf
 
 
-def _trusted_sids(kernel32, advapi32) -> list[ctypes.Array[ctypes.c_char]] | None:
-    """SIDs trusted to own or modify an executable: current user, Administrators,
-    SYSTEM, and TrustedInstaller. Returns None (fail closed) if the current user
-    SID cannot be read."""
-    global _TRUSTED_SID_BUFFERS
-    if _TRUSTED_SID_BUFFERS is not None:
-        return _TRUSTED_SID_BUFFERS
+def _string_sid(kernel32, advapi32, text: str) -> ctypes.Array[ctypes.c_char] | None:
+    ptr = ctypes.c_void_p()
+    if not advapi32.ConvertStringSidToSidW(text, ctypes.byref(ptr)):
+        return None
+    try:
+        return _copy_sid(advapi32, ptr)
+    finally:
+        kernel32.LocalFree(ptr)
 
-    sids: list[ctypes.Array[ctypes.c_char]] = []
+
+def _trusted_sids(
+    kernel32, advapi32
+) -> tuple[list[ctypes.Array[ctypes.c_char]], list[ctypes.Array[ctypes.c_char]]] | None:
+    """Return `(owner_sids, dacl_sids)` trusted to own or modify an executable.
+
+    `owner_sids`: current user, Administrators, SYSTEM, and TrustedInstaller.
+    `dacl_sids`: `owner_sids` plus OWNER RIGHTS (S-1-3-4), which applies only
+    to the already-verified owner. Returns None (fail closed) if the current
+    user SID cannot be read.
+    """
+    global _TRUSTED_SID_PAIR
+    if _TRUSTED_SID_PAIR is not None:
+        return _TRUSTED_SID_PAIR
+
+    owner_sids: list[ctypes.Array[ctypes.c_char]] = []
     token = ctypes.c_void_p()
     if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
         return None
     try:
-        needed = wintypes.DWORD(0)
+        needed = ctypes.c_uint32(0)
         advapi32.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(needed))
         if not needed.value:
             return None
@@ -197,27 +216,27 @@ def _trusted_sids(kernel32, advapi32) -> list[ctypes.Array[ctypes.c_char]] | Non
         user_sid = _copy_sid(advapi32, user_info.User.Sid)
         if user_sid is None:
             return None
-        sids.append(user_sid)
+        owner_sids.append(user_sid)
     finally:
         kernel32.CloseHandle(token)
 
     for well_known in (_WIN_BUILTIN_ADMINISTRATORS_SID, _WIN_LOCAL_SYSTEM_SID):
-        size = wintypes.DWORD(_SECURITY_MAX_SID_SIZE)
+        size = ctypes.c_uint32(_SECURITY_MAX_SID_SIZE)
         buf = ctypes.create_string_buffer(_SECURITY_MAX_SID_SIZE)
         if advapi32.CreateWellKnownSid(well_known, None, buf, ctypes.byref(size)):
-            sids.append(buf)
+            owner_sids.append(buf)
 
-    ti_ptr = ctypes.c_void_p()
-    if advapi32.ConvertStringSidToSidW(_TRUSTED_INSTALLER_SID, ctypes.byref(ti_ptr)):
-        try:
-            copied = _copy_sid(advapi32, ti_ptr)
-            if copied is not None:
-                sids.append(copied)
-        finally:
-            kernel32.LocalFree(ti_ptr)
+    ti_sid = _string_sid(kernel32, advapi32, _TRUSTED_INSTALLER_SID)
+    if ti_sid is not None:
+        owner_sids.append(ti_sid)
 
-    _TRUSTED_SID_BUFFERS = sids
-    return sids
+    dacl_sids = list(owner_sids)
+    owner_rights_sid = _string_sid(kernel32, advapi32, _OWNER_RIGHTS_SID)
+    if owner_rights_sid is not None:
+        dacl_sids.append(owner_rights_sid)
+
+    _TRUSTED_SID_PAIR = (owner_sids, dacl_sids)
+    return _TRUSTED_SID_PAIR
 
 
 def _sid_is_trusted(advapi32, sid_ptr: ctypes.c_void_p, trusted: list[ctypes.Array[ctypes.c_char]]) -> bool:
@@ -227,13 +246,15 @@ def _sid_is_trusted(advapi32, sid_ptr: ctypes.c_void_p, trusted: list[ctypes.Arr
 def is_safe_owner(path: Path) -> bool:
     """True when `path` is owned by the current user, Administrators, SYSTEM, or
     TrustedInstaller, and its DACL grants no write/modify/delete/ACL permissions
-    to any other principal. Fails closed on any error or NULL DACL."""
+    to any other principal (besides OWNER RIGHTS, which applies only to the
+    already-verified owner). Fails closed on any error or NULL DACL."""
     if sys.platform != "win32":
         return False
     kernel32, advapi32 = _win32_security_dlls()
-    trusted = _trusted_sids(kernel32, advapi32)
-    if not trusted:
+    sids = _trusted_sids(kernel32, advapi32)
+    if not sids:
         return False
+    owner_sids, dacl_sids = sids
 
     owner_sid = ctypes.c_void_p()
     dacl = ctypes.c_void_p()
@@ -251,7 +272,7 @@ def is_safe_owner(path: Path) -> bool:
     if rc != 0:
         return False
     try:
-        if not _sid_is_trusted(advapi32, owner_sid, trusted):
+        if not _sid_is_trusted(advapi32, owner_sid, owner_sids):
             return False
         # A NULL DACL grants unrestricted access to Everyone: fail closed.
         if not dacl.value:
@@ -270,7 +291,7 @@ def is_safe_owner(path: Path) -> bool:
             ace = _AccessAllowedAce.from_address(ace_ptr.value)
             if ace.Mask & _UNSAFE_WRITE_MASK:
                 trustee_sid = ctypes.c_void_p(ace_ptr.value + sid_offset)
-                if not _sid_is_trusted(advapi32, trustee_sid, trusted):
+                if not _sid_is_trusted(advapi32, trustee_sid, dacl_sids):
                     return False
         return True
     finally:

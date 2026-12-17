@@ -255,6 +255,40 @@ def test_codex_others_can_replace_is_refused(tmp_path, what):
     assert chatgpt.trusted_executable(link) == str(link)  # the path found is kept, not its target
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ACL test")
+def test_windows_owner_rights_ace_is_trusted(tmp_path):
+    """Python 3.12.10+ os.mkdir(path, 0o700) / mkdtemp adds OWNER RIGHTS (S-1-3-4).
+    Because OWNER RIGHTS applies only to the already-verified owner, is_safe_owner
+    must accept it while still rejecting untrusted principals."""
+    exe = make_exe(tmp_path / "owner_rights/codex.cmd")
+    subprocess.run(
+        ["icacls", str(exe.parent), "/grant", "*S-1-3-4:(OI)(CI)(F)"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert chatgpt._safe_owner(exe.parent)
+    assert chatgpt._safe_owner(exe)
+    assert chatgpt.trusted_executable(exe) == str(exe)
+
+
+def test_launch_argv_rejects_cmd_shell_metacharacters_in_mcp_names():
+    """Windows .cmd wrappers pass argv through cmd.exe; launch_argv must reject
+    any MCP server name containing quotes or shell metacharacters."""
+
+    def fake_run(argv):
+        if argv[1:] == ["features", "list"]:
+            return SimpleNamespace(returncode=0, stdout="shell_tool stable true\n", stderr="")
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([{"name": 'x" & echo INJECTED & "'}]),
+            stderr="",
+        )
+
+    with pytest.raises(ProviderError, match="cannot turn off the Codex MCP server"):
+        chatgpt.launch_argv("C:/tools/codex.cmd", run=fake_run)
+
+
 def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
     work = tmp_path / "work"
     marker = tmp_path / "ran"
