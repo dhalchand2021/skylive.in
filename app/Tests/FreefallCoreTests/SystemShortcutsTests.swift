@@ -105,7 +105,12 @@ final class MemoryDefaults: UserDefaults {
             let fresh = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 2)
             #expect(fresh.settings.talk == SystemShortcuts.fallbackTalk)
             #expect(!fresh.moved)
-            #expect(d.data(forKey: CompanionSettings.defaultsKey) == nil)  // still the default, not a saved choice
+            // The move is saved even on a fresh install: the next launch must
+            // read it back, not the ⌃Space default macOS still holds (public
+            // #1774).
+            let relaunch = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 2)
+            #expect(relaunch.settings.talk == SystemShortcuts.fallbackTalk)
+            #expect(!relaunch.moved)
         }
     }
 

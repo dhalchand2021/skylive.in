@@ -42,7 +42,11 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
         let stored = d.data(forKey: defaultsKey) != nil
         s.talk = SystemShortcuts.fallbackTalk
         if s.stop == s.talk { s.stop = nil }
-        if stored { s.save(to: d) }
+        // Save even when nothing was stored before: an unsaved move is undone
+        // by the next launch, which reads the default ⌃Space again (public
+        // #1774). `moved` still reports `stored`, so the "your shortcut
+        // changed" note shows only for a shortcut the user had saved.
+        s.save(to: d)
         d.set(true, forKey: talkMovedKey)
         return (s, stored)
     }
