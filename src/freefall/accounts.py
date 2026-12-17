@@ -91,7 +91,7 @@ CLIS = (
         "claude",
         ("auth", "status"),
         "Claude",
-        "an Anthropic API key (other apps may not use a Claude plan)",
+        "provider claude-code: (runs your own Claude Code CLI, no API key)",
         _classify_claude,
     ),
     AgentCLI(
