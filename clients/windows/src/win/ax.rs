@@ -320,11 +320,14 @@ pub fn insert_into_focused(target: TargetBinding, text: &str) -> Result<&'static
             let Ok(all) = root.FindAll(TreeScope_Subtree, &everything) else {
                 continue;
             };
+            // Prefer the field that already has the caret inside the target; with
+            // none, take the largest editable area. The address bar is short and
+            // wide, a chat box or document is not (#1966).
+            let mut best: Option<(bool, i64, IUIAutomationValuePattern, String)> = None;
             for i in 0..all.Length().unwrap_or(0) {
                 let Ok(e) = all.GetElement(i) else { continue };
                 let Ok(kind) = e.CurrentControlType() else { continue };
-                let is_edit = kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId;
-                if !is_edit {
+                if kind != UIA_EditControlTypeId && kind != UIA_DocumentControlTypeId {
                     continue;
                 }
                 let Ok(pattern) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
@@ -334,7 +337,25 @@ pub fn insert_into_focused(target: TargetBinding, text: &str) -> Result<&'static
                 if pattern.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true) {
                     continue;
                 }
+                let focused = e.CurrentHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false);
+                let area = e
+                    .CurrentBoundingRectangle()
+                    .map(|r| (r.right - r.left) as i64 * (r.bottom - r.top) as i64)
+                    .unwrap_or(0);
                 let current = pattern.CurrentValue().map(|v| v.to_string()).unwrap_or_default();
+                let better = match &best {
+                    None => true,
+                    Some((best_focused, best_area, _, _)) => match (focused, *best_focused) {
+                        (true, false) => true,
+                        (false, true) => false,
+                        _ => area > *best_area,
+                    },
+                };
+                if better {
+                    best = Some((focused, area, pattern, current));
+                }
+            }
+            if let Some((_, _, pattern, current)) = best {
                 pattern
                     .SetValue(&BSTR::from(format!("{current}{text}").as_str()))
                     .map_err(err("set value"))?;
