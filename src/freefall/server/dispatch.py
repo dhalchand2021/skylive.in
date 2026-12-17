@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
@@ -290,7 +291,7 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        if await asyncio.to_thread(stale, cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
@@ -306,7 +307,7 @@ class WireSink(Executor):
         if cmd.verb == "copy":
             # The picture is cut from the frame the model looked at, so it is
             # exactly what it asked for and nothing the client did not send.
-            image = crop_png(frame, cmd.args)
+            image = await asyncio.to_thread(crop_png, frame, cmd.args)
             if image is None:
                 return ExecResult(cmd, error="bad_command: nothing to copy in that region")
             item["image"] = image

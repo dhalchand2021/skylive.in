@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 from unittest.mock import patch
 
 import pytest
@@ -75,6 +76,48 @@ def test_heartbeat_still_checks_header_and_current_privacy_mask(session):
     session.media(packet(2, jpeg))
     assert session.frame_guard.tripped and session.frame_guard.blocked == 1
     assert session.ring.seq == 1
+
+
+def test_receive_decodes_a_fresh_frame_on_a_worker_thread(session):
+    jpeg = encode_jpeg(Image.new("RGB", (40, 30), "red"))
+    threads = []
+    real = Image.open
+
+    def recording(*args, **kwargs):
+        threads.append(threading.get_ident())
+        return real(*args, **kwargs)
+
+    with patch.object(Image, "open", side_effect=recording):
+        asyncio.run(session.receive(packet(1, jpeg)))
+    assert threads and threads[0] != threading.get_ident()  # the loop runs on this thread
+    f = session.ring.newest()
+    assert (f.seq, f.width, f.height) == (1, 40, 30) and f.changed
+
+
+def test_receive_heartbeat_decodes_once_and_stays_on_the_loop(session):
+    jpeg = encode_jpeg(Image.new("RGB", (40, 30), "blue"))
+    threads = []
+    real = Image.open
+
+    def recording(*args, **kwargs):
+        threads.append(threading.get_ident())
+        return real(*args, **kwargs)
+
+    with patch.object(Image, "open", side_effect=recording):
+        asyncio.run(session.receive(packet(1, jpeg)))
+        asyncio.run(session.receive(packet(2, jpeg)))
+    assert len(threads) == 1
+    assert [f.changed for f in session.ring.latest(2)] == [True, False]
+    assert session.ring.seq == 2
+
+
+def test_receive_refuses_a_bad_frame_without_touching_the_ring(session):
+    jpeg = encode_jpeg(Image.new("RGB", (40, 30), "green"))
+    with pytest.raises(OSError):
+        asyncio.run(session.receive(packet(1, jpeg[:-5])))
+    with pytest.raises(ValueError, match="timestamp"):
+        asyncio.run(session.receive(HEADER.pack(1, float("nan"), 2) + jpeg))
+    assert session.ring.seq == 0 and session.ring.newest() is None
 
 
 def test_dropped_jpeg_is_not_reused(session):

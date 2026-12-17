@@ -380,6 +380,24 @@ class LiveAgent:
         hold = getattr(self.s, "frame_hold", None)
         return hold is not None and hold(f) is not None
 
+    def _prepare_frame(self, f: Frame, prev: Image.Image | None) -> tuple[Image.Image | None, Frame | None, str, str]:
+        """Worker-thread part of _frames(): decode, diff against `prev`, and
+        crop small changes for backends that bill each image separately.
+        Returns (img, send, note, kind) with kind "bad" (unreadable), "same"
+        (no change; img is the decoded frame) or "send"."""
+        try:
+            with Image.open(BytesIO(f.jpeg)) as im:
+                img = im.convert("RGB")
+        except Exception:
+            return None, None, "", "bad"
+        frac, box = diff_box(prev, img)
+        if box is None:
+            return img, None, "", "same"
+        send, note = f, ""
+        if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
+            send, note = self._crop(f, img, box)
+        return img, send, note, "send"
+
     async def _frames(self) -> None:
         """Change-gated frames at <= the backend's fps (paced by activity);
         crops of small changes for backends that bill each image separately."""
@@ -404,18 +422,13 @@ class LiveAgent:
             if self.frame_held(f):
                 self.metrics.frames_skipped += 1
                 continue
-            try:
-                with Image.open(BytesIO(f.jpeg)) as im:
-                    img = im.convert("RGB")
-            except Exception:
+            img, send, note, kind = await asyncio.to_thread(self._prepare_frame, f, prev)
+            if kind == "bad":
                 continue
-            frac, box = diff_box(prev, img)
-            if box is None:
+            if kind == "same":
                 self.metrics.frames_skipped += 1
                 continue
-            send, note = f, ""
-            if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
-                send, note = self._crop(f, img, box)
+            if send is not f:
                 self.metrics.crops_sent += 1
             if await self.backend.send_frame(send, note):
                 self.metrics.frames_sent += 1

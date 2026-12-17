@@ -70,7 +70,7 @@ def run_frames(monkeypatch, *, act_t, until, held=()):
     agent.last_act_t = act_t
     agent.last_tool_t = act_t if act_t is not None else -1e9
     # Simulated time for the pacing loop only (built after the agent's queues and locks).
-    monkeypatch.setattr("freefall.live.agent.asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr("freefall.live.agent.asyncio", SimpleNamespace(sleep=sleep, to_thread=asyncio.to_thread))
     monkeypatch.setattr("freefall.live.agent.time", SimpleNamespace(monotonic=lambda: now[0]))
 
     async def go():

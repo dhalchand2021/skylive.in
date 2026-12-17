@@ -45,6 +45,23 @@ from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, 
 from . import routines
 
 HEADER = struct.Struct(">BdI")
+
+
+def jpeg_size(payload: bytes) -> tuple[int, int]:
+    """Validate one JPEG frame and return its (width, height). A full decode,
+    so a corrupt frame is refused here; receive_media() runs it on a worker
+    thread. Raises like the synchronous path did."""
+    try:
+        image = Image.open(BytesIO(payload), formats=["JPEG"])
+    except Image.DecompressionBombError as exc:
+        raise ValueError("frame too large") from exc
+    with image as im:
+        if im.width * im.height > 16000000:
+            raise ValueError("frame too large")
+        im.load()
+        return im.size
+
+
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
@@ -517,7 +534,10 @@ class Session:
         except Exception as exc:
             log(f"provider warm-up skipped: {type(exc).__name__}")
 
-    def media(self, msg):
+    def media(self, msg, dims: tuple[int, int] | None = None):
+        """Handle one binary frame or audio message. `dims`: the validated
+        size of a fresh JPEG already decoded on a worker thread by
+        receive_media(); direct (synchronous) callers leave it None."""
         kind, ts, seq = HEADER.unpack_from(msg)
         if not math.isfinite(ts) or ts < 0:
             raise ValueError("invalid timestamp")
@@ -550,16 +570,10 @@ class Session:
         previous = self._validated_jpeg
         if previous is not None and payload == previous[0]:
             payload, w, h = previous
+        elif dims is not None:
+            w, h = dims
         else:
-            try:
-                image = Image.open(BytesIO(payload), formats=["JPEG"])
-            except Image.DecompressionBombError as exc:
-                raise ValueError("frame too large") from exc
-            with image as im:
-                if im.width * im.height > 16000000:
-                    raise ValueError("frame too large")
-                im.load()
-                w, h = im.size
+            w, h = jpeg_size(payload)
         if self.frame_guard is not None and not self.frame_guard(payload):
             # Dropped before the ring, so no model ever sees it. A tripped
             # guard ends Live and any task at once; a frame of a new size
@@ -722,9 +736,25 @@ class Session:
         log(f"push to talk: {short} {redact(detail)}" if detail != short else f"push to talk: {short}")
         await self.emit("error", code="audio", message=short, **({"speech_fallback": True} if fallback else {}))
 
+    async def receive_media(self, msg: bytes) -> None:
+        """The binary path of receive(): audio chunks, invalid headers and
+        exact heartbeat repeats stay synchronous; a fresh JPEG's validation
+        decode runs on a worker thread so one frame never stalls the event
+        loop (audio, acks, other sessions)."""
+        kind, ts, seq = HEADER.unpack_from(msg)
+        payload = msg[HEADER.size :]
+        previous = self._validated_jpeg
+        duplicate = previous is not None and payload == previous[0]
+        newest = self.ring.newest()
+        stale_seq = newest is not None and seq <= newest.seq
+        dims = None
+        if kind == 1 and math.isfinite(ts) and ts >= 0 and not duplicate and not stale_seq:
+            dims = await asyncio.to_thread(jpeg_size, bytes(payload))
+        self.media(msg, dims=dims)
+
     async def receive(self, msg):
         if isinstance(msg, bytes):
-            self.media(msg)
+            await self.receive_media(msg)
             return
         event = json.loads(msg)
         d = event["data"]

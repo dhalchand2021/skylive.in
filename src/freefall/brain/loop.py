@@ -1366,7 +1366,7 @@ class Brain:
             self.print(f"answer: {len(cmd.args['text'])} chars")
             self.said.append(cmd.args["text"])
         elif cmd.verb == "inspect":
-            self._inspect(cmd, frame)
+            await self._inspect(cmd, frame)
         elif cmd.verb == "done":
             self._done_summary = cmd.args["text"] or "done"
 
@@ -1614,12 +1614,24 @@ class Brain:
             ok = self.tasks.done(cmd.args["id"])
             self.feedback.append(f"task #{cmd.args['id']} {'done' if ok else 'not found'}")
 
-    def _inspect(self, cmd: Command, frame: Frame) -> None:
-        """Crop the region from the newest frame for the next turn, plus AX info."""
+    @staticmethod
+    def _inspect_crop(frame: Frame, box: tuple[int, int, int, int]) -> Frame:
+        """The inspect zoom for `box` of `frame` (runs in a worker thread)."""
         from io import BytesIO
 
         from PIL import Image
 
+        with Image.open(BytesIO(frame.jpeg)) as img:
+            crop = img.crop(box)
+            scale = min(4.0, 640 / max(crop.width, crop.height, 1))
+            if scale > 1:
+                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
+            buf = BytesIO()
+            crop.convert("RGB").save(buf, "JPEG", quality=80)
+            return Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
+
+    async def _inspect(self, cmd: Command, frame: Frame) -> None:
+        """Crop the region from the newest frame for the next turn, plus AX info."""
         a = cmd.args
         left, top = max(0, a["x"]), max(0, a["y"])
         right, bottom = min(frame.width, a["x"] + a["w"]), min(frame.height, a["y"] + a["h"])
@@ -1628,16 +1640,9 @@ class Brain:
             return
         box = (left, top, right, bottom)
         try:
-            img = Image.open(BytesIO(frame.jpeg))
-            crop = img.crop(box)
-            scale = min(4.0, 640 / max(crop.width, crop.height, 1))
-            if scale > 1:
-                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
-            buf = BytesIO()
-            crop.convert("RGB").save(buf, "JPEG", quality=80)
-            self.extra_images.append(
-                Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
-            )
+            # Pillow decode/crop/encode on a worker thread: the event loop
+            # keeps serving frames and audio while the planner waits.
+            self.extra_images.append(await asyncio.to_thread(self._inspect_crop, frame, box))
         except Exception as exc:
             self.feedback.append(f"inspect failed: {exc}")
             return
