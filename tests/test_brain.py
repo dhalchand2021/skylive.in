@@ -82,6 +82,20 @@ def test_target_decider_sees_the_newest_frame():
     assert decide.await_args.kwargs["images"] == [newest]
 
 
+def test_a_long_typed_task_is_not_grounded_to_the_element_under_the_pointer():
+    brain, provider, _, decider = make('done "ok"\n', verify_done=False)
+    brain.cursor = lambda: (50, 30)
+    brain.ax_chain = lambda x, y: [AXElement("AXButton", "Continue"), AXElement("AXWindow", "Apply")]
+    task = "Fill out this job application using my resume below. " + "Python SQL AWS " * 20
+    brain.ring.push(Frame(b"form", 1280, 831, brain.clock.now(), display=DISPLAY))
+
+    asyncio.run(brain.run(task))
+
+    assert decider.calls == []
+    told = "\n".join(str(m.content) for m in provider.calls[0]["messages"])
+    assert "User most likely means" not in told and "Element under the cursor" not in told
+
+
 def test_commands_dispatch_while_model_is_still_streaming():
     script = "click 10 10\n" + "x" * 200 + '\ndone "ok"\n'
     brain, provider, backend, _ = make(script, delay=0.005)

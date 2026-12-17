@@ -64,6 +64,9 @@ from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
+# A spoken "click this" is short; a typed or pasted task this long that says
+# "this form" means the page, not whatever happens to be under the pointer.
+GROUND_MAX_WORDS = 15
 # How long a run or batch that ends on an error, a cancel or a closed
 # connection waits for the move back and release that let go of the mouse.
 LET_GO_TIMEOUT_S = 3.0
@@ -612,7 +615,12 @@ class Brain:
 
     # --------------------------------------------------------------- grounding
     async def ground_target(self, utterance: str, frame: Frame) -> None:
-        """Resolve 'this/that' to an AX element near the cursor via `target`."""
+        """Resolve 'this/that' to an AX element near the cursor via `target`.
+        Long tasks are not grounded: "fill this job application" with a resume
+        pasted after it was resolved to the Continue button under the pointer,
+        and the hint led the planner to press it before the page was filled."""
+        if len(utterance.split()) > GROUND_MAX_WORDS:
+            return
         if not DEICTIC.search(utterance) or not self.ax_chain or not self.cursor or frame.display is None:
             return
         try:
