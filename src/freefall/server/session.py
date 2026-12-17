@@ -249,6 +249,10 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
 
+# The Mac can abandon a stalled recording without sending input.audio.end
+# (AppState.micStopAfter). Quiet rooms still deliver PCM throughout a hold.
+TALK_PACKET_GAP_S = 12.0
+
 
 class Session:
     def __init__(self, cfg, ws=None, task_ids=None):
@@ -272,6 +276,7 @@ class Session:
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()
+        self._last_talk_pcm: float | None = None
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
@@ -530,12 +535,17 @@ class Session:
                 raise ValueError("invalid PCM16")
             if self.audio_overflow:
                 return  # past the cap: dropped until input.audio.end, which says so
+            if not payload:
+                return
+            now = self.clock.now()
+            self._expire_stalled_talk(now)
             if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
                 # Not an invalid event: the user just talked long. Nothing of
                 # this recording is transcribed or sent anywhere.
                 self.drop_audio()
                 self.audio_overflow = True
                 return
+            self._last_talk_pcm = now
             self.audio.extend(payload)
             self.feed_early(payload)
             return
@@ -595,9 +605,18 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
+    def _expire_stalled_talk(self, now: float) -> None:
+        # No start message marks the next press. It may send a packet, or
+        # just an end on a quick tap. Only compare times on the brain's clock.
+        # Round to nanoseconds so subtracting fractional clock readings
+        # doesn't turn an exact 12 s gap into 11.999999999999998 s.
+        if self._last_talk_pcm is not None and round(now - self._last_talk_pcm, 9) >= TALK_PACKET_GAP_S:
+            self.drop_audio()
+
     def drop_audio(self):
         """Discard the push to talk recording so far, and its early transcription."""
         self.audio.clear()
+        self._last_talk_pcm = None
         if self.early is not None:
             self.early.cancel()
             self.early = None
@@ -774,6 +793,7 @@ class Session:
                     self.drop_audio()  # never prepend it to the next utterance
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
                     return
+                self._expire_stalled_talk(self.clock.now())
                 if not self.audio:
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
                     return
@@ -782,7 +802,7 @@ class Session:
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
-                self.audio.clear()
+                self.drop_audio()
             case "input.text.append":
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
