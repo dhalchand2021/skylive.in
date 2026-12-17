@@ -164,6 +164,31 @@ def test_monitor_start_exception_also_unwinds_resources(tmp_path):
     asyncio.run(run())
 
 
+def test_audio_close_runs_even_when_input_stop_fails(tmp_path):
+    class BrokenAudio:
+        def __init__(self):
+            self.closed = False
+
+        async def stop_input(self):
+            raise OSError("device disappeared")
+
+        def interrupt(self):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    async def run():
+        client = make_client(tmp_path)
+        await client.open(dict(mode="dry-run", speech=False), control=False)
+        audio = BrokenAudio()
+        client.audio = audio
+        await client.close()
+        assert audio.closed
+
+    asyncio.run(run())
+
+
 def test_failed_input_monitor_cannot_rearm_drive(tmp_path):
     async def run():
         client = make_client(tmp_path)
@@ -225,6 +250,28 @@ def test_native_lane_cleanup_does_not_wait_for_a_stuck_callback():
         finally:
             release.set()
             lane.close()
+
+    asyncio.run(run())
+
+
+def test_native_lane_submission_racing_close_always_finishes():
+    async def run():
+        lane = NativeLane("test-native-lane-submit-close")
+        submitted = threading.Barrier(2)
+        outcomes = []
+
+        async def submit():
+            submitted.wait()
+            try:
+                outcomes.append(await lane.call(lambda: "finished", timeout=1))
+            except (RuntimeError, asyncio.CancelledError):
+                outcomes.append("closed")
+
+        task = asyncio.create_task(submit())
+        await asyncio.to_thread(submitted.wait)
+        lane.close()
+        await asyncio.wait_for(task, 1)
+        assert outcomes in (["finished"], ["closed"])
 
     asyncio.run(run())
 

@@ -37,6 +37,7 @@ class NativeLane:
     def __init__(self, name):
         self.jobs = queue.Queue(maxsize=8)
         self.closed = False
+        self._state_lock = threading.Lock()
         self.thread = threading.Thread(target=self._run, name=name, daemon=True)
         self.thread.start()
 
@@ -52,26 +53,31 @@ class NativeLane:
                     future.set_result(result)
 
     async def call(self, callback, *args, timeout=10.0, **kwargs):
-        if self.closed:
-            raise RuntimeError("native session is closed")
         future = Future()
-        try:
-            self.jobs.put_nowait((future, partial(callback, *args, **kwargs)))
-        except queue.Full as exc:
-            raise RuntimeError("native backend is busy") from exc
+        with self._state_lock:
+            if self.closed:
+                raise RuntimeError("native session is closed")
+            try:
+                self.jobs.put_nowait((future, partial(callback, *args, **kwargs)))
+            except queue.Full as exc:
+                raise RuntimeError("native backend is busy") from exc
         return await asyncio.wait_for(asyncio.wrap_future(future), timeout)
 
     def close(self, cleanup=None):
-        if self.closed:
-            return
-        self.closed = True
-        while True:
-            try:
-                item = self.jobs.get_nowait()
-                if item is not None:
-                    item[0].cancel()
-            except queue.Empty:
-                break
+        with self._state_lock:
+            if self.closed:
+                return
+            self.closed = True
+            while True:
+                try:
+                    item = self.jobs.get_nowait()
+                    if item is not None:
+                        item[0].cancel()
+                except queue.Empty:
+                    break
+            # Submissions share _state_lock, so no job can land behind this
+            # sentinel after close has drained the queue.
+            self.jobs.put_nowait(None)
         if cleanup is not None:
             # A native callback may be blocked in a synchronous Win32 call.
             # Teardown must not sit behind that callback in the same queue.
@@ -82,7 +88,6 @@ class NativeLane:
                     pass
 
             threading.Thread(target=run_cleanup, name=f"{self.thread.name}-cleanup", daemon=True).start()
-        self.jobs.put_nowait(None)
 
 
 class ActionGate:
@@ -349,9 +354,13 @@ class WindowsSession:
             audio = self.audio
             try:
                 await audio.stop_input()
-                audio.close()
             except Exception:
                 pass
+            finally:
+                try:
+                    audio.close()
+                except Exception:
+                    pass
         capture = self.capture
         if capture is not None:
             self.capture_lane.close(capture.close)
