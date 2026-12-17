@@ -43,6 +43,13 @@ const MOD_LINEAR: i64 = 0;
 /// `SPA_VIDEO_FLAG_MODIFIER`: the negotiated format carries a modifier.
 /// Spelled out: libspa's constant sits behind a version feature.
 const VIDEO_FLAG_MODIFIER: u32 = 1 << 2;
+/// Compositors such as COSMIC offer one fixed frame rate (60/1) instead of
+/// a range; 360/1 covers fixed-rate and high-refresh monitors while 5/1
+/// stays the preferred rate when a range is offered (public #1003, #1977).
+const MAX_FRAMERATE: u32 = 360;
+/// `SPA_CHUNK_FLAG_CORRUPTED` and `SPA_CHUNK_FLAG_EMPTY` from `spa/buffer/buffer.h`.
+const CHUNK_FLAG_CORRUPTED: i32 = 1 << 0;
+const CHUNK_FLAG_EMPTY: i32 = 1 << 1;
 
 pub struct PipeWireFrames {
     latest: Latest,
@@ -166,7 +173,10 @@ fn format_pod(linear: bool) -> Result<Vec<u8>, String> {
             Fraction,
             spa::utils::Fraction { num: 5, denom: 1 },
             spa::utils::Fraction { num: 0, denom: 1 },
-            spa::utils::Fraction { num: 30, denom: 1 }
+            spa::utils::Fraction {
+                num: MAX_FRAMERATE,
+                denom: 1
+            }
         ),
     ];
     if linear {
@@ -199,12 +209,187 @@ fn is_linear(info: spa::param::video::VideoInfoRaw) -> bool {
     info.flags().bits() & VIDEO_FLAG_MODIFIER != 0 && info.modifier() == MOD_LINEAR as u64
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameDropReason {
+    NoFormat,
+    InvalidDimensions {
+        width: u32,
+        height: u32,
+    },
+    InvalidStride {
+        stride: i32,
+        min_row: usize,
+    },
+    CorruptedChunk(i32),
+    SizeOverflow,
+    ShmOutOfBounds {
+        offset: usize,
+        size: usize,
+        buf_len: usize,
+        needed: usize,
+    },
+    UnsupportedBufferType {
+        data_type: u32,
+        linear: bool,
+    },
+    DmaBufReadFailed {
+        fd: i32,
+        offset: usize,
+        needed: usize,
+        max: usize,
+    },
+    MissingDataBlock,
+}
+
+impl std::fmt::Display for FrameDropReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoFormat => write!(f, "no supported video format negotiated yet"),
+            Self::InvalidDimensions { width, height } => write!(f, "invalid frame dimensions {width}x{height}"),
+            Self::InvalidStride { stride, min_row } => {
+                write!(f, "invalid stride {stride} (minimum row bytes {min_row})")
+            }
+            Self::CorruptedChunk(flags) => write!(f, "corrupted chunk flags ({flags:#x})"),
+            Self::SizeOverflow => write!(f, "frame buffer byte size overflow"),
+            Self::ShmOutOfBounds {
+                offset,
+                size,
+                buf_len,
+                needed,
+            } => write!(
+                f,
+                "SHM chunk out of bounds (offset={offset}, size={size}, mapped={buf_len}, needed={needed})"
+            ),
+            Self::UnsupportedBufferType { data_type, linear } => write!(
+                f,
+                "unsupported PipeWire buffer data type {data_type} (linear_dmabuf={linear})"
+            ),
+            Self::DmaBufReadFailed {
+                fd,
+                offset,
+                needed,
+                max,
+            } => {
+                write!(
+                    f,
+                    "DMA-BUF read failed (fd={fd}, offset={offset}, needed={needed}, max={max})"
+                )
+            }
+            Self::MissingDataBlock => write!(f, "PipeWire buffer carried no data blocks"),
+        }
+    }
+}
+
 struct Negotiated {
     format: Option<PixelFormat>,
     size: [u32; 2],
     /// The format carries the linear modifier, so a DMA-BUF buffer is rows
     /// of pixels. A DMA-BUF under any other format is not read.
     linear: bool,
+    last_drop: Option<FrameDropReason>,
+}
+
+impl Negotiated {
+    fn new() -> Self {
+        Self {
+            format: None,
+            size: [0, 0],
+            linear: false,
+            last_drop: None,
+        }
+    }
+
+    fn validated_layout(
+        &self,
+        stride: i32,
+        chunk_flags: i32,
+    ) -> Result<(PixelFormat, u32, u32, usize, usize), FrameDropReason> {
+        let format = self.format.ok_or(FrameDropReason::NoFormat)?;
+        let [w, h] = self.size;
+        if w == 0 || h == 0 {
+            return Err(FrameDropReason::InvalidDimensions { width: w, height: h });
+        }
+        if chunk_flags & (CHUNK_FLAG_CORRUPTED | CHUNK_FLAG_EMPTY) != 0 {
+            return Err(FrameDropReason::CorruptedChunk(chunk_flags));
+        }
+        let row = (w as usize).checked_mul(4).ok_or(FrameDropReason::SizeOverflow)?;
+        let stride = if stride == 0 {
+            row
+        } else if stride < 0 || (stride as usize) < row {
+            return Err(FrameDropReason::InvalidStride { stride, min_row: row });
+        } else {
+            stride as usize
+        };
+        let needed = stride
+            .checked_mul(h as usize - 1)
+            .and_then(|n| n.checked_add(row))
+            .ok_or(FrameDropReason::SizeOverflow)?;
+        Ok((format, w, h, stride, needed))
+    }
+
+    fn extract_shm(
+        &self,
+        bytes: &[u8],
+        offset: usize,
+        size: usize,
+        stride: i32,
+        chunk_flags: i32,
+    ) -> Result<RawFrame, FrameDropReason> {
+        let (format, w, h, stride, needed) = self.validated_layout(stride, chunk_flags)?;
+        let end = offset
+            .checked_add(needed)
+            .filter(|&end| size >= needed && end <= bytes.len())
+            .ok_or(FrameDropReason::ShmOutOfBounds {
+                offset,
+                size,
+                buf_len: bytes.len(),
+                needed,
+            })?;
+        Ok(RawFrame {
+            width: w,
+            height: h,
+            stride,
+            format,
+            data: bytes[offset..end].to_vec(),
+        })
+    }
+
+    fn extract_dmabuf(
+        &self,
+        fd: i32,
+        offset: usize,
+        stride: i32,
+        max: usize,
+        chunk_flags: i32,
+    ) -> Result<RawFrame, FrameDropReason> {
+        let (format, w, h, stride, needed) = self.validated_layout(stride, chunk_flags)?;
+        if !self.linear {
+            return Err(FrameDropReason::UnsupportedBufferType {
+                data_type: spa::buffer::DataType::DmaBuf.as_raw(),
+                linear: false,
+            });
+        }
+        let data = read_dmabuf(fd, offset, needed, max).ok_or(FrameDropReason::DmaBufReadFailed {
+            fd,
+            offset,
+            needed,
+            max,
+        })?;
+        Ok(RawFrame {
+            width: w,
+            height: h,
+            stride,
+            format,
+            data,
+        })
+    }
+
+    fn report_drop(&mut self, reason: FrameDropReason) {
+        if self.last_drop != Some(reason) {
+            eprintln!("pipewire: dropped frame: {reason}");
+            self.last_drop = Some(reason);
+        }
+    }
 }
 
 impl PipeWireFrames {
@@ -270,70 +455,76 @@ impl PipeWireFrames {
                 let first_frame = ready_tx.clone();
                 let failed = ready_tx.clone();
                 let listener = stream
-                    .add_local_listener_with_user_data(Negotiated {
-                        format: None,
-                        size: [0, 0],
-                        linear: false,
-                    })
+                    .add_local_listener_with_user_data(Negotiated::new())
                     .state_changed(move |_, _, _, new| {
-                        // Format negotiation failing ("no more input formats",
-                        // public #1495) ends here; no frame would ever come.
+                        // Format negotiation failing ("no more input formats" /
+                        // "no more output formats", public #1495, #1977) ends
+                        // here; no frame would ever come.
                         if let pw::stream::StreamState::Error(e) = new {
                             let _ = failed.send(Err(stream_failed(&e)));
                         }
                     })
                     .param_changed(|_, n, id, param| {
-                        let Some(param) = param else { return };
                         if id != spa::param::ParamType::Format.as_raw() {
                             return;
                         }
+                        n.format = None;
+                        n.size = [0, 0];
+                        n.linear = false;
+                        n.last_drop = None;
+                        let Some(param) = param else { return };
                         let mut info = spa::param::video::VideoInfoRaw::default();
                         if info.parse(param).is_ok() {
-                            n.format = layout(info.format());
+                            let raw_fmt = info.format();
+                            n.format = layout(raw_fmt);
                             n.size = [info.size().width, info.size().height];
                             n.linear = is_linear(info);
+                            let has_modifier = info.flags().bits() & VIDEO_FLAG_MODIFIER != 0;
+                            if n.format.is_none() {
+                                eprintln!("pipewire: unsupported negotiated video format: {raw_fmt:?}");
+                            }
+                            if has_modifier && !n.linear {
+                                eprintln!(
+                                    "pipewire: unsupported DMA-BUF modifier {:#x} (only linear 0 is supported)",
+                                    info.modifier()
+                                );
+                            }
                         }
                     })
                     .process(move |stream, n| {
-                        let Some(format) = n.format else { return };
+                        // Dequeue before checking negotiated format so buffers do not stall before param_changed.
                         let Some(mut buffer) = stream.dequeue_buffer() else {
                             return;
                         };
                         let datas = buffer.datas_mut();
-                        let Some(d) = datas.first_mut() else { return };
-                        let (offset, size, stride) = {
+                        let Some(d) = datas.first_mut() else {
+                            n.report_drop(FrameDropReason::MissingDataBlock);
+                            return;
+                        };
+                        let data_type = d.type_();
+                        let fd = d.fd();
+                        let max = d.as_raw().maxsize as usize;
+                        let (offset, size, stride, chunk_flags) = {
                             let c = d.chunk();
-                            (c.offset() as usize, c.size() as usize, c.stride())
+                            (c.offset() as usize, c.size() as usize, c.stride(), c.flags().bits())
                         };
-                        let [w, h] = n.size;
-                        if w == 0 || h == 0 {
-                            return;
-                        }
-                        let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
-                        let needed = stride * (h as usize - 1) + w as usize * 4;
-                        let data = if let Some(bytes) = d.data() {
-                            let end = offset.saturating_add(size).min(bytes.len());
-                            if end <= offset || end - offset < needed {
-                                return;
-                            }
-                            bytes[offset..end].to_vec()
-                        } else if n.linear && d.type_() == spa::buffer::DataType::DmaBuf {
-                            let max = d.as_raw().maxsize as usize;
-                            let Some(bytes) = read_dmabuf(d.fd(), offset, needed, max) else {
-                                return;
-                            };
-                            bytes
+                        let result = if let Some(bytes) = d.data() {
+                            n.extract_shm(bytes, offset, size, stride, chunk_flags)
+                        } else if data_type == spa::buffer::DataType::DmaBuf {
+                            n.extract_dmabuf(fd, offset, stride, max, chunk_flags)
                         } else {
-                            return;
+                            Err(FrameDropReason::UnsupportedBufferType {
+                                data_type: data_type.as_raw(),
+                                linear: n.linear,
+                            })
                         };
-                        let frame = RawFrame {
-                            width: w,
-                            height: h,
-                            stride,
-                            format,
-                            data,
-                        };
-                        publish_frame(&shared, frame, &first_frame);
+                        match result {
+                            Ok(frame) => {
+                                n.last_drop = None;
+                                publish_frame(&shared, frame, &first_frame);
+                            }
+                            Err(reason) => n.report_drop(reason),
+                        }
                     })
                     .register();
                 let _listener = match listener {
@@ -467,6 +658,30 @@ mod tests {
         // Linear only: a tiled or implicit layout would be read as garbage.
         assert_eq!(modifier.value, Value::Long(MOD_LINEAR));
         assert!(modifier.flags.contains(PropertyFlags::MANDATORY));
+
+        // COSMIC offers a fixed 60/1 framerate; both pods must cover 60/1 while keeping 5/1 preferred.
+        for bytes in [&plain, &linear] {
+            let Property {
+                value: Value::Choice(spa::pod::ChoiceValue::Fraction(choice)),
+                ..
+            } = find(bytes, FormatProperties::VideoFramerate).expect("VideoFramerate offered")
+            else {
+                panic!("VideoFramerate is not a Fraction choice");
+            };
+            let spa::utils::ChoiceEnum::Range { default, min, max } = choice.1 else {
+                panic!("VideoFramerate is not a Range: {:?}", choice.1);
+            };
+            assert_eq!(default, spa::utils::Fraction { num: 5, denom: 1 });
+            assert_eq!(min, spa::utils::Fraction { num: 0, denom: 1 });
+            assert_eq!(
+                max,
+                spa::utils::Fraction {
+                    num: MAX_FRAMERATE,
+                    denom: 1
+                }
+            );
+            assert!(max.num >= 60);
+        }
     }
 
     fn negotiated(modifier: Option<i64>) -> spa::param::video::VideoInfoRaw {
@@ -532,6 +747,143 @@ mod tests {
         assert_eq!(read_dmabuf(fd, 0, 0, 8192), None);
         assert_eq!(read_dmabuf(-1, 0, 4, 8192), None);
         assert_eq!(read_dmabuf(fd, usize::MAX, 2, 0), None);
+        // Non-mappable fd (char device /dev/null) triggers MAP_FAILED -> None.
+        let dev_null = std::fs::File::open("/dev/null").unwrap();
+        assert_eq!(read_dmabuf(dev_null.as_raw_fd(), 0, 4096, 0), None);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn supported_shm_formats_decode_with_and_without_padding() {
+        let state = Negotiated {
+            format: Some(PixelFormat::BGRX),
+            size: [2, 2],
+            linear: false,
+            last_drop: None,
+        };
+        // 2x2 BGRx with stride 12 (8 pixel bytes + 4 padding bytes per row).
+        let buf = [
+            10, 20, 30, 255, 40, 50, 60, 255, 99, 99, 99, 99, // row 0
+            70, 80, 90, 255, 100, 110, 120, 255, // row 1 (last row needs no trailing padding)
+        ];
+        let frame = state.extract_shm(&buf, 0, buf.len(), 12, 0).unwrap();
+        assert_eq!(frame.width, 2);
+        assert_eq!(frame.height, 2);
+        assert_eq!(frame.stride, 12);
+        assert_eq!(
+            crate::pixels::to_rgb(&frame.data, frame.width, frame.height, frame.stride, frame.format).unwrap(),
+            [30, 20, 10, 60, 50, 40, 90, 80, 70, 120, 110, 100]
+        );
+
+        // stride=0 uses packed width * 4.
+        let rgbx = Negotiated {
+            format: Some(PixelFormat::RGBX),
+            size: [1, 2],
+            ..Negotiated::new()
+        };
+        let packed = [1, 2, 3, 255, 4, 5, 6, 255];
+        let f2 = rgbx.extract_shm(&packed, 0, packed.len(), 0, 0).unwrap();
+        assert_eq!(f2.stride, 4);
+        assert_eq!(
+            crate::pixels::to_rgb(&f2.data, f2.width, f2.height, f2.stride, f2.format).unwrap(),
+            [1, 2, 3, 4, 5, 6]
+        );
+    }
+
+    #[test]
+    fn linear_dmabuf_reads_and_non_linear_is_rejected() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        let path = std::env::temp_dir().join(format!("freefall-dmabuf-frame-{}", std::process::id()));
+        let mut file = std::fs::File::create(&path).unwrap();
+        let bytes: Vec<u8> = (0..32u8).collect();
+        file.write_all(&bytes).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let fd = file.as_raw_fd();
+
+        // Linear DMA-BUF is mapped and copied cleanly.
+        let linear = Negotiated {
+            format: Some(PixelFormat::BGRX),
+            size: [2, 2],
+            linear: true,
+            last_drop: None,
+        };
+        let frame = linear.extract_dmabuf(fd, 4, 8, bytes.len(), 0).unwrap();
+        assert_eq!(frame.data, bytes[4..20]);
+
+        // Non-linear DMA-BUF is refused so tiled memory is never misinterpreted.
+        let non_linear = Negotiated {
+            linear: false,
+            ..linear
+        };
+        assert!(matches!(
+            non_linear.extract_dmabuf(fd, 0, 8, bytes.len(), 0),
+            Err(FrameDropReason::UnsupportedBufferType { linear: false, .. })
+        ));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn invalid_frames_report_explicit_drop_reasons() {
+        use std::os::fd::AsRawFd;
+        let ok = Negotiated {
+            format: Some(PixelFormat::BGRX),
+            size: [2, 2],
+            linear: true,
+            last_drop: None,
+        };
+        let buf = [0u8; 16];
+
+        // Unknown format / no format negotiated yet.
+        assert_eq!(layout(VideoFormat::NV12), None);
+        let no_fmt = Negotiated::new();
+        assert_eq!(
+            no_fmt.extract_shm(&buf, 0, 16, 8, 0).unwrap_err(),
+            FrameDropReason::NoFormat
+        );
+
+        // Invalid dimensions.
+        for size in [[0, 10], [10, 0], [0, 0]] {
+            let bad = Negotiated { size, ..ok };
+            assert!(matches!(
+                bad.extract_shm(&buf, 0, 16, 8, 0),
+                Err(FrameDropReason::InvalidDimensions { .. })
+            ));
+        }
+
+        // Corrupted or empty chunk flags.
+        assert_eq!(
+            ok.extract_shm(&buf, 0, 16, 8, CHUNK_FLAG_CORRUPTED).unwrap_err(),
+            FrameDropReason::CorruptedChunk(CHUNK_FLAG_CORRUPTED)
+        );
+        assert_eq!(
+            ok.extract_shm(&buf, 0, 16, 8, CHUNK_FLAG_EMPTY).unwrap_err(),
+            FrameDropReason::CorruptedChunk(CHUNK_FLAG_EMPTY)
+        );
+
+        // Invalid stride (too small or negative).
+        assert_eq!(
+            ok.extract_shm(&buf, 0, 16, 4, 0).unwrap_err(),
+            FrameDropReason::InvalidStride { stride: 4, min_row: 8 }
+        );
+        assert_eq!(
+            ok.extract_shm(&buf, 0, 16, -8, 0).unwrap_err(),
+            FrameDropReason::InvalidStride { stride: -8, min_row: 8 }
+        );
+
+        // Offset / chunk size out of bounds or overflowing.
+        for (offset, size) in [(16, 16), (1, 16), (0, 15), (usize::MAX, 16)] {
+            assert!(matches!(
+                ok.extract_shm(&buf, offset, size, 8, 0),
+                Err(FrameDropReason::ShmOutOfBounds { .. })
+            ));
+        }
+
+        // Mapping failure on DMA-BUF.
+        let dev_null = std::fs::File::open("/dev/null").unwrap();
+        assert!(matches!(
+            ok.extract_dmabuf(dev_null.as_raw_fd(), 0, 8, 0, 0),
+            Err(FrameDropReason::DmaBufReadFailed { .. })
+        ));
     }
 }
