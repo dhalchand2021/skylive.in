@@ -101,7 +101,11 @@ def test_a_soft_last_word_over_a_fan_drops_the_early_transcript():
         audio = feed_all(early, fan(1000), tone(800, -30), fan(500), tone(600, -40), fan(400))
         assert len(audio) == 158_400
         assert early.stats.started >= 1 and early.stats.discarded >= 1
-        assert await early.take() is None  # the caller transcribes all 158,400 bytes
+        # The first run was dropped as soon as the soft word arrived; the
+        # quiet fan after it is a pause of its own, so a fresh run covers the
+        # whole recording (the soft word included) and is what is used.
+        assert await early.take() == "search for jev"
+        assert stt.calls and len(audio) - 10_000 < stt.calls[-1] <= len(audio)
 
     asyncio.run(run())
 
@@ -122,9 +126,12 @@ def test_the_fan_alone_after_the_pause_keeps_the_early_transcript():
 
 def test_a_soft_last_word_in_a_quiet_room_drops_the_early_transcript():
     async def run():
-        early = EarlyTranscriber(CountingSTT(), RATE)
-        feed_all(early, quiet(300), tone(800, -30), quiet(400), tone(500, -50), quiet(300))
-        assert await early.take() is None
+        stt = CountingSTT()
+        early = EarlyTranscriber(stt, RATE)
+        audio = feed_all(early, quiet(300), tone(800, -30), quiet(400), tone(500, -50), quiet(300))
+        assert early.stats.discarded >= 1
+        assert await early.take() == "search for jev"
+        assert stt.calls and len(audio) - 10_000 < stt.calls[-1] <= len(audio)
 
     asyncio.run(run())
 
@@ -236,8 +243,10 @@ def test_push_to_talk_that_continues_after_a_pause_is_transcribed_in_full(monkey
             return total
 
     total = asyncio.run(run())
-    # The early run, then the whole recording.
-    assert len(stt.calls) == 2 and stt.calls[-1] == total, stt.calls
+    # Whatever ran in the first pause was dropped when they spoke again (and
+    # may have been cancelled before reaching the service): the answer came
+    # from transcribing the whole recording.
+    assert stt.calls[-1] == total and len(stt.calls) <= 2, stt.calls
 
 
 def test_early_transcription_is_off_for_cloud_speech_by_default(monkeypatch):

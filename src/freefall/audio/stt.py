@@ -1,6 +1,10 @@
 """Pluggable speech-to-text. Specs:
 
   openai:<model>          OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
+  openai:gpt-live-transcribe
+                          OpenAI Realtime transcription WebSocket: audio streams as
+                          it arrives; batch fallback with gpt-4o-mini-transcribe
+                          (audio/streaming.py)
   groq:<model>            any OpenAI-compatible transcription endpoint via base_urls
   gemini:<model>          Google Gemini generateContent with inline WAV audio
   whisper-local[:<model>] a Whisper server on this Mac (whisper.cpp or faster-whisper),
@@ -425,6 +429,10 @@ def make_stt(spec: str, config: Config) -> STT:
         return OffSTT()
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
+    if vendor == "openai" and model == "gpt-live-transcribe":
+        from .streaming import OpenAIRealtimeTranscription
+
+        return OpenAIRealtimeTranscription(model, config.api_key(vendor), config.base_url(vendor), language)
     if vendor in {"openai", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
     if vendor == "deepseek":

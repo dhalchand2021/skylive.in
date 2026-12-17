@@ -20,6 +20,7 @@ from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
+from ..audio.streaming import supports_streaming
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
@@ -671,9 +672,20 @@ class Session:
     def feed_early(self, payload):
         if self.early is None:
             try:
-                if not early_enabled(self.cfg):
+                if self.cfg.stt_early == "off":
                     return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                streaming = supports_streaming(self.cfg.stt)
+                if not (streaming or early_enabled(self.cfg)):
+                    return
+                stt = make_stt(self.cfg.stt, self.cfg)
+                factory = getattr(stt, "streaming_turn", None)
+                if callable(factory):
+                    # The streaming STT transcribes as the audio arrives, so at
+                    # release only the commit and the tail of the transcript
+                    # wait; no second cloud call when the speaker resumes.
+                    self.early = factory(24000)
+                else:
+                    self.early = EarlyTranscriber(stt, 24000)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
