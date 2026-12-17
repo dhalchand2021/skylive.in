@@ -197,10 +197,18 @@ def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
             text = text.replace(value, MARK)
     if "://" in text:
         text = _TOKEN.sub(_scrub_url_credentials, text)
-    # One lowercase copy for the skip tests, not one per pattern. Taken before
+    # One case-folded copy for the skip tests, not one per pattern. Taken before
     # the passes below: they only replace text with MARK or a captured prefix,
     # so a literal that is gone was never there to match.
-    low = text.lower()
+    #
+    # casefold(), not lower(): the patterns match with re.I, which folds `ſ`
+    # (U+017F) and the Kelvin sign to their ASCII letters, but str.lower() keeps
+    # `ſ` as `ſ`. A text holding `Baſic` lowercases to `baſic`, so a skip test on
+    # `lower()` would pass over the pattern that re.I would have matched and a
+    # secret in that text would go out unredacted. casefold() maps `ſ` to `s`
+    # (`'ſ'.casefold() == 's'`), so the skip only fires when the pattern cannot
+    # match; its expansions (`ß` to `ss`) can only make a skip fire less often.
+    low = text.casefold()
     for pattern, repl, needs in _PATTERNS:
         if not any(word in low for word in needs):
             continue

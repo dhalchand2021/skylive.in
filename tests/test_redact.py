@@ -216,6 +216,7 @@ def test_ollama_api_key_is_scrubbed_from_provider_errors(mock, monkeypatch):
     err = fail_with(get_provider("ollama:llava", Config()))
     assert odd_ollama not in err and MARK in err
 
+
 # Token-shaped fixtures are assembled at runtime, as OR_KEY and GOOGLE_KEY above
 # are: the file then holds no string a secret scanner reads as a live credential,
 # and the shapes the patterns match are unchanged.
@@ -332,3 +333,30 @@ def test_text_past_the_scan_window_cannot_reach_the_kept_text():
     out = error_text(RuntimeError("boom " + "x" * 50_000 + "\n" + far), limit=300)
     assert out == "RuntimeError: boom " + "x" * (300 - len("RuntimeError: boom "))
     assert scan_for(300) < 50_000
+
+
+def test_a_skip_test_on_lower_would_miss_the_long_s():
+    """The patterns match with re.I, which folds `ſ` (U+017F) to `s`, but
+    str.lower() keeps `ſ` as `ſ`. A skip test on the lowercased text therefore
+    passed over a pattern that would have matched, and a secret in that text
+    went out unredacted: `Baſic abcdefghijkl` came back unchanged. The skip test
+    reads the case-folded text, where `ſ` is `s`."""
+    assert "ſ".casefold() == "s" and "ſ".lower() == "ſ"
+    assert redact("Baſic abcdefghijkl") == "Baſic " + MARK
+    assert redact("BASIC abcdefghijkl") == "BASIC " + MARK
+    # The same fold for another skip literal that contains an s.
+    assert redact("?ſecret=abcdefghijkl") == "?ſecret=" + MARK
+
+
+def test_a_body_of_many_long_urls_keeps_less_text_than_before():
+    """The window is cut before URLs are shortened to their origins, so a body
+    of ten long URLs keeps fewer of them than the old scan did. The message is
+    shorter, never less safe: nothing past the window can reach the kept text
+    (see the test above), and every URL that is kept is still only its origin."""
+    from freefall.redact import error_text
+
+    urls = " ".join(f"https://example{i}.com/{'a' * 980}" for i in range(10))
+    out = error_text(RuntimeError(urls), limit=300)
+    assert len(out) <= 300
+    assert "/aaa" not in out  # no path survives, for any URL
+    assert out.count("https://example") <= 3  # fewer than the old scan kept, and said so
