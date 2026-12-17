@@ -1784,9 +1784,12 @@ class Brain:
 
     def _planner_frames(self, frames: list[Frame]) -> list[Frame]:
         """The frames the planner sees: downscaled to planner_max_edge to cut
-        vision tokens (a worker thread does this; _turn awaits it)."""
+        vision tokens (a worker thread does this; _turn awaits it). The scripted
+        fake provider writes in the frame's own pixels, so it sees them as sent."""
         edge = self.cfg.planner_max_edge
-        return [view_frame(f, edge) for f in frames] if edge > 0 else list(frames)
+        if edge <= 0 or getattr(self.provider, "supports_planner_downscale", True) is False:
+            return list(frames)
+        return [view_frame(f, edge) for f in frames]
 
     def _frames_held_now(self) -> bool:
         frame = self.ring.newest()

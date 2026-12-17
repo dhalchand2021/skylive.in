@@ -59,6 +59,7 @@ def unreliable(text: str, chunk: int, seed: int, restart_after: int | None = Non
 class FakeProvider:
     supports_images = True
     supports_audio_in = False
+    supports_planner_downscale = False  # scripts write in the image's own pixels
 
     def __init__(
         self,

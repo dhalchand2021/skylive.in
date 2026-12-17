@@ -45,6 +45,8 @@ def jpeg(width: int, height: int, color: str = "white") -> bytes:
 
 
 class CapturingProvider(FakeProvider):
+    supports_planner_downscale = True
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.seen: list[dict] = []

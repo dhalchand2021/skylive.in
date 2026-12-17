@@ -1593,7 +1593,8 @@ class Session:
             # it is warming a different provider than the one asked for.
             if self.cfg.live_provider == candidate:
                 with suppress(Exception):
-                    await asyncio.wait_for(asyncio.shield(task), 15)
+                    async with asyncio.timeout(15):
+                        await asyncio.shield(task)
         if self.live_warm is not None and self.live_warm_spec == candidate:
             backend, self.live_warm, self.live_warm_spec = self.live_warm, None, None
             self.live_warming = None
