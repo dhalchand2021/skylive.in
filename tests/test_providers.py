@@ -481,3 +481,18 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+
+def test_read_timeout_override_rejects_invalid_values(monkeypatch):
+    # Only a finite, positive number is a usable read timeout. Zero, a negative
+    # value, nan, inf and nonnumeric input all keep the default.
+    for bad in ("0", "-1", "nan", "inf", "-inf", "abc", ""):
+        monkeypatch.setenv("FREEFALL_HTTP_READ_TIMEOUT", bad)
+        assert _http._default_timeout().read == _http.DEFAULT_READ_TIMEOUT, bad
+
+    monkeypatch.setenv("FREEFALL_HTTP_READ_TIMEOUT", "45")
+    assert _http._default_timeout().read == 45.0
+
+    monkeypatch.delenv("FREEFALL_HTTP_READ_TIMEOUT")
+    assert _http._default_timeout().read == _http.DEFAULT_READ_TIMEOUT

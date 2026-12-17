@@ -275,12 +275,32 @@ pub fn run_with_output(
     // for error paths; this one reports what was released).
     let released = c.release_input();
     for r in &c.results {
-        output(format!(
-            "{} ok={} {}",
-            r.cmd_id,
-            r.ok,
-            r.error.as_deref().unwrap_or_default()
-        ));
+        // In dry-run the backend returns {"via": "dry-run", "planned": [...]}.
+        // Printing that makes the run readable instead of a list of bare ids.
+        let planned = r
+            .observed
+            .as_ref()
+            .and_then(|o| o.get("planned"))
+            .and_then(|p| p.as_array())
+            .map(|steps| {
+                steps
+                    .iter()
+                    .filter_map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .unwrap_or_default();
+        let mut line = format!("{} ok={}", r.cmd_id, r.ok);
+        if let Some(error) = &r.error {
+            line.push(' ');
+            line.push_str(error);
+        }
+        if !planned.is_empty() {
+            line.push_str(" [");
+            line.push_str(&planned);
+            line.push(']');
+        }
+        output(line);
     }
     for s in &c.said {
         output(format!("say: {s}"));
