@@ -391,7 +391,7 @@ def parse_line(
     if verb == "ink":
         sub = re.match(r"([A-Za-z_]+)\b(.*)$", rest)
         sub_verb = draw.DRAW_ALIASES.get(sub.group(1).lower(), sub.group(1).lower()) if sub else ""
-        if sub_verb not in INK_VERBS:
+        if sub is None or sub_verb not in INK_VERBS:
             return None if verb_word[0].isupper() else bad("ink needs a shape: box, circle, arrow, line, pen, clear...")
         verb, rest = sub_verb, sub.group(2).strip()
 
@@ -402,7 +402,7 @@ def parse_line(
         # Guide mode: show a place (the pointer overlay flies there with a label).
         pm = re.match(rf"({_NUM})[\s,]+({_NUM})(.*)$", rest, re.S)
         xy = _nums([pm.group(1), pm.group(2)], 2) if pm else None
-        if xy is None:
+        if pm is None or xy is None:
             return bad('point needs X Y: point X Y "label"')
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
@@ -534,20 +534,20 @@ def parse_line(
         return Command("wait", {"ms": v[0]}, raw, index)
 
     if verb == "task":
-        sub, _, tail = rest.partition(" ")
-        sub = sub.lower()
-        if sub == "add":
+        action, _, tail = rest.partition(" ")
+        action = action.lower()
+        if action == "add":
             if _unterminated_quote(tail):
                 return bad("unterminated quoted string")
             text = _unquote(tail)
             if not text:
                 return bad("task add needs text")
             return Command("task", {"op": "add", "text": text}, raw, index)
-        if sub in {"activate", "done"}:
+        if action in {"activate", "done"}:
             tid = tail.strip().strip('"')
             if not re.fullmatch(r"[0-9]{1,18}", tid):
-                return bad(f"task {sub} needs a numeric ID")
-            return Command("task", {"op": sub, "id": int(tid)}, raw, index)
+                return bad(f"task {action} needs a numeric ID")
+            return Command("task", {"op": action, "id": int(tid)}, raw, index)
         return bad("task needs add|activate|done")
 
     return None
@@ -676,6 +676,7 @@ class LineParser:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
             if isinstance(p, Command):
+                assert self.width is not None and self.height is not None  # __post_init__
                 p = grid_to_frame(p, self.width, self.height)
         else:
             p = parse_line(line, width=self.width, height=self.height, index=self.count, elements=self.elements)

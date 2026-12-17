@@ -15,7 +15,7 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Any, Callable, TextIO, Protocol
 
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
@@ -360,6 +360,9 @@ class FrameSource(Protocol):
 class CommandSink(Protocol):
     held: HeldState
     killswitch: KillSwitch
+    # Set by the wire sinks (WireSink.s is the client session); a plain
+    # Executor never has it.
+    s: Any
 
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult: ...
     def release_all(self) -> list[OSEvent]: ...
@@ -478,6 +481,7 @@ class Brain:
         # when this changes while it types (Executor.user_event_count).
         self.takeovers = 0
         self.task_from_partial = False
+        self.task: str = ""  # set by _run; add_utterance may upgrade a partial task
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
@@ -685,7 +689,7 @@ class Brain:
         if moves_focus(cmd):
             self._focus = None
 
-    def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
+    def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Future | None) -> None:
         self._not_run(cmd)
         if assessment is not None:
             assessment.cancel()
@@ -746,7 +750,7 @@ class Brain:
         self._log("guide_refused", line=cmd.raw)
         self._finish_timing(timing)
 
-    def refuses_draw(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
+    def refuses_draw(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Future | None) -> bool:
         """Check a draw line once (capability and limits). True: refused here,
         with feedback for the model; the run goes on (a drawing is not an action)."""
         if cmd.verb not in draw.ALL_DRAW_VERBS:
@@ -767,7 +771,7 @@ class Brain:
         self._finish_timing(timing)
         return True
 
-    def skips_past_stroke_limit(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
+    def skips_past_stroke_limit(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Future | None) -> bool:
         """Count a line against this turn's mouse-drawing limits, once, in
         command order. True: it went past a limit, or an earlier line did, so
         it is skipped. A drawing is otherwise bounded only by the model's
@@ -1233,6 +1237,8 @@ class Brain:
             # A yes for this app: the ask recorded it as the target (clearing
             # pending) and the app the user answered in.
             target, answered_in = self._refocus_target, self._answered_in
+            if target is None:
+                return self._refuse_keys(cmd, "no_target")
             front = await asyncio.to_thread(self.front_app.front_pid)
             if front != target and front != answered_in:
                 return self._refuse_keys(cmd, "other_app_in_front")
@@ -1310,7 +1316,7 @@ class Brain:
         cmd: Command,
         timing: ActionTiming,
         frame: Frame,
-        assessment: asyncio.Task | None = None,
+        assessment: asyncio.Future | None = None,
         plan: dict | None = None,
     ) -> None:
         """Gate and run one line. `plan` is the `_plan(cmd)` the caller made
@@ -1765,10 +1771,10 @@ class Brain:
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
-        context = build_context(**parts)
+        context = build_context(**parts)  # type: ignore[arg-type]
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}  # type: ignore[arg-type]
         )
         self.feedback = []
         images = list(frames) + self.extra_images
@@ -2389,6 +2395,7 @@ class Brain:
             feedback_before, images_before = list(self.feedback), list(self.extra_images)
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
+                assert self._hold is not None and self.cfg.early_done_threshold is not None
                 try:
                     p = await early
                 except BaseException:

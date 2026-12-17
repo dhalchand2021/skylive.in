@@ -17,7 +17,7 @@ from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlencode
 
 import certifi
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
 from ..config import ws_proxy
@@ -73,8 +73,8 @@ class OpenAIRealtimeBackend:
         self.silence_ms = silence_ms
         self.speak = speak
         self.transcribe = transcribe
-        self._ws = None
-        self._cm = None
+        self._ws: ClientConnection | None = None
+        self._cm: connect | None = None
         self._lock = asyncio.Lock()
         self._images: list[str] = []
         self._crops_since_full = 0
@@ -189,6 +189,7 @@ class OpenAIRealtimeBackend:
         await self._send({"type": "response.create"})
 
     async def events(self) -> AsyncIterator[LiveEvent]:
+        assert self._ws is not None
         while True:
             try:
                 ev = json.loads(await self._ws.recv())

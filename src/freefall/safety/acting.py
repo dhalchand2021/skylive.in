@@ -24,11 +24,11 @@ from typing import Iterator
 try:
     import fcntl
 except ImportError:  # Windows: msvcrt.locking below instead
-    fcntl = None
+    fcntl = None  # type: ignore[assignment]
 try:
     import msvcrt
 except ImportError:  # macOS and Linux: fcntl.flock above
-    msvcrt = None
+    msvcrt = None  # type: ignore[assignment]
 
 FILE_NAME = "acting.lock"
 MESSAGE = (

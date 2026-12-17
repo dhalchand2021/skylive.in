@@ -192,7 +192,9 @@ def tokens(rest: str) -> list[str] | Bad:
     out: list[str] = []
     i = 0
     while True:
-        i = _SEP.match(rest, i).end()
+        sep = _SEP.match(rest, i)
+        assert sep is not None  # _SEP always matches somewhere
+        i = sep.end()
         if i >= len(rest):
             return out
         m = _TOKEN.match(rest, i)

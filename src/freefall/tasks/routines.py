@@ -82,7 +82,7 @@ class Step:
             raise RoutineError(f"{where}: unknown action {action!r}; a step is press, focus, type or plan")
         if not isinstance(role, str) or role not in ACTIONABLE:
             raise RoutineError(f"{where}: role {role!r} is not one a routine can replay")
-        if not _public_line(label, 200):
+        if not isinstance(label, str) or not _public_line(label, 200):
             raise RoutineError(f"{where}: the label must be 1-200 printable characters with nothing secret in it")
         step = cls(action, role, label, data.get("word"))
         if action == "type":

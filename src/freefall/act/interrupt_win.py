@@ -65,7 +65,7 @@ class MSLLHOOKSTRUCT(ctypes.Structure):
     ]
 
 
-HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)  # type: ignore[attr-defined]  # Windows-only API
 
 
 def key_event(wparam: int, info: KBDLLHOOKSTRUCT) -> tuple[str, int, bool] | None:
@@ -145,12 +145,12 @@ def run_hook(monitor) -> None:
     hmod = kernel32.GetModuleHandleW(None)
     h_keyboard = user32.SetWindowsHookExW(WH_KEYBOARD_LL, kb_proc, hmod, 0)
     if not h_keyboard:
-        monitor.error = f"could not install keyboard hook (Windows error {ctypes.get_last_error()})"
+        monitor.error = f"could not install keyboard hook (Windows error {ctypes.get_last_error()})"  # type: ignore[attr-defined]  # Windows-only API
         monitor._ready.set()
         return
     h_mouse = user32.SetWindowsHookExW(WH_MOUSE_LL, mouse_proc_ref, hmod, 0)
     if not h_mouse:
-        err = ctypes.get_last_error()
+        err = ctypes.get_last_error()  # type: ignore[attr-defined]  # Windows-only API
         user32.UnhookWindowsHookEx(h_keyboard)
         monitor.error = f"could not install mouse hook (Windows error {err})"
         monitor._ready.set()
@@ -162,7 +162,7 @@ def run_hook(monitor) -> None:
         while not monitor.error:
             ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
             if ret == -1:
-                raise ctypes.WinError(ctypes.get_last_error())
+                raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]  # Windows-only API
             if ret == 0:
                 break
     finally:

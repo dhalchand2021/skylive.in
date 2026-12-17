@@ -195,7 +195,8 @@ def decode(data: Any) -> tuple[str, Any]:
         for row in rows:
             if not isinstance(row, list) or len(row) != ROW_WIDTH:
                 raise WireError("an action row needs 5 values")
-            parsed.append(tuple(_num({"v": v}, "v") for v in row))
+            x, y, left, right, scroll = (_num({"v": v}, "v") for v in row)
+            parsed.append((x, y, left, right, scroll))
         status = raw.get("step_status")
         # A non-string status (list, map, ...) is unhashable and would raise
         # TypeError; check the type so every malformed message stays a WireError.

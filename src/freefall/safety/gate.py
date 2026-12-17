@@ -816,10 +816,12 @@ def _paren_pairs(text: str) -> dict[int, int]:
     return pairs
 
 
-def _arithmetic(pairs: dict[int, int], i: int, limit: int) -> bool:
+def _arithmetic(pairs: dict[int, int] | None, i: int, limit: int) -> bool:
     """Whether the (( at text[i] is arithmetic: bash reads it so only when
     its two ( close together as )) (before limit). Otherwise it is two
     subshells, and $((echo x); y) a command substitution."""
+    if pairs is None:
+        return False
     inner = pairs.get(i + 1)
     return inner is not None and pairs.get(i) == inner + 1 and inner + 1 < limit
 
@@ -1856,7 +1858,7 @@ class SafetyGate:
         if cmd.verb == "el_type" and not plain_line(cmd.args["text"]):
             return None
         el = command_element(cmd)
-        if not self.fast_field(el) or self.floor(cmd, "", [el]):
+        if el is None or not self.fast_field(el) or self.floor(cmd, "", [el]):
             return None
         what = element_describe(el)
         return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
