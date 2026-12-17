@@ -285,3 +285,42 @@ impl Accessibility for WinAx {
         Ok(act.via())
     }
 }
+
+/// Type `text` into the bound target's focused editable control through UI
+/// Automation. Needs no foreground window and posts no messages, so it reaches
+/// controls that ignore `WM_CHAR` (#1966). Refuses when the focused control
+/// belongs to another process or has no writable value.
+pub fn insert_into_focused(target: TargetBinding, text: &str) -> Result<&'static str, String> {
+    if probe::start_time(target.pid) != Some(target.start_time) {
+        return Err("uia: the target app exited".into());
+    }
+    // SAFETY: COM is initialized (MTA) by win::init; the focused element is
+    // only written when it belongs to the bound process.
+    unsafe {
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+            .map_err(err("CUIAutomation"))?;
+        let focused = uia.GetFocusedElement().map_err(err("focused element"))?;
+        if focused.CurrentProcessId().map_err(err("process id"))? as u32 != target.pid {
+            return Err(
+                "text not delivered: the focused control belongs to another app. \
+                 Bring the target window to the front, or click into its text field."
+                    .into(),
+            );
+        }
+        let pattern = focused
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .map_err(|_| {
+                "text not delivered: the focused control has no writable value. \
+                 Click into the target's text field first."
+                    .to_string()
+            })?;
+        if pattern.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true) {
+            return Err("text not delivered: the focused control is read-only".into());
+        }
+        let current = pattern.CurrentValue().map(|v| v.to_string()).unwrap_or_default();
+        pattern
+            .SetValue(&BSTR::from(format!("{current}{text}").as_str()))
+            .map_err(err("set value"))?;
+    }
+    Ok("ax-insert")
+}
