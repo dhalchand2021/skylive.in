@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import closing
 
 import httpx
 import pytest
@@ -511,6 +512,97 @@ def test_ark_stream(mock, monkeypatch):
     assert body["input"][-1]["content"][-1]["image_url"].startswith("data:image/jpeg;base64,")
 
 
+@pytest.mark.parametrize(
+    "done, output, status, clicks",
+    [
+        ("click 64 30", None, "completed", 0),
+        (None, "click 64 30", "completed", 0),
+        ("click 64 30", "click 64 3", "completed", 0),
+        ("click 64 3", "click 64 30", "completed", 0),
+        ("click 64 30", "click 64 30", "completed", 0),
+        ("click 64 3", "click 64 3", "incomplete", 0),
+        ("click 64 3", "click 64 3", "completed", 1),
+        (None, None, "completed", 1),  # Ark can omit the final text for a planner reply
+    ],
+)
+def test_ark_planner_checks_the_unterminated_last_line(mock, monkeypatch, done, output, status, clicks):
+    from test_brain import _clicks, _live
+
+    # A missing last delta still leaves a valid click. Only a normal end of
+    # the provider stream lets the brain flush that line to the fake backend.
+    short = "click 64 3"
+    events = [{"type": "response.output_text.delta", "delta": short}]
+    response = {"status": "completed"}
+    if done is not None:
+        events.append({"type": "response.output_text.done", "text": done})
+    if output is not None:
+        part = {"type": "output_text", "text": output}
+        response["output"] = [{"type": "message", "status": status, "content": [part]}]
+    events.append({"type": "response.completed", "response": response})
+    seen = mock(lambda _: sse(events))
+    brain, _, backend, _ = _live("", max_turns=1)
+    with closing(brain.tasks):
+        brain.provider = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+        result = asyncio.run(brain.run("click the button"))
+    assert len(seen) == 1
+    assert _clicks(backend) == clicks
+    assert (brain.provider.timing.done_at is not None) == bool(clicks)
+    if not clicks:
+        assert result.status == "error" and short not in result.error
+
+
+def test_ark_planner_streams_multiple_text_parts_once(mock, monkeypatch):
+    chunks = ['say "就绪"\n', 'done "ok"']
+    events, content = [], []
+    for i, text in enumerate(chunks):
+        events.append({"type": "response.output_text.delta", "content_index": i, "delta": text})
+        events.append({"type": "response.output_text.done", "content_index": i, "text": text})
+        content.append({"type": "output_text", "text": text})
+    output = [{"type": "reasoning"}, {"type": "message", "content": content}]
+    events.append({"type": "response.completed", "response": {"status": "completed", "output": output}})
+    mock(lambda _: sse(events))
+    provider = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    assert collect(provider) == chunks
+
+
+@pytest.mark.parametrize(
+    "bad", [{"item_id": "other"}, {"output_index": 0}, {"content_index": True}, {"text": "\ud800"}]
+)
+def test_ark_rejects_a_conflicting_text_boundary(mock, monkeypatch, bad):
+    events = [
+        {"type": "response.output_text.delta", "item_id": "a", "output_index": 1, "delta": "private"},
+        {"type": "response.output_text.done", "text": "private", **bad},
+        {"type": "response.completed", "response": {"status": "completed"}},
+    ]
+    mock(lambda _: sse(events))
+    provider = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    with pytest.raises(ProviderError) as exc:
+        collect(provider)
+    assert "private" not in str(exc.value)
+    assert provider.timing.done_at is None
+
+
+def test_ark_text_done_can_omit_the_active_part_indices(mock, monkeypatch):
+    events = [
+        {"type": "response.output_text.delta", "item_id": "a", "output_index": 1, "delta": "done"},
+        {"type": "response.output_text.done", "text": "done"},
+        {"type": "response.completed", "response": {"status": "completed"}},
+    ]
+    mock(lambda _: sse(events))
+    assert collect(get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))) == ["done"]
+
+
+def test_ark_transcript_can_be_confirmed_as_a_whole_across_parts(mock, monkeypatch):
+    from freefall.audio.stt import make_stt
+
+    events = ark_transcript(None, "搜索苹果")
+    events[0]["content_index"] = 0
+    events[1]["content_index"] = 1
+    mock(lambda _: sse(events))
+    stt = make_stt("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    assert asyncio.run(stt.transcribe(bytes(960), 24000)) == "搜索苹果"
+
+
 def test_ark_concurrent_decisions_keep_their_own_timing(monkeypatch):
     from freefall.commands import parse_line
     from freefall.providers import ark
@@ -718,14 +810,14 @@ def test_ark_closing_planner_releases_http_stream_immediately(monkeypatch):
 
         async def events(*a, **kw):
             try:
-                yield {"type": "response.output_text.delta", "delta": "say hello\n"}
+                yield {"type": "response.output_text.delta", "delta": "say hel"}
                 await asyncio.Future()
             finally:
                 closed.set()
 
         monkeypatch.setattr(ark, "sse_json", events)
         stream = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test")).stream(MSGS)
-        assert await anext(stream) == "say hello\n"
+        assert await asyncio.wait_for(anext(stream), 2) == "say hel"
         await stream.aclose()
         assert closed.is_set()
 
@@ -755,7 +847,8 @@ def test_ark_planner_uses_its_own_guidance_in_guide_mode(mock, monkeypatch):
             ]
         )
     )
-    asyncio.run(brain.run("搜索框在哪里？"))
+    with closing(brain.tasks):
+        asyncio.run(brain.run("搜索框在哪里？"))
     system = json.loads(seen[0].content)["input"][0]["content"]
     assert "Guide mode" in system and brain.provider.planner_note in system
     assert not backend.posted

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
+from hashlib import sha256
 
 import httpx
 
@@ -13,14 +14,51 @@ from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 from .openai_responses import inputs
 
 
-def _matches_final(response: dict, text: str, text_done: bool) -> bool:
-    """A missing delta can reverse an instruction. Require at least one matching final text."""
+class _TextPart:
+    """The active block of planner text. A text.done event confirms only that block."""
+
+    def __init__(self) -> None:
+        self.output: int | None = None
+        self.content: int | None = None
+        self.item_id: str | None = None
+        self.checksum = sha256()
+        self.done = False
+
+    def select(self, event: dict) -> bool:
+        # Missing coordinates can continue the active block. Only an explicit
+        # advance can start a new one or change the output item's identity.
+        output = event.get("output_index", self.output)
+        new_item = self.output is not None and output != self.output
+        content = event.get("content_index", None if new_item else self.content)
+        item_id = event.get("item_id", None if new_item else self.item_id)
+        if any(i is not None and (type(i) is not int or i < 0) for i in (output, content)):
+            return False
+        if item_id is not None and (not isinstance(item_id, str) or not item_id):
+            return False
+        if new_item:
+            if output is None or output < self.output or (item_id is not None and item_id == self.item_id):
+                return False
+        elif self.item_id is not None and item_id != self.item_id:
+            return False
+        elif self.content is not None and (content is None or content < self.content):
+            return False
+        if new_item or (self.content is not None and content != self.content):
+            if event["type"] != "response.output_text.delta":
+                return False
+            self.checksum = sha256()
+            self.done = False
+        self.output, self.content, self.item_id = output, content, item_id
+        return True
+
+
+def _matches_final(response: dict, digest: bytes, *, allow_missing: bool) -> bool:
+    """Check the completed messages in order without retaining streamed planner text."""
     if "output" not in response:
-        return text_done
+        return allow_missing
     output = response["output"]
     if not isinstance(output, list):
         return False
-    parts = []
+    final = sha256()
     for item in output:
         if not isinstance(item, dict):
             return False
@@ -34,8 +72,8 @@ def _matches_final(response: dict, text: str, text_done: bool) -> bool:
         for part in content:
             if not isinstance(part, dict) or part.get("type") != "output_text" or not isinstance(part.get("text"), str):
                 return False
-            parts.append(part["text"])
-    return "".join(parts) == text
+            final.update(part["text"].encode())
+    return final.digest() == digest
 
 
 class ArkProvider:
@@ -82,11 +120,11 @@ class ArkProvider:
             raise ProviderError("missing ARK_API_KEY for Doubao")
         # The structured decider can have several risk checks in flight.
         timing = self.timing = StreamTiming()
-        # A missing delta can turn "do not send" into "send", or change a
-        # risk score while leaving valid JSON. Only planner lines stream early.
-        check_final = transcript or json_object
-        parts: list[str] = []
-        text_done = False
+        # Only the planner streams early. A missing delta can leave a valid
+        # last command, so check any final text before the brain flushes it.
+        buffered: list[str] | None = [] if transcript or json_object else None
+        received = sha256()
+        part = _TextPart()
         payload = {
             "model": self.model,
             "input": items,
@@ -107,20 +145,31 @@ class ArkProvider:
         try:
             async for event in events:
                 kind = event.get("type")
+                if buffered is None and kind in ("response.output_text.delta", "response.output_text.done"):
+                    if not part.select(event):
+                        break
                 if kind == "response.output_text.delta":
                     delta = event.get("delta")
-                    if not isinstance(delta, str) or text_done:
+                    if not isinstance(delta, str) or part.done:
                         break
                     if delta:
+                        data = delta.encode()
+                        received.update(data)
+                        part.checksum.update(data)
                         timing.mark_token()
-                        if check_final:
-                            parts.append(delta)
+                        if buffered is not None:
+                            buffered.append(delta)
                         else:
                             yield delta
-                elif check_final and kind == "response.output_text.done":
-                    if text_done or event.get("text") != "".join(parts):
+                elif kind == "response.output_text.done":
+                    text = event.get("text")
+                    if (
+                        part.done
+                        or not isinstance(text, str)
+                        or sha256(text.encode()).digest() != part.checksum.digest()
+                    ):
                         break
-                    text_done = True
+                    part.done = True
                 elif kind == "response.completed":
                     response = event.get("response")
                     if (
@@ -136,13 +185,16 @@ class ArkProvider:
                     counts = [(usage or {}).get(k) for k in ("input_tokens", "output_tokens")]
                     if any(n is not None and (type(n) is not int or n < 0) for n in counts):
                         break  # only validated counts enter the local timing log
-                    text = "".join(parts)
-                    if timing.first_token_at is None or (check_final and not _matches_final(response, text, text_done)):
+                    # Ark also emits status-only completions. Transcripts and
+                    # structured decisions must still have a matching final text.
+                    if timing.first_token_at is None or not _matches_final(
+                        response, received.digest(), allow_missing=part.done or buffered is None
+                    ):
                         break
                     timing.input_tokens, timing.output_tokens = counts
                     timing.mark_done()
-                    if check_final:
-                        yield text
+                    if buffered is not None:
+                        yield "".join(buffered)
                     return
                 elif kind in (
                     "error",
@@ -156,6 +208,8 @@ class ArkProvider:
             # Even a short error from an upstream gateway can echo part of the input.
             message = f"Ark HTTP {exc.status}" if exc.status is not None else "Ark request failed"
             raise ProviderError(message, status=exc.status, retry_after=exc.retry_after) from None
+        except UnicodeEncodeError:
+            raise ProviderError("Ark returned invalid text") from None
         except httpx.HTTPError:
             raise ProviderError("Ark transport failed") from None
         finally:
