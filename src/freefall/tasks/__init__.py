@@ -156,6 +156,21 @@ class TaskStore:
         )
         self.db.commit()
 
-    def summary(self) -> str:
-        rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status!='done' ORDER BY id")
-        return "\n".join(f"#{task_id} [{status}] {title}" for task_id, title, status in rows) or "none"
+    def summary(self, limit: int = 5, width: int = 80) -> str:
+        """The newest open tasks, one short line each. Whole titles used to be
+        sent every turn: a typed task that pastes a long text (a resume, a
+        document) and was left open by earlier runs filled the prompt with
+        copies of it. The current task is in full on the prompt's Task line."""
+        rows = self.db.execute(
+            "SELECT id, title, status FROM tasks WHERE status!='done' ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        lines = []
+        for task_id, title, status in reversed(rows):
+            first = " ".join(title.split("\n", 1)[0].split())
+            short = first if len(first) <= width else first[: width - 3].rstrip() + "..."
+            lines.append(f"#{task_id} [{status}] {short}")
+        if len(rows) == limit:
+            (open_count,) = self.db.execute("SELECT COUNT(*) FROM tasks WHERE status!='done'").fetchone()
+            if open_count > limit:
+                lines.insert(0, f"({open_count - limit} older open tasks not shown)")
+        return "\n".join(lines) or "none"
