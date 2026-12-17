@@ -103,6 +103,12 @@ public struct InputArbiter: Sendable {
     /// Without locations on the events the count alone decides.
     public var minTravel = 0.0
     private var moves: [(time: Double, x: Double?, y: Double?)] = []
+    /// Passive pointer motion (`.mouseMove`) before this session-clock time
+    /// does not trigger takeover. Used briefly after the user clicks `Now` on
+    /// a confirmation pill so lifting off the trackpad or moving away from the
+    /// pill does not immediately pause the approved action. Explicit interrupts
+    /// (keys, Esc, clicks, scroll, drag) still work right away.
+    public var ignoreMouseMoveUntil: Double = -.infinity
     public private(set) var lastUserInput: Double?
     /// Modifier state from the last untagged `flagsChanged` event that
     /// carried one; nothing held at start.
@@ -120,6 +126,12 @@ public struct InputArbiter: Sendable {
         moveThreshold = t.moveThreshold
         moveWindow = t.moveWindow
         minTravel = t.minTravel
+        moves.removeAll()
+    }
+
+    /// Ignore passive `.mouseMove` takeover until `deadline` and clear buffered moves.
+    public mutating func suppressMouseMove(until deadline: Double) {
+        ignoreMouseMoveUntil = max(ignoreMouseMoveUntil, deadline)
         moves.removeAll()
     }
 
@@ -141,6 +153,10 @@ public struct InputArbiter: Sendable {
         case .keyDown, .mouseDown, .scroll, .mouseDrag, .flagsChanged:
             return .interrupt
         case .mouseMove:
+            if e.time < ignoreMouseMoveUntil {
+                moves.removeAll()
+                return .ignore
+            }
             moves = moves.filter { e.time - $0.time <= moveWindow } + [(e.time, e.x, e.y)]
             guard moves.count >= moveThreshold else { return .ignore }
             guard minTravel > 0, let a = moves.first, let ax = a.x, let ay = a.y, let bx = e.x, let by = e.y else {

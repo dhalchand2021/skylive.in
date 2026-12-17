@@ -138,4 +138,101 @@ import FreefallCore
             #expect(OverlayPanel.dropsInjected(type, key))
         }
     }
+
+    // MARK: Layout and clickability
+
+    @MainActor @Test func longSummaryWrapsWithinMaxWidthAndHugsShortText() async {
+        _ = NSApplication.shared
+
+        let shortHost = FirstClickHostingView(rootView: ConfirmPill(
+            summary: "Press Send", remaining: 10, total: 10, onApprove: { _ in }, onCancel: {}
+        ))
+        #expect(shortHost.acceptsFirstMouse(for: nil))
+        let shortSize = shortHost.fittingSize
+        #expect(shortSize.width > 120 && shortSize.width < 380)
+        #expect(shortSize.height >= 34 && shortSize.height <= 40)
+        await Task.yield()
+
+        let longSummary = "type \"I found a UI issue with the approval prompt: when the follow-up text is long, it takes up the entire bar and leaves no room for the Approve button. Can you keep the button visible and clickable by letting the text wrap or truncating it instead?\""
+        let longHost = FirstClickHostingView(rootView: ConfirmPill(
+            summary: longSummary, remaining: 10, total: 10, onApprove: { _ in }, onCancel: {}
+        ))
+        let longSize = longHost.fittingSize
+        #expect(longSize.width <= ConfirmPill.defaultMaxWidth + 1)
+        #expect(longSize.width > shortSize.width)
+        #expect(longSize.height > shortSize.height && longSize.height <= 72)
+
+        // Render off-screen so we can verify Cancel and Now stay inside the pill frame.
+        let win = NSWindow(contentRect: CGRect(origin: .zero, size: longSize), styleMask: .borderless, backing: .buffered, defer: false)
+        win.contentView = longHost
+        longHost.frame = CGRect(origin: .zero, size: longSize)
+        longHost.layoutSubtreeIfNeeded()
+        func collectButtons(_ el: AnyObject, into out: inout [(String, CGRect)]) {
+            if let role = el.accessibilityRole?(), role == .button,
+               let title = el.accessibilityTitle?() as String?,
+               let frame = el.accessibilityFrame?() {
+                out.append((title, frame))
+            }
+            if let kids = el.accessibilityChildren?() as? [AnyObject] {
+                for k in kids { collectButtons(k, into: &out) }
+            }
+        }
+        var buttons: [(String, CGRect)] = []
+        collectButtons(longHost, into: &buttons)
+        if let cancel = buttons.first(where: { $0.0 == "Cancel" })?.1,
+           let now = buttons.first(where: { $0.0 == "Now" })?.1 {
+            let pillFrame = win.frame
+            #expect(cancel.width >= 30 && cancel.height >= 18)
+            #expect(now.width >= 24 && now.height >= 18)
+            #expect(cancel.minX >= pillFrame.minX && cancel.maxX <= pillFrame.maxX + 1)
+            #expect(now.minX >= pillFrame.minX && now.maxX <= pillFrame.maxX + 1)
+            #expect(cancel.maxX <= now.minX + 1)
+        }
+        win.orderOut(nil)
+        await Task.yield()
+
+        let unbroken = String(repeating: "x", count: 400)
+        let unbrokenHost = FirstClickHostingView(rootView: ConfirmPill(
+            summary: unbroken, remaining: 10, total: 10, onApprove: { _ in }, onCancel: {}
+        ))
+        let unbrokenSize = unbrokenHost.fittingSize
+        #expect(unbrokenSize.width <= ConfirmPill.defaultMaxWidth + 1)
+        #expect(unbrokenSize.height <= 72)
+        await Task.yield()
+
+        // LabelPill also stays capped on long text so the Stop button remains visible.
+        let labelHost = FirstClickHostingView(rootView: LabelPill(
+            state: .working, text: String(repeating: "working ", count: 40), onStop: {}
+        ))
+        #expect(labelHost.fittingSize.width <= LabelPill.defaultMaxWidth + 1)
+    }
+
+    @Test func overlayLayoutClampsPillInsideScreenBounds() {
+        let screen = CGSize(width: 1512, height: 982)
+        let maxW = OverlayLayout.maxPillWidth(for: screen.width)
+        let pill = CGSize(width: maxW, height: 48)
+
+        let right = OverlayLayout.pillCenter(around: CGPoint(x: 1490, y: 400), pillSize: pill, maxWidth: maxW, screenSize: screen)
+        #expect(right.x + pill.width / 2 <= screen.width - OverlayLayout.edgeInset + 0.01)
+
+        let left = OverlayLayout.pillCenter(around: CGPoint(x: 20, y: 400), pillSize: pill, maxWidth: maxW, screenSize: screen)
+        #expect(left.x - pill.width / 2 >= OverlayLayout.edgeInset - 0.01)
+
+        let bottom = OverlayLayout.pillCenter(around: CGPoint(x: 750, y: 950), pillSize: pill, maxWidth: maxW, screenSize: screen)
+        #expect(bottom.y < 950)
+        #expect(bottom.y + pill.height / 2 <= screen.height - OverlayLayout.edgeInset + 0.01)
+    }
+
+    @Test func multiDisplayPillRectDoesNotClearActiveDisplay() {
+        let m = BuddyModel()
+        let r1 = CGRect(x: 100, y: 100, width: 300, height: 34)
+        let r2 = CGRect(x: 1700, y: 200, width: 420, height: 46)
+        m.setPillRect(r1, for: 1)
+        #expect(m.pillRect == r1)
+        m.setPillRect(r2, for: 2)
+        m.setPillRect(nil, for: 1)
+        #expect(m.pillRect == r2)
+        m.setPillRect(nil, for: 2)
+        #expect(m.pillRect == nil)
+    }
 }

@@ -106,8 +106,24 @@ public final class BuddyModel: ObservableObject {
     public var followPointer = true
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
+    private var pillRects: [CGDirectDisplayID: CGRect] = [:]
     public var onStop: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
+
+    /// Update the measured pill frame for one display without letting another
+    /// display's empty preference overwrite it during multi-screen transitions.
+    func setPillRect(_ rect: CGRect?, for displayID: CGDirectDisplayID) {
+        if let rect, rect.width > 0, rect.height > 0 {
+            pillRects[displayID] = rect
+        } else {
+            pillRects.removeValue(forKey: displayID)
+        }
+        if let active = pillRects.first(where: { CGDisplayBounds($0.key).contains(pose.tip) })?.value {
+            pillRect = active
+        } else {
+            pillRect = pillRects.values.first
+        }
+    }
 
     var flight: Flight?
     var landing: [(Double, () -> Void)] = []

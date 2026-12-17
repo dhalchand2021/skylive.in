@@ -60,4 +60,58 @@ import Testing
             #expect(!s.acceptsTakeover)
         }
     }
+
+    @MainActor @Test func pendingConfirmationSuppressesTakeover() {
+        var cfg = SessionConfig()
+        cfg.mode = .drive
+        cfg.driveConsent = true
+        cfg.captureEnabled = false
+        let overlay = OverlayController()
+        let s = ClientSession(config: cfg, overlay: overlay)
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Working"]))
+        #expect(s.acceptsTakeover)
+        overlay.model.requestConfirm(id: "c1", summary: "Press Return", countdown: 10)
+        #expect(!s.acceptsTakeover)
+        overlay.model.answerConfirm(false)
+        #expect(overlay.model.confirm == nil)
+    }
+
+    @MainActor @Test func pointerMotionRightAfterApprovingConfirmationDoesNotPause() {
+        var cfg = SessionConfig()
+        cfg.mode = .drive
+        cfg.driveConsent = true
+        cfg.captureEnabled = false
+        let overlay = OverlayController()
+        let s = ClientSession(config: cfg, overlay: overlay)
+        let tap = UserInputTap(clock: s.clock)
+        tap.agentBusy = { s.acceptsTakeover }
+        tap.onDecision = { d, _ in s.userInput(d) }
+        s.tap = tap
+
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Waiting for you"]))
+        s.confirm(ConfirmRequest(confirmID: "c1", cmdID: "cmd1", summary: "Press Return", countdown: 10))
+        let approveAt = s.clock.now()
+        overlay.model.confirm = nil
+        s.confirmAnswered(id: "c1", approved: true)
+        #expect(s.connection.sentEvents == 1)
+
+        // Brain immediately replies with Working (dispatch.py) while the user's
+        // hand is still leaving the Now button.
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": "Working"]))
+        #expect(s.acceptsTakeover)
+        for i in 0..<6 {
+            let d = tap.handle(ObservedInput(kind: .mouseMove, time: approveAt + 0.05 + 0.08 * Double(i),
+                                             x: 400 + Double(i) * 15, y: 300))
+            #expect(d == .ignore)
+        }
+        #expect(s.connection.sentEvents == 1 && s.acceptsTakeover)
+
+        // After the grace window ends, normal pointer motion takes over again.
+        let afterGrace = approveAt + ClientSession.confirmPointerGrace + 0.1
+        for i in 0..<4 {
+            tap.handle(ObservedInput(kind: .mouseMove, time: afterGrace + 0.02 * Double(i),
+                                     x: 500 + Double(i) * 10, y: 300))
+        }
+        #expect(s.connection.sentEvents == 2 && !s.acceptsTakeover)
+    }
 }

@@ -131,10 +131,15 @@ public final class ClientSession {
     public private(set) var sessionID: String?
     public private(set) var busy = false
     public private(set) var stopped = false
+    /// Seconds after approving a confirmation pill during which passive pointer
+    /// motion does not count as user takeover (so moving off the `Now` button
+    /// or lifting off the trackpad does not pause the approved action).
+    public static let confirmPointerGrace = 1.5
     private var planning = false
     private var takeoverPending = false
     var acceptsTakeover: Bool {
         config.interruptsOnInput && !takeoverPending && !stopped &&
+            overlay?.model.confirm == nil &&
             (planning || busy || !executor.held.isEmpty)
     }
     var capturer: ScreenCapturer?
@@ -309,7 +314,7 @@ public final class ClientSession {
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
-            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
+            self?.confirmAnswered(id: id, approved: ok)
         }
         overlay?.drawing.store.onEvent = { [weak self] e in
             guard let self, !self.stopped else { return }
@@ -1014,6 +1019,13 @@ public final class ClientSession {
         let cap = limit.isFinite && limit > 0 ? limit : 10
         let asked = requested.isFinite && requested > 0 ? requested : cap
         return min(asked, cap)
+    }
+
+    func confirmAnswered(id: String, approved: Bool) {
+        if approved {
+            tap?.suppressPointerMotion(until: clock.now() + Self.confirmPointerGrace)
+        }
+        send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: approved))
     }
 
     func confirm(_ r: ConfirmRequest) {

@@ -72,6 +72,11 @@ public final class UserInputTap {
 
     public func resetKillSwitch() { arbiter.killSwitch.reset() }
 
+    /// Ignore passive pointer motion takeover until `deadline` (session clock seconds).
+    public func suppressPointerMotion(until deadline: Double) {
+        arbiter.suppressMouseMove(until: deadline)
+    }
+
     /// Install on the main run loop. Needs Accessibility or Input Monitoring;
     /// returns false (and sets `error`) when the system refuses.
     @discardableResult
