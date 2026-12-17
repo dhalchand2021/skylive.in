@@ -103,9 +103,24 @@ class Bridge:
             try:
                 writer.write(json.dumps(request).encode() + b"\n")
                 await writer.drain()
-                response = json.loads(await reader.readline())
+                raw_response = await asyncio.wait_for(reader.readline(), WINDOWS_CONTROL_PROBE_TIMEOUT)
+                if not raw_response:
+                    raise ValueError("control endpoint closed before replying")
+                response = json.loads(raw_response)
+                if not isinstance(response, dict):
+                    raise ValueError("invalid control response")
+            except (OSError, asyncio.TimeoutError, ValueError, TypeError):
+                # The endpoint may belong to a process that passed the ping
+                # probe and then exited, or to a stale listener that cannot
+                # serve the application request.  Fall back to the local
+                # dry-run Session instead of surfacing a JSON/EOF failure.
+                response = {}
             finally:
                 writer.close()
+                try:
+                    await writer.wait_closed()
+                except (OSError, RuntimeError):
+                    pass
             if token is not None and response.get("error") == "unauthorized":
                 response = {}  # endpoint file from an older run: use the local session
             if "error" in response:

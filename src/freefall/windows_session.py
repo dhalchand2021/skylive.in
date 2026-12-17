@@ -138,9 +138,7 @@ class DesktopBrainSession(Session):
     def validate_mode(self, mode):
         super().validate_mode(mode)
         if mode == "drive" and (
-            not self.owner.hooks_available
-            or self.owner.monitor is None
-            or self.owner.monitor.error
+            not self.owner._hooks_healthy()
         ):
             raise ValueError("Mouse and keyboard monitoring is unavailable")
         if mode == "background" and self.owner.target is None:
@@ -218,6 +216,23 @@ class WindowsSession:
         self._last_frame_event = self._last_state = None
         self._pointer = {"x": 0.0, "y": 0.0}
         self.loop = None
+
+    def _hooks_healthy(self) -> bool:
+        """Return whether the listen-only input monitor can guard Drive.
+
+        ``UserInputMonitor`` records installation failures in ``error``.  A
+        hook thread can also exit after startup, though, and that path does
+        not necessarily have a Win32 error to report.  Treat an exited
+        monitor thread as unavailable so ``stop``/``rearm`` cannot silently
+        restore Drive without the user-input safety guard.
+        """
+        monitor = self.monitor
+        if not self.hooks_available or monitor is None or monitor.error:
+            return False
+        thread = getattr(monitor, "_thread", None)
+        if thread is not None and not thread.is_alive():
+            return False
+        return True
 
     async def open(self, options, *, control=True):
         """Open the native session and unwind every partial startup failure."""
@@ -400,9 +415,7 @@ class WindowsSession:
     def rearm(self):
         if self.capture_error:
             raise ValueError(self.capture_error)
-        if self.session.mode == "drive" and (
-            not self.hooks_available or self.monitor is None or self.monitor.error
-        ):
+        if self.session.mode == "drive" and not self._hooks_healthy():
             raise ValueError("Mouse and keyboard monitoring is unavailable")
         newest = self.session.ring.newest()
         if newest is None or self.session.clock.now() - newest.t > 5:

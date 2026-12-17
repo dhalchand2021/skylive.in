@@ -90,6 +90,36 @@ def test_bridge_rejects_a_listener_that_does_not_speak_freefall(tmp_path):
     asyncio.run(run())
 
 
+def test_bridge_falls_back_when_a_probe_listener_closes_before_the_request(tmp_path, monkeypatch):
+    async def run():
+        async def handler(reader, writer):
+            request = json.loads(await reader.readline())
+            if request.get("op") == "ping":
+                writer.write(json.dumps({
+                    "ok": True, "service": "freefall-control", "version": 1
+                }).encode() + b"\n")
+                await writer.drain()
+            writer.close()
+
+        listener = await asyncio.start_server(handler, "127.0.0.1", 0)
+        port = listener.sockets[0].getsockname()[1]
+        endpoint = tmp_path / "stale-after-probe.json"
+        endpoint.write_text(json.dumps({"port": port, "token": "tok-123"}), encoding="utf-8")
+        import freefall.mcp as mcp
+
+        monkeypatch.setattr(mcp.sys, "platform", "win32")
+        monkeypatch.setattr(mcp, "socket_path", lambda _port: endpoint)
+        bridge = Bridge()
+        try:
+            assert isinstance(await bridge.call("tasks"), list)
+        finally:
+            await bridge.close()
+            listener.close()
+            await listener.wait_closed()
+
+    asyncio.run(run())
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only end to end")
 def test_windows_serve_and_bridge_end_to_end(monkeypatch, tmp_path):
     import freefall.mcp as mcp

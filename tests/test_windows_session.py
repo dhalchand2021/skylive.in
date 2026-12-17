@@ -182,6 +182,24 @@ def test_failed_input_monitor_cannot_rearm_drive(tmp_path):
     asyncio.run(run())
 
 
+def test_exited_input_monitor_cannot_rearm_drive(tmp_path):
+    async def run():
+        client = make_client(tmp_path)
+        try:
+            await client.open(dict(mode="dry-run", speech=False), control=False)
+            client.monitor._thread = SimpleNamespace(is_alive=lambda: False)
+            client.session.consent = True
+            client.session.mode = "drive"
+            with pytest.raises(ValueError, match="monitoring"):
+                client.session.validate_mode("drive")
+            with pytest.raises(ValueError, match="monitoring"):
+                client.rearm()
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
 def test_native_lane_cleanup_does_not_wait_for_a_stuck_callback():
     async def run():
         lane = NativeLane("test-native-cleanup")
