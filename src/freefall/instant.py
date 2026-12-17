@@ -154,6 +154,18 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
     return ("cmd" if mac else "control", key)
 
 
+def shortcut_intent(name: str, platform: str | None) -> Intent:
+    """The press intent for a shortcut name (back, forward, reload, find,
+    new_tab, undo). Used by the grammar and the semantic router."""
+    return Intent("press", keys=_shortcut_keys(name, platform))
+
+
+def zoom_intent(direction: str, platform: str | None) -> Intent:
+    """The press intent for zoom in/out (cmd on macOS, ctrl elsewhere)."""
+    shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"
+    return Intent("press", keys=(shortcut, "=") if direction == "in" else (shortcut, "-"))
+
+
 _REPEAT = re.compile(
     r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
@@ -259,7 +271,7 @@ def match(
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None
-            return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+            return shortcut_intent(m.lastgroup, platform)
 
     if verb == "type" and rest:
         q = _quoted(rest)
@@ -334,8 +346,7 @@ def match(
 
     m = _ZOOM.match(low)
     if m:
-        shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"  # ctrl on Windows and Linux
-        return Intent("press", keys=(shortcut, "=") if m.group(1) == "in" else (shortcut, "-"))
+        return zoom_intent(m.group(1), platform)
 
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)

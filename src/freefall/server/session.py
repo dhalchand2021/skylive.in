@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import draw, instant, instant_router
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -1213,6 +1213,8 @@ class Session:
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
+            if intent is None and self.cfg.instant_router:
+                intent = await self.route_instant(text, app, decider)
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
@@ -1413,6 +1415,24 @@ class Session:
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
+
+    async def route_instant(self, text, app=None, decider=None):
+        """The semantic instant router: one fast choice decision maps a short
+        natural-language command onto an Intent the grammar could plan, or
+        None for the planner. Never raises: any failure sends the request to
+        the planner as before."""
+        try:
+            decision = get_decider(decider or self.cfg.decider, self.cfg)
+        except Exception:
+            return None
+        return await instant_router.route(
+            decision,
+            text,
+            app=app,
+            platform=self.platform,
+            pointer_known=self.request_pointer is not None,
+            timeout_s=self.cfg.instant_router_timeout_s,
+        )
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""

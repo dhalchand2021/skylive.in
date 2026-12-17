@@ -100,6 +100,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Each speculative next-turn request bills prompt tokens.
         "speculate",
         "speculate_max_calls",
+        # Semantic instant router adds one decider call to unmatched short text.
+        "instant_router",
+        "instant_router_timeout_s",
         "drive_allowed",
         "pointer",
         "dexter_url",
@@ -224,6 +227,10 @@ class Config:
     # Each discarded request bills prompt tokens; max_calls caps them per run.
     speculate: bool = True
     speculate_max_calls: int = 2
+    # Semantic instant-command router: one fast decider call for short requests
+    # the instant grammar did not match. Opt-in because it adds a model call.
+    instant_router: bool = False
+    instant_router_timeout_s: float = 0.8
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
@@ -653,6 +660,11 @@ def load_config(
         raise ConfigError("live_warm_seconds must be 0 (off) or more (check FREEFALL_LIVE_WARM_SECONDS)")
     if not 0 <= cfg.speculate_max_calls <= 100:
         raise ConfigError("speculate_max_calls must be between 0 and 100 (check FREEFALL_SPECULATE_MAX_CALLS)")
+    if not math.isfinite(cfg.instant_router_timeout_s) or not 0 < cfg.instant_router_timeout_s <= 10:
+        raise ConfigError(
+            "instant_router_timeout_s must be more than 0 and at most 10 "
+            "(check FREEFALL_INSTANT_ROUTER_TIMEOUT_S or the config file)"
+        )
     if cfg.planner_max_edge < 0:
         raise ConfigError("planner_max_edge must be 0 or more (0 = send frames as captured)")
     if cfg.frames_per_turn < 1:
