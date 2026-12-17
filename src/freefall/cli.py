@@ -129,6 +129,8 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "pi",
+        "traecli",
         "parakeet",
         "canary",
         "whisper",
@@ -569,7 +571,14 @@ def _model_fixes(
 ) -> None:
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
-    if not usable and sys.platform == "win32":
+    if vendor in ("pi", "traecli"):
+        from .providers.chatgpt import find_cli
+
+        if not find_cli(vendor, cfg):
+            fixes.append(
+                f"Could not find a trusted {vendor} CLI. Set FREEFALL_{vendor.upper()}_BIN to its absolute path."
+            )
+    elif not usable and sys.platform == "win32":
         fixes.append(
             "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
             "For an offline demo run freefall run --provider fake:demo --text hi"

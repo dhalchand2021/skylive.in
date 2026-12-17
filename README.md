@@ -395,6 +395,17 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
+| `pi:default` or `pi:<provider>/<model>` | Pi coding agent via stdio RPC, with tools, extensions, MCP and session saving disabled |
+| `traecli:default` or `traecli:<model>` | Trae CLI via its experimental app-server, with the same command checks as the Codex planner |
+
+On Linux or macOS, install and sign in to the chosen CLI separately. Select an image-capable model. Pi uses its own saved credentials and model configuration. Freefall strips API keys from the child environment. Either CLI may send frames and task text to its configured service. To override discovery, set `FREEFALL_PI_BIN` or `FREEFALL_TRAECLI_BIN` to a trusted absolute path.
+
+From this checkout, run one of the following commands to start the brain. The Linux client can then connect with `freefall-linux --fake --mode dry-run --text "Describe the picture"`. This uses a fixture image and can incur model charges.
+
+```bash
+freefall serve --provider pi:default --decider local --stt off
+freefall serve --provider traecli:default --decider local --stt off
+```
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 

@@ -1,4 +1,4 @@
-"""ChatGPT plan provider: plans through the user's own Codex CLI.
+"""App-server planners for the user's own Codex or Trae CLI.
 
 `chatgpt:` runs the Codex CLI the user already installed and signed in with
 (`codex login`), in app-server mode over stdio (JSON-RPC, one JSON object per
@@ -54,7 +54,7 @@ MAX_LINES_PER_CALL = 24
 MAX_LINE_CHARS = 2000
 
 TOOL_DESCRIPTION = (
-    "Hand Freefall the next command lines to run on the user's Mac. Each string is one command in the "
+    "Hand Freefall the next command lines to run on the user's computer. Each string is one command in the "
     'Freefall grammar from your instructions (for example: press cmd+t, click 412 230, type "hello", '
     'done "summary"). Freefall checks every line with its safety gate before anything happens.'
 )
@@ -79,7 +79,7 @@ TOOL_SPEC: dict[str, Any] = {
 }
 
 TOOL_PREAMBLE = (
-    "You are running inside Freefall through the Codex CLI. You have exactly one tool, "
+    "You are running inside Freefall. You have exactly one tool, "
     f"{TOOL_NAME}. Deliver this turn's command lines by calling {TOOL_NAME} once with all of them, "
     "then end your turn. Do not write the commands as chat text and do not use any other tool.\n\n"
 )
@@ -88,6 +88,9 @@ TOOL_PREAMBLE = (
 # has them (an unknown `--disable` name makes Codex refuse to start).
 DISABLE_FEATURES = (
     "shell_tool",
+    "code_mode",
+    "js_repl",
+    "skill_search",
     "unified_exec",
     "apps",
     "plugins",
@@ -127,7 +130,7 @@ INSTALL_HINT = (
 MODEL_NOT_ON_PLAN = re.compile(r"model_not_found|model is not supported|model[^.]{0,80}does not exist", re.I)
 
 
-def codex_error(prefix: str, err: Any, model: str | None) -> str:
+def codex_error(prefix: str, err: Any, model: str | None, label: str = "Codex") -> str:
     """Codex's error in plain words. Codex often passes the API's JSON body
     on as its message; the readable part is the inner message, which a
     200-character cut of the raw JSON can lose. A model the ChatGPT plan does
@@ -149,6 +152,8 @@ def codex_error(prefix: str, err: Any, model: str | None) -> str:
             code = str(inner.get("code") or "")
     out = f"{prefix}: {text[:300]}"
     if code == "model_not_found" or MODEL_NOT_ON_PLAN.search(raw):
+        if label == "Trae":
+            return out + " Check available models with `traecli models`."
         if model:
             out += f' Freefall asked Codex for "{model[:80]}". Set the model to "default" so Codex picks one your ChatGPT plan includes.'
         elif model == "":
@@ -248,10 +253,17 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
     current-folder entries are skipped). Every candidate must pass
     `trusted_executable`. Callers keep the returned path and use it for every
     Codex command they run."""
+    return find_cli("codex", config, env, home)
+
+
+def find_cli(
+    binary: str, config: Any = None, env: dict[str, str] | None = None, home: Path | None = None
+) -> str | None:
+    """Resolve only a fixed CLI name chosen by the adapter, never a model-supplied command."""
     if ownership_issue():
         return None
     env = os.environ if env is None else env
-    explicit = (getattr(config, "codex_bin", "") or env.get("FREEFALL_CODEX_BIN") or "").strip()
+    explicit = (getattr(config, f"{binary}_bin", "") or env.get(f"FREEFALL_{binary.upper()}_BIN") or "").strip()
     if explicit:
         p = os.path.expanduser(explicit)
         return trusted_executable(p) if os.path.isabs(p) else None
@@ -260,7 +272,7 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
+        found = trusted_executable(os.path.join(folder, binary))
         if found:
             return found
     return None
@@ -351,9 +363,6 @@ def available_features(codex: str, run: Callable[..., Any] = _run) -> set[str]:
     return {line.split()[0] for line in r.stdout.splitlines() if line.strip()}
 
 
-MCP_LIST_FAILED = "could not list Codex MCP servers, so Freefall cannot turn them off"
-
-
 def mcp_server_names(codex: str, run: Callable[..., Any] = _run, flags: Sequence[str] = ()) -> list[str] | None:
     """Names of every MCP server in the user's Codex config (only the names are
     kept), or None when the list cannot be read completely. `flags` are the
@@ -376,27 +385,24 @@ def mcp_server_names(codex: str, run: Callable[..., Any] = _run, flags: Sequence
     return names
 
 
-def launch_argv(codex: str, run: Callable[..., Any] = _run) -> list[str]:
+def launch_argv(codex: str, run: Callable[..., Any] = _run, *, label: str = "Codex") -> list[str]:
     """The locked-down `codex app-server` command line. Raises ProviderError when
     this Codex cannot be locked down (fail closed)."""
     features = available_features(codex, run)
     missing = [f for f in REQUIRED_DISABLED if f not in features]
     if missing:
         raise ProviderError(
-            f"this Codex CLI cannot turn off {', '.join(missing)}, so Freefall will not run it. "
-            "Update Codex (`codex --version`) and try again."
+            f"this {label} CLI cannot turn off {', '.join(missing)}, so Freefall will not run it. "
+            f"Update {label} and try again."
         )
     flags = [x for f in DISABLE_FEATURES if f in features for x in ("--disable", f)]
     names = mcp_server_names(codex, run, flags)
     if names is None:
-        raise ProviderError(MCP_LIST_FAILED)
+        raise ProviderError(f"could not list {label} MCP servers, so Freefall cannot turn them off")
     argv = [codex, "app-server", *flags, "-c", 'web_search="disabled"']
     for name in names:  # every server, also those already off: the override is what we can prove
         if not _BARE_KEY.match(name):
-            raise ProviderError(
-                f"cannot turn off the Codex MCP server {name!r} for Freefall; rename or disable "
-                "it in ~/.codex/config.toml"
-            )
+            raise ProviderError(f"cannot turn off the {label} MCP server {name!r} for Freefall. Rename or disable it.")
         argv += ["-c", f"mcp_servers.{name}.enabled=false"]
     return argv
 
@@ -410,7 +416,7 @@ def disabled_mcp_servers(argv: Sequence[str]) -> set[str]:
     }
 
 
-async def verify_no_mcp(client: "CodexClient", disabled: set[str]) -> None:
+async def verify_no_mcp(client: "CodexClient", disabled: set[str], label: str = "Codex") -> None:
     """Ask the running app-server which MCP servers it has. Every one must be a
     server Freefall turned off, with no tools. Anything else, or no answer,
     stops the provider before any thread starts (fail closed)."""
@@ -422,23 +428,18 @@ async def verify_no_mcp(client: "CodexClient", disabled: set[str]) -> None:
         try:
             page = await client.request("mcpServerStatus/list", params, timeout=30)
         except ProviderError as exc:
-            raise ProviderError(
-                f"could not confirm that Codex MCP servers are off ({exc}), so Freefall will not use this Codex"
-            ) from exc
+            raise ProviderError(f"could not confirm that {label} MCP servers are off ({exc})") from exc
         data = page.get("data") if isinstance(page, dict) else None
         if not isinstance(data, list):
-            raise ProviderError("could not confirm that Codex MCP servers are off (unexpected answer)")
+            raise ProviderError(f"could not confirm that {label} MCP servers are off (unexpected answer)")
         for server in data:
             name = server.get("name") if isinstance(server, dict) else None
             if name not in disabled or server.get("tools"):
-                raise ProviderError(
-                    f"the Codex MCP server {name!r} is still on, so Freefall will not use this Codex. "
-                    "Disable it in ~/.codex/config.toml"
-                )
+                raise ProviderError(f"the {label} MCP server {name!r} is still on. Disable it before using Freefall.")
         cursor = page.get("nextCursor")
         if not cursor:
             return
-    raise ProviderError("could not confirm that Codex MCP servers are off (too many pages)")
+    raise ProviderError(f"could not confirm that {label} MCP servers are off (too many pages)")
 
 
 # ---------------------------------------------------------------------- transport
@@ -472,7 +473,7 @@ def _kill_leftovers() -> None:
 
 
 class ProcessTransport(Transport):
-    """Runs the Codex CLI as a child process and speaks JSON-RPC on its stdio."""
+    """Newline-delimited JSON over a local CLI subprocess."""
 
     def __init__(self, argv: list[str], cwd: str | None = None, env: dict[str, str] | None = None):
         self.argv, self.cwd = argv, cwd
@@ -493,7 +494,7 @@ class ProcessTransport(Transport):
                 limit=32 * 1024 * 1024,
             )
         except OSError as exc:
-            raise ProviderError(f"could not start the Codex CLI ({exc.strerror or exc})") from exc
+            raise ProviderError(f"could not start the planner CLI ({exc.strerror or exc})") from exc
         _LIVE_PIDS.add(self.proc.pid)
         self._err_task = asyncio.create_task(self._drain_stderr())
 
@@ -507,12 +508,12 @@ class ProcessTransport(Transport):
 
     async def send(self, msg: dict) -> None:
         if not self.proc or not self.proc.stdin or self.proc.stdin.is_closing():
-            raise ProviderError("the Codex CLI is not running")
+            raise ProviderError("the planner CLI is not running")
         self.proc.stdin.write((json.dumps(msg, separators=(",", ":")) + "\n").encode())
         try:
             await self.proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
-            raise ProviderError("the Codex CLI closed its input") from exc
+            raise ProviderError("the planner CLI closed its input") from exc
 
     async def recv(self) -> dict | None:
         assert self.proc and self.proc.stdout
@@ -556,7 +557,8 @@ class CodexClient:
     """JSON-RPC client for `codex app-server`. Routes server requests and
     notifications to the thread they belong to."""
 
-    def __init__(self, transport: Transport):
+    def __init__(self, transport: Transport, label: str = "Codex"):
+        self.label = label
         self.t = transport
         self._next = 0
         self._pending: dict[Any, asyncio.Future] = {}
@@ -599,7 +601,7 @@ class CodexClient:
         finally:
             self.closed = True
             gone = ProviderError(
-                "the Codex CLI stopped" + (f": {self.t.stderr_tail()}" if self.t.stderr_tail() else "")
+                "the app-server stopped" + (f": {self.t.stderr_tail()}" if self.t.stderr_tail() else "")
             )
             for fut in self._pending.values():
                 if not fut.done():
@@ -613,7 +615,7 @@ class CodexClient:
 
     async def request(self, method: str, params: dict, timeout: float = 60) -> Any:
         if self.closed:
-            raise ProviderError("the Codex CLI is not running")
+            raise ProviderError("the planner CLI is not running")
         self._next += 1
         rid = self._next
         fut = asyncio.get_running_loop().create_future()
@@ -626,10 +628,10 @@ class CodexClient:
                 msg = await fut
         except TimeoutError as exc:
             self._pending.pop(rid, None)
-            raise ProviderError(f"the Codex CLI did not answer {method} in {timeout:.0f} s") from exc
+            raise ProviderError(f"the app-server did not answer {method} in {timeout:.0f} s") from exc
         if "error" in msg:
             err = msg["error"] if isinstance(msg["error"], dict) else {}
-            raise ProviderError(codex_error(f"Codex {method} failed", err, None))
+            raise ProviderError(codex_error(f"{self.label} {method} failed", err, None, self.label))
         return msg.get("result")
 
     async def reply(self, request: dict, result: Any = None, error: dict | None = None) -> None:
@@ -663,7 +665,11 @@ _LOCKS: dict[tuple[str, ...], tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = 
 
 
 async def shared_client(
-    argv: list[str], cwd: str | None, transport_factory: Callable[[list[str], str | None], Transport] | None = None
+    argv: list[str],
+    cwd: str | None,
+    transport_factory: Callable[[list[str], str | None], Transport] | None = None,
+    *,
+    label: str = "Codex",
 ) -> CodexClient:
     loop = asyncio.get_running_loop()
     key = tuple(argv)
@@ -679,10 +685,10 @@ async def shared_client(
             transport = ProcessTransport(argv, cwd)
         if hasattr(transport, "start"):
             await transport.start()
-        client = CodexClient(transport)
+        client = CodexClient(transport, label)
         try:
             await client.start()
-            await verify_no_mcp(client, disabled_mcp_servers(argv))
+            await verify_no_mcp(client, disabled_mcp_servers(argv), label)
         except BaseException:
             await client.close()
             raise
@@ -691,6 +697,8 @@ async def shared_client(
             # start, so after `codex login` the next request must start a new
             # one to see it (public #1533).
             await client.close()
+            if label == "Trae":
+                raise ProviderError("Trae CLI is not signed in. Run `traecli login`.")
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
         _CLIENTS[key] = client
         return client
@@ -750,6 +758,7 @@ class ChatGPTProvider:
         model: str = "",
         *,
         codex_bin: str | None = None,
+        vendor: str = "chatgpt",
         workdir: str | None = None,
         effort: str = "low",
         argv: list[str] | None = None,
@@ -757,7 +766,8 @@ class ChatGPTProvider:
         turn_timeout_s: float = 90.0,
     ):
         self.model = "" if model in ("", "default") else model
-        self.name = f"chatgpt:{self.model or 'default'}"
+        self.name = f"{vendor}:{self.model or 'default'}"
+        self.label = "Trae" if vendor == "traecli" else "Codex"
         self.codex_bin = codex_bin
         self.workdir = workdir
         self.effort = effort
@@ -769,18 +779,17 @@ class ChatGPTProvider:
     def _launch(self) -> list[str]:
         if self._argv is None:
             if not self.codex_bin:
+                if self.label == "Trae":
+                    raise ProviderError("Freefall needs a trusted traecli executable. Check FREEFALL_TRAECLI_BIN.")
                 raise ProviderError(ownership_issue() or INSTALL_HINT)
-            self._argv = launch_argv(self.codex_bin)
+            self._argv = launch_argv(self.codex_bin, label=self.label)
         return self._argv
 
     async def _client(self) -> CodexClient:
         argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
         if self.workdir:
             Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
-        client = await shared_client(argv, self.workdir, self._factory)
-        if not client.account:
-            raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
-        return client
+        return await shared_client(argv, self.workdir, self._factory, label=self.label)
 
     async def warm(self) -> None:
         """Start the shared app-server now (no thread, no turn, nothing sent
@@ -818,7 +827,7 @@ class ChatGPTProvider:
         started = await client.request("thread/start", self._thread_params(instructions))
         thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not thread_id:
-            raise ProviderError("Codex thread/start returned no thread id")
+            raise ProviderError("app-server thread/start returned no thread id")
         queue = client.subscribe(thread_id)
         turn_id = ""
         finished = False
@@ -852,7 +861,7 @@ class ChatGPTProvider:
                     msg = await queue.get()
                 if msg is None:
                     raise ProviderError(
-                        "the Codex CLI stopped mid-turn"
+                        "the app-server stopped mid-turn"
                         + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else "")
                     )
                 method = msg.get("method")
@@ -886,14 +895,14 @@ class ChatGPTProvider:
                         continue
                     await self._deny(client, msg)
                     raise ProviderError(
-                        f"Codex asked for {method or 'a tool'}, which Freefall does not allow; the step was stopped"
+                        f"{self.label} asked for {method or 'a tool'}, which Freefall does not allow; the step was stopped"
                     )
                 if method == "item/started":
                     kind = (params.get("item") or {}).get("type")
                     tool = (params.get("item") or {}).get("tool")
                     if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and tool != TOOL_NAME):
                         raise ProviderError(
-                            f"Codex started a {kind} step, which Freefall does not allow; the step was stopped"
+                            f"{self.label} started a {kind} step, which Freefall does not allow; the step was stopped"
                         )
                 elif method == "item/agentMessage/delta":
                     text.append(str(params.get("delta") or ""))
@@ -903,7 +912,7 @@ class ChatGPTProvider:
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
-                    raise ProviderError(codex_error("Codex error", err, self.model))
+                    raise ProviderError(codex_error(f"{self.label} error", err, self.model, self.label))
                 elif method == "error":
                     # Codex retries the request but continues the reply: a
                     # tool call it finished was saved before it ran, so the
@@ -918,7 +927,7 @@ class ChatGPTProvider:
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
                         err = t.get("error") or {}
-                        raise ProviderError(codex_error("Codex turn failed", err, self.model))
+                        raise ProviderError(codex_error(f"{self.label} turn failed", err, self.model, self.label))
                     break
             if not sent_lines and "".join(text).strip():
                 # The model wrote its lines as chat text: the parser and the
@@ -926,7 +935,7 @@ class ChatGPTProvider:
                 self.timing.mark_token()
                 yield "".join(text).strip() + "\n"
         except TimeoutError as exc:
-            raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
+            raise ProviderError(f"the {self.label} turn took longer than {self.turn_timeout_s:.0f} s") from exc
         finally:
             client.unsubscribe(thread_id)
             if turn_id and not finished and not client.closed:
@@ -952,11 +961,12 @@ class ChatGPTProvider:
             await client.reply(msg, error={"code": -32601, "message": "not supported by Freefall"})
 
 
-def create(model: str, config: Any) -> ChatGPTProvider:
+def create(model: str, config: Any, vendor: str = "chatgpt") -> ChatGPTProvider:
     data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser()
     return ChatGPTProvider(
         model,
-        codex_bin=find_codex(config),
-        workdir=str(data_dir / "chatgpt-workdir"),
-        effort=getattr(config, "codex_effort", "low"),
+        vendor=vendor,
+        codex_bin=find_cli("traecli", config) if vendor == "traecli" else find_codex(config),
+        workdir=str(data_dir / f"{vendor}-workdir"),
+        effort="" if vendor == "traecli" else getattr(config, "codex_effort", "low"),
     )
