@@ -428,10 +428,15 @@ class SessionBrain(Brain):
         name = self.executor.s.state.get("frontmost_app")
         return name if isinstance(name, str) else None
 
-    def notes_app(self):
+    def notes_app(self, front=None):
         """The target app when the session has one (input goes only there),
         else the app the client reports in front."""
-        return self.executor.s.target_app or self.frontmost_app()
+        if self.executor.s.target_app:
+            return self.executor.s.target_app
+        # Whole screen: the app being worked in (its element table names it), else the one in front.
+        if self.table is not None and self.table.app:
+            return self.table.app
+        return front if front is not None else self.frontmost_app()
 
     def clicks_keep_app(self):
         """Keys go to the target's process whatever a click hits: Background

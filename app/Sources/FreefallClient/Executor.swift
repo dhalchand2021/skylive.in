@@ -747,7 +747,6 @@ public final class Executor {
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
-
     /// With a target app, `open` may only bring that app forward.
     func isTargetApp(_ path: String) -> Bool {
         guard let t = targetApp?.lowercased() else { return true }
@@ -866,7 +865,13 @@ public final class Executor {
     /// The running process for an app bundle path. Replaceable in tests.
     public var runningPID: (String) -> pid_t? = { path in
         let url = URL(fileURLWithPath: path).standardizedFileURL
-        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url }?.processIdentifier
+        let apps = NSWorkspace.shared.runningApplications
+        if let app = apps.first(where: { $0.bundleURL?.standardizedFileURL == url }) { return app.processIdentifier }
+        // System apps such as Safari run from a cryptex path
+        // (/System/Volumes/Preboot/Cryptexes/...), not the /Applications path
+        // `open` resolves: match the bundle identifier instead.
+        guard let id = Bundle(url: url)?.bundleIdentifier else { return nil }
+        return apps.first(where: { $0.bundleIdentifier == id })?.processIdentifier
     }
 
     /// The app a Background `open` launched that was not in the running list
@@ -907,7 +912,15 @@ public final class Executor {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+        // Whole screen (no target app): the app the element was read from, while it still runs.
+        let pid: pid_t
+        if let name = targetApp {
+            guard let p = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+            pid = p
+        } else {
+            guard NSRunningApplication(processIdentifier: expected.pid) != nil else { return fail("no_target_app") }
+            pid = expected.pid
+        }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }

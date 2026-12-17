@@ -8,6 +8,19 @@ import FreefallCore
 /// read, never another app; password fields and what is under them are never
 /// listed; elements whose top-left is not on the frame are skipped.
 public enum ElementReader {
+    /// Electron and Chromium apps (Mattermost, Slack, VS Code) build
+    /// their accessibility tree only when asked: set AXManualAccessibility once
+    /// per process. Other apps ignore the attribute.
+    private static var electronAsked = Set<pid_t>()
+    private static let electronLock = NSLock()
+    static func enableElectronAccessibility(_ pid: pid_t) {
+        electronLock.lock()
+        let first = electronAsked.insert(pid).inserted
+        electronLock.unlock()
+        guard first else { return }
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+
     /// Roles the model acts on directly (listed first).
     static let actionable: Set<String> = AXNode.textRoles.union(AXNode.pressRoles).union(["AXCell", "AXRow"])
 
@@ -23,6 +36,7 @@ public enum ElementReader {
     public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit)
         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
     {
+        if let app { enableElectronAccessibility(app.processIdentifier) }
         let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000)
         let entries: [ElementEntry<AXNode>] = found.compactMap { node, info in
             guard let snap = snapshot(node) else { return nil }

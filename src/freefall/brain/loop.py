@@ -1757,6 +1757,7 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        front = self.frontmost_app()  # read once: the context and the notes use the same reading
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1774,8 +1775,10 @@ class Brain:
             space=self.space,
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
+            elements_app=table.app if table else "",
+            frontmost=front,
             guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            app_notes=self.app_notes.for_app(self.notes_app(front)) if self.app_notes else None,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -2262,9 +2265,13 @@ class Brain:
             return None
         return bundles.pop() if len(bundles) == 1 and None not in bundles else None
 
-    def notes_app(self) -> str | None:
+    def notes_app(self, front: str | None = None) -> str | None:
         """The app whose notes this turn may see (None: no notes)."""
-        return self.frontmost_app()
+        # Whole screen: the app being worked in (its element table names it),
+        # which can be behind the app in front.
+        if self.table is not None and self.table.app:
+            return self.table.app
+        return front if front is not None else self.frontmost_app()
 
     def _app_check(self) -> str | None:
         """After `open "X"`: why the screen does not show X in front, or None.
