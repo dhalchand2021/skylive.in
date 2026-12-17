@@ -1012,6 +1012,8 @@ async def _run_async(args, cfg: Config) -> int:
             max_tokens=cfg.max_tokens,
             frames_per_turn=cfg.frames_per_turn,
             planner_max_edge=cfg.planner_max_edge,
+            speculate=cfg.speculate,
+            speculate_max_calls=cfg.speculate_max_calls,
             app_response_timeout_s=cfg.app_response_timeout_s,
             coordinate_space=cfg.coordinate_space,
             language=cfg.stt_language,

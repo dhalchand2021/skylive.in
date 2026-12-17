@@ -97,6 +97,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_local",
         "risk_cache",
         "confirmations",
+        # Each speculative next-turn request bills prompt tokens.
+        "speculate",
+        "speculate_max_calls",
         "drive_allowed",
         "pointer",
         "dexter_url",
@@ -215,6 +218,12 @@ class Config:
     # this are downscaled for the model (fewer vision tokens), and pixel
     # commands/element centres are scaled back to the captured frame. 0: off.
     planner_max_edge: int = 1024
+    # Speculative next-turn prefill: while the screen reacts to an action,
+    # start the next planner request on the newest frame; it is used only when
+    # the exact next prompt, frame and images match (otherwise closed unused).
+    # Each discarded request bills prompt tokens; max_calls caps them per run.
+    speculate: bool = True
+    speculate_max_calls: int = 2
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
@@ -627,6 +636,8 @@ def load_config(
         )
     if not math.isfinite(cfg.live_warm_seconds) or cfg.live_warm_seconds < 0:
         raise ConfigError("live_warm_seconds must be 0 (off) or more (check FREEFALL_LIVE_WARM_SECONDS)")
+    if not 0 <= cfg.speculate_max_calls <= 100:
+        raise ConfigError("speculate_max_calls must be between 0 and 100 (check FREEFALL_SPECULATE_MAX_CALLS)")
     if cfg.planner_max_edge < 0:
         raise ConfigError("planner_max_edge must be 0 or more (0 = send frames as captured)")
     if cfg.frames_per_turn < 1:

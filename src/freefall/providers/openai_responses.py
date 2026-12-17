@@ -36,6 +36,7 @@ def inputs(messages, images):
 
 
 class OpenAIResponses:
+    supports_speculation = True
     supports_images = True
     supports_audio_in = False
 

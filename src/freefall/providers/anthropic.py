@@ -35,6 +35,7 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
 
 
 class AnthropicProvider:
+    supports_speculation = True
     supports_images = True
     supports_audio_in = False
 
