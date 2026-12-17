@@ -861,6 +861,21 @@ fn bash_reading(t: &[char], cut: bool, keep: &Regex, legacy: bool) -> String {
     out
 }
 
+/// Remove every `\` followed by a character in `LINE_BREAKS`
+/// (`_CONTINUATION.sub("", text)` in `freefall/safety/gate.py`).
+pub(crate) fn strip_continuations(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(|next| LINE_BREAKS.contains(next)) {
+            chars.next();
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Python `ansi_c_strings_v1`: main's `$'...'` reading before #340
 /// (`\xHH` and octal escapes in a body of word characters, `.`, `/` and
 /// `-`, cut at a NUL). [`normalize_for_deny`] checks it with the others, so
@@ -973,6 +988,12 @@ pub const ESCAPED_REASON: &str = "types text spelled in escape codes";
 /// spanning two readings.
 pub const READINGS_SEP: &str = "\n;\n";
 
+/// The text as the shell reads it after a backslash before a line break:
+/// both gone, the lines joined with nothing between them (`su\` Return `do`
+/// is `sudo`). Any character that types as Return counts, and so does CR LF.
+pub fn join_continuations(text: &str) -> String {
+    strip_continuations(&text.replace("\\\r\n", ""))
+}
 /// Undo shell obfuscation for the deny check only; the typed text is unchanged.
 pub fn normalize_for_deny(text: &str) -> String {
     let n = normalizer();
@@ -1830,5 +1851,17 @@ mod tests {
         }
         // A decoded separator is "_"; a decoded word character stays.
         assert_eq!(normalize_for_deny("a$'\\x0a'b $'\\x3b' $'\\x41'"), "a_b _ A");
+    }
+
+    #[test]
+    fn join_continuations_joins_across_every_line_break_and_crlf() {
+        assert_eq!(join_continuations("su\\\ndo ls"), "sudo ls");
+        assert_eq!(join_continuations("su\\\r\ndo ls"), "sudo ls");
+        assert_eq!(join_continuations("\\\\\n"), "\\");
+        assert_eq!(join_continuations("\\\\\r\n\n"), "");
+        for &brk in LINE_BREAKS {
+            let split = format!("su\\{brk}do ls");
+            assert_eq!(join_continuations(&split), "sudo ls", "U+{:04X}", brk as u32);
+        }
     }
 }
