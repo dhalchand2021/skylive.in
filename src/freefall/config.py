@@ -531,6 +531,21 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
 ROUTING_VENDORS = frozenset({"openrouter", "vercel"})
 # Specs that wrap another spec: "structured:<provider spec>", "jev:openrouter:<model>".
 WRAPPING_VENDORS = {"structured": "structured", "jev": "jev", "typesafe": "jev"}
+# Composite deciders: "composite:<primary>|<fallback>[|...]".
+COMPOSITE_DECIDER_VENDORS = frozenset({"composite", "cascade"})
+
+
+def composite_parts(spec: str) -> list[str] | None:
+    """The primary and fallback decider specs of a composite spec, or None.
+
+    A composite needs at least two non-empty parts separated by `|`:
+    `composite:jev:openrouter:typesafe/jev-1.14|openai:gpt-6-luna`.
+    """
+    vendor, rest = split_spec(spec)
+    if vendor not in COMPOSITE_DECIDER_VENDORS:
+        return None
+    parts = [part.strip() for part in rest.split("|")]
+    return parts if len(parts) >= 2 and all(parts) else None
 
 
 def _service(spec: str) -> tuple[str, ...]:

@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import httpx
 
+from .base import MalformedDecision
 from .structured import answers, levels, validate
 
 
@@ -96,7 +97,10 @@ class JevDecider:
                 headers=headers,
             )
             response.raise_for_status()
-            return systemone_answers(questions, response.json(), self.name, start)
+            try:
+                return systemone_answers(questions, response.json(), self.name, start)
+            except (ValueError, TypeError, RecursionError):
+                raise MalformedDecision("TypeSafe Jev sent no usable answers") from None
 
 
 def create(model, config):
