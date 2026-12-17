@@ -460,17 +460,25 @@ impl Rules {
             return true; // `hold return` presses the focused button like `press return`
         }
         if on && verb == "hold" && key != Some("mouse") {
-            // A held key goes down like a press; a modifier or a navigation key alone does nothing.
-            return !cmd.modifier.unwrap_or(false) && !key.is_some_and(|k| SAFE_KEYS.contains(&k));
+            // A held key goes down like a press; a modifier or a navigation key
+            // alone does nothing, but combining with held keys makes a chord.
+            let down = self.keys_down(cmd, held);
+            if cmd.modifier.unwrap_or(false) && down.iter().all(|k| MODIFIER_KEYS.contains(&k.as_str())) {
+                return false;
+            }
+            return !(key.is_some_and(|k| SAFE_KEYS.contains(&k))
+                && down.iter().all(|k| SAFE_KEYS.contains(&k.as_str())));
         }
         if !on || !CHECK_VERBS.contains(&verb) {
             return false;
         }
         if verb == "press" {
-            let keys: BTreeSet<String> = cmd.keys.iter().flatten().cloned().collect();
-            let all_safe = keys.iter().all(|k| SAFE_KEYS.contains(&k.as_str()));
-            let safe_combo = self.safe_combos().iter().any(|c| set(c) == keys);
-            return !(all_safe || safe_combo);
+            let own: BTreeSet<String> = cmd.keys.iter().flatten().cloned().collect();
+            let down = self.keys_down(cmd, held);
+            let is_safe = |ks: &BTreeSet<String>| {
+                ks.iter().all(|k| SAFE_KEYS.contains(&k.as_str())) || self.safe_combos().iter().any(|c| set(c) == *ks)
+            };
+            return !(is_safe(&own) && is_safe(&down));
         }
         true
     }
@@ -726,6 +734,56 @@ mod tests {
             (v.action, v.reason.as_str()),
             (Action::Allow, "starts another Freefall agent (confirmations off)")
         );
+    }
+
+    #[test]
+    fn held_keys_trigger_risk_check_for_split_chords() {
+        let hold = |key: &str, modifier: bool| Command {
+            verb: "hold".into(),
+            key: Some(key.into()),
+            modifier: Some(modifier),
+            ..Command::default()
+        };
+        let s = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        let mac = Rules::new(Platform::Macos);
+        let win = Rules::new(Platform::Windows);
+        let lin = Rules::new(Platform::Linux);
+
+        // Safe navigation keys and safe combos combined with held keys need a risk check.
+        assert!(mac.needs_risk_check(&press(&["left"]), &s(&["cmd"])));
+        assert!(mac.needs_risk_check(&press(&["escape"]), &s(&["cmd"])));
+        assert!(mac.needs_risk_check(&press(&["left"]), &s(&["rightcmd"])));
+        assert!(mac.needs_risk_check(&press(&["cmd", "c"]), &s(&["option"])));
+        assert!(mac.needs_risk_check(&press(&["cmd", "c"]), &s(&["shift"])));
+        assert!(win.needs_risk_check(&press(&["left"]), &s(&["option"])));
+        assert!(lin.needs_risk_check(&press(&["left"]), &s(&["option"])));
+        assert!(win.needs_risk_check(&press(&["escape"]), &s(&["control"])));
+        assert!(win.needs_risk_check(&press(&["escape"]), &s(&["control", "shift"])));
+        assert!(win.needs_risk_check(&press(&["tab"]), &s(&["cmd"])));
+        assert!(win.needs_risk_check(&press(&["control", "c"]), &s(&["shift"])));
+
+        // Holding a navigation key onto a held modifier, or a modifier onto a held key.
+        assert!(mac.needs_risk_check(&hold("left", false), &s(&["cmd"])));
+        assert!(win.needs_risk_check(&hold("escape", false), &s(&["control"])));
+        assert!(mac.needs_risk_check(&hold("cmd", true), &s(&["left"])));
+        assert!(win.needs_risk_check(&hold("cmd", true), &s(&["e"])));
+
+        // Unreadable client.state.held fails closed on safe keys/combos too.
+        let corrupt: Vec<String> = reported_held(None, false).into_iter().collect();
+        assert!(mac.needs_risk_check(&press(&["left"]), &corrupt));
+        assert!(mac.needs_risk_check(&press(&["cmd", "c"]), &corrupt));
+        assert!(mac.needs_risk_check(&hold("up", false), &corrupt));
+        assert!(!mac.needs_risk_check(&hold("cmd", true), &corrupt));
+
+        // Controls: modifiers alone, plain navigation, safe split combos, and monotonicity.
+        assert!(!mac.needs_risk_check(&hold("cmd", true), &[]));
+        assert!(!mac.needs_risk_check(&hold("shift", true), &s(&["cmd"])));
+        assert!(!mac.needs_risk_check(&hold("up", false), &[]));
+        assert!(!mac.needs_risk_check(&press(&["right"]), &s(&["left"])));
+        assert!(!mac.needs_risk_check(&press(&["tab"]), &s(&["cmd"])));
+        assert!(!win.needs_risk_check(&press(&["tab"]), &s(&["option"])));
+        assert!(mac.needs_risk_check(&press(&["a"]), &s(&["cmd"])));
+        assert!(win.needs_risk_check(&press(&["c"]), &s(&["control"])));
     }
 
     #[test]

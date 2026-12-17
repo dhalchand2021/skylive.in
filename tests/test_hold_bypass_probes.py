@@ -99,7 +99,7 @@ def test_holding_a_key_that_is_not_a_modifier_gets_a_risk_check():
     async def go():
         decider = FakeDecider({"risk": 4})
         g = SafetyGate(decider, live=True, platform="macos")
-        for line in ("hold cmd", "hold shift", "hold up", "release all"):
+        for line in ("hold cmd", "hold shift", "release all", "hold up", "release all"):
             assert (await g.check(parse_line(line))).action == "allow"
         assert decider.calls == []
         held = await g.check(parse_line("hold delete"), None, "Task: clear the list")  # nothing else held
@@ -107,6 +107,90 @@ def test_holding_a_key_that_is_not_a_modifier_gets_a_risk_check():
 
     calls, held = asyncio.run(go())
     assert calls and held.action == "deny" and "not confirmed" in held.reason
+
+
+@pytest.mark.parametrize(
+    "platform, held, line",
+    [
+        # Safe navigation keys become chords under held modifiers.
+        ("macos", ["cmd"], "press left"),
+        ("macos", ["cmd"], "press escape"),
+        ("macos", ["rightcmd"], "press left"),
+        ("windows", ["option"], "press left"),
+        ("linux", ["option"], "press left"),
+        ("windows", ["control"], "press escape"),
+        ("windows", ["control", "shift"], "press escape"),
+        ("windows", ["cmd"], "press tab"),
+        ("linux", ["cmd"], "press tab"),
+        # Safe combos joined by an extra held modifier are no longer safe combos.
+        ("macos", ["option"], "press cmd+c"),
+        ("macos", ["shift"], "press cmd+c"),
+        ("windows", ["shift"], "press ctrl+c"),
+        ("linux", ["option"], "press ctrl+c"),
+        # Holding a navigation key under a held modifier, or a modifier onto a held key.
+        ("macos", ["cmd"], "hold left"),
+        ("windows", ["option"], "hold left"),
+        ("windows", ["control"], "hold escape"),
+        ("macos", ["left"], "hold cmd"),
+        ("windows", ["e"], "hold cmd"),
+        ("macos", ["cmd", "shift"], "hold up"),
+    ],
+)
+def test_held_keys_trigger_risk_check_for_split_chords(monkeypatch, platform, held, line):
+    as_brain_host(monkeypatch, platform)
+    cmd = parse_line(line)
+    g = SafetyGate(FakeDecider({"risk": 4}), live=True, platform=platform)
+    assert g.needs_risk_check(cmd, held)
+    g.held = set(held)
+    assert g.needs_risk_check(cmd)
+    verdict = asyncio.run(g.check(cmd, None, "Task: review document"))
+    assert verdict.action == "deny" and "not confirmed" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "platform, held, line, expected",
+    [
+        # Plain modifiers and plain navigation keys stay unchecked.
+        ("macos", [], "hold cmd", False),
+        ("macos", ["cmd"], "hold shift", False),
+        ("macos", [], "hold up", False),
+        ("macos", ["left"], "press right", False),
+        # Split chords that match a platform safe combo stay unchecked.
+        ("macos", ["cmd"], "press tab", False),
+        ("macos", ["shift"], "press tab", False),
+        ("windows", ["option"], "press tab", False),
+        ("windows", ["shift"], "press tab", False),
+        # Monotonicity: a non-safe press stays checked even if held keys form a safe combo.
+        ("macos", ["cmd"], "press a", True),
+        ("windows", ["control"], "press c", True),
+    ],
+)
+def test_held_keys_risk_check_controls(monkeypatch, platform, held, line, expected):
+    as_brain_host(monkeypatch, platform)
+    g = SafetyGate(FakeDecider({"risk": 0}), platform=platform)
+    assert g.needs_risk_check(parse_line(line), held) is expected
+
+
+@pytest.mark.parametrize(
+    "platform, reported, line",
+    [
+        ("windows", ["option"], "press left"),
+        ("windows", ["control"], "press escape"),
+        ("macos", "cmd", "press left"),  # unreadable held report fails closed
+        ("macos", "cmd", "press cmd+c"),
+        ("macos", "cmd", "hold up"),
+    ],
+)
+def test_reported_held_keys_trigger_risk_check(monkeypatch, platform, reported, line):
+    as_brain_host(monkeypatch, platform)
+    s = Session(Config(decider="fake"))
+    try:
+        s.platform = platform
+        s.state["held"] = reported
+        g = WireGate(s, FakeDecider({"risk": 4}))
+        assert g.needs_risk_check(parse_line(line))
+    finally:
+        s.tasks.close()
 
 
 # ------------------------------------------------ the client's held keys (WireGate)
