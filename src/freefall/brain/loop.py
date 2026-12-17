@@ -60,6 +60,8 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
+from . import evidence
+from .evidence import ActionEvidence
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
@@ -166,6 +168,10 @@ class BrainConfig:
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    # Full-frame images per provider request (current + causal evidence,
+    # not counting inspect crops). The selector keeps the current frame
+    # and the highest-value evidence within it.
+    evidence_images: int = 4
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
     verify_done: bool = True
@@ -1728,13 +1734,47 @@ class Brain:
                 and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
             ):
                 t.feedback_t = request_t
+        # Evidence selection (#1661): the request's images are the current
+        # frame plus causal evidence still in the ring — an action's
+        # baseline and its observed effect — never recency alone.
+        by_seq = {f.seq: f for f in self.ring.latest(64)}
+        by_seq.setdefault(frame.seq, frame)
+        ev_actions = [
+            ActionEvidence(
+                action_id=f"{t.turn}.{t.index}",
+                command=t.command,
+                dispatched_t=t.dispatched_t,
+                baseline_seq=t.extra.get("baseline_seq"),
+                first_reaction_seq=t.extra.get("app_frame_seq"),
+                outcome="failed" if t.extra.get("error") else ("ack" if t.extra.get("app_frame_seq") else "unknown"),
+            )
+            for t in self.timings
+            if t.dispatched_t is not None
+            and t.extra.get("verdict") != "deny"
+            and not t.extra.get("skipped")
+            and (t.extra.get("app_frame_seq") is not None or t.turn == turn - 1)
+        ]
+        packet = evidence.select(
+            current=frame,
+            ring=list(by_seq.values()),
+            actions=ev_actions,
+            recents=[f for f in frames if f.seq != frame.seq],
+            limit=self.cfg.evidence_images,
+        )
+        if len(packet.frames) > 1:
+            self.feedback.append(
+                "Evidence images: "
+                + "; ".join(f"image {i} is {p.role} ({p.reason})" for i, p in enumerate(packet.frames, 1))
+                + f". Image {len(packet.frames)} shows the current screen: X Y coordinates are in it."
+            )
+        self._log("evidence", turn=turn, picks=packet.picks_log, limit=packet.limit, reduced=packet.reduced)
         if self.extra_images:
             # The number of full screenshots is only known on this turn.
             zooms = ". ".join(
-                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
+                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(packet.frames) + 1)
             )
             self.feedback.append(
-                f"Use image {len(frames)} for screen coordinates. "
+                f"Use image {len(packet.frames)} for screen coordinates. "
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
         cursor_px = self._cursor_px(frame)
@@ -1765,7 +1805,7 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
-        images = list(frames) + self.extra_images
+        images = [by_seq[p.seq] for p in packet.frames] + self.extra_images
         self.extra_images = []
         prompt = system_prompt(
             self.space,
@@ -1869,6 +1909,9 @@ class Brain:
                     line_start_t=ls if ls is not None else now,
                     line_done_t=now,
                 )
+                # The frame the planner saw when it wrote this line: the
+                # action's evidence baseline (evidence.select).
+                t.extra["baseline_seq"] = frame.seq
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
@@ -2058,8 +2101,25 @@ class Brain:
                 self._log("replan_skipped", frame_seq=f.seq, why="same elements, area already changing")
                 continue
             plan = "; ".join(self.confirmed[-6:]) or self.task
+            # The frame the plan was written for plus the anomaly frame:
+            # the decider compares them instead of judging one new image.
+            packet = evidence.select(current=f, baseline=base, ring=self.ring.latest(64), limit=2)
+            ring_by_seq = {g.seq: g for g in self.ring.latest(64)}
+            if base is not None:
+                ring_by_seq.setdefault(base.seq, base)
+            ring_by_seq.setdefault(f.seq, f)
+            imgs = [ring_by_seq[p.seq] for p in packet.frames]
             answers = await self._decide(
-                [dq.needs_replan()], text=f"Task: {self.task}\nPlan so far: {plan}", images=[f]
+                [dq.needs_replan()],
+                text=(
+                    f"Task: {self.task}\nPlan so far: {plan}"
+                    + (
+                        f"\nImage 1 is the screen the plan was written for; image {len(packet.frames)} is the screen now."
+                        if len(packet.frames) > 1
+                        else ""
+                    )
+                ),
+                images=imgs,
             )
             if answers and (answers[0].probability or 0) >= 0.6:
                 self.print(f"needs_replan p={answers[0].probability:.2f}: stopping this turn")

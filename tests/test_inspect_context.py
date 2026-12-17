@@ -62,3 +62,52 @@ def test_outside_inspect_does_not_report_an_unrelated_edge_control():
     call = brain.provider.calls[1]
     assert call["images"] == 1
     assert "outside the screenshot" in call["messages"][1].content
+
+
+def test_the_final_request_can_exceed_the_evidence_limit_via_crops():
+    """`evidence_images` bounds full frames only: inspect crops are appended
+    after selection, so the request can pass the limit — count and numbering
+    pinned at the boundary (#1864 review)."""
+    brain, _ = guide_brain(
+        ["inspect 8 8 20 12\ninspect 4 5 10 8\ninspect 2 2 6 6\n", 'say "OK"\n']
+    )
+    brain.cfg.frames_per_turn = 3
+    brain.cfg.evidence_images = 3
+    frame = brain.ring.newest()
+    for i in range(2):  # three ring frames: current + 2 recents fill the limit
+        brain.ring.push(Frame(frame.jpeg, frame.width, frame.height, 0.1 + i))
+    asyncio.run(brain.run("Explain the fields"))
+
+    call = brain.provider.calls[1]
+    context = call["messages"][1].content
+    assert call["images"] == 6  # 3 selected full frames + 3 appended crops
+    assert "image 3 for screen coordinates" in context
+    assert "Image 4 shows inspect" in context and "Image 6 shows inspect" in context
+
+
+def test_a_crop_from_the_previous_display_keeps_its_slot_after_a_display_switch():
+    """Provenance at the boundary: the second turn's current screen (display
+    B) leads, and the older inspect crop made on display A follows with its
+    own label — never merged into the new screen (#1864 review)."""
+    brain, _ = guide_brain(["inspect 8 8 20 12\n", 'say "OK"\n'])
+    brain.ring.newest().display = DisplayGeometry(11, 0, 0, 256, 192)  # the crop's display
+    sent = []
+    stream = brain.provider.stream
+
+    def watched(messages, **kw):
+        sent.append(list(kw.get("images", ())))
+        if len(sent) == 1:
+            # The client reports a different display for the second turn.
+            f = brain.ring.newest()
+            brain.ring.push(
+                Frame(f.jpeg, f.width, f.height, 0.2, seq=18, display=DisplayGeometry(22, 300, 0, 640, 480))
+            )
+        return stream(messages, **kw)
+
+    brain.provider.stream = watched
+    asyncio.run(brain.run("Explain the field"))
+
+    second = sent[1]
+    assert len(second) == 2
+    assert second[0].display.display_id == 22  # the current screen leads
+    assert second[1].display is None and second[1].label == "inspect (8, 8, 28, 20)"
