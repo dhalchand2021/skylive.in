@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Sequence
 
 from ..commands import NORM1000
-from .base import Frame, Message, ProviderError
+from .base import Frame, Message, ProviderError, key_required
 from .openai_compatible import OpenAICompatibleProvider
 
 
@@ -22,7 +22,7 @@ class DeepSeekProvider(OpenAICompatibleProvider):
         self.coordinate_space = NORM1000
 
     def headers(self) -> dict[str, str]:
-        if not self._key:
+        if not self._key and key_required("deepseek", self.base_url):
             raise ProviderError("no DeepSeek API key (set DEEPSEEK_API_KEY)")
         return super().headers()
 

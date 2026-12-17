@@ -1078,13 +1078,21 @@ class Session:
             raise ValueError("busy, stop the active task first")
 
     def require_key(self, spec):
-        """Raise MissingKey when `spec` needs an API key that is not set."""
+        """Raise MissingKey when `spec` needs an API key that is not set.
+
+        A custom base URL for the vendor (a gateway that holds its own
+        credentials, or needs none) lifts the requirement: the request goes
+        out with no key and the gateway's 401 is the error if it wants one."""
         from ..cli import _key_vendor
+        from ..providers.base import key_required
 
         vendor = _key_vendor(spec)
-        if vendor is not None and self.cfg.api_key(vendor) is None:
-            envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
-            raise MissingKey(vendor, envs[0], self.platform)
+        if vendor is None or self.cfg.api_key(vendor) is not None:
+            return
+        if not key_required(vendor, self.cfg.base_url_unchecked(vendor)):
+            return  # a custom endpoint: the gateway decides about keys
+        envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
+        raise MissingKey(vendor, envs[0], self.platform)
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,

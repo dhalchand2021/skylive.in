@@ -30,3 +30,22 @@ def test_a_keyless_provider_is_not_blocked(monkeypatch):
             s.require_key("fake:demo")  # no key needed: must not raise
 
     asyncio.run(run())
+
+
+def test_a_custom_endpoint_is_not_blocked(monkeypatch):
+    """A custom base URL (a gateway) may hold its own credentials or need
+    none; the brain sends the request and the gateway's 401 is the answer."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    async def run():
+        gateway = Config(provider="openai:gpt-4o", decider="local",
+                         base_urls={"openai": "http://127.0.0.1:9/v1"})
+        async with _session(gateway, "dry-run") as (_, s):
+            s.require_key("openai:gpt-4o")  # must not raise
+        # The company's own API still refuses before anything is sent.
+        stock = Config(provider="openai:gpt-4o", decider="local")
+        async with _session(stock, "dry-run") as (_, s):
+            with pytest.raises(MissingKey):
+                s.require_key("openai:gpt-4o")
+
+    asyncio.run(run())

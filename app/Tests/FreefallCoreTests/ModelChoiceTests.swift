@@ -69,3 +69,13 @@ import Testing
         #expect(ModelChoice.providerAfterChatGPTOff(previous: "gone") == ModelChoice.defaultProvider)
     }
 }
+
+@Test func customEndpointLiftsTheKeyRequirement() {
+    #expect(ModelChoice.needsRealModel(provider: "Anthropic", keySaved: { _ in false }))
+    #expect(!ModelChoice.needsRealModel(provider: "Anthropic", keySaved: { _ in false }, customEndpoint: true))
+    #expect(!ModelChoice.needsRealModel(provider: "Anthropic", keySaved: { _ in true }, customEndpoint: true))
+    #expect(ModelChoice.needsRealModel(provider: "Demo", keySaved: { _ in true }, customEndpoint: true))  // never the Demo model
+    #expect(ModelChoice.needsRealModel(provider: "Local", keySaved: { _ in false }, customEndpoint: false) == false)
+    #expect(ModelChoice.offer(provider: "Anthropic", chatgpt: .chatgpt, keySaved: { _ in false },
+                              customEndpoint: true) == nil)
+}

@@ -83,6 +83,19 @@ BLIP_MAX_WAIT_S = 5.0
 _HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
 
 
+def key_required(vendor: str, base_url: str) -> bool:
+    """Whether a missing API key must be refused before any request.
+
+    The company's own API always needs one. A custom base URL (a gateway or
+    proxy, set with FREEFALL_<VENDOR>_BASE_URL or in the config file) may
+    accept requests with no key of its own, so the request is sent and the
+    gateway's 401 is the error, if it wants one.
+    """
+    from ..config import DEFAULT_BASE_URLS
+
+    return (base_url or "").rstrip("/") == DEFAULT_BASE_URLS.get(vendor, "")
+
+
 def parse_retry_after(value: str | None) -> float | None:
     """Retry-After in seconds (the delta form; an HTTP date is ignored)."""
     try:

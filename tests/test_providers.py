@@ -481,3 +481,70 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_custom_endpoint_needs_no_key(mock, monkeypatch):
+    """A gateway replaces the company's own API: no key saved is not an error
+    to refuse up front; the request goes out and the gateway's 401 is the
+    answer if it wants a key. The company's own API still requires one."""
+    for vendor, spec, events in [
+        (
+            "anthropic",
+            "anthropic:m",
+            [
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "ok"}},
+                {"type": "message_stop"},
+            ],
+        ),
+        (
+            "deepseek",
+            "deepseek:m",
+            [{"choices": [{"delta": {"content": "ok"}}], "choices_index": 0}],
+        ),
+        (
+            "gemini",
+            "gemini:m",
+            [{"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}],
+        ),
+        (
+            "openrouter",
+            "openrouter:a/b",
+            [{"choices": [{"delta": {"content": "ok"}}]}],
+        ),
+    ]:
+        seen = mock(lambda r, events=events: sse(events))
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+        monkeypatch.delenv("CLAUDE_API_KEY", raising=False)
+        cfg = cfg_with(monkeypatch, **{f"FREEFALL_{vendor.upper()}_BASE_URL": "http://127.0.0.1:9/v1"})
+        p = get_provider(spec, cfg)
+        assert "".join(collect(p)) == "ok", vendor
+        headers = seen[0].headers
+        assert "x-api-key" not in headers and "authorization" not in headers, vendor
+
+
+def test_openai_responses_custom_endpoint_needs_no_key(monkeypatch):
+    """The OpenAI Responses wire too: a gateway may need no key of its own."""
+    from unittest.mock import patch
+
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        events = [
+            {"type": "response.output_text.delta", "delta": "ok"},
+            {"type": "response.completed", "response": {"usage": {}}},
+        ]
+        body = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+        return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    cfg = cfg_with(monkeypatch, FREEFALL_OPENAI_BASE_URL="http://127.0.0.1:9/v1")
+    with patch("httpx.AsyncClient", return_value=client):
+        p = get_provider("openai:gpt-x", cfg)
+        assert "".join(collect(p)) == "ok"
+    assert "authorization" not in seen[0].headers
