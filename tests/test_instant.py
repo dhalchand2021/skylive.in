@@ -310,7 +310,7 @@ class NoNetwork:
 
 
 @asynccontextmanager
-async def client(mode="dry-run", **cfg):
+async def client(mode="dry-run", platform=None, **cfg):
     # A real provider and decider spec with no key set: instant commands must
     # not need either.
     config = Config(**{"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna", "stt": "fake:search", **cfg})
@@ -323,6 +323,7 @@ async def client(mode="dry-run", **cfg):
                 mode=mode,
                 modes=["dry-run", "background", "drive"],
                 drive_consent=True,
+                **({"platform": platform} if platform else {}),
                 **owner_fields(),
                 displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])],
             )
@@ -509,6 +510,46 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+def test_linux_background_instant_commands_go_to_the_planner(monkeypatch):
+    # Linux Background refuses pointer/key lines, so "type hello" must reach
+    # the planner (which can use type #N), not the instant path. `open`
+    # stays instant: the client answers it itself.
+    built = []
+
+    class Planner:
+        name = "fake:test"
+        timing = None
+
+        async def stream(self, *a, **kw):
+            yield 'done "ok"\n'
+
+    def provider(*args, **kwargs):
+        built.append(args[0])
+        return Planner()
+
+    monkeypatch.setattr("freefall.server.session.get_provider", provider)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    async def run():
+        async with client("background", platform="linux", decider="fake") as (ws, s):
+            await send(ws, "input.text.append", text="type hello")
+            await until(ws, "computer.label.updated", label="Thinking")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'done "ok"'
+            await ack(ws, c)
+            await asyncio.wait_for(s.job, 3)
+
+            await send(ws, "input.text.append", text="open Nonexistent App")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "Nonexistent"'
+            await ack(ws, c, ok=False, error="open_not_found")
+            assert "no app or folder" in (await until(ws, "error", code="instant"))["message"]
+            await asyncio.wait_for(s.job, 3)
+
+    asyncio.run(run())
+    assert built == ["openai:gpt-6-luna"]
 
 
 @pytest.mark.parametrize(
