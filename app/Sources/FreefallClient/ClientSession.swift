@@ -716,16 +716,30 @@ public final class ClientSession {
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
         events.frame(f)
-        refreshElements(seq: f.seq, mapping: f.mapping)
+        if f.changedRect?.isEmpty == true {
+            // A heartbeat carries the same pixels: no AX read, just advance
+            // the table's frame number once a table exists for this size.
+            noteUnchangedElements(seq: f.seq, mapping: f.mapping)
+        } else {
+            pendingUnchangedElements = nil  // a read for a changed frame covers it
+            refreshElements(seq: f.seq, mapping: f.mapping)
+        }
     }
 
     // MARK: element tables (ax.elements)
 
     var tables = ElementTableStore<AXNode>()
     var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int])?
+    var lastTableSeq: UInt32 = 0  // newest frame the table or an unchanged note covers
     var readingElements = false
     var pendingElements: (seq: UInt32, mapping: Mapping)?
+    var pendingUnchangedElements: (seq: UInt32, mapping: Mapping)?
     public private(set) var elementReads: [Double] = []  // ms per table read, for logs and benches
+    /// Reads the target app's AX tree for one frame; a seam for tests.
+    var elementReader: (String, ProcessIdentity?, Mapping) -> ([ElementEntry<AXNode>], Bool) = { target, bound, mapping in
+        let app = AXSearch.app(target: target, bound: bound)
+        return ElementReader.table(of: app, mapping: mapping)
+    }
 
     /// After each frame, read the target app's element table for it and send
     /// it when it changed (else a short `unchanged` note, so the brain knows
@@ -734,7 +748,7 @@ public final class ClientSession {
     /// of the process instance the capture is bound to). One read at a time;
     /// the newest frame waiting goes next.
     func refreshElements(seq: UInt32, mapping: Mapping) {
-        guard config.targetApp != nil, !stopped else { return }
+        guard let target = config.targetApp, !stopped else { return }
         let bound = capturer?.bound
         if config.isPrivate && bound == nil { return }
         if readingElements {
@@ -742,11 +756,10 @@ public final class ClientSession {
             return
         }
         readingElements = true
-        let target = config.targetApp
+        let reader = elementReader
         axWork.async { [weak self] in
             let t0 = Date()
-            let app = AXSearch.app(target: target, bound: bound)
-            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
+            let (entries, truncated) = reader(target, bound, mapping)
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -757,21 +770,54 @@ public final class ClientSession {
                 if let next = self.pendingElements {
                     self.pendingElements = nil
                     self.refreshElements(seq: next.seq, mapping: next.mapping)
+                } else if let hb = self.pendingUnchangedElements {
+                    self.pendingUnchangedElements = nil
+                    self.noteUnchangedElements(seq: hb.seq, mapping: hb.mapping)
                 }
             }
         }
+    }
+
+    /// A frame with the same pixels (changed_rect []): send the unchanged note
+    /// for the table the client already holds instead of reading AX again. A
+    /// first frame, a new frame size or a read already in flight still needs
+    /// the read (or waits for it) so the table names the newest frame.
+    func noteUnchangedElements(seq: UInt32, mapping: Mapping) {
+        guard config.targetApp != nil, !stopped else { return }
+        let bound = capturer?.bound
+        if config.isPrivate && bound == nil { return }
+        guard let last = lastTable, last.size == [mapping.shotW, mapping.shotH], connection.isOpen else {
+            refreshElements(seq: seq, mapping: mapping)
+            return
+        }
+        if readingElements {
+            pendingUnchangedElements = (seq, mapping)
+            return
+        }
+        sendUnchangedTable(seq: seq, mapping: mapping, table: last.id)
+    }
+
+    func sendUnchangedTable(seq: UInt32, mapping: Mapping, table: String) {
+        guard connection.isOpen, seq > lastTableSeq else { return }
+        lastTableSeq = seq
+        let size = [mapping.shotW, mapping.shotH]
+        send(EventType.axElements, AXElements(table: table, frameSeq: seq, frame: size, elements: nil, unchanged: true))
     }
 
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
         guard connection.isOpen else { return }
         let size = [mapping.shotW, mapping.shotH]
         if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
-            send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
+            let outSeq = max(seq, lastTableSeq)
+            lastTableSeq = outSeq
+            send(EventType.axElements, AXElements(table: last.id, frameSeq: outSeq, frame: size, elements: nil, unchanged: true))
             return
         }
         let id = tables.add(entries)
         lastTable = (id, entries, size)
-        send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: entries.map(\.info),
+        let outSeq = max(seq, lastTableSeq)
+        lastTableSeq = outSeq
+        send(EventType.axElements, AXElements(table: id, frameSeq: outSeq, frame: size, elements: entries.map(\.info),
                                               truncated: truncated ? true : nil))
     }
 
