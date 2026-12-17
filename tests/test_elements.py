@@ -505,3 +505,16 @@ def test_duplicate_numbers_reject_even_when_the_first_is_offscreen():
     with pytest.raises(ValueError):
         table(onscreen, offscreen_first)
     assert sorted(table(onscreen).elements) == [1]
+
+
+def test_a_button_past_the_cap_is_still_listed():
+    # A long page used to push every control past MAX_ELEMENTS, so the model
+    # never saw a toolbar button and guessed a coordinate instead (#1966).
+    texts = [
+        dict(n=i, role="AXStaticText", value=f"line {i}", id=f"t{i}", x=0, y=i, w=10, h=10)
+        for i in range(1, 200)
+    ]
+    bold = dict(n=500, role="AXButton", title="Bold", id="bold", x=10, y=10, w=20, h=20)
+    listed = table(*texts, bold).lines()
+    assert len(listed) <= 150
+    assert any("Bold" in line for line in listed), listed[:3]
