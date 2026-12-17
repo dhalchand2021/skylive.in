@@ -1,6 +1,7 @@
 """Desktop preferences and process boundaries without posting OS input."""
 import json
 import io
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -175,6 +176,25 @@ def test_model_profiles_round_trip_and_keep_only_non_secret_fields(tmp_path):
     assert remove(stored, "Local")["default"] == ""
 
 
+def test_model_profile_replace_preserves_default_and_allows_case_only_rename():
+    from freefall.windows_model_profiles import replace_profile
+
+    profiles = {"profiles": [{"name": "Cloud", "spec": "fake:demo", "enabled": True}], "default": "Cloud"}
+    replaced = replace_profile(profiles, "Cloud", "cloud", "fake:updated")
+    assert replaced == {"profiles": [{"name": "cloud", "spec": "fake:updated", "enabled": True}], "default": "cloud"}
+
+
+def test_broken_model_profiles_report_an_error_without_blocking_startup(tmp_path):
+    from freefall.windows_model_profiles import load_profiles_with_error
+
+    data, error = load_profiles_with_error(tmp_path / "desktop-models.json")
+    assert data == {"profiles": [], "default": ""} and error is None
+    path = tmp_path / "desktop-models.json"
+    path.write_text("{broken", encoding="utf-8")
+    data, error = load_profiles_with_error(path)
+    assert data == {"profiles": [], "default": ""} and error
+
+
 @pytest.mark.parametrize("name,spec", [("", "openai:gpt"), ("x", "unknown:model"), ("x", "openai:"),
                                          ("x", "chatgpt:" )])
 def test_model_profile_validation(name, spec):
@@ -206,6 +226,44 @@ def test_profile_test_uses_worker_credential_resolution_without_persisting_keys(
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert app.test_model_connection("fake:demo") == "Connection successful: fake:demo"
     assert calls[0][0] == [Message("user", "Reply with OK.")]
+    assert "OPENAI_API_KEY" not in __import__("os").environ
+
+
+def test_profile_test_timeout_closes_stream_and_restores_environment(monkeypatch):
+    class FakeStream:
+        closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return "never reached"
+
+        async def aclose(self):
+            self.closed = True
+
+    stream = FakeStream()
+
+    class FakeProvider:
+        name = "fake:demo"
+
+        def stream(self, messages, **kwargs):
+            return stream
+
+    monkeypatch.setattr(app, "credential_environment", lambda *args, **kwargs: {"OPENAI_API_KEY": "temporary"})
+    from freefall import providers
+    monkeypatch.setattr(providers, "get_provider", lambda spec, config: FakeProvider())
+    monkeypatch.setattr(app, "load_config", lambda: __import__("freefall.config", fromlist=["Config"]).Config())
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    async def timeout(awaitable, *, timeout):
+        awaitable.close()
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(asyncio, "wait_for", timeout)
+    with pytest.raises(RuntimeError, match="timed out after 15 seconds"):
+        app.test_model_connection("fake:demo")
+    assert stream.closed
     assert "OPENAI_API_KEY" not in __import__("os").environ
 
 

@@ -1,0 +1,27 @@
+﻿BASELINE_FILE: C:\Users\ANDYSPONGE\.t3\worktrees\muse\t3-a9e02203-d1d8fe3f24198533\artifacts\windows-model-profile-review\BASELINE_FILE
+MODIFIED_FILE: C:\Users\ANDYSPONGE\.t3\worktrees\muse\t3-a9e02203-d1d8fe3f24198533\artifacts\windows-model-profile-review\MODIFIED_FILE
+DIFF_FILE: C:\Users\ANDYSPONGE\.t3\worktrees\muse\t3-a9e02203-d1d8fe3f24198533\artifacts\windows-model-profile-review\DIFF_FILE
+ROLLBACK.sh: C:\Users\ANDYSPONGE\.t3\worktrees\muse\t3-a9e02203-d1d8fe3f24198533\artifacts\windows-model-profile-review\ROLLBACK.sh
+
+CHANGED_BRANCH: Windows model profile persistence, recovery, UI state feedback, and connection-test timeout.
+BASELINE_GIT_BLOB: 1c8bbb20a8134cb9f0066840b9648560bc0badb2
+BASELINE_FILE_SHA256: 026645FD29F1FB7850E543992F144F206661F3EA5CF36E9C6A76501E1BDCC31F
+MODIFIED_FILE_SHA256: C6E8AD10B347C6EC51A9D1DB5F52493AE16BBC3250162224968A60443460A56F
+ROLLBACK_TARGET_SHA256: 026645FD29F1FB7850E543992F144F206661F3EA5CF36E9C6A76501E1BDCC31F
+
+BASELINE_COMMAND: python -m py_compile C:\Users\ANDYSPONGE\.t3\worktrees\muse\t3-a9e02203-d1d8fe3f24198533\artifacts\windows-model-profile-review\BASELINE_FILE
+BASELINE_INPUT: C:\Users\ANDYSPONGE\.t3\worktrees\muse\t3-a9e02203-d1d8fe3f24198533\artifacts\windows-model-profile-review\BASELINE_FILE
+BASELINE_OUTPUT: <empty>
+BASELINE_RESULT: exit 0
+
+MODIFIED_COMMAND: python -m pytest -p no:cacheprovider tests/test_windows_app.py
+MODIFIED_INPUT: src/freefall/windows_app.py, src/freefall/windows_desktop_ui.py, src/freefall/windows_model_profiles.py, tests/test_windows_app.py
+MODIFIED_OUTPUT: ...........................................................              [100%]
+59 passed in 13.71s
+MODIFIED_RESULT: exit 0
+
+ROLLBACK_COMMAND: bash ./artifacts/windows-model-profile-review/ROLLBACK.sh ./artifacts/windows-model-profile-review/ROLLBACK_TARGET ./artifacts/windows-model-profile-review/BASELINE_FILE
+ROLLBACK_INPUT: C:\Users\ANDYSPONGE\.t3\worktrees\muse\t3-a9e02203-d1d8fe3f24198533\artifacts\windows-model-profile-review\ROLLBACK_TARGET restored from C:\Users\ANDYSPONGE\.t3\worktrees\muse\t3-a9e02203-d1d8fe3f24198533\artifacts\windows-model-profile-review\BASELINE_FILE
+ROLLBACK_OUTPUT: SHA256 026645FD29F1FB7850E543992F144F206661F3EA5CF36E9C6A76501E1BDCC31F compared with baseline SHA256 026645FD29F1FB7850E543992F144F206661F3EA5CF36E9C6A76501E1BDCC31F
+ROLLBACK_RESULT: exit 0
+RESTORED_BEHAVIOR: rollback target matches baseline after the rollback command. MODIFIED_FILE remains changed.

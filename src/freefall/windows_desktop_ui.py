@@ -151,6 +151,7 @@ class DesktopLayout:
         profile_box = ttk.Frame(parent, style="Card.TFrame", padding=10)
         profile_box.grid(row=2, column=0, columnspan=2, sticky="ew")
         profile_box.columnconfigure(0, weight=1)
+        profile_box.rowconfigure(0, weight=1)
         self.profile_tree = ttk.Treeview(profile_box, columns=("provider", "state"), show="tree headings", height=4, selectmode="browse")
         self.profile_tree.heading("#0", text="Profile")
         self.profile_tree.heading("provider", text="Provider spec")
@@ -158,14 +159,23 @@ class DesktopLayout:
         self.profile_tree.column("#0", width=150, minwidth=110)
         self.profile_tree.column("provider", width=400, minwidth=220)
         self.profile_tree.column("state", width=110, stretch=False)
-        self.profile_tree.grid(row=0, column=0, sticky="ew")
+        self.profile_tree.grid(row=0, column=0, sticky="nsew")
+        profile_scroll = ttk.Scrollbar(profile_box, orient="vertical", command=self.profile_tree.yview)
+        profile_scroll.grid(row=0, column=1, sticky="ns")
+        self.profile_tree.configure(yscrollcommand=profile_scroll.set)
         self.profile_tree.bind("<<TreeviewSelect>>", self._profile_selected)
         profile_actions = ttk.Frame(profile_box)
         profile_actions.grid(row=1, column=0, sticky="w", pady=(8, 0))
         for label, callback in (("Add", self._profile_add), ("Edit", self._profile_edit),
                                 ("Test connection", self._profile_test), ("Set default", self._profile_default),
                                 ("Enable / disable", self._profile_toggle), ("Delete", self._profile_delete)):
-            ttk.Button(profile_actions, text=label, command=callback).pack(side="left", padx=(0, 5))
+            button = ttk.Button(profile_actions, text=label, command=callback)
+            button.pack(side="left", padx=(0, 5))
+            if label == "Test connection":
+                self.profile_test_button = button
+        self.profile_status = tk.StringVar(self.root, "Select a profile to manage it.")
+        ttk.Label(profile_box, textvariable=self.profile_status, style="Hint.TLabel").grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(7, 0))
         ttk.Label(parent, text="Session models", style="Section.TLabel").grid(row=3, column=0, columnspan=2, sticky="w", pady=(18, 8))
         for row, label, variable, values in (
             (4, "Planner", self.provider, ()),
@@ -243,9 +253,11 @@ class DesktopLayout:
         self.main_notebook.select(self.settings_tab)
 
     def _profile_data(self) -> dict:
-        from .windows_model_profiles import load_profiles
+        from .windows_model_profiles import load_profiles_with_error
 
-        return load_profiles(self._app.model_profiles_path())
+        data, error = load_profiles_with_error(self._app.model_profiles_path())
+        self._model_profiles_error = error
+        return data
 
     def _store_profiles(self, value: dict) -> None:
         from .windows_model_profiles import save_profiles
@@ -258,17 +270,23 @@ class DesktopLayout:
         if data is None:
             self._model_profiles = data = self._profile_data()
         if hasattr(self, "profile_tree"):
+            selected = self.profile_tree.selection()
+            selected_name = selected[0] if selected else ""
             for item in self.profile_tree.get_children():
                 self.profile_tree.delete(item)
             for profile in data["profiles"]:
                 state = "Default" if profile["name"] == data["default"] else ("Enabled" if profile["enabled"] else "Disabled")
                 self.profile_tree.insert("", "end", iid=profile["name"], text=profile["name"],
                                          values=(profile["spec"], state))
+            if selected_name and self.profile_tree.exists(selected_name):
+                self.profile_tree.selection_set(selected_name)
         if hasattr(self, "quick_profile"):
             active = [p["name"] for p in data["profiles"] if p["enabled"]]
             self.quick_profile.configure(values=active)
             current = next((p["name"] for p in data["profiles"] if p["enabled"] and p["spec"] == self.provider.get()), "")
             self.quick_profile.set(current)
+        if hasattr(self, "profile_status") and getattr(self, "_model_profiles_error", None):
+            self.profile_status.set("The model profile file could not be loaded. Add a profile to replace it.")
 
     def _selected_profile(self) -> dict | None:
         if not hasattr(self, "profile_tree"):
@@ -279,6 +297,7 @@ class DesktopLayout:
     def _profile_selected(self, _event=None) -> None:
         profile = self._selected_profile()
         if profile:
+            self.profile_status.set(f"{profile['name']} · {profile['spec']} · {'Enabled' if profile['enabled'] else 'Disabled'}")
             self.status.set(f"{profile['name']}: {profile['spec']}")
 
     def _profile_add(self) -> None:
@@ -309,19 +328,24 @@ class DesktopLayout:
 
         def save() -> None:
             try:
-                from .windows_model_profiles import upsert
+                from .windows_model_profiles import replace_profile, upsert
 
                 previous = next((item for item in self._model_profiles["profiles"]
                                  if profile and item["name"] == profile["name"]), None)
+                if profile:
+                    updated = replace_profile(self._model_profiles, profile["name"], name.get(), spec.get())
+                else:
+                    updated = upsert(self._model_profiles, name.get(), spec.get())
                 active = bool(previous and previous["enabled"] and self.provider.get() == previous["spec"])
-                self._store_profiles(upsert(self._model_profiles, name.get(), spec.get(),
-                                             enabled=profile["enabled"] if profile else True))
+                self._store_profiles(updated)
                 if active:
                     self.provider.set(spec.get().strip())
                     self._persist_model_selection()
-                    self._refresh_profile_views()
+                self._refresh_profile_views()
+                self.status.set(f"Model profile saved: {name.get().strip()}")
             except (OSError, ValueError) as exc:
-                messagebox.showerror("Invalid model profile", str(exc), parent=dialog)
+                self.status.set(f"Could not save model profile: {exc}")
+                messagebox.showerror("Could not save model profile", str(exc), parent=dialog)
                 return
             dialog.destroy()
 
@@ -335,8 +359,16 @@ class DesktopLayout:
         selected = self.quick_profile.get()
         profile = next((p for p in self._model_profiles["profiles"] if p["name"] == selected and p["enabled"]), None)
         if profile:
-            self.provider.set(profile["spec"])
-            self._persist_model_selection()
+            previous = self.provider.get()
+            try:
+                self.provider.set(profile["spec"])
+                self._persist_model_selection()
+            except (OSError, ValueError) as exc:
+                self.provider.set(previous)
+                self._refresh_profile_views()
+                self.status.set(f"Could not activate {profile['name']}: {exc}")
+                messagebox.showerror("Could not activate model", str(exc), parent=self.root)
+                return
             self._refresh_profile_views()
             self.status.set(f"Active model: {profile['name']}")
 
@@ -358,8 +390,9 @@ class DesktopLayout:
             self.provider.set(profile["spec"])
             self._persist_model_selection()
             self.status.set(f"Default model set to {profile['name']}")
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             messagebox.showerror("Cannot set default", str(exc), parent=self.root)
+            self.status.set(f"Could not set default model: {exc}")
 
     def _profile_toggle(self) -> None:
         profile = self._selected_profile()
@@ -369,22 +402,39 @@ class DesktopLayout:
         from .windows_model_profiles import upsert
 
         was_active = profile["enabled"] and self.provider.get() == profile["spec"]
-        self._store_profiles(upsert(self._model_profiles, profile["name"], profile["spec"],
-                                     enabled=not profile["enabled"]))
-        if was_active:
-            self._restore_active_profile()
+        try:
+            self._store_profiles(upsert(self._model_profiles, profile["name"], profile["spec"],
+                                         enabled=not profile["enabled"]))
+            if was_active:
+                self._restore_active_profile()
+            state = "enabled" if not profile["enabled"] else "disabled"
+            active = next((item["name"] for item in self._model_profiles["profiles"]
+                           if item["enabled"] and item["spec"] == self.provider.get()), "Demo")
+            self.status.set(f"Model profile {profile['name']} {state}. Active model: {active}")
+        except (OSError, ValueError) as exc:
+            self.status.set(f"Could not change {profile['name']}: {exc}")
+            messagebox.showerror("Could not change model profile", str(exc), parent=self.root)
 
     def _profile_delete(self) -> None:
         profile = self._selected_profile()
         if not profile:
             messagebox.showinfo("Model profiles", "Select a profile first.", parent=self.root)
             return
+        if not messagebox.askyesno("Delete model profile", f"Delete {profile['name']}?", parent=self.root):
+            return
         from .windows_model_profiles import remove
 
         was_active = self.provider.get() == profile["spec"]
-        self._store_profiles(remove(self._model_profiles, profile["name"]))
-        if was_active:
-            self._restore_active_profile()
+        try:
+            self._store_profiles(remove(self._model_profiles, profile["name"]))
+            if was_active:
+                self._restore_active_profile()
+            active = next((item["name"] for item in self._model_profiles["profiles"]
+                           if item["enabled"] and item["spec"] == self.provider.get()), "Demo")
+            self.status.set(f"Model profile deleted: {profile['name']}. Active model: {active}")
+        except (OSError, ValueError) as exc:
+            self.status.set(f"Could not delete {profile['name']}: {exc}")
+            messagebox.showerror("Could not delete model profile", str(exc), parent=self.root)
 
     def _restore_active_profile(self) -> None:
         """Keep the active planner usable after disabling or deleting it."""
@@ -409,6 +459,13 @@ class DesktopLayout:
         if not profile:
             messagebox.showinfo("Model profiles", "Select a profile first.", parent=self.root)
             return
+        if getattr(self, "_profile_test_inflight", None):
+            self.status.set("A model connection test is already running.")
+            return
+        self._profile_test_token = getattr(self, "_profile_test_token", 0) + 1
+        token = self._profile_test_token
+        self._profile_test_inflight = (token, profile["name"])
+        self.profile_test_button.configure(state="disabled")
         self.status.set(f"Testing {profile['name']}...")
 
         def run() -> None:
@@ -416,7 +473,7 @@ class DesktopLayout:
                 result = self._app.test_model_connection(profile["spec"])
             except Exception as exc:
                 result = f"Connection failed: {exc}"
-            self.events.put(("profile-test", result))
+            self.events.put(("profile-test", (token, profile["name"], result)))
 
         threading.Thread(target=run, name="freefall-model-test", daemon=True).start()
 
@@ -529,6 +586,8 @@ class DesktopController(DesktopLayout):
         self._worker_ready = self._stop_requested = self._drive_consent = False
         self._ptt_held = self._audio_started = False
         self._confirmation_dialog = self._confirmation_timer = self._confirmation = None
+        self._profile_test_token = 0
+        self._profile_test_inflight = None
         self._confirmations: deque[dict] = deque()
         self._drain_timer = self._shutdown_timer = None
         self._tasks: dict[str, dict] = {}
@@ -544,9 +603,9 @@ class DesktopController(DesktopLayout):
         saved = app._saved_preferences()
         defaults = app.load_config()
         provider, decider = app.initial_preferences()
-        from .windows_model_profiles import load_profiles
+        from .windows_model_profiles import load_profiles_with_error
 
-        self._model_profiles = load_profiles(app.model_profiles_path())
+        self._model_profiles, self._model_profiles_error = load_profiles_with_error(app.model_profiles_path())
         if not saved.get("provider") and self._model_profiles["default"]:
             default_profile = next((item for item in self._model_profiles["profiles"]
                                     if item["name"] == self._model_profiles["default"] and item["enabled"]), None)
@@ -589,6 +648,8 @@ class DesktopController(DesktopLayout):
         self.task_title = tk.StringVar(root, "Select a task to see its steps")
         self.talk_hint = tk.StringVar(root)
         self._build_ui()
+        if self._model_profiles_error:
+            self.status.set("The model profile file could not be loaded. Add a profile to replace it.")
         self.refresh_displays()
         try:
             self._bind_ptt(self.ptt_hotkey.get())
@@ -1398,9 +1459,15 @@ class DesktopController(DesktopLayout):
                     elif value in {"talk.end", "ptt.stop", "audio.end"}:
                         self._ptt_release()
                 elif kind == "profile-test":
-                    self.status.set(value)
-                    if value.startswith("Connection failed:"):
-                        messagebox.showerror("Model connection", value, parent=self.root)
+                    token, name, result = value if isinstance(value, tuple) and len(value) == 3 else (None, "", value)
+                    if token is not None and token != self._profile_test_token:
+                        continue
+                    self._profile_test_inflight = None
+                    self.profile_test_button.configure(state="normal")
+                    self.status.set(f"{name}: {result}" if name else result)
+                    self.profile_status.set(self.status.get())
+                    if result.startswith("Connection failed:"):
+                        messagebox.showerror("Model connection", result, parent=self.root)
             except (OSError, ValueError, TypeError, tk.TclError) as exc:
                 self.log_line(f"Could not update the session: {exc}")
             if self._destroyed:
@@ -1414,6 +1481,8 @@ class DesktopController(DesktopLayout):
         if self._destroyed:
             return
         self._destroyed = True
+        self._profile_test_token += 1
+        self._profile_test_inflight = None
         self._dismiss_confirmation()
         for timer in (self._drain_timer, self._shutdown_timer):
             if timer:

@@ -48,17 +48,26 @@ def clean_profiles(value: object) -> dict:
                 continue
             seen.add(name.casefold())
             profiles.append({"name": name, "spec": spec, "enabled": item.get("enabled", True)})
-    default = value.get("default", "")
-    if not isinstance(default, str) or default not in {p["name"] for p in profiles if p["enabled"]}:
-        default = ""
+    requested_default = value.get("default", "")
+    default = ""
+    if isinstance(requested_default, str):
+        default = next((p["name"] for p in profiles
+                        if p["enabled"] and p["name"].casefold() == requested_default.casefold()), "")
     return {"profiles": profiles, "default": default}
 
 
 def load_profiles(path: Path) -> dict:
+    return load_profiles_with_error(path)[0]
+
+
+def load_profiles_with_error(path: Path) -> tuple[dict, str | None]:
+    """Load profiles and retain a user-facing error for malformed files."""
     try:
-        return clean_profiles(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        return {"profiles": [], "default": ""}
+        return clean_profiles(json.loads(path.read_text(encoding="utf-8"))), None
+    except FileNotFoundError:
+        return {"profiles": [], "default": ""}, None
+    except (OSError, ValueError) as exc:
+        return {"profiles": [], "default": ""}, str(exc)
 
 
 def save_profiles(path: Path, value: object) -> dict:
@@ -91,17 +100,35 @@ def upsert(value: object, name: str, spec: str, *, enabled: bool = True) -> dict
     return clean_profiles(clean)
 
 
+def replace_profile(value: object, old_name: str, name: str, spec: str, *, enabled: bool | None = None) -> dict:
+    """Replace one profile while preserving its enabled and default state."""
+    clean = clean_profiles(value)
+    old_name = str(old_name).strip()
+    original = next((p for p in clean["profiles"] if p["name"].casefold() == old_name.casefold()), None)
+    if original is None:
+        raise ValueError("The model profile no longer exists.")
+    clean["profiles"] = [p for p in clean["profiles"] if p["name"].casefold() != old_name.casefold()]
+    replaced = upsert(clean, name, spec, enabled=original["enabled"] if enabled is None else enabled)
+    if clean["default"] == original["name"]:
+        replaced["default"] = replaced["profiles"][-1]["name"]
+    return clean_profiles(replaced)
+
+
 def set_default(value: object, name: str) -> dict:
     clean = clean_profiles(value)
-    if not any(p["name"] == name and p["enabled"] for p in clean["profiles"]):
+    profile = next((p for p in clean["profiles"]
+                    if p["name"].casefold() == str(name).casefold() and p["enabled"]), None)
+    if profile is None:
         raise ValueError("Choose an enabled model profile as the default.")
-    clean["default"] = name
+    clean["default"] = profile["name"]
     return clean
 
 
 def remove(value: object, name: str) -> dict:
     clean = clean_profiles(value)
-    clean["profiles"] = [p for p in clean["profiles"] if p["name"] != name]
-    if clean["default"] == name:
+    name = str(name).strip()
+    removed = {p["name"] for p in clean["profiles"] if p["name"].casefold() == name.casefold()}
+    clean["profiles"] = [p for p in clean["profiles"] if p["name"].casefold() != name.casefold()]
+    if clean["default"] in removed:
         clean["default"] = ""
     return clean

@@ -162,3 +162,11 @@ MISSING；它不会仅因模块导入成功就把屏幕或麦克风标成可用�
 实际构建并运行这些门禁，上传 ZIP、checksum 和报告；失败也保留已有诊断产物。
 本地生成的报告代表对应机器与对应 EXE 的结果。云端 Live/STT/TTS、所有目标 app 的 UIA、
 不同 Windows 版本/缩放/权限组合仍需按实际使用环境验证。
+
+## Model profile recovery and connection status
+
+The desktop keeps model profiles in `desktop-models.json` beside the desktop preferences. Each profile stores its display name, provider specification, enabled state, and optional default selection. API keys remain in Windows Credential Manager.
+
+The Workspace model selector switches among enabled profiles and persists the selected provider. Settings provides add, edit, connection test, default, enable or disable, and delete actions. Editing a profile keeps its enabled state and keeps it as the default when its name changes. Disabling or deleting the active profile selects the enabled default, then the first enabled profile, and uses `fake:demo` when no enabled profile remains.
+
+A connection test sends one short streaming request and reports provider errors in the status line. The test stops after 15 seconds so an unavailable network or local server returns control to the desktop. A malformed profile file leaves the application usable and shows a recovery message. Add a profile in Settings to replace the invalid file.

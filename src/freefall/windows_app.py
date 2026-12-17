@@ -34,6 +34,7 @@ def test_model_connection(spec: str) -> str:
     from .windows_model_profiles import validate_profile
 
     _, spec = validate_profile("Connection test", spec)
+    timeout_s = 15.0
     env = credential_environment(spec, "local")
     cfg = load_config()
     key_names = {name for names in cfg.key_envs.values() for name in names}
@@ -44,16 +45,20 @@ def test_model_connection(spec: str) -> str:
                 os.environ[name] = env[name]
             else:
                 os.environ.pop(name, None)
-        provider = get_provider(spec, load_config())
+        provider = get_provider(spec, cfg)
 
         async def probe() -> None:
             stream = provider.stream([Message("user", "Reply with OK.")], max_tokens=8)
             try:
-                await anext(stream)
+                await asyncio.wait_for(anext(stream), timeout=timeout_s)
+            except asyncio.TimeoutError:
+                raise RuntimeError(f"Connection timed out after {timeout_s:g} seconds.") from None
             except StopAsyncIteration:
                 raise RuntimeError("Provider returned no response.") from None
             finally:
-                await stream.aclose()
+                close = getattr(stream, "aclose", None)
+                if close is not None:
+                    await close()
 
         asyncio.run(probe())
     finally:
