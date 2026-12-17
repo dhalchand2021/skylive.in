@@ -19,6 +19,7 @@ use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
     IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
@@ -286,41 +287,74 @@ impl Accessibility for WinAx {
     }
 }
 
-/// Type `text` into the bound target's focused editable control through UI
-/// Automation. Needs no foreground window and posts no messages, so it reaches
-/// controls that ignore `WM_CHAR` (#1966). Refuses when the focused control
-/// belongs to another process or has no writable value.
+/// Type `text` into the bound target's editable control through UI Automation.
+/// Needs no foreground window and posts no messages, so it reaches controls that
+/// ignore `WM_CHAR` (#1966). The control is found in the target's own tree, not
+/// from the system focus: the user's focus is somewhere else, which is the point.
 pub fn insert_into_focused(target: TargetBinding, text: &str) -> Result<&'static str, String> {
     if probe::start_time(target.pid) != Some(target.start_time) {
         return Err("uia: the target app exited".into());
     }
-    // SAFETY: COM is initialized (MTA) by win::init; the focused element is
-    // only written when it belongs to the bound process.
+    // SAFETY: COM is initialized (MTA) by win::init; only the bound process is read
+    // and written, and every element comes from that process's own window.
     unsafe {
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
             .map_err(err("CUIAutomation"))?;
-        let focused = uia.GetFocusedElement().map_err(err("focused element"))?;
-        if focused.CurrentProcessId().map_err(err("process id"))? as u32 != target.pid {
-            return Err(
-                "text not delivered: the focused control belongs to another app. \
-                 Bring the target window to the front, or click into its text field."
-                    .into(),
-            );
+        let everything = uia.CreateTrueCondition().map_err(err("true condition"))?;
+        let cache = self_free_cache(&uia)?;
+        let windows = probe::windows();
+        let classes: Vec<(isize, String)> = winlist::paint_order(&windows, target)
+            .into_iter()
+            .rev()
+            .map(|(hwnd, _)| (hwnd, probe::class_name(probe::hwnd(hwnd))))
+            .collect();
+        let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
+        for hwnd in winlist::ax_windows(&classes) {
+            let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
+            if pid != target.pid {
+                continue;
+            }
+            let Ok(root) = uia.ElementFromHandleBuildCache(probe::hwnd(root), &cache) else {
+                continue;
+            };
+            let Ok(all) = root.FindAll(TreeScope_Subtree, &everything) else {
+                continue;
+            };
+            for i in 0..all.Length().unwrap_or(0) {
+                let Ok(e) = all.GetElement(i) else { continue };
+                let Ok(kind) = e.CurrentControlType() else { continue };
+                let is_edit = kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId;
+                if !is_edit {
+                    continue;
+                }
+                let Ok(pattern) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                else {
+                    continue;
+                };
+                if pattern.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true) {
+                    continue;
+                }
+                let current = pattern.CurrentValue().map(|v| v.to_string()).unwrap_or_default();
+                pattern
+                    .SetValue(&BSTR::from(format!("{current}{text}").as_str()))
+                    .map_err(err("set value"))?;
+                return Ok("ax-insert");
+            }
         }
-        let pattern = focused
-            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-            .map_err(|_| {
-                "text not delivered: the focused control has no writable value. \
-                 Click into the target's text field first."
-                    .to_string()
-            })?;
-        if pattern.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true) {
-            return Err("text not delivered: the focused control is read-only".into());
-        }
-        let current = pattern.CurrentValue().map(|v| v.to_string()).unwrap_or_default();
-        pattern
-            .SetValue(&BSTR::from(format!("{current}{text}").as_str()))
-            .map_err(err("set value"))?;
     }
-    Ok("ax-insert")
+    Err(
+        "text not delivered: no writable text field was found in the target window. \
+         Open a document or click into its text area once."
+            .into(),
+    )
+}
+
+/// A plain subtree cache request for the search above.
+fn self_free_cache(uia: &IUIAutomation) -> Result<IUIAutomationCacheRequest, String> {
+    // SAFETY: a cache request on this thread's UIA client.
+    unsafe {
+        let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
+        cache.SetTreeScope(TreeScope_Subtree).map_err(err("tree scope"))?;
+        Ok(cache)
+    }
 }
