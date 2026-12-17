@@ -23,6 +23,11 @@ public struct SessionConfig {
     /// countdown is a backstop (it keeps the request open longer); Settings
     /// picks this shorter one. 10 matches the old hard cap.
     public var confirmCountdown: Double = 10
+    /// Whole screen only: `open` brings the app to the front in Background too,
+    /// so the screenshot shows it (the pointer never moves). Off (default):
+    /// Background opens it behind the user's windows and keyboard focus stays
+    /// where it was. Settings > What the model sees.
+    public var raiseOpenedApps = false
     public var capture = CaptureOptions()
     /// Private mode with a target app: frames, element tables, AX answers and
     /// the reported frontmost app stay limited to that app.
@@ -120,6 +125,11 @@ public final class ClientSession {
     /// Pill timeout, copied from `config` so Settings can change it on the
     /// session that is already open.
     public var confirmCountdown: Double
+    /// See SessionConfig.raiseOpenedApps. Changes apply to the next `open`.
+    public var raiseOpenedApps: Bool {
+        get { executor.raiseOpenedApps }
+        set { executor.raiseOpenedApps = newValue && config.targetApp == nil }
+    }
     /// Live voice playback, copied from `config` so turning spoken replies off
     /// in Settings silences the session that is already open.
     public var speakLive: Bool { didSet { if oldValue, !speakLive { voice.flush() } } }
@@ -213,6 +223,7 @@ public final class ClientSession {
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
+        executor.raiseOpenedApps = config.raiseOpenedApps && config.targetApp == nil
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
