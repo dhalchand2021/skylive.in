@@ -1,9 +1,10 @@
 import asyncio
 
 import httpx
+import pytest
 
 from freefall.providers import _http
-from freefall.providers.base import Message
+from freefall.providers.base import Message, ProviderError
 from freefall.providers.openai_compatible import OpenAICompatibleProvider
 
 
@@ -55,3 +56,9 @@ def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
         'data: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
     )
     assert collect(monkeypatch, body) == ["ok"]
+
+
+def test_malformed_only_sse_is_a_provider_error(monkeypatch):
+    body = 'data: not-json\n\ndata: [DONE]\n\n'
+    with pytest.raises(ProviderError, match="malformed SSE"):
+        collect(monkeypatch, body)

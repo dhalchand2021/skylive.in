@@ -19,6 +19,7 @@ from ..config import load_config
 from ..server import Session, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
+WINDOWS_CONTROL_PROBE_TIMEOUT = 1.0
 
 
 class LocalHTTP(FastMCP):
@@ -66,11 +67,19 @@ class Bridge:
         try:
             endpoint = json.loads(Path(path).read_text(encoding="utf-8"))
             port, token = int(endpoint["port"]), endpoint["token"]
-            if not isinstance(token, str):
+            if not 1 <= port <= 65535 or not isinstance(token, str):
                 return None
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection("127.0.0.1", port, limit=16 << 20), 5
             )
+            writer.write(json.dumps({"op": "ping", "token": token}).encode() + b"\n")
+            await writer.drain()
+            response = json.loads(await asyncio.wait_for(
+                reader.readline(), WINDOWS_CONTROL_PROBE_TIMEOUT
+            ))
+            if response != {"ok": True, "service": "freefall-control", "version": 1}:
+                writer.close()
+                return None
         except (OSError, ValueError, KeyError, TypeError, TimeoutError):
             return None
         return reader, writer, token
@@ -173,7 +182,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         """Hand one short mouse step, e.g. 'Click the "Apply" button', to the pointer lane (Dexter).
         Its clicks, moves and scrolls run through safety in the current mode. Needs FREEFALL_POINTER
         and a client capturing one target app."""
-        quoted = instruction.replace("\\", "\\\\").replace('"', '\\"')
+        quoted = instruction.replace("\\", "\\\\").replace('"', '\\"').replace("\r", " ").replace("\n", " ")
         return await bridge.call("act", lines=[f'point "{quoted}"'])
 
     @m.tool()

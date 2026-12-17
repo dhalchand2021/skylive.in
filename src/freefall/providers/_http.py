@@ -105,6 +105,8 @@ async def sse_json(
             body = await resp.aread()
             raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
         pending: list[str] = []
+        saw_event = False
+        malformed = False
         async for data in _sse_data(resp):
             if data is None:
                 if not pending:
@@ -123,9 +125,14 @@ async def sse_json(
                 # Only an incomplete first line can continue after a newline.
                 if data is not None and exc.pos == len(raw):
                     pending.append(data)
+                else:
+                    malformed = True
                 continue
             if isinstance(event, dict):
+                saw_event = True
                 yield event
+        if malformed and not saw_event:
+            raise ProviderError(f"malformed SSE event from {httpx.URL(url).host}")
 
 
 async def post_json(

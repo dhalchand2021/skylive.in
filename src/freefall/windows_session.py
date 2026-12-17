@@ -73,7 +73,15 @@ class NativeLane:
             except queue.Empty:
                 break
         if cleanup is not None:
-            self.jobs.put_nowait((Future(), cleanup))
+            # A native callback may be blocked in a synchronous Win32 call.
+            # Teardown must not sit behind that callback in the same queue.
+            def run_cleanup():
+                try:
+                    cleanup()
+                except BaseException:
+                    pass
+
+            threading.Thread(target=run_cleanup, name=f"{self.thread.name}-cleanup", daemon=True).start()
         self.jobs.put_nowait(None)
 
 
@@ -129,7 +137,11 @@ class DesktopBrainSession(Session):
 
     def validate_mode(self, mode):
         super().validate_mode(mode)
-        if mode == "drive" and not self.owner.hooks_available:
+        if mode == "drive" and (
+            not self.owner.hooks_available
+            or self.owner.monitor is None
+            or self.owner.monitor.error
+        ):
             raise ValueError("Mouse and keyboard monitoring is unavailable")
         if mode == "background" and self.owner.target is None:
             raise ValueError("Choose a target application for Background mode")
@@ -204,9 +216,18 @@ class WindowsSession:
         self._pointer_lock = threading.Lock()
         self.capture_error = None
         self._last_frame_event = self._last_state = None
+        self._pointer = {"x": 0.0, "y": 0.0}
         self.loop = None
 
     async def open(self, options, *, control=True):
+        """Open the native session and unwind every partial startup failure."""
+        try:
+            return await self._open(options, control=control)
+        except BaseException:
+            await self._rollback_open()
+            raise
+
+    async def _open(self, options, *, control=True):
         self.loop = asyncio.get_running_loop()
         self.speech, self.speech_voice = options.get("speech", True), options.get("speech_voice", "system")
         self.tts_voice = options.get("tts_voice", "")
@@ -226,9 +247,15 @@ class WindowsSession:
             display_index=display.display_id, max_edge=self.cfg.max_edge,
             jpeg_quality=self.cfg.jpeg_quality, exclude_apps=self.cfg.exclude_bundle_ids)
         await self.capture_lane.call(self.capture.start)
-        self.monitor = self.monitor_factory(self.killswitch, on_user_input=self._physical_input,
+        monitor = self.monitor_factory(self.killswitch, on_user_input=self._physical_input,
             on_mouse_move=self._pointer_move,
-            on_kill=lambda: self._schedule_interrupt("escape")).start()
+            on_kill=lambda: self._schedule_interrupt("escape"))
+        # Keep the object reachable before start(): a hook installation error
+        # still needs stop() during the startup rollback.
+        self.monitor = monitor
+        started_monitor = monitor.start()
+        if started_monitor is not None:
+            self.monitor = started_monitor
         self.hooks_available = not self.monitor.error
         if self.monitor.error:
             self.events.log(self.monitor.error)
@@ -271,6 +298,51 @@ class WindowsSession:
         self.events.emit("ready", session=self.session.id,
             control=str(self.control.path) if self.control else "", modes=modes)
         return self
+
+    async def _rollback_open(self):
+        """Release resources acquired before session.create or capture validation."""
+        if self.closed and self.capture is None and self.monitor is None and self.control is None:
+            self.capture_lane.close()
+            self.ax_lane.close()
+            return
+        self.closed = True
+        self.action_gate.close()
+        self.hub.sessions.discard(self.session)
+        if self.control is not None:
+            control, self.control = self.control, None
+            try:
+                await control.__aexit__(None, None, None)
+            except Exception:
+                pass
+        jobs = [task for task in (self.capture_task, self.dispatch_task, self.action_task)
+                if task is not None]
+        for task in jobs:
+            task.cancel()
+        if jobs:
+            await asyncio.gather(*jobs, return_exceptions=True)
+        try:
+            await self.session.close()
+        except Exception:
+            pass
+        if self.monitor is not None:
+            monitor = self.monitor
+            try:
+                monitor.stop()
+            except Exception:
+                pass
+        if self.audio is not None:
+            audio = self.audio
+            try:
+                await audio.stop_input()
+                audio.close()
+            except Exception:
+                pass
+        capture = self.capture
+        if capture is not None:
+            self.capture_lane.close(capture.close)
+        else:
+            self.capture_lane.close()
+        self.ax_lane.close()
 
     def _schedule_interrupt(self, scope):
         if self.loop is not None and not self.closed:
@@ -328,6 +400,10 @@ class WindowsSession:
     def rearm(self):
         if self.capture_error:
             raise ValueError(self.capture_error)
+        if self.session.mode == "drive" and (
+            not self.hooks_available or self.monitor is None or self.monitor.error
+        ):
+            raise ValueError("Mouse and keyboard monitoring is unavailable")
         newest = self.session.ring.newest()
         if newest is None or self.session.clock.now() - newest.t > 5:
             raise ValueError("Waiting for a fresh screen frame")
@@ -408,10 +484,9 @@ class WindowsSession:
                 finally:
                     self.action_task = None
                 if self.executor is not None:
-                    await self.session.receive(json.dumps(dict(type="client.state", data=dict(
-                        held=list(self.executor.held.keys),
-                        frontmost_app=self.session.state.get("frontmost_app"),
-                    ))))
+                    await self.session.receive(json.dumps(dict(
+                        type="client.state", data=await self._client_state()
+                    )))
                 await self.session.receive(json.dumps(dict(type="computer.command.results", data=dict(results=[result]))))
 
     async def capture_once(self):
@@ -453,8 +528,7 @@ class WindowsSession:
 
     async def _read_elements(self, frame):
         front = await self.ax_lane.call(self.targets.frontmost_target)
-        state = dict(held=list(self.executor.held.keys) if self.executor else [],
-            frontmost_app=front.name if front and (self.target is None or front == self.target) else None)
+        state = await self._client_state(front=front)
         if state != self._last_state:
             await self.session.receive(json.dumps(dict(type="client.state", data=state)))
             self._last_state = state
@@ -469,6 +543,28 @@ class WindowsSession:
         while len(self.tables) > 8:
             self.tables.popitem(last=False)
         await self.session.receive(json.dumps(dict(type="ax.elements", data=data)))
+
+    async def _client_state(self, *, front=None):
+        """Build a schema-valid state update, including the physical pointer."""
+        if front is None:
+            front = self.session.state.get("frontmost_app")
+        try:
+            from .capture.displays import cursor_position
+
+            point = await self.capture_lane.call(cursor_position, timeout=2)
+            if point is not None:
+                self._pointer = {"x": float(point[0]), "y": float(point[1])}
+        except Exception:
+            pass
+        if isinstance(front, str) or front is None:
+            frontmost = front if isinstance(front, str) else None
+        else:
+            frontmost = front.name if front and (self.target is None or front == self.target) else None
+        return dict(
+            held=list(self.executor.held.keys) if self.executor else [],
+            frontmost_app=frontmost,
+            pointer=dict(self._pointer),
+        )
 
     async def _query_ax(self):
         frame = self.session.ring.newest()
@@ -717,23 +813,7 @@ class WindowsSession:
     async def close(self):
         if self.closed:
             return
-        self.closed = True
-        self.action_gate.close()
         self.invalidate_input("Session closed")
-        self.hub.sessions.discard(self.session)
-        if self.control is not None:
-            await self.control.__aexit__(None, None, None)
-        jobs = [t for t in (self.capture_task, self.dispatch_task, self.action_task) if t is not None]
-        for task in jobs:
-            task.cancel()
-        await asyncio.gather(*jobs, return_exceptions=True)
-        await self.session.close()
-        if self.monitor is not None:
-            self.monitor.stop()
-        if self.audio is not None:
-            await self.audio.stop_input()
-            self.audio.close()
-        self.capture_lane.close(self.capture.close if self.capture else None)
-        self.ax_lane.close()
+        await self._rollback_open()
         from .providers._http import aclose_all
         await aclose_all()

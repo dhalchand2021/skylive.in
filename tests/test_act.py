@@ -174,6 +174,17 @@ def test_hold_applies_flags_to_clicks_and_release_all():
     assert held.describe() == "none"
 
 
+def test_press_does_not_release_a_modifier_held_by_an_earlier_command():
+    held = HeldState()
+    plan("hold shift", held)
+    events = plan("press shift+a", held)
+    assert [(event.kind, event.key) for event in events] == [
+        ("key_down", "a"),
+        ("key_up", "a"),
+    ]
+    assert held.keys == ["shift"]
+
+
 def test_type_chunks_and_scroll_direction():
     evs = plan('type "' + "x" * 45 + '"')
     assert [len(e.text) for e in evs] == [20, 20, 5]

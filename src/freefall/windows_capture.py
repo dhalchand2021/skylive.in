@@ -966,6 +966,10 @@ class CaptureSession:
             self._snapshot = _Binding(None, None)
 
         self._lock = threading.RLock()
+        # Native screen capture is serialized per session.  Keep this lock
+        # separate from _lock so close() can fence a hung native call without
+        # waiting for the frame producer.
+        self._frame_lock = threading.Lock()
         self._api = window_api
         self._display_raw: Any = None
         self._display: _Display | None = None
@@ -1090,18 +1094,21 @@ class CaptureSession:
         )
 
     def close(self) -> None:
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            self._started = False
-            if self._api is not None:
-                close_fn = getattr(self._api, "close", None)
-                if callable(close_fn):
-                    try:
-                        close_fn()
-                    except Exception as exc:  # pragma: no cover - defensive cleanup
-                        self.last_error = f"capture backend close failed: {exc}"
+        # Do not acquire _lock here. frame() deliberately keeps native calls
+        # outside the state lock, and a hung PrintWindow/MSS call must not
+        # prevent shutdown from fencing the session and releasing the backend.
+        if self._closed:
+            return
+        self._closed = True
+        self._started = False
+        api = self._api
+        if api is not None:
+            close_fn = getattr(api, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception as exc:  # pragma: no cover - defensive cleanup
+                    self.last_error = f"capture backend close failed: {exc}"
 
     def stop(self) -> None:
         """Idempotent alias for ``close()``."""
@@ -1115,14 +1122,20 @@ class CaptureSession:
         self.close()
 
     def frame(self) -> dict[str, Any] | None:
-        with self._lock:
-            if self._closed:
-                return None
-            if not self._started:
-                self.start()
-            assert self._display is not None
-            if self.private:
-                if self._target_lost:
+        with self._frame_lock:
+            with self._lock:
+                if self._closed:
+                    return None
+                if not self._started:
+                    self.start()
+                display = self._display
+                private = self.private
+                target_lost = self._target_lost
+            # Native capture can block. Keep _lock free so close() can fence
+            # this call and run its backend cleanup independently.
+            assert display is not None
+            if private:
+                if target_lost:
                     return None
                 return self._private_frame()
             return self._full_frame()

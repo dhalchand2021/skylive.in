@@ -16,7 +16,7 @@ import time
 from .config import Config, split_spec
 
 MODES = {"Plan only": "dry-run", "In the app": "background", "Control computer": "drive", "Guide me": "guide"}
-CAPTURES = {"Screen": "screen", "Private · selected app": "app"}
+CAPTURES = {"Screen": "screen", "Private (selected app)": "app"}
 
 
 class DesktopLayout:
@@ -279,7 +279,7 @@ class DesktopLayout:
     def _profile_selected(self, _event=None) -> None:
         profile = self._selected_profile()
         if profile:
-            self.status.set(f"{profile['name']} · {profile['spec']}")
+            self.status.set(f"{profile['name']}: {profile['spec']}")
 
     def _profile_add(self) -> None:
         self._profile_dialog()
@@ -304,7 +304,7 @@ class DesktopLayout:
         ttk.Entry(body, textvariable=name, width=48).grid(row=0, column=1, sticky="ew", pady=5)
         ttk.Label(body, text="Provider spec").grid(row=1, column=0, sticky="w", pady=5)
         ttk.Entry(body, textvariable=spec, width=48).grid(row=1, column=1, sticky="ew", pady=5)
-        ttk.Label(body, text="Examples: openai:model · openrouter:model · ollama:model · fake:demo · chatgpt:",
+        ttk.Label(body, text="Examples: openai:model | openrouter:model | ollama:model | fake:demo | chatgpt:",
                   style="Hint.TLabel").grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 12))
 
         def save() -> None:
@@ -313,7 +313,7 @@ class DesktopLayout:
 
                 previous = next((item for item in self._model_profiles["profiles"]
                                  if profile and item["name"] == profile["name"]), None)
-                active = bool(previous and self.provider.get() == previous["spec"])
+                active = bool(previous and previous["enabled"] and self.provider.get() == previous["spec"])
                 self._store_profiles(upsert(self._model_profiles, name.get(), spec.get(),
                                              enabled=profile["enabled"] if profile else True))
                 if active:
@@ -368,8 +368,11 @@ class DesktopLayout:
             return
         from .windows_model_profiles import upsert
 
+        was_active = profile["enabled"] and self.provider.get() == profile["spec"]
         self._store_profiles(upsert(self._model_profiles, profile["name"], profile["spec"],
                                      enabled=not profile["enabled"]))
+        if was_active:
+            self._restore_active_profile()
 
     def _profile_delete(self) -> None:
         profile = self._selected_profile()
@@ -378,14 +381,35 @@ class DesktopLayout:
             return
         from .windows_model_profiles import remove
 
+        was_active = self.provider.get() == profile["spec"]
         self._store_profiles(remove(self._model_profiles, profile["name"]))
+        if was_active:
+            self._restore_active_profile()
+
+    def _restore_active_profile(self) -> None:
+        """Keep the active planner usable after disabling or deleting it."""
+        enabled = [profile for profile in self._model_profiles["profiles"] if profile["enabled"]]
+        if enabled:
+            chosen = next(
+                (profile for profile in enabled if profile["name"] == self._model_profiles["default"]),
+                enabled[0],
+            )
+            self.provider.set(chosen["spec"])
+            self.status.set(f"Active model: {chosen['name']}")
+        else:
+            # Profiles are optional. Leave the application launchable offline
+            # when the last enabled profile is removed.
+            self.provider.set("fake:demo")
+            self.status.set("No enabled model profile; using the offline Demo model.")
+        self._persist_model_selection()
+        self._refresh_profile_views()
 
     def _profile_test(self) -> None:
         profile = self._selected_profile()
         if not profile:
             messagebox.showinfo("Model profiles", "Select a profile first.", parent=self.root)
             return
-        self.status.set(f"Testing {profile['name']}…")
+        self.status.set(f"Testing {profile['name']}...")
 
         def run() -> None:
             try:

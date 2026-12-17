@@ -19,7 +19,7 @@ _NAME = re.compile(r"[^\x00-\x1f]{1,64}\Z")
 def validate_profile(name: str, spec: str) -> tuple[str, str]:
     name, spec = str(name).strip(), str(spec).strip()
     if not _NAME.fullmatch(name):
-        raise ValueError("Profile name must be 1–64 printable characters.")
+        raise ValueError("Profile name must be 1-64 printable characters.")
     vendor, model = split_spec(spec)
     if vendor not in PROFILE_VENDORS:
         raise ValueError(f"Unsupported provider in profile: {vendor or '(empty)'}")

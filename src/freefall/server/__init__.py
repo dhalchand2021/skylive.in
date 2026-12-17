@@ -21,6 +21,7 @@ from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
 from ..paths import resolve_data_dir
+from ..windows_security import ensure_private_directory, ensure_private_file
 from .dispatch import DryRunOnly
 from .session import Session
 
@@ -28,7 +29,7 @@ from .session import Session
 def socket_path(port):
     directory = resolve_data_dir()
     if sys.platform == "win32":
-        directory.mkdir(parents=True, exist_ok=True)
+        ensure_private_directory(directory)
         return directory / f"control-{port}.json"
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.stat()
@@ -94,24 +95,39 @@ class Hub:
 
     async def control(self, reader, writer, *, token=None):
         try:
-            req = json.loads(await asyncio.wait_for(reader.readline(), 5))
-            if token is not None:  # Windows loopback port: anyone local can connect
-                presented = req.pop("token", None) if isinstance(req, dict) else None
-                if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
-                    raise ValueError("unauthorized")
-            if not self.sessions:
-                result = {"offline": True}
-            elif len(self.sessions) > 1:
-                raise ValueError("connect only one app for MCP control")
-            else:
-                result = {"value": await next(iter(self.sessions)).call(**req)}
-        except ValueError as exc:
-            result = {"error": str(exc)}
-        except Exception:
-            result = {"error": "control request failed"}
-        try:
-            writer.write(json.dumps(result).encode() + b"\n")
-            await writer.drain()
+            while True:
+                raw = await asyncio.wait_for(reader.readline(), 5)
+                if not raw:
+                    break
+                keep_open = False
+                try:
+                    req = json.loads(raw)
+                    if not isinstance(req, dict):
+                        raise ValueError("invalid control request")
+                    if token is not None:  # Windows loopback port: authenticate every request
+                        presented = req.pop("token", None)
+                        if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
+                            raise ValueError("unauthorized")
+                    if req.get("op") == "ping":
+                        # Bridge uses this application-level handshake before treating an
+                        # endpoint file as a live Freefall session. Keep the connection
+                        # open so the caller can send its real MCP request on it.
+                        result = {"ok": True, "service": "freefall-control", "version": 1}
+                        keep_open = True
+                    elif not self.sessions:
+                        result = {"offline": True}
+                    elif len(self.sessions) > 1:
+                        raise ValueError("connect only one app for MCP control")
+                    else:
+                        result = {"value": await next(iter(self.sessions)).call(**req)}
+                except ValueError as exc:
+                    result = {"error": str(exc)}
+                except Exception:
+                    result = {"error": "control request failed"}
+                writer.write(json.dumps(result).encode() + b"\n")
+                await writer.drain()
+                if not keep_open:
+                    break
         finally:
             writer.close()
 
@@ -145,6 +161,7 @@ async def _start_windows_control(hub, path):
         tmp = Path(name)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps({"port": server.sockets[0].getsockname()[1], "token": token}))
+        ensure_private_file(tmp)
         os.replace(tmp, path)
     except BaseException:
         if tmp is not None:

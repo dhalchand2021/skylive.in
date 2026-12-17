@@ -74,6 +74,7 @@ class Session:
         self.held = set()
         self.status = "Listening"
         self.fresh_after = None
+        self.fresh_after_seq = None
         self.capture = None
         self.transcription = None
         self.display = 0
@@ -478,9 +479,13 @@ class Session:
 
     async def fresh(self):
         if self.fresh_after is not None:
-            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
+            barrier = self.fresh_after_seq
+            if barrier is None:
+                barrier = self.ring.seq
+            if not await self.ring.wait_for(lambda f: f.seq > barrier, 5):
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
+            self.fresh_after_seq = None
 
     async def plan(self, b, t):
         try:
@@ -677,6 +682,7 @@ class Session:
         if self.live is not None:
             self.live.cancel_tools()
         self.fresh_after = self.clock.now()
+        self.fresh_after_seq = self.ring.seq
         for job in (self.transcription, self.job):
             if job and not job.done() and job != asyncio.current_task():
                 job.cancel()

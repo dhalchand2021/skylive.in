@@ -46,6 +46,12 @@ def test_control_port_needs_the_run_token_and_removes_its_endpoint(tmp_path):
 def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):
     async def run():
         async def handler(reader, writer):
+            request = json.loads(await reader.readline())
+            if request.get("op") == "ping":
+                writer.write(json.dumps({
+                    "ok": True, "service": "freefall-control", "version": 1
+                }).encode() + b"\n")
+                await writer.drain()
             writer.close()
 
         listener = await asyncio.start_server(handler, "127.0.0.1", 0)
@@ -61,6 +67,25 @@ def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):
         assert await Bridge._open_windows(tmp_path / "missing.json") is None
         listener.close()
         await asyncio.wait_for(listener.wait_closed(), 5)
+
+    asyncio.run(run())
+
+
+def test_bridge_rejects_a_listener_that_does_not_speak_freefall(tmp_path):
+    async def run():
+        async def handler(reader, writer):
+            await reader.readline()
+            writer.write(b'{"ok":true}\n')
+            await writer.drain()
+            writer.close()
+
+        listener = await asyncio.start_server(handler, "127.0.0.1", 0)
+        port = listener.sockets[0].getsockname()[1]
+        path = tmp_path / "stale.json"
+        path.write_text(json.dumps({"port": port, "token": "tok-123"}), encoding="utf-8")
+        assert await Bridge._open_windows(path) is None
+        listener.close()
+        await listener.wait_closed()
 
     asyncio.run(run())
 

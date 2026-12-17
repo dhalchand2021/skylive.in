@@ -14,7 +14,9 @@ from PIL import Image
 
 from freefall.config import Config
 from freefall.types import DisplayGeometry
-from freefall.windows_session import WindowsSession
+from freefall.server.session import Session
+from freefall.types import Frame
+from freefall.windows_session import NativeLane, WindowsSession
 
 
 class Events:
@@ -66,6 +68,17 @@ class Monitor:
         self.closed = True
 
 
+class FailedMonitor(Monitor):
+    def start(self):
+        self.error = "could not install the Windows input hook"
+        return self
+
+
+class RaisingMonitor(Monitor):
+    def start(self):
+        raise RuntimeError("hook installation failed")
+
+
 class Accessibility:
     def __init__(self):
         self.actions = []
@@ -99,6 +112,115 @@ def make_client(tmp_path, **overrides):
         display_picker=lambda i: DisplayGeometry(2, -1920, -100, 960, 480, 1), monitor_factory=Monitor)
     options.update(overrides)
     return WindowsSession(cfg, Events(), **options)
+
+
+def test_failed_drive_startup_unwinds_capture_and_monitor(tmp_path):
+    captures, monitors = [], []
+
+    def capture_factory(**kwargs):
+        value = Capture(**kwargs)
+        captures.append(value)
+        return value
+
+    def monitor_factory(*args, **kwargs):
+        value = FailedMonitor(*args, **kwargs)
+        monitors.append(value)
+        return value
+
+    async def run():
+        client = make_client(tmp_path, capture_factory=capture_factory, monitor_factory=monitor_factory)
+        with pytest.raises(ValueError, match="mode unavailable"):
+            await client.open(dict(mode="drive", drive_consent=True, speech=False), control=False)
+        assert client.closed
+        assert captures and captures[0].closed
+        assert monitors and monitors[0].closed
+        assert client.capture_lane.closed and client.ax_lane.closed
+
+    asyncio.run(run())
+
+
+def test_monitor_start_exception_also_unwinds_resources(tmp_path):
+    captures, monitors = [], []
+
+    def capture_factory(**kwargs):
+        value = Capture(**kwargs)
+        captures.append(value)
+        return value
+
+    def monitor_factory(*args, **kwargs):
+        value = RaisingMonitor(*args, **kwargs)
+        monitors.append(value)
+        return value
+
+    async def run():
+        client = make_client(tmp_path, capture_factory=capture_factory, monitor_factory=monitor_factory)
+        with pytest.raises(RuntimeError, match="hook installation"):
+            await client.open(dict(mode="dry-run", speech=False), control=False)
+        assert client.closed
+        assert captures and captures[0].closed
+        assert monitors and monitors[0].closed
+        assert client.capture_lane.closed and client.ax_lane.closed
+
+    asyncio.run(run())
+
+
+def test_failed_input_monitor_cannot_rearm_drive(tmp_path):
+    async def run():
+        client = make_client(tmp_path)
+        try:
+            await client.open(dict(mode="dry-run", speech=False), control=False)
+            client.monitor.error = "hook thread stopped"
+            client.session.consent = True
+            with pytest.raises(ValueError, match="monitoring"):
+                client.session.validate_mode("drive")
+            client.session.mode = "drive"
+            with pytest.raises(ValueError, match="monitoring"):
+                client.rearm()
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
+def test_native_lane_cleanup_does_not_wait_for_a_stuck_callback():
+    async def run():
+        lane = NativeLane("test-native-cleanup")
+        entered, release, finished, cleaned = (threading.Event() for _ in range(4))
+
+        def blocked():
+            entered.set()
+            assert release.wait(2)
+            finished.set()
+
+        async def invoke():
+            with pytest.raises(asyncio.TimeoutError):
+                await lane.call(blocked, timeout=0.05)
+
+        try:
+            task = asyncio.create_task(invoke())
+            assert await asyncio.to_thread(entered.wait, 2)
+            await task
+            lane.close(cleaned.set)
+            assert cleaned.wait(1)
+            release.set()
+            assert finished.wait(2)
+        finally:
+            release.set()
+            lane.close()
+
+    asyncio.run(run())
+
+
+def test_fresh_frame_uses_sequence_when_clock_ticks_are_equal():
+    async def run():
+        session = Session(Config(provider="fake:demo", decider="local"))
+        session.ring.push(Frame(b"one", 1, 1, 5.0))
+        await session.stop(False)
+        session.ring.push(Frame(b"two", 1, 1, 5.0))
+        await session.fresh()
+        await session.close()
+
+    asyncio.run(run())
 
 
 def command(client, line, **extra):

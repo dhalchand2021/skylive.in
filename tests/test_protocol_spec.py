@@ -106,6 +106,10 @@ def test_bad_frames_are_rejected():
     assert errors({"type": "unknown.event", "data": {}})
 
 
+def test_windows_audio_end_pointer_is_protocol_valid():
+    assert not errors(envelope("input.audio.end", {"pointer": {"x": 12.5, "y": 8}}))
+
+
 def test_media_header_and_modes_match_the_brain():
     media = SPEC["x-media"]
     assert media["header_struct"] == HEADER.format
