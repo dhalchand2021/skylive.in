@@ -60,6 +60,17 @@ def test_match_ax_targets_and_ordinals():
     assert get("the second result in the list") == "result-2"
     assert get("last result") == "result-3"
     assert get("send button") is None
+    assert get("this button") == "search-button"
+
+
+def test_this_stays_a_stop_word_in_ax_matching():
+    buttons = [
+        dict(role="AXButton", title="Save", x=0, y=0, w=50, h=20),
+        dict(role="AXButton", title="Cancel", x=60, y=0, w=50, h=20),
+        dict(role="AXButton", title="Third Party", x=120, y=0, w=50, h=20),
+    ]
+    assert match_ax("this button", buttons)[0]["title"] == "Save"
+    assert match_ax("the button", buttons)[0]["title"] == "Save"
 
 
 def test_voiced_and_resample():
