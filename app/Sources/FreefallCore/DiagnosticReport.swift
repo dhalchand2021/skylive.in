@@ -107,8 +107,15 @@ public enum DiagnosticReport {
         var kept: [String] = []
         var left = 0
         var inTraceback = false
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init) {
+        // CRLF is one Character. Separate warnings from any preceding allowed line.
+        for raw in text.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" }) {
             let line = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+            // Discard the path and OS error before traceback handling can copy them.
+            if isRunLogWarning(line, inTraceback: inTraceback) {
+                inTraceback = false
+                kept.append("Run log may be incomplete. Check free disk space and write permissions for the log folder.")
+                continue
+            }
             if line.hasPrefix("Traceback (most recent call last)") {
                 inTraceback = true
                 kept.append(line)
@@ -134,6 +141,17 @@ public enum DiagnosticReport {
             kept = Array(kept.suffix(limit))
         }
         return (kept, left)
+    }
+
+    private static func isRunLogWarning(_ line: String, inTraceback: Bool) -> Bool {
+        // A progress update can leave a carriage return before the warning.
+        // Check each part without treating arbitrary fragments as new log lines.
+        line.split(separator: "\r").contains { part in
+            let canIndent = inTraceback || part.startIndex != line.startIndex
+            let message = canIndent ? part.drop(while: { $0 == " " || $0 == "\t" }) : part
+            return message.hasPrefix("run log stopped: cannot write ")
+                || message.hasPrefix("run log may be incomplete: cannot close ")
+        }
     }
 
     /// The line to keep (maybe shortened), or nil to leave it out.
