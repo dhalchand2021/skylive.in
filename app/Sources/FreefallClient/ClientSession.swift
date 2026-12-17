@@ -705,8 +705,12 @@ public final class ClientSession {
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.
         if framesHeld != nil { heldFrames(nil, since: 0) }
-        connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
-        send(EventType.mediaFrameMeta, f.meta)
+        if let bundled = MediaFrame.screen(ts: f.ts, seq: f.seq, jpeg: f.jpeg, meta: f.meta) {
+            connection.send(media: bundled)
+        } else {
+            connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
+            send(EventType.mediaFrameMeta, f.meta)
+        }
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }

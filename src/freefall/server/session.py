@@ -45,6 +45,50 @@ from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, 
 from . import routines
 
 HEADER = struct.Struct(">BdI")
+# Kind 4: a screen frame whose FrameMeta travels inside the same binary
+# message: [4 bytes uint32 BE meta length][meta JSON UTF-8][JPEG bytes].
+# Kind 1 + the media.frame.meta event remain accepted for older clients.
+FRAME_META_KIND = 4
+META_LEN = struct.Struct(">I")
+META_KEYS = ("display", "scale", "changed_rect", "region", "windows")
+
+
+def frame_meta_fields(d: dict, client_ts) -> dict:
+    """The validated part of a client FrameMeta the brain keeps, plus
+    `meta_received`. Raises ValueError on malformed fields; a `display` that
+    is not an id, or `captured` later than the frame's own ts, is refused (the
+    capture time is ignored, as before)."""
+    if "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF):
+        raise ValueError("invalid frame metadata")
+    out = {k: d[k] for k in META_KEYS if k in d}
+    cap = d.get("captured")
+    if (
+        isinstance(cap, (int, float))
+        and not isinstance(cap, bool)
+        and math.isfinite(cap)
+        and isinstance(client_ts, (int, float))
+        and cap <= client_ts
+    ):
+        out["captured"] = float(cap)
+    out["meta_received"] = True
+    return out
+
+
+def bundled_frame(raw: bytes, seq: int, ts: float) -> tuple[dict, bytes]:
+    """Split a kind-4 frame payload into (validated FrameMeta fields, JPEG).
+    Raises ValueError on a malformed length, JSON or matching `seq`."""
+    if len(raw) < META_LEN.size:
+        raise ValueError("invalid frame metadata")
+    (n,) = META_LEN.unpack_from(raw)
+    if n > len(raw) - META_LEN.size:
+        raise ValueError("invalid frame metadata")
+    try:
+        d = json.loads(raw[META_LEN.size : META_LEN.size + n])
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError("invalid frame metadata") from None
+    if not isinstance(d, dict) or type(d.get("seq")) is not int or d["seq"] != seq:
+        raise ValueError("invalid frame metadata")
+    return frame_meta_fields(d, ts), raw[META_LEN.size + n :]
 
 
 def jpeg_size(payload: bytes) -> tuple[int, int]:
@@ -542,6 +586,9 @@ class Session:
         if not math.isfinite(ts) or ts < 0:
             raise ValueError("invalid timestamp")
         payload = msg[HEADER.size :]
+        bundled = None
+        if kind == FRAME_META_KIND:
+            bundled, payload = bundled_frame(payload, seq, ts)
         if kind == 2 and self.live is not None:
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
@@ -562,7 +609,7 @@ class Session:
             self.audio.extend(payload)
             self.feed_early(payload)
             return
-        if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
+        if kind not in (1, FRAME_META_KIND) or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
         # An exact heartbeat can share the last accepted JPEG and its decoded
         # dimensions. The privacy mask and observation time can still change.
@@ -597,6 +644,8 @@ class Session:
         meta = {"client_ts": ts, "display": self.display}
         if self._frame_generation:
             meta["hold_generation"] = self._frame_generation if self.frames_held is None else -1
+        if bundled is not None:
+            meta.update(bundled)  # already here: no separate frame meta event to wait for
         self.ring.push(
             Frame(
                 payload,
@@ -743,12 +792,18 @@ class Session:
         loop (audio, acks, other sessions)."""
         kind, ts, seq = HEADER.unpack_from(msg)
         payload = msg[HEADER.size :]
+        if kind == FRAME_META_KIND:
+            # Validate the whole message before handing anything to a worker;
+            # the JPEG that the thread will decode is the rest after the meta.
+            if not math.isfinite(ts) or ts < 0:
+                raise ValueError("invalid timestamp")
+            payload = bundled_frame(payload, seq, ts)[1]
         previous = self._validated_jpeg
         duplicate = previous is not None and payload == previous[0]
         newest = self.ring.newest()
         stale_seq = newest is not None and seq <= newest.seq
         dims = None
-        if kind == 1 and math.isfinite(ts) and ts >= 0 and not duplicate and not stale_seq:
+        if kind in (1, FRAME_META_KIND) and math.isfinite(ts) and ts >= 0 and not duplicate and not stale_seq:
             dims = await asyncio.to_thread(jpeg_size, bytes(payload))
         self.media(msg, dims=dims)
 
@@ -762,31 +817,17 @@ class Session:
             raise ValueError("invalid event data")
         match event["type"]:
             case "media.frame.meta":
-                if type(d["seq"]) is not int or (
-                    "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
-                ):
+                # Legacy path: a client that sends its JPEG as kind 1 and this
+                # event separately. New clients bundle the meta in kind 4.
+                if type(d["seq"]) is not int:
                     raise ValueError("invalid frame metadata")
+                frame_meta_fields(d, None)  # validates display up front, as before
                 for f in self.ring.latest(self.cfg.ring_size):
                     if f.seq == d["seq"]:
-                        f.meta.update(
-                            {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
-                        )
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
                         # _settle trusts it to place the frame after an input.
-                        cap = d.get("captured")
-                        ts = f.meta.get("client_ts")
-                        if (
-                            isinstance(cap, (int, float))
-                            and not isinstance(cap, bool)
-                            and math.isfinite(cap)
-                            and isinstance(ts, (int, float))
-                            and cap <= ts
-                        ):
-                            f.meta["captured"] = float(cap)
-                        # The JPEG comes first: until this arrives, _settle
-                        # cannot tell whether the frame says when it was captured.
-                        f.meta["meta_received"] = True
+                        f.meta.update(frame_meta_fields(d, f.meta.get("client_ts")))
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()

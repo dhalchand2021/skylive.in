@@ -1,6 +1,7 @@
 //! A whole client session against a scripted brain in memory, with the fake
 //! OS backends. Nothing on this machine is captured or touched.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{AxAction, Input};
@@ -20,7 +21,7 @@ const APP: TargetBinding = TargetBinding {
 };
 const T: Duration = Duration::from_millis(200);
 
-struct Brain(MemTransport);
+struct Brain(MemTransport, VecDeque<(String, Value)>);
 
 impl Brain {
     fn say(&mut self, kind: &str, data: Value) {
@@ -28,14 +29,25 @@ impl Brain {
         self.0.send_text(env.to_string()).unwrap();
     }
     /// The next text event from the client (binary frames are returned as `media`).
+    /// A bundled screen frame's metadata is queued here as the legacy
+    /// `media.frame.meta` event, so tests read it right after the frame.
     fn next(&mut self) -> (String, Value) {
+        if let Some(meta) = self.1.pop_front() {
+            return meta;
+        }
         match self.0.recv(T).unwrap().expect("client sent nothing") {
             Incoming::Text(t) => {
                 let v: Value = serde_json::from_str(&t).unwrap();
                 (v["type"].as_str().unwrap().to_string(), v["data"].clone())
             }
             Incoming::Binary(b) => {
-                let (kind, ts, seq, _) = media::decode(&b).unwrap();
+                let (kind, ts, seq, payload) = media::decode(&b).unwrap();
+                if kind == media::MediaKind::ScreenFrameWithMeta {
+                    let (meta_json, _jpeg) = media::split_screen_meta(payload).unwrap();
+                    let meta: Value = serde_json::from_slice(meta_json).unwrap();
+                    assert_eq!(meta["seq"].as_u64(), Some(seq as u64));
+                    self.1.push_back((ev::FRAME_META.into(), meta));
+                }
                 ("media".into(), json!({"kind": kind as u8, "ts": ts, "seq": seq}))
             }
             Incoming::Closed => panic!("closed"),
@@ -47,7 +59,7 @@ impl Brain {
         d
     }
     fn idle(&mut self) -> bool {
-        self.0.recv(Duration::from_millis(20)).unwrap().is_none()
+        self.1.is_empty() && self.0.recv(Duration::from_millis(20)).unwrap().is_none()
     }
 }
 
@@ -63,7 +75,7 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
             name: "FixtureApp".into(),
         };
     }
-    let mut brain = Brain(brain_end);
+    let mut brain = Brain(brain_end, VecDeque::new());
     brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
     c.start(Duration::from_secs(1)).unwrap();
@@ -90,6 +102,26 @@ fn button(title: &str, rect: [i64; 4], enabled: bool) -> AxNode {
         rect,
         ..Default::default()
     }
+}
+
+#[test]
+fn screen_frames_bundle_their_metadata_in_the_binary_message() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    assert!(c.capture_once().unwrap());
+    let b = match brain.0.recv(T).unwrap().expect("no frame sent") {
+        Incoming::Binary(b) => b,
+        other => panic!("expected binary frame, got {other:?}"),
+    };
+    let (kind, _ts, seq, payload) = media::decode(&b).unwrap();
+    assert_eq!(kind, media::MediaKind::ScreenFrameWithMeta);
+    let (meta_json, jpeg) = media::split_screen_meta(payload).unwrap();
+    assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+    let meta: Value = serde_json::from_slice(meta_json).unwrap();
+    assert_eq!(meta["seq"], json!(seq));
+    assert_eq!(meta["width"], json!(1280));
+    assert!(meta["captured"].is_number());
+    // Nothing else follows for the frame itself (no separate meta event).
+    assert!(brain.0.recv(Duration::from_millis(20)).unwrap().is_none());
 }
 
 #[test]
@@ -427,7 +459,7 @@ fn windows_private_session_announces_the_selected_display_before_the_first_frame
     }
 
     let (client_end, brain_end) = mem_pair();
-    let mut brain = Brain(brain_end);
+    let mut brain = Brain(brain_end, VecDeque::new());
     brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
     let (mut backends, h) = fakes::backends(Some(APP));
     backends.capture = Box::new(Screens(fakes::FakeCapture {
@@ -507,7 +539,7 @@ fn each_capture_cycle_reads_the_live_display_layout() {
 
     let os = Rc::new(Cell::new([0.0, 0.0]));
     let (client_end, brain_end) = mem_pair();
-    let mut brain = Brain(brain_end);
+    let mut brain = Brain(brain_end, VecDeque::new());
     brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
     let (mut backends, _h) = fakes::backends(Some(APP));
     backends.capture = Box::new(Moving {
@@ -550,7 +582,7 @@ fn each_capture_cycle_reads_the_live_display_layout() {
 #[test]
 fn session_create_carries_the_platform() {
     let (client_end, brain_end) = mem_pair();
-    let mut brain = Brain(brain_end);
+    let mut brain = Brain(brain_end, VecDeque::new());
     brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
     let mut c = Client::new(
         ClientConfig::new("freefall-windows/0.1"),
@@ -561,7 +593,7 @@ fn session_create_carries_the_platform() {
     assert_eq!(brain.expect("session.create")["platform"], json!("windows"));
     let (_, mut brain2) = {
         let (client_end, brain_end) = mem_pair();
-        let mut b = Brain(brain_end);
+        let mut b = Brain(brain_end, VecDeque::new());
         b.say("session.created", json!({"session": "s_2", "brain": "freefall/0.2"}));
         let mut c = Client::new(
             ClientConfig::new("freefall-test/0.1"),
@@ -584,7 +616,7 @@ fn drive_session() -> (Client<MemTransport>, Brain, FakeHandles) {
     let mut cfg = ClientConfig::new("freefall-test/0.1");
     cfg.mode = Mode::Drive;
     cfg.drive_consent = true;
-    let mut brain = Brain(brain_end);
+    let mut brain = Brain(brain_end, VecDeque::new());
     brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
     c.start(Duration::from_secs(1)).unwrap();
@@ -945,7 +977,7 @@ fn off_target_session(client: &str, mode: Mode, error: &'static str) -> (Client<
         binding: APP,
         name: "FixtureApp".into(),
     };
-    let mut brain = Brain(brain_end);
+    let mut brain = Brain(brain_end, VecDeque::new());
     brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
     c.start(T).unwrap();

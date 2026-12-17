@@ -121,11 +121,11 @@ class FrameRing:
         before the acknowledgement does, and one captured before the input
         never counts, however late it arrives.
 
-        Clients send a frame's JPEG before its `media.frame.meta`. With
-        `client_t`, a frame whose meta has not arrived yet is not judged by its
-        arrival time at once: it waits up to META_GRACE_S for `captured`, so a
-        late frame captured before the input is not taken in that gap. A client
-        that sends no metadata at all only costs that wait."""
+        Older clients send a frame's JPEG (kind 1) before its `media.frame.meta`;
+        a frame whose meta has not arrived yet is not judged by its arrival time
+        at once: it waits up to META_GRACE_S for `captured`, so a late frame
+        captured before the input is not taken in that gap. A frame bundled with
+        its meta (kind 4) has `meta_received` from the start and never waits."""
         loop = asyncio.get_running_loop()
         seen: dict[int, float] = {}
         timers: dict[int, asyncio.TimerHandle] = {}

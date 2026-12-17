@@ -17,9 +17,11 @@
     "kinds": {
       "1": {"name": "screen_frame", "direction": "client-to-brain", "payload": "JPEG"},
       "2": {"name": "audio_in", "direction": "client-to-brain", "payload": "PCM16 24 kHz mono"},
-      "3": {"name": "voice_out", "direction": "brain-to-client", "payload": "PCM16 24 kHz mono"}
+      "3": {"name": "voice_out", "direction": "brain-to-client", "payload": "PCM16 24 kHz mono"},
+      "4": {"name": "screen_frame_meta", "direction": "client-to-brain", "payload": "uint32 big-endian metadata length + FrameMeta JSON (UTF-8) + JPEG. Preferred: frame and metadata in one message, meta_received at once. Kind 1 with a separate media.frame.meta event stays accepted for older clients."}
     },
-    "frame_meta_event": "media.frame.meta"
+    "frame_meta_event": "media.frame.meta",
+    "bundled_frame_meta": {"kind": 4, "layout": "[4 bytes uint32 BE meta_len][FrameMeta JSON UTF-8][JPEG bytes]"}
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
