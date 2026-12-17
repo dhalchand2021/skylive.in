@@ -43,6 +43,35 @@ def test_control_port_needs_the_run_token_and_removes_its_endpoint(tmp_path):
     asyncio.run(run())
 
 
+def test_control_endpoint_is_singleton_across_concurrent_startups(tmp_path):
+    async def run():
+        path = tmp_path / "control-singleton.json"
+        results = await asyncio.gather(
+            server._start_windows_control(server.Hub(Config()), path),
+            server._start_windows_control(server.Hub(Config()), path),
+            return_exceptions=True,
+        )
+        controls = [result for result in results if not isinstance(result, BaseException)]
+        failures = [result for result in results if isinstance(result, BaseException)]
+        assert len(controls) == 1
+        assert len(failures) == 1 and isinstance(failures[0], RuntimeError)
+        assert "control endpoint is already in use" in str(failures[0])
+
+        first = controls[0]
+        try:
+            endpoint = json.loads(path.read_text(encoding="utf-8"))
+            assert endpoint["token"]
+        finally:
+            await first.__aexit__(None, None, None)
+
+        # The advisory lock is released only after the old listener is closed.
+        replacement = await server._start_windows_control(server.Hub(Config()), path)
+        await replacement.__aexit__(None, None, None)
+        assert not path.exists()
+
+    asyncio.run(run())
+
+
 def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):
     async def run():
         async def handler(reader, writer):
