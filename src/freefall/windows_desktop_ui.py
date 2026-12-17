@@ -28,14 +28,18 @@ class DesktopLayout:
         style = ttk.Style(self.root)
         if "vista" in style.theme_names():
             style.theme_use("vista")
+        elif "clam" in style.theme_names():
+            style.theme_use("clam")
         style.configure("TLabel", font=("Segoe UI", 10))
-        style.configure("TButton", font=("Segoe UI", 10), padding=(10, 5))
-        style.configure("Title.TLabel", font=("Segoe UI", 25, "bold"))
-        style.configure("Section.TLabel", font=("Segoe UI", 11, "bold"))
-        style.configure("Hint.TLabel", foreground="#566478", font=("Segoe UI", 9))
-        style.configure("Treeview", font=("Segoe UI", 10), rowheight=30)
+        style.configure("TButton", font=("Segoe UI", 10), padding=(12, 7))
+        style.configure("Title.TLabel", font=("Segoe UI", 26, "bold"), foreground="#14233b")
+        style.configure("Section.TLabel", font=("Segoe UI", 12, "bold"), foreground="#1b2a41")
+        style.configure("Hint.TLabel", foreground="#64748b", font=("Segoe UI", 9))
+        style.configure("Treeview", font=("Segoe UI", 10), rowheight=32, borderwidth=0)
         style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
-        outer = ttk.Frame(self.root, padding=(24, 18))
+        style.configure("Card.TFrame", background="#ffffff", relief="solid", borderwidth=1)
+        style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"), padding=(14, 8))
+        outer = ttk.Frame(self.root, padding=(26, 20))
         outer.pack(fill="both", expand=True)
         header = ttk.Frame(outer)
         header.pack(fill="x", pady=(0, 14))
@@ -43,14 +47,25 @@ class DesktopLayout:
         ttk.Label(header, text="Your computer, with a companion.", style="Hint.TLabel").pack(side="left", padx=18)
         ttk.Button(header, text="Quit", command=self._close).pack(side="right")
         ttk.Label(header, textvariable=self.session_clock, style="Hint.TLabel").pack(side="right", padx=12)
+        quick = ttk.Frame(outer, padding=(14, 10), style="Card.TFrame")
+        quick.pack(fill="x", pady=(0, 14))
+        ttk.Label(quick, text="Active model", style="Section.TLabel").pack(side="left", padx=(0, 12))
+        self.quick_profile = ttk.Combobox(quick, state="readonly", width=34)
+        self.quick_profile.pack(side="left")
+        self.quick_profile.bind("<<ComboboxSelected>>", self._quick_profile_selected)
+        ttk.Label(quick, text="Switch profiles instantly; edit them in Settings.", style="Hint.TLabel").pack(side="left", padx=12)
+        ttk.Button(quick, text="Manage models", command=self._show_settings).pack(side="right")
         notebook = ttk.Notebook(outer)
+        self.main_notebook = notebook
         notebook.pack(fill="both", expand=True)
         workspace, settings = ttk.Frame(notebook, padding=16), ttk.Frame(notebook, padding=20)
+        self.settings_tab = settings
         notebook.add(workspace, text="Workspace")
         notebook.add(settings, text="Settings")
         self._build_workspace(workspace)
         self._build_settings(settings)
-        ttk.Label(outer, textvariable=self.status, wraplength=900).pack(anchor="w", pady=(12, 0))
+        ttk.Label(outer, textvariable=self.status, wraplength=1000, style="Hint.TLabel").pack(anchor="w", pady=(12, 0))
+        self._refresh_profile_views()
 
     def _build_workspace(self, parent: ttk.Frame) -> None:
         choices = ttk.Frame(parent)
@@ -130,24 +145,45 @@ class DesktopLayout:
 
     def _build_settings(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(1, weight=1)
-        ttk.Label(parent, text="Models", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        ttk.Label(parent, text="Model profiles", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        ttk.Label(parent, text="Profiles store provider names and model IDs. API keys remain in Windows Credential Manager.",
+                  style="Hint.TLabel", wraplength=850).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        profile_box = ttk.Frame(parent, style="Card.TFrame", padding=10)
+        profile_box.grid(row=2, column=0, columnspan=2, sticky="ew")
+        profile_box.columnconfigure(0, weight=1)
+        self.profile_tree = ttk.Treeview(profile_box, columns=("provider", "state"), show="tree headings", height=4, selectmode="browse")
+        self.profile_tree.heading("#0", text="Profile")
+        self.profile_tree.heading("provider", text="Provider spec")
+        self.profile_tree.heading("state", text="Status")
+        self.profile_tree.column("#0", width=150, minwidth=110)
+        self.profile_tree.column("provider", width=400, minwidth=220)
+        self.profile_tree.column("state", width=110, stretch=False)
+        self.profile_tree.grid(row=0, column=0, sticky="ew")
+        self.profile_tree.bind("<<TreeviewSelect>>", self._profile_selected)
+        profile_actions = ttk.Frame(profile_box)
+        profile_actions.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        for label, callback in (("Add", self._profile_add), ("Edit", self._profile_edit),
+                                ("Test connection", self._profile_test), ("Set default", self._profile_default),
+                                ("Enable / disable", self._profile_toggle), ("Delete", self._profile_delete)):
+            ttk.Button(profile_actions, text=label, command=callback).pack(side="left", padx=(0, 5))
+        ttk.Label(parent, text="Session models", style="Section.TLabel").grid(row=3, column=0, columnspan=2, sticky="w", pady=(18, 8))
         for row, label, variable, values in (
-            (1, "Planner", self.provider, ("fake:demo", "openrouter:google/gemini-3.1-flash-lite", "openai:gpt-6-luna", "ollama:llama3")),
-            (2, "Safety checker", self.decider, ("local", "openai:gpt-6-luna", "structured:openrouter:google/gemini-3.1-flash-lite")),
-            (3, "Live provider", self.live_provider, ("gemini-live:gemini-4-live", "openai-realtime:gpt-4o-realtime-preview")),
+            (4, "Planner", self.provider, ()),
+            (5, "Safety checker", self.decider, ("local", "openai:gpt-6-luna", "structured:openrouter:google/gemini-3.1-flash-lite")),
+            (6, "Live provider", self.live_provider, ("gemini-live:gemini-4-live", "openai-realtime:gpt-4o-realtime-preview")),
         ):
             ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 18), pady=5)
             entry = ttk.Combobox(parent, textvariable=variable, values=values)
             entry.grid(row=row, column=1, sticky="ew", pady=5)
             self._session_widgets.append((entry, "normal"))
-        ttk.Label(parent, text="Voice", style="Section.TLabel").grid(row=4, column=0, columnspan=2, sticky="w", pady=(18, 8))
+        ttk.Label(parent, text="Voice", style="Section.TLabel").grid(row=7, column=0, columnspan=2, sticky="w", pady=(18, 8))
         voice_row = ttk.Frame(parent)
-        voice_row.grid(row=5, column=0, columnspan=2, sticky="w")
+        voice_row.grid(row=8, column=0, columnspan=2, sticky="w")
         speech_check = ttk.Checkbutton(voice_row, text="Speak replies", variable=self.speech,
                                        command=self._toggle_speech)
         speech_check.pack(side="left", padx=(0, 24))
         voice_options = ttk.Frame(parent)
-        voice_options.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        voice_options.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(7, 0))
         ttk.Label(voice_options, text="Engine").pack(side="left", padx=(0, 6))
         self.speech_engine_choice = ttk.Combobox(voice_options, textvariable=self.speech_engine, state="readonly", width=12,
                                                  values=("system", "openai"))
@@ -164,35 +200,35 @@ class DesktopLayout:
         self._session_widgets.extend(((self.speech_engine_choice, "readonly"),
                                       (self.speech_voice_choice, "normal"), (rate_choice, "normal")))
         ttk.Label(parent, text="Microphone input starts only while you hold to talk or use Live. Voice name accepts an installed SAPI name or an OpenAI voice; blank uses the default.",
-                  style="Hint.TLabel").grid(row=7, column=0, columnspan=2, sticky="w", pady=(5, 0))
-        ttk.Label(parent, text="Keyboard shortcuts", style="Section.TLabel").grid(row=8, column=0, columnspan=2, sticky="w", pady=(18, 8))
-        for row, label, variable in ((9, "Show Freefall", self.show_hotkey), (10, "Hold to talk", self.ptt_hotkey)):
+                  style="Hint.TLabel").grid(row=10, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        ttk.Label(parent, text="Keyboard shortcuts", style="Section.TLabel").grid(row=11, column=0, columnspan=2, sticky="w", pady=(18, 8))
+        for row, label, variable in ((12, "Show Freefall", self.show_hotkey), (13, "Hold to talk", self.ptt_hotkey)):
             ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=5)
             ttk.Entry(parent, textvariable=variable).grid(row=row, column=1, sticky="ew", pady=5)
         ttk.Label(parent, text="Hold the talk shortcut or the button, then release to send your speech.",
-                  style="Hint.TLabel", wraplength=780).grid(row=11, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        ttk.Label(parent, text="API keys", style="Section.TLabel").grid(row=12, column=0, columnspan=2, sticky="w", pady=(18, 8))
+                  style="Hint.TLabel", wraplength=780).grid(row=14, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Label(parent, text="API keys", style="Section.TLabel").grid(row=15, column=0, columnspan=2, sticky="w", pady=(18, 8))
         credentials = ttk.Frame(parent)
-        credentials.grid(row=13, column=0, columnspan=2, sticky="ew")
+        credentials.grid(row=16, column=0, columnspan=2, sticky="ew")
         ttk.Combobox(credentials, textvariable=self.key_vendor, state="readonly", width=17,
                      values=("openrouter", "openai", "anthropic", "gemini", "openai-compatible", "typesafe", "deepgram", "dashscope")).pack(side="left", padx=(0, 8))
         ttk.Entry(credentials, textvariable=self.key, show="•").pack(side="left", fill="x", expand=True)
         ttk.Button(credentials, text="Save key", command=self._save_key).pack(side="left", padx=6)
         ttk.Button(credentials, text="Forget key", command=self._forget_key).pack(side="left")
         ttk.Label(parent, text="Saved keys stay in Windows Credential Manager.", style="Hint.TLabel").grid(
-            row=14, column=0, columnspan=2, sticky="w", pady=(6, 8))
-        ttk.Label(parent, text="Safety", style="Section.TLabel").grid(row=15, column=0, columnspan=2, sticky="w", pady=(8, 5))
+            row=17, column=0, columnspan=2, sticky="w", pady=(6, 8))
+        ttk.Label(parent, text="Safety", style="Section.TLabel").grid(row=18, column=0, columnspan=2, sticky="w", pady=(8, 5))
         confirmations = ttk.Checkbutton(parent, text="Ask before sending, deleting, paying or entering a password",
                                         variable=self.confirm_risky)
-        confirmations.grid(row=16, column=0, columnspan=2, sticky="w", pady=4)
+        confirmations.grid(row=19, column=0, columnspan=2, sticky="w", pady=4)
         tolerance_row = ttk.Frame(parent)
-        tolerance_row.grid(row=17, column=0, columnspan=2, sticky="w", pady=4)
+        tolerance_row.grid(row=20, column=0, columnspan=2, sticky="w", pady=4)
         ttk.Label(tolerance_row, text="Pointer tolerance").pack(side="left", padx=(0, 12))
         tolerance_choice = ttk.Combobox(tolerance_row, textvariable=self.pointer_tolerance, state="readonly", width=14,
                                         values=("sensitive", "standard", "assistive"))
         tolerance_choice.pack(side="left")
         self._session_widgets.extend(((confirmations, "normal"), (tolerance_choice, "readonly")))
-        ttk.Button(parent, text="Save settings", command=self._save_preferences).grid(row=18, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Button(parent, text="Save settings", style="Accent.TButton", command=self._save_preferences).grid(row=21, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
     def _speech_engine_changed(self, _event=None) -> None:
         if self.speech_engine.get() == "openai":
@@ -202,6 +238,163 @@ class DesktopLayout:
         self.speech_voice_choice.configure(values=values)
         if self.tts_voice.get() not in values:
             self.tts_voice.set("")
+
+    def _show_settings(self) -> None:
+        self.main_notebook.select(self.settings_tab)
+
+    def _profile_data(self) -> dict:
+        from .windows_model_profiles import load_profiles
+
+        return load_profiles(self._app.model_profiles_path())
+
+    def _store_profiles(self, value: dict) -> None:
+        from .windows_model_profiles import save_profiles
+
+        self._model_profiles = save_profiles(self._app.model_profiles_path(), value)
+        self._refresh_profile_views()
+
+    def _refresh_profile_views(self) -> None:
+        data = getattr(self, "_model_profiles", None)
+        if data is None:
+            self._model_profiles = data = self._profile_data()
+        if hasattr(self, "profile_tree"):
+            for item in self.profile_tree.get_children():
+                self.profile_tree.delete(item)
+            for profile in data["profiles"]:
+                state = "Default" if profile["name"] == data["default"] else ("Enabled" if profile["enabled"] else "Disabled")
+                self.profile_tree.insert("", "end", iid=profile["name"], text=profile["name"],
+                                         values=(profile["spec"], state))
+        if hasattr(self, "quick_profile"):
+            active = [p["name"] for p in data["profiles"] if p["enabled"]]
+            self.quick_profile.configure(values=active)
+            current = next((p["name"] for p in data["profiles"] if p["enabled"] and p["spec"] == self.provider.get()), "")
+            self.quick_profile.set(current)
+
+    def _selected_profile(self) -> dict | None:
+        if not hasattr(self, "profile_tree"):
+            return None
+        selection = self.profile_tree.selection()
+        return next((p for p in self._model_profiles["profiles"] if selection and p["name"] == selection[0]), None)
+
+    def _profile_selected(self, _event=None) -> None:
+        profile = self._selected_profile()
+        if profile:
+            self.status.set(f"{profile['name']} · {profile['spec']}")
+
+    def _profile_add(self) -> None:
+        self._profile_dialog()
+
+    def _profile_edit(self) -> None:
+        profile = self._selected_profile()
+        if not profile:
+            messagebox.showinfo("Model profiles", "Select a profile to edit.", parent=self.root)
+            return
+        self._profile_dialog(profile)
+
+    def _profile_dialog(self, profile: dict | None = None) -> None:
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Edit model profile" if profile else "Add model profile")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.resizable(False, False)
+        body = ttk.Frame(dialog, padding=20)
+        body.pack(fill="both", expand=True)
+        name, spec = tk.StringVar(dialog, profile["name"] if profile else ""), tk.StringVar(dialog, profile["spec"] if profile else "")
+        ttk.Label(body, text="Profile name").grid(row=0, column=0, sticky="w", pady=5)
+        ttk.Entry(body, textvariable=name, width=48).grid(row=0, column=1, sticky="ew", pady=5)
+        ttk.Label(body, text="Provider spec").grid(row=1, column=0, sticky="w", pady=5)
+        ttk.Entry(body, textvariable=spec, width=48).grid(row=1, column=1, sticky="ew", pady=5)
+        ttk.Label(body, text="Examples: openai:model · openrouter:model · ollama:model · fake:demo · chatgpt:",
+                  style="Hint.TLabel").grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 12))
+
+        def save() -> None:
+            try:
+                from .windows_model_profiles import upsert
+
+                previous = next((item for item in self._model_profiles["profiles"]
+                                 if profile and item["name"] == profile["name"]), None)
+                active = bool(previous and self.provider.get() == previous["spec"])
+                self._store_profiles(upsert(self._model_profiles, name.get(), spec.get(),
+                                             enabled=profile["enabled"] if profile else True))
+                if active:
+                    self.provider.set(spec.get().strip())
+                    self._persist_model_selection()
+                    self._refresh_profile_views()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Invalid model profile", str(exc), parent=dialog)
+                return
+            dialog.destroy()
+
+        buttons = ttk.Frame(body)
+        buttons.grid(row=3, column=0, columnspan=2, sticky="e")
+        ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right")
+        ttk.Button(buttons, text="Save profile", style="Accent.TButton", command=save).pack(side="right", padx=8)
+        dialog.bind("<Return>", lambda _event: save())
+
+    def _quick_profile_selected(self, _event=None) -> None:
+        selected = self.quick_profile.get()
+        profile = next((p for p in self._model_profiles["profiles"] if p["name"] == selected and p["enabled"]), None)
+        if profile:
+            self.provider.set(profile["spec"])
+            self._persist_model_selection()
+            self._refresh_profile_views()
+            self.status.set(f"Active model: {profile['name']}")
+
+    def _persist_model_selection(self) -> None:
+        saved = self._app._saved_preferences()
+        saved.pop("provider", None)
+        saved.pop("decider", None)
+        self._app.save_preferences(self.provider.get(), self.decider.get(), **saved)
+
+    def _profile_default(self) -> None:
+        profile = self._selected_profile()
+        if not profile:
+            messagebox.showinfo("Model profiles", "Select a profile first.", parent=self.root)
+            return
+        try:
+            from .windows_model_profiles import set_default
+
+            self._store_profiles(set_default(self._model_profiles, profile["name"]))
+            self.provider.set(profile["spec"])
+            self._persist_model_selection()
+            self.status.set(f"Default model set to {profile['name']}")
+        except ValueError as exc:
+            messagebox.showerror("Cannot set default", str(exc), parent=self.root)
+
+    def _profile_toggle(self) -> None:
+        profile = self._selected_profile()
+        if not profile:
+            messagebox.showinfo("Model profiles", "Select a profile first.", parent=self.root)
+            return
+        from .windows_model_profiles import upsert
+
+        self._store_profiles(upsert(self._model_profiles, profile["name"], profile["spec"],
+                                     enabled=not profile["enabled"]))
+
+    def _profile_delete(self) -> None:
+        profile = self._selected_profile()
+        if not profile:
+            messagebox.showinfo("Model profiles", "Select a profile first.", parent=self.root)
+            return
+        from .windows_model_profiles import remove
+
+        self._store_profiles(remove(self._model_profiles, profile["name"]))
+
+    def _profile_test(self) -> None:
+        profile = self._selected_profile()
+        if not profile:
+            messagebox.showinfo("Model profiles", "Select a profile first.", parent=self.root)
+            return
+        self.status.set(f"Testing {profile['name']}…")
+
+        def run() -> None:
+            try:
+                result = self._app.test_model_connection(profile["spec"])
+            except Exception as exc:
+                result = f"Connection failed: {exc}"
+            self.events.put(("profile-test", result))
+
+        threading.Thread(target=run, name="freefall-model-test", daemon=True).start()
 
     def _task_tree(self, parent: ttk.Notebook, label: str) -> ttk.Treeview:
         frame = ttk.Frame(parent)
@@ -327,6 +520,14 @@ class DesktopController(DesktopLayout):
         saved = app._saved_preferences()
         defaults = app.load_config()
         provider, decider = app.initial_preferences()
+        from .windows_model_profiles import load_profiles
+
+        self._model_profiles = load_profiles(app.model_profiles_path())
+        if not saved.get("provider") and self._model_profiles["default"]:
+            default_profile = next((item for item in self._model_profiles["profiles"]
+                                    if item["name"] == self._model_profiles["default"] and item["enabled"]), None)
+            if default_profile:
+                provider = default_profile["spec"]
         self.provider, self.decider = tk.StringVar(root, provider), tk.StringVar(root, decider)
         self.live_provider = tk.StringVar(root, saved.get("live_provider", defaults.live_provider))
         self.mode = tk.StringVar(root, saved.get("mode", "dry-run"))
@@ -590,6 +791,7 @@ class DesktopController(DesktopLayout):
         running = self._running()
         busy = self._closing or self._disconnecting or self._pending_mode is not None or running and not self._worker_ready
         task_busy = self._task_is_active()
+        self.quick_profile.configure(state="disabled" if running or self._closing else "readonly")
         self.start_button.configure(state="disabled" if busy or task_busy else "normal")
         self.stop_button.configure(state="normal" if running and self._worker_ready and not busy and not self._stop_requested else "disabled")
         self.end_button.configure(state="normal" if running and not busy else "disabled")
@@ -1171,6 +1373,10 @@ class DesktopController(DesktopLayout):
                         self._ptt_press()
                     elif value in {"talk.end", "ptt.stop", "audio.end"}:
                         self._ptt_release()
+                elif kind == "profile-test":
+                    self.status.set(value)
+                    if value.startswith("Connection failed:"):
+                        messagebox.showerror("Model connection", value, parent=self.root)
             except (OSError, ValueError, TypeError, tk.TclError) as exc:
                 self.log_line(f"Could not update the session: {exc}")
             if self._destroyed:

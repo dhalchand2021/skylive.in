@@ -21,6 +21,50 @@ def settings_path() -> Path:
     return user_config_path().with_name("desktop.json")
 
 
+def model_profiles_path() -> Path:
+    """Non-secret model profile data, kept separately from desktop choices."""
+    return settings_path().with_name("desktop-models.json")
+
+
+def test_model_connection(spec: str) -> str:
+    """Send a minimal streaming request using the same key resolution as a worker."""
+    import asyncio
+    from .providers import get_provider
+    from .providers.base import Message
+    from .windows_model_profiles import validate_profile
+
+    _, spec = validate_profile("Connection test", spec)
+    env = credential_environment(spec, "local")
+    cfg = load_config()
+    key_names = {name for names in cfg.key_envs.values() for name in names}
+    previous = {name: os.environ.get(name) for name in key_names}
+    try:
+        for name in key_names:
+            if name in env:
+                os.environ[name] = env[name]
+            else:
+                os.environ.pop(name, None)
+        provider = get_provider(spec, load_config())
+
+        async def probe() -> None:
+            stream = provider.stream([Message("user", "Reply with OK.")], max_tokens=8)
+            try:
+                await anext(stream)
+            except StopAsyncIteration:
+                raise RuntimeError("Provider returned no response.") from None
+            finally:
+                await stream.aclose()
+
+        asyncio.run(probe())
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+    return f"Connection successful: {provider.name}"
+
+
 def normalize_target(value: object) -> int | str | None:
     if value is None or value == "":
         return None

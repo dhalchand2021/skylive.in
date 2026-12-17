@@ -75,7 +75,12 @@ UIA 能力依赖目标 app 暴露的 accessibility 元素，不保证每个应�
 
 在界面保存的 provider 密钥使用当前用户的 Windows Credential Manager；桌面设置只保存模型、
 模式、快捷键等偏好，不保存密钥或 Drive 许可。worker 通过进程环境获得所需密钥，日志会脱敏。
-也可在启动前设置环境变量，例如：
+
+桌面工作区顶部可快速切换已启用的模型 profile；在 Settings 中可添加或编辑 profile、测试
+连接、设默认、禁用或删除。Provider spec 使用 `vendor:model`，例如 `openai:model`、
+`openrouter:model`、`gemini:model`、`ollama:model`、`lmstudio:model`、`vllm:model`、
+`fake:demo` 或 `chatgpt:`。profile 文件 `desktop-models.json` 只保存名称、provider spec、
+启用状态和默认项；密钥仍只保存在 Windows Credential Manager。也可在启动前设置环境变量，例如：
 
 ~~~powershell
 $env:OPENROUTER_API_KEY = '你的密钥'

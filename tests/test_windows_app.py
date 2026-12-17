@@ -160,6 +160,55 @@ def test_preference_types_are_not_coerced(tmp_path, monkeypatch):
     assert app._saved_preferences() == {}
 
 
+def test_model_profiles_round_trip_and_keep_only_non_secret_fields(tmp_path):
+    from freefall.windows_model_profiles import load_profiles, remove, save_profiles, set_default, upsert
+
+    path = tmp_path / "desktop-models.json"
+    profiles = upsert({"profiles": [], "default": ""}, "Cloud", "openrouter:google/gemini-3.1-flash-lite")
+    profiles = upsert(profiles, "Local", "ollama:llama3")
+    profiles = set_default(profiles, "Local")
+    stored = save_profiles(path, {**profiles, "key": "synthetic-secret"})
+    assert stored == load_profiles(path)
+    assert stored["default"] == "Local"
+    assert {p["spec"] for p in stored["profiles"]} == {"openrouter:google/gemini-3.1-flash-lite", "ollama:llama3"}
+    assert "synthetic-secret" not in path.read_text(encoding="utf-8")
+    assert remove(stored, "Local")["default"] == ""
+
+
+@pytest.mark.parametrize("name,spec", [("", "openai:gpt"), ("x", "unknown:model"), ("x", "openai:"),
+                                         ("x", "chatgpt:" )])
+def test_model_profile_validation(name, spec):
+    from freefall.windows_model_profiles import validate_profile
+
+    if spec == "chatgpt:":
+        assert validate_profile(name, spec) == ("x", "chatgpt:")
+    else:
+        with pytest.raises(ValueError):
+            validate_profile(name, spec)
+
+
+def test_profile_test_uses_worker_credential_resolution_without_persisting_keys(monkeypatch):
+    from freefall.providers.base import Message
+
+    calls = []
+
+    class FakeProvider:
+        name = "fake:demo"
+
+        async def stream(self, messages, **kwargs):
+            calls.append((messages, kwargs))
+            yield "OK"
+
+    monkeypatch.setattr(app, "credential_environment", lambda *args, **kwargs: {"OPENAI_API_KEY": "synthetic-profile-key"})
+    from freefall import providers
+    monkeypatch.setattr(providers, "get_provider", lambda spec, config: FakeProvider())
+    monkeypatch.setattr(app, "load_config", lambda: __import__("freefall.config", fromlist=["Config"]).Config())
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert app.test_model_connection("fake:demo") == "Connection successful: fake:demo"
+    assert calls[0][0] == [Message("user", "Reply with OK.")]
+    assert "OPENAI_API_KEY" not in __import__("os").environ
+
+
 def test_talk_shortcut_releases_even_when_modifiers_are_released_first():
     assert app.hotkey_bindings("Ctrl+Shift+Space") == ("<Control-Shift-KeyPress-space>", "<KeyRelease-space>")
     assert app.hotkey_bindings("F8") == ("<KeyPress-F8>", "<KeyRelease-F8>")
