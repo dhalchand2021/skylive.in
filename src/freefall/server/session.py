@@ -373,6 +373,10 @@ class Session:
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
+        self.live_warm = None  # a connected live backend waiting for live.start (warm live)
+        self.live_warm_spec = None  # the candidate spec it connected as
+        self.live_warming = None  # the task connecting the warm live backend
+        self.live_warm_expiry = None  # closes an unused warm live backend
         self.display = 0
         self.live = None
         # Live start attempts so far: a late stop of an older Live reports its
@@ -565,6 +569,14 @@ class Session:
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
+        if (
+            self.live_warming is None
+            and "live" in self.capabilities
+            and getattr(self.cfg, "live_warm", True)
+            and self.cfg.live_warm_seconds > 0
+            and self.live is None
+        ):
+            self.live_warming = asyncio.create_task(self.warm_live())
 
     async def warm_provider(self):
         """Get the configured planner ready while the user is still speaking:
@@ -1505,6 +1517,90 @@ class Session:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
+    async def warm_live(self):
+        """Open the configured Live provider's session before the user turns
+        Live on: `live_start` adopts this connected backend, so toggling Live
+        skips the WebSocket connect and session setup handshake. Only the
+        static system prompt and tool definitions go to the provider; no audio
+        or screen frame is sent. An unused session is closed after
+        `live_warm_seconds`. Failures are left for live.start to report."""
+        from ..live import LIVE_PROMPT, TOOLS, fallbacks, make_backend
+
+        cfg = self.cfg
+        spec = cfg.live_provider
+        if self.live is not None or self.guard_tripped():
+            return
+        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+            return  # Live is off while voice stays on this Mac
+        for candidate in (spec, *fallbacks(spec)):
+            backend = None
+            try:
+                backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
+                await backend.connect(LIVE_PROMPT, TOOLS)
+            except asyncio.CancelledError:
+                if backend is not None:
+                    with suppress(Exception):
+                        await backend.close()
+                raise
+            except Exception as exc:
+                log(f"live warm-up skipped ({redact(candidate)}): {type(exc).__name__}")
+                if backend is not None:
+                    with suppress(Exception):
+                        await backend.close()
+                continue
+            if self.live is not None or self.live_warming is not asyncio.current_task():
+                await backend.close()
+                return
+            self.live_warm, self.live_warm_spec = backend, candidate
+            self.live_warm_expiry = asyncio.create_task(self._expire_warm_live(backend))
+            return
+
+    async def _expire_warm_live(self, backend):
+        try:
+            await asyncio.sleep(self.cfg.live_warm_seconds)
+        except asyncio.CancelledError:
+            raise
+        if self.live_warm is backend:
+            self.live_warm = None
+            self.live_warm_spec = None
+            with suppress(Exception):
+                await backend.close()
+
+    async def _drop_warm_live(self):
+        """Close and forget any warm live backend (not adopted)."""
+        task, self.live_warming = self.live_warming, None
+        expiry, self.live_warm_expiry = self.live_warm_expiry, None
+        backend, self.live_warm, self.live_warm_spec = self.live_warm, None, None
+        if expiry is not None and not expiry.done() and expiry is not asyncio.current_task():
+            expiry.cancel()
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+        if task is not None and task is not asyncio.current_task() and task.done() and not task.cancelled():
+            task.exception()
+        if backend is not None:
+            with suppress(Exception):
+                await backend.close()
+
+    async def _adopt_warm_live(self, candidate):
+        """The pre-connected backend for `candidate`, if one was warmed. Waits
+        for a warm connect already in flight so a quick Live toggle reuses it
+        instead of opening a second socket."""
+        task = self.live_warming
+        if task is not None and not task.done() and self.live_warm is None and self.live_warm_spec is None:
+            # A warm attempt is still connecting; wait for it (bounded) unless
+            # it is warming a different provider than the one asked for.
+            if self.cfg.live_provider == candidate:
+                with suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(task), 15)
+        if self.live_warm is not None and self.live_warm_spec == candidate:
+            backend, self.live_warm, self.live_warm_spec = self.live_warm, None, None
+            self.live_warming = None
+            expiry, self.live_warm_expiry = self.live_warm_expiry, None
+            if expiry is not None and not expiry.done() and expiry is not asyncio.current_task():
+                expiry.cancel()
+            return backend
+        return None
+
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
 
@@ -1548,11 +1644,19 @@ class Session:
                 except ValueError:
                     continue
             candidates.append(alt)
+        warmed = self.live_warm_spec
+        if (self.live_warming is not None or warmed is not None) and (warmed or cfg.live_provider) not in candidates:
+            await self._drop_warm_live()  # warming another provider: not for this start
         first_reason = ""
         for n, candidate in enumerate(candidates):
             backend = None
+            preconnected = False
             try:
-                backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
+                backend = await self._adopt_warm_live(candidate)
+                if backend is not None:
+                    preconnected = True
+                else:
+                    backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
                 grounder = None
                 if cfg.grounder:
                     try:
@@ -1564,7 +1668,7 @@ class Session:
                 elements = self.elements if self.target_app and not self.local else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
                 agent = LiveAgent(self, backend, resolver, decider, speak=speak)
-                await agent.start()
+                await agent.start(preconnected=preconnected)
                 break
             except Exception as exc:
                 # Say why (no key, a dead proxy) instead of a bare "cannot start".
@@ -1583,6 +1687,7 @@ class Session:
         if n:
             log(f"Live: {redact(spec)} did not connect; using {backend.name} (same company)")
         self.live = agent
+        await self._drop_warm_live()  # another provider connected cold: the warm one is not needed
         self.drop_audio()
         self.audio_overflow = False
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
@@ -1766,6 +1871,7 @@ class Session:
             cleanup.callback(self.tasks.close)
             if self.capture:
                 cleanup.callback(self.capture.stop)
+            cleanup.push_async_callback(self._drop_warm_live)
             cleanup.push_async_callback(self.live_stop, notify=False)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client

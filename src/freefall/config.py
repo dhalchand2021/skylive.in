@@ -110,6 +110,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
+        "live_warm",
+        "live_warm_seconds",
         "grounder",
         # Session logs and run records: a cloned repo must not turn logging on
         # or point it into a folder it controls, where it could be committed.
@@ -281,6 +283,11 @@ class Config:
     live_provider: str = "gemini-live:gemini-live-1"
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
+    # Open the live provider's session when a client that supports Live
+    # connects, so turning Live on starts the agent without a connection /
+    # setup handshake. An unused warm session closes after live_warm_seconds.
+    live_warm: bool = True
+    live_warm_seconds: float = 60.0
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual
@@ -618,6 +625,8 @@ def load_config(
             "max_turns must be 0 (the mode's default) or more "
             "(check --max-turns, FREEFALL_MAX_TURNS or the config file)"
         )
+    if not math.isfinite(cfg.live_warm_seconds) or cfg.live_warm_seconds < 0:
+        raise ConfigError("live_warm_seconds must be 0 (off) or more (check FREEFALL_LIVE_WARM_SECONDS)")
     if cfg.planner_max_edge < 0:
         raise ConfigError("planner_max_edge must be 0 or more (0 = send frames as captured)")
     if cfg.frames_per_turn < 1:

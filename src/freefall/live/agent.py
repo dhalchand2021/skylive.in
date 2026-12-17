@@ -315,8 +315,11 @@ class LiveAgent:
         self.heard_stop = False
 
     # ---------------------------------------------------------------- lifecycle
-    async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+    async def start(self, *, preconnected: bool = False) -> None:
+        """Connect the backend (unless it was pre-warmed and already connected
+        with the same prompt/tools) and start the event, frame and audio loops."""
+        if not preconnected:
+            await self.backend.connect(LIVE_PROMPT, TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
