@@ -14,7 +14,7 @@ import pytest
 
 ISSUE = "issue #63"
 
-POSIX_UID = "the ChatGPT plan provider calls os.getuid, so it cannot run on Windows"
+POSIX_UID = "the ChatGPT and Cursor plan providers call os.getuid, so they cannot run on Windows"
 POSIX_MODES = "checks POSIX file modes (0700 folders, 0600 files); Windows uses ACLs"
 TMP_PATH = "hard-codes /tmp, which Windows does not have"
 
@@ -41,6 +41,10 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_chatgpt_provider.py::test_usual_install_folders_win_over_earlier_path_folders": POSIX_UID,
     # tests/test_config_errors.py
     "tests/test_config_errors.py::test_explicit_config_expands_home": "Path.home() on Windows ignores the HOME the test sets",
+    # tests/test_cursor_provider.py
+    "tests/test_cursor_provider.py::test_a_binary_others_can_replace_is_refused": POSIX_UID,
+    "tests/test_cursor_provider.py::test_a_trusted_binary_is_still_never_proven_or_run": POSIX_UID,
+    "tests/test_cursor_provider.py::test_find_cursor_uses_trusted_folders_and_explicit_absolute_paths": POSIX_UID,
     # tests/test_data_dir.py
     "tests/test_data_dir.py::test_brain_still_refuses_a_dir_others_could_write": POSIX_MODES,
     "tests/test_data_dir.py::test_brain_tightens_a_dir_others_could_only_read": POSIX_MODES,

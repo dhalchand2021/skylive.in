@@ -9,7 +9,6 @@ import asyncio.subprocess
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,7 +23,6 @@ from freefall.types import Frame
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
 # Trust rests on POSIX owners and mode bits; on Windows no CLI is trusted.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no CLI is trusted on Windows yet")
 
 
 @pytest.fixture(autouse=True)
@@ -96,7 +94,6 @@ def test_stream_refuses_and_starts_no_process(no_process):
     assert "Choose another provider" in str(exc.value)
 
 
-@posix_only
 def test_a_trusted_binary_is_still_never_proven_or_run(tmp_path, no_process):
     exe = make_exe(tmp_path / "bin/agent")
     p = get_provider("cursor:", Config(cursor_bin=str(exe)))
@@ -127,7 +124,6 @@ def test_with_a_full_proof_lines_go_back_as_plain_text(no_process, monkeypatch):
 
 
 # ------------------------------------------------------------------ finding the CLI
-@posix_only
 def test_find_cursor_uses_trusted_folders_and_explicit_absolute_paths(tmp_path):
     home = tmp_path / "home"
     exe = make_exe(home / ".local/bin/agent")
@@ -140,7 +136,6 @@ def test_find_cursor_uses_trusted_folders_and_explicit_absolute_paths(tmp_path):
     assert cursor.find_cursor(None, env={"FREEFALL_CURSOR_BIN": str(exe)}, home=tmp_path / "x") == str(exe)
 
 
-@posix_only
 def test_a_binary_others_can_replace_is_refused(tmp_path):
     exe = make_exe(tmp_path / "bin/agent", mode=0o757)
     assert cursor.find_cursor(SimpleNamespace(cursor_bin=str(exe)), env={}, home=tmp_path / "nobody") is None
