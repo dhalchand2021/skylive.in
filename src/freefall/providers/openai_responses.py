@@ -1,6 +1,7 @@
 """Stream text commands from the OpenAI Responses SSE endpoint."""
 
 import base64
+import hashlib
 import json
 import os
 from dataclasses import asdict
@@ -14,6 +15,13 @@ from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after
 def image_part(frame: Frame):
     data = base64.b64encode(frame.jpeg).decode("ascii")
     return {"type": "input_image", "image_url": "data:image/jpeg;base64," + data}
+
+
+def prompt_cache_key(model: str, base_url: str, messages) -> str:
+    """Stable routing key for OpenAI's automatic prompt cache: the model, the
+    endpoint and the system prefix (the only part that repeats across turns)."""
+    system = "\0".join(m.content for m in messages if m.role == "system")
+    return hashlib.blake2s(f"{model}\0{base_url}\0{system}".encode(), digest_size=16).hexdigest()
 
 
 def inputs(messages, images):
@@ -45,6 +53,8 @@ class OpenAIResponses:
             "stream": True,
             "store": False,
             "max_output_tokens": max_tokens,
+            # Keeps turns of one session on the same prompt-cache shard.
+            "prompt_cache_key": prompt_cache_key(self.model, self.base_url, messages),
         }
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]

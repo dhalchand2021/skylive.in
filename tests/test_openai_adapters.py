@@ -205,6 +205,29 @@ class AdapterTests(IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     await OpenAIDecisions(api_key="test").decide(QUESTIONS[:1], text="test")
 
+    async def test_responses_prompt_cache_key_follows_the_static_prefix(self):
+        bodies = []
+
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"type":"response.completed","response":{"usage":{}}}\n\n'
+
+        def handle(request):
+            bodies.append(json.loads(request.content))
+            return httpx.Response(200, stream=Stream())
+
+        for messages in (
+            [Message("system", "sys"), Message("user", "one")],
+            [Message("system", "sys"), Message("user", "two")],
+            [Message("system", "other"), Message("user", "one")],
+        ):
+            with mock_http(handle):
+                stream = OpenAIResponses(api_key="test").stream(messages)
+                self.assertEqual([_ async for _ in stream], [])
+        assert all(isinstance(b["prompt_cache_key"], str) and len(b["prompt_cache_key"]) <= 64 for b in bodies)
+        assert bodies[0]["prompt_cache_key"] == bodies[1]["prompt_cache_key"]  # same system prefix
+        assert bodies[0]["prompt_cache_key"] != bodies[2]["prompt_cache_key"]  # different system prompt
+
     async def test_responses_incremental(self):
         class Stream(httpx.AsyncByteStream):
             async def __aiter__(self):

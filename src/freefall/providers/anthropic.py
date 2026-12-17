@@ -27,7 +27,10 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         convo[-1]["content"] = blocks + convo[-1]["content"]
     payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
     if system:
-        payload["system"] = system
+        # Cache breakpoint on the static system prompt: every turn of a session
+        # sends the same prefix, so later turns read it from Anthropic's cache
+        # instead of paying full prefill latency again.
+        payload["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
     return payload
 
 

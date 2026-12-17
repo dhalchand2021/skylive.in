@@ -37,6 +37,7 @@ from ..commands import (
     coordinate_space,
     element_name,
     element_describe,
+    scale_from_view,
     parse_line,
     quote,
 )
@@ -60,7 +61,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import build_context, system_prompt, view_frame
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -166,6 +167,10 @@ class BrainConfig:
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    # Longest edge of the planner's screenshots; captures larger than this are
+    # downscaled for the model (vision tokens) and coordinates are scaled back.
+    # 0 sends every frame as captured.
+    planner_max_edge: int = 1024
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
     verify_done: bool = True
@@ -1701,6 +1706,12 @@ class Brain:
         )
         return None if fresh is not None and not self.killswitch.stopped else reason
 
+    def _planner_frames(self, frames: list[Frame]) -> list[Frame]:
+        """The frames the planner sees: downscaled to planner_max_edge to cut
+        vision tokens (a worker thread does this; _turn awaits it)."""
+        edge = self.cfg.planner_max_edge
+        return [view_frame(f, edge) for f in frames] if edge > 0 else list(frames)
+
     def _frames_held_now(self) -> bool:
         frame = self.ring.newest()
         return bool(
@@ -1712,6 +1723,9 @@ class Brain:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
+        view_frames = await asyncio.to_thread(self._planner_frames, frames)
+        view = view_frames[-1]
+        scaled_view = (view.width, view.height) != (frame.width, frame.height)
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
@@ -1743,10 +1757,20 @@ class Brain:
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
         cursor_px = self._cursor_px(frame)
+        if cursor_px is not None and scaled_view:
+            cursor_px = (
+                round(cursor_px[0] * view.width / max(1, frame.width)),
+                round(cursor_px[1] * view.height / max(1, frame.height)),
+            )
+        element_scale = (
+            (view.width / max(1, table.width), view.height / max(1, table.height))
+            if table and scaled_view
+            else (1.0, 1.0)
+        )
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
-            frame=frame,
+            frame=view,
             turn=turn,
             max_turns=self.cfg.max_turns,
             held=self.executor.held.describe(),
@@ -1759,7 +1783,7 @@ class Brain:
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
+            elements=table.lines(self.space, scale=element_scale) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
@@ -1770,7 +1794,7 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
-        images = list(frames) + self.extra_images
+        images = list(view_frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(
             self.space,
@@ -1786,7 +1810,9 @@ class Brain:
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
-            f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
+            f"{frame.width}x{frame.height}"
+            + (f" (sent {view.width}x{view.height})" if scaled_view else "")
+            + f", {len(view.jpeg) // 1024} KB -> {self.provider.name}"
         )
         self._log(
             "turn",
@@ -1798,7 +1824,11 @@ class Brain:
             elements=len(table) if table else 0,
         )
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        # Pixel coordinates are in the screenshots the model saw (the view);
+        # grid coordinates are invariant and convert straight to the frame.
+        parse_w, parse_h = (frame.width, frame.height) if self.space == NORM1000 else (view.width, view.height)
+        parser = LineParser(width=parse_w, height=parse_h, space=self.space, elements=table if table else None)
+        rescale = scaled_view and self.space != NORM1000
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
@@ -1846,6 +1876,8 @@ class Brain:
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
+                if rescale and isinstance(p, Command):
+                    p = scale_from_view(p, view.width, view.height, frame.width, frame.height)
                 if done_queued:
                     # `done` ends the turn: lines the model wrote after it never run.
                     self.print(f"ignored after done: {p.raw}")

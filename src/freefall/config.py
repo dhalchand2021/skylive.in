@@ -209,6 +209,10 @@ class Config:
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    # Longest edge of the screenshots sent to the planner: captures larger than
+    # this are downscaled for the model (fewer vision tokens), and pixel
+    # commands/element centres are scaled back to the captured frame. 0: off.
+    planner_max_edge: int = 1024
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
@@ -614,6 +618,8 @@ def load_config(
             "max_turns must be 0 (the mode's default) or more "
             "(check --max-turns, FREEFALL_MAX_TURNS or the config file)"
         )
+    if cfg.planner_max_edge < 0:
+        raise ConfigError("planner_max_edge must be 0 or more (0 = send frames as captured)")
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
     early = str(cfg.stt_early or "auto").strip().lower()

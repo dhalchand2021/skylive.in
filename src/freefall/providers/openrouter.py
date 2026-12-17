@@ -18,6 +18,9 @@ from typing import AsyncIterator, Sequence
 from .base import Frame, Message, ProviderError, ToolSpec
 from .openai_compatible import OpenAICompatibleProvider
 
+# Models that honour Anthropic-style cache breakpoints through OpenRouter.
+_CACHE_BREAKPOINT_MODELS = ("anthropic/", "claude")
+
 # Reasoning tokens a mandatory-reasoning model may spend at effort "low" on
 # top of the turn's own max_tokens. Billed only when used.
 REASONING_HEADROOM = 2048
@@ -51,6 +54,13 @@ class OpenRouterProvider(OpenAICompatibleProvider):
             # Keep latency low: no reasoning tokens unless the model requires them.
             p["reasoning"] = {"enabled": False}
         p["usage"] = {"include": True}
+        if any(tag in self.model.lower() for tag in _CACHE_BREAKPOINT_MODELS):
+            # Anthropic-style cache breakpoint at the end of the static system
+            # prompt: later turns of a session read the same prefix from cache.
+            for m in p["messages"]:
+                if m["role"] == "system" and isinstance(m["content"], str) and m["content"]:
+                    m["content"] = [{"type": "text", "text": m["content"], "cache_control": {"type": "ephemeral"}}]
+                    break
         return p
 
     async def stream(

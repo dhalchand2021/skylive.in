@@ -103,17 +103,23 @@ class ElementTable:
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 
-    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS) -> list[str]:
+    def lines(
+        self, space: str = "pixels", limit: int = MAX_ELEMENTS, scale: tuple[float, float] = (1.0, 1.0)
+    ) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
         The point is the element's centre in the coordinate space the model
         writes (pixels or the 0-1000 grid), so it can match ids to the image.
+        `scale` maps the table's own pixels to the screenshot view the model
+        saw (a downscaled planner image); the grid space is already invariant.
         """
         out = []
         for n, el in list(self.elements.items())[:limit]:
             cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
             if space == "norm1000":
                 cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
+            else:
+                cx, cy = round(cx * scale[0]), round(cy * scale[1])
             name = element_name(el)
             line = f"#{n} {element_role(el)}"
             if name:
