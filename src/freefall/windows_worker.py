@@ -161,7 +161,7 @@ async def run_request(request: dict, source: TextIO, events: Events) -> int:
                 return 130 if kind == "disconnect" else 0
             try:
                 await client.handle(message)
-            except (ValueError, OSError, RuntimeError, KeyError) as exc:
+            except (ValueError, TypeError, OSError, RuntimeError, KeyError) as exc:
                 events.log(str(exc))
                 events.emit("error", message=redact(str(exc)))
             if kind == "stop" and not keep_alive:

@@ -512,6 +512,66 @@ def test_inspect_overlay_and_say():
     asyncio.run(run())
 
 
+def test_provider_failure_reaches_task_error_event(monkeypatch):
+    from freefall.providers.base import ProviderError
+
+    class BrokenProvider(FakeProvider):
+        async def stream(self, *args, **kwargs):
+            raise ProviderError("provider is temporarily unavailable")
+            yield ""  # make this an async generator
+
+    monkeypatch.setattr(
+        "freefall.server.session.get_provider", lambda *_: BrokenProvider()
+    )
+
+    async def run():
+        async with client() as (ws, s):
+            await s.start("explain this screen")
+            error = await until(ws, "error", code="error")
+            assert error["message"] == "ProviderError: provider is temporarily unavailable"
+            assert s.last_error == "ProviderError: provider is temporarily unavailable"
+
+    asyncio.run(run())
+
+
+def test_instant_failure_message_keeps_task_title_readable(monkeypatch):
+    from types import SimpleNamespace
+    from freefall.server.session import Session
+    from freefall.types import Frame
+
+    class RejectedBrain:
+        cfg = SimpleNamespace(guide=True)
+        confirmed = []
+        timings = [SimpleNamespace(extra={"error": "guide_mode"})]
+
+        async def raw(self, _lines):
+            return []
+
+    async def run():
+        class Socket:
+            def __init__(self):
+                self.events = []
+
+            async def send(self, value):
+                self.events.append(json.loads(value))
+
+        ws = Socket()
+        s = Session(Config(), ws)
+        s.ring.push(Frame(b"jpg", 10, 10, s.clock.now()))
+        monkeypatch.setattr("freefall.server.session.instant.plan", lambda *_args: ["click 1 1"])
+        monkeypatch.setattr(s, "brain", lambda **_kwargs: RejectedBrain())
+        task = s.tasks.add("scroll down", activate=True)
+        await s.run_instant(task, SimpleNamespace(kind="scroll"))
+        error = next(event["data"] for event in ws.events if event["type"] == "error")
+        assert error["message"] == (
+            "Task 'scroll down' did not run: Guide mode never acts; "
+            "switch to Background or Drive to run it"
+        )
+        s.tasks.close()
+
+    asyncio.run(run())
+
+
 def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
     """The app checks the port with a bare connect-and-close; plain HTTP
     clients send Connection: close. Neither is worth a traceback in

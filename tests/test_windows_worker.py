@@ -181,3 +181,22 @@ def test_logs_scrub_keys_before_json_serialization(monkeypatch):
     worker.Events(output).log("failed with " + key)
     assert key not in output.getvalue()
     assert "[redacted]" in output.getvalue()
+
+
+def test_malformed_ipc_type_emits_error_and_worker_keeps_running(monkeypatch):
+    source = ControlPipe()
+    source.lines.put('{"type": []}\n')
+    source.lines.put('{"type": "shutdown"}\n')
+    output = io.StringIO()
+    class TypeErrorClient(LegacyTestClient):
+        async def handle(self, message):
+            if not isinstance(message["type"], str):
+                raise TypeError("message type must be text")
+
+    monkeypatch.setattr(worker, "WindowsSession", lambda cfg, events: TypeErrorClient(cfg, events))
+    status = asyncio.run(worker.run_request(
+        dict(type="start", text="hi"), source, worker.Events(output)
+    ))
+    events = [json.loads(line) for line in output.getvalue().splitlines()]
+    assert status == 0
+    assert any(event["type"] == "error" and event["message"] == "message type must be text" for event in events)

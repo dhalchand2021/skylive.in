@@ -1752,6 +1752,7 @@ class Accessibility:
         text: str = "",
         *,
         perform=None,
+        allow_focus: bool = True,
     ) -> dict[str, Any]:
         """Act on a listed element using UIA patterns and re-check it first."""
 
@@ -1818,7 +1819,7 @@ class Accessibility:
                 result, _attempted = _perform_press(
                     selected.control,
                     selected.role,
-                    allow_focus=True,
+                    allow_focus=allow_focus,
                     perform=perform,
                 )
                 return result
@@ -1845,7 +1846,13 @@ class Accessibility:
         verb, args = parts
 
         if verb in {"el_press", "click"} and isinstance(args.get("element"), dict):
-            return self.act(target, args["element"], "el_press", perform=perform)
+            return self.act(
+                target,
+                args["element"],
+                "el_press",
+                perform=perform,
+                allow_focus=False,
+            )
         if verb in {"el_type", "type"} and isinstance(args.get("element"), dict):
             return self.act(
                 target,

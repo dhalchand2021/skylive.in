@@ -339,6 +339,18 @@ def test_protocol_batch_frame_sequence_is_inherited_only_when_command_has_none()
     ]
 
 
+def test_desktop_ipc_rejects_non_string_message_type(tmp_path):
+    async def run():
+        c = make_client(tmp_path)
+        try:
+            with pytest.raises(ValueError, match="Invalid desktop message"):
+                await c.handle({"type": []})
+        finally:
+            await c.close()
+
+    asyncio.run(run())
+
+
 def test_real_brain_roundtrip_over_native_transport_is_offline(tmp_path):
     async def run():
         c = make_client(tmp_path)

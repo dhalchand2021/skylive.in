@@ -22,6 +22,7 @@ from ..providers import get_provider
 from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
+from ..redact import redact
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
@@ -497,19 +498,25 @@ class Session:
             # line); the user answers with a new request. Not a failure.
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
+                message = "Task ended without verification"
+                if result.status == "error" and result.error:
+                    message = redact(result.error)[:300]
+                    self.last_error = message
                 await self.emit(
                     "error",
                     code=result.status,
-                    message="Task ended without verification",
+                    message=message,
                 )
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
-        except Exception:
+        except Exception as exc:
             self.stopped.add(t.id)
-            await self.emit("error", code="task", message="Task failed")
+            detail = redact(f"{type(exc).__name__}: {exc}")[:300]
+            self.last_error = detail
+            await self.emit("error", code="task", message=f"Task failed: {detail}")
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -562,7 +569,7 @@ class Session:
                 why = failed[0].extra.get("error") if failed and failed[0].extra.get("error") else (
                     "guide_mode" if failed and b.cfg.guide else "blocked by the safety gate" if failed else "stopped")
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
-                await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+                await self.emit("error", code="instant", message=f"Task '{t.title[:80]}' did not run: {why}"[:300])
         except instant.InstantError as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)

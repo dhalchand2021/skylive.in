@@ -36,9 +36,17 @@ class OpenAIRealtime:
     ):
         """Supply a finite async iterable of PCM chunks via audio to stream an utterance."""
         self.timing = StreamTiming()
-        key = self.api_key or os.environ["OPENAI_API_KEY"]
+        key = self.api_key or os.environ.get("OPENAI_API_KEY")
+        if not key:
+            raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
+        if self.base_url.startswith("https://"):
+            websocket_base = "wss://" + self.base_url[len("https://"):]
+        elif self.base_url.startswith("http://"):
+            websocket_base = "ws://" + self.base_url[len("http://"):]
+        else:
+            raise ProviderError("OpenAI Realtime base URL must use HTTP or HTTPS")
         url = (
-            self.base_url.replace("https://", "wss://", 1)
+            websocket_base
             + "/realtime?"
             + urlencode({"model": self.model})
         )

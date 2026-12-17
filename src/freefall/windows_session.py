@@ -654,6 +654,8 @@ class WindowsSession:
                 self.events.log(str(exc))
 
     async def handle(self, message):
+        if not isinstance(message, dict) or not isinstance(message.get("type"), str):
+            raise ValueError("Invalid desktop message")
         kind = message.get("type")
         if kind == "stop":
             await self.session.live_stop()

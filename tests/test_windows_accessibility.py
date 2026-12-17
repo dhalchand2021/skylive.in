@@ -1268,6 +1268,26 @@ def test_background_click_type_scroll_uses_only_safe_uia_patterns():
     assert result["error"].startswith("no_ax_action")
     assert sum(control.focus_calls for control in controls) == 0
 
+    focused_element = next(
+        element
+        for element in accessibility.elements(target, DEFAULT_REGION, DEFAULT_SIZE)
+        if element["title"] == "Focused"
+    )
+    result = accessibility.background(
+        target,
+        {
+            "verb": "el_press",
+            "args": {"element": focused_element},
+        },
+        DEFAULT_REGION,
+        DEFAULT_SIZE,
+    )
+    assert result == {
+        "ok": False,
+        "error": "no_ax_action: the element has no non-activating press pattern",
+    }
+    assert focused.focus_calls == 0
+
     # Plain type uses the target's focused edit through ValuePattern.
     type_cmd = Command("type", {"text": "2"}, 'type "2"')
     result = accessibility.background(

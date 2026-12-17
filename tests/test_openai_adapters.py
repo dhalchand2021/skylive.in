@@ -217,6 +217,28 @@ class AdapterTests(IsolatedAsyncioTestCase):
                 await anext(stream)
             client.assert_not_called()
 
+    async def test_realtime_missing_key_is_a_provider_error_before_connection(self):
+        with patch.dict("os.environ", {}, clear=True), patch(
+            "freefall.providers.openai_realtime.connect"
+        ) as connect:
+            stream = OpenAIRealtime().stream([Message("user", "Hello")])
+            with self.assertRaisesRegex(ProviderError, "OPENAI_API_KEY"):
+                await anext(stream)
+            connect.assert_not_called()
+
+    async def test_realtime_local_http_base_url_uses_plain_websocket(self):
+        ws = AsyncMock()
+        ws.recv.side_effect = [
+            '{"type":"response.done","response":{"status":"completed"}}'
+        ]
+        with patch("freefall.providers.openai_realtime.connect") as connect:
+            connect.return_value.__aenter__.return_value = ws
+            stream = OpenAIRealtime(
+                api_key="test", base_url="http://127.0.0.1:8080/v1"
+            ).stream([Message("user", "Hello")])
+            self.assertEqual([part async for part in stream], [])
+        self.assertTrue(connect.call_args.args[0].startswith("ws://127.0.0.1:8080/v1/realtime?"))
+
     async def test_responses_http_error_matches_provider_contract(self):
         with mock_http(lambda _: httpx.Response(503, json={"error": "service unavailable"})):
             stream = OpenAIResponses(api_key="fake-test-key").stream([Message("user", "Hello")])
