@@ -94,6 +94,46 @@ import FreefallCore
         #expect(session.captureRestart == nil && errors == ["capture_start"])
     }
 
+    /// Stop and Escape pause input, not capture: a capture the system stops
+    /// during the pause restarts, so the user resumes onto the current screen.
+    @Test func aPauseDoesNotHoldBackARestart() {
+        let session = ClientSession(config: SessionConfig())
+        let c = session.newCapturer()
+        session.capturer = c
+        var logs: [String] = []
+        session.events.log = { logs.append($0) }
+
+        session.captureStopped(c)
+        session.userStop()  // a restart waits when the user pauses
+        #expect(session.stopped && session.captureRestart != nil && session.restartsCapture(c))
+
+        session.captureStartFailed(c, error: Self.gone, permitted: true)  // it ran, during the pause, and failed
+        #expect(session.captureRestart != nil && session.captureRestarts == 2)
+        #expect(logs.last == "capture: restart failed; restarting in 2 s")
+
+        session.captureRestart?.cancel()
+        session.captureRestart = nil
+        session.captureStopped(c)  // the system stops capture again, still paused
+        #expect(session.captureRestart != nil && session.captureRestarts == 3)
+        session.close()
+    }
+
+    @Test func aClosedSessionOrAReplacedCaptureIsNotRestarted() {
+        let session = ClientSession(config: SessionConfig())
+        let c = session.newCapturer()
+        session.capturer = c
+        session.capturer = session.newCapturer()
+        #expect(!session.restartsCapture(c))
+
+        session.capturer = c
+        session.captureRestarts = 1
+        session.close()
+        #expect(!session.restartsCapture(c))
+        session.scheduleCaptureRestart(of: c, why: "capture: the displays woke")
+        session.screensWoke()
+        #expect(session.captureRestart == nil && session.captureRestarts == 1)
+    }
+
     @Test func ownStopIsNotRestarted() {
         let session = ClientSession(config: SessionConfig())
         let c = session.newCapturer()

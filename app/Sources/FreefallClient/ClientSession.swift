@@ -131,6 +131,9 @@ public final class ClientSession {
     public private(set) var sessionID: String?
     public private(set) var busy = false
     public private(set) var stopped = false
+    /// `close()` ran. Unlike `stopped`, which the user's Stop and Escape set
+    /// too, it never clears.
+    private(set) var closed = false
     private var planning = false
     private var takeoverPending = false
     var acceptsTakeover: Bool {
@@ -320,6 +323,7 @@ public final class ClientSession {
 
     public func close() {
         stopped = true
+        closed = true
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -465,15 +469,22 @@ public final class ClientSession {
     /// last frame for good and the model acts on a picture of the lock
     /// screen.
     func captureStopped(_ source: ScreenCapturer) {
-        guard capturer === source, !source.stopped, !stopped, captureRestart == nil else { return }
+        guard restartsCapture(source), !source.stopped, captureRestart == nil else { return }
         scheduleCaptureRestart(of: source, why: "capture: stopped by the system")
+    }
+
+    /// A restart runs while the session is open and `source` is still its
+    /// capture. The user's Stop pauses input, not capture: a restart goes
+    /// ahead during it, so the user resumes onto the current screen.
+    func restartsCapture(_ source: ScreenCapturer) -> Bool {
+        !closed && capturer === source
     }
 
     /// Start capture again once the display system has settled, on the display
     /// the user is on then. Each try in a row waits longer, unless `delay`
     /// says otherwise; a newer schedule replaces a waiting one.
     func scheduleCaptureRestart(of source: ScreenCapturer, after delay: TimeInterval? = nil, why: String) {
-        guard !stopped else { return }
+        guard !closed else { return }
         captureRestart?.cancel()
         let wait = delay ?? Self.captureRestartDelay(after: captureRestarts)
         captureRestarts += 1
@@ -481,7 +492,7 @@ public final class ClientSession {
         let work = DispatchWorkItem { [weak self, weak source] in
             guard let self else { return }
             self.captureRestart = nil
-            guard let source, !self.stopped, self.connection.isOpen, self.capturer === source else { return }
+            guard let source, self.connection.isOpen, self.restartsCapture(source) else { return }
             source.stop()
             self.startCapture()
         }
@@ -530,7 +541,7 @@ public final class ClientSession {
             message = "Screen capture failed. Try reconnecting."
         }
         events.log("capture failed: \(cause.domain) (\(cause.code))")
-        if captureRestarts > 0, permitted, !stopped {
+        if captureRestarts > 0, permitted, !closed {
             // Restarting after a system stop: the display may sleep or not be
             // back yet. Try again instead of reporting what the user cannot
             // fix, and report only after about a minute of tries.
