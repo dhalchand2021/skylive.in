@@ -1273,9 +1273,11 @@ public final class ClientSession {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
             o.model.fly(to: CGPoint(x: g.x, y: g.y))
         }
+        let bursts = backend.mode != .dryRun ? capturer : nil
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            bursts?.burst()  // the stream asks for frames at burstFPS for the reaction
             let out = backend.execute(command, mapping: mapping)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
@@ -1298,9 +1300,11 @@ public final class ClientSession {
         if let o = overlay, let c = entry.snapshot.center, config.flyToTargets, !command.isShow {
             o.model.fly(to: CGPoint(x: c.x, y: c.y))
         }
+        let bursts = backend.mode != .dryRun && !command.isShow ? capturer : nil
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            bursts?.burst()  // the stream asks for frames at burstFPS for the reaction
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true)
             DispatchQueue.main.async {

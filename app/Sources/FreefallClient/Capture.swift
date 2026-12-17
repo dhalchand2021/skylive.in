@@ -35,6 +35,11 @@ public struct CapturedFrame: Sendable {
 
 public struct CaptureOptions: Sendable {
     public var maxFPS: Double = 4
+    /// Right after an input, capture changed frames at this rate for
+    /// `burstSeconds`, then drop back to `maxFPS`. Lets the screen's reaction
+    /// reach the brain in tens of milliseconds instead of the idle cadence.
+    public var burstFPS: Double = 20
+    public var burstSeconds: Double = 1.5
     public var maxEdge: Int = 1280
     public var jpegQuality: Double = 0.7
     /// Send at least one frame this often even when nothing changed (s).
@@ -63,7 +68,7 @@ public struct CaptureOptions: Sendable {
 /// Continuous ScreenCaptureKit capture of one display, change-gated by
 /// SCFrameStatus plus a cheap luma diff, downscaled, JPEG, session-clock
 /// timestamped, with strictly increasing sequence numbers.
-public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
+public class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     public let options: CaptureOptions
     let clock: SessionClock
     let onFrame: (CapturedFrame) -> Void
@@ -200,7 +205,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var lastRegionCheck: Double = 0
 
     /// `full`: the display the stream captures (default: the current one).
-    func configuration(for area: DisplayGeometry, full: DisplayGeometry? = nil) -> SCStreamConfiguration {
+    func configuration(for area: DisplayGeometry, full: DisplayGeometry? = nil, fps: Double? = nil) -> SCStreamConfiguration {
         let full = full ?? fullDisplay
         let cfg = SCStreamConfiguration()
         let (w, h) = Mapping.frameSize(widthPt: area.widthPt, heightPt: area.heightPt, scale: area.scale, maxEdge: options.maxEdge)
@@ -209,11 +214,77 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         if area != full {
             cfg.sourceRect = CGRect(x: area.x - full.x, y: area.y - full.y, width: area.widthPt, height: area.heightPt)
         }
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.maxFPS.rounded())))
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, (fps ?? streamFPS).rounded())))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.showsCursor = true
         cfg.queueDepth = 3
         return cfg
+    }
+
+    // MARK: Burst after an input
+
+    /// The frame rate the stream is configured for right now.
+    var streamFPS: Double { burstApplied ? options.burstFPS : options.maxFPS }
+    var burstWanted = false
+    var burstApplied = false
+    var burstUntil: Double = 0
+    var burstUpdateInFlight = false
+
+    /// Pushes a stream configuration (the burst rate switch); replaceable in tests.
+    lazy var applyConfiguration: (SCStreamConfiguration, @escaping (Error?) -> Void) -> Void = { [weak self] cfg, done in
+        guard let s = self?.stream else { return done(nil) }
+        s.updateConfiguration(cfg) { error in done(error) }
+    }
+
+    /// Capture changed frames at `burstFPS` for `burstSeconds` after an
+    /// input, so the screen's reaction reaches the brain in tens of
+    /// milliseconds instead of waiting for the next idle-rate frame. Call
+    /// from any thread; repeated calls extend the window and coalesce into
+    /// one stream update. Runs on the capture queue.
+    public func burst() {
+        queue.async { [weak self] in
+            guard let self, !self.stopped, self.options.burstSeconds > 0 else { return }
+            self.burstUntil = self.clock.now() + self.options.burstSeconds
+            self.burstWanted = self.options.burstFPS > self.options.maxFPS
+            self.syncBurstRate()
+        }
+    }
+
+    /// Drops the burst rate once its window has passed. Called at the top of
+    /// every capture callback and watchdog tick, so even a silent screen
+    /// returns to `maxFPS` within one watchdog interval. Runs on the capture queue.
+    func endBurstIfDue() {
+        guard burstWanted, clock.now() >= burstUntil else { return }
+        burstWanted = false
+        syncBurstRate()
+    }
+
+    /// Applies the wanted burst state to the stream, one update at a time;
+    /// waits while a region switch or display move is in flight (their
+    /// completions call back here). Runs on the capture queue.
+    func syncBurstRate() {
+        guard !stopped, burstWanted != burstApplied, !burstUpdateInFlight, !regionPending, movingTo == nil else { return }
+        let want = burstWanted
+        let rate = want ? options.burstFPS : options.maxFPS
+        burstUpdateInFlight = true
+        applyConfiguration(configuration(for: display, fps: rate)) { [weak self] error in
+            self?.queue.async {
+                guard let self else { return }
+                self.burstUpdateInFlight = false
+                if let error {
+                    self.onLog?("capture burst rate change failed: \(error.localizedDescription)")
+                    if want {
+                        self.burstWanted = self.burstApplied  // burst start failed: give up this window
+                    } else {
+                        // Revert failed: try again a second later, not in a loop.
+                        self.queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.syncBurstRate() }
+                    }
+                    return
+                }
+                self.burstApplied = want
+                self.syncBurstRate()
+            }
+        }
     }
 
     /// The crop for `pid`: the bounding box of exactly the windows the mask
@@ -278,6 +349,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     lazy var retarget: (UInt32, ProcessIdentity, @escaping (DisplayMove?) -> Void) -> Void = { [weak self] dest, id, done in
         guard let self, let s = self.stream else { return done(nil) }
         let crop = self.options.cropToTarget
+        let fps = self.streamFPS
         Task {
             guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
                   let d = content.displays.first(where: { $0.displayID == dest }),
@@ -288,7 +360,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let filter = ScreenCapturer.appFilter(d, app: app)
             do {
                 try await s.updateContentFilter(filter)
-                try await s.updateConfiguration(self.configuration(for: area, full: full))
+                try await s.updateConfiguration(self.configuration(for: area, full: full, fps: fps))
             } catch {
                 return done(nil)
             }
@@ -333,6 +405,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.gate.reset()
                 self.movingTo = nil
                 self.moveFailReported = nil
+                self.syncBurstRate()
                 self.onLog?("capture region \(Self.describe(move.area)) on display \(move.full.id)")
             }
         }
@@ -374,6 +447,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                     self.gate.reset()
                 }
                 self.regionPending = false
+                self.syncBurstRate()
             }
         }
     }
@@ -520,6 +594,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     public func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen else { return }
         lastCallback = clock.now()
+        endBurstIfDue()
         guard sb.isValid, let pb = sb.imageBuffer else { return }
         let info = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
         let displayTime = (info?[.displayTime] as? NSNumber)?.uint64Value
@@ -554,6 +629,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// frame: same geometry check, Private-mode binding and password mask.
     /// New pixels, never an old frame with a new time. Runs on the capture queue.
     func quietTick() {
+        endBurstIfDue()
         guard !stopped, !snapshotPending, !regionPending else { return }
         let asked = clock.now()
         guard asked - lastCallback >= options.heartbeat, asked - lastSent >= options.heartbeat else { return }
@@ -583,6 +659,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// One picture from the stream or a quiet-stream snapshot. `status` nil:
     /// a complete frame.
     func process(_ pb: CVPixelBuffer, status: SCFrameStatus?, displayTime: UInt64?, captured: Double?) {
+        endBurstIfDue()
         refreshRegionIfDue()
         // This frame's own geometry: masking and mapping never use another config's.
         guard let area = geometry(of: pb, displayTime: displayTime) else { return }
