@@ -73,6 +73,26 @@ import Testing
         #expect(m.state("whisper:turbo") == .missing)
     }
 
+    @Test func readyOutputWaitsForTheHelperToExit() async throws {
+        let m = try models("""
+        echo ready
+        exec 1>&-
+        while [ ! -f "$0.release" ]; do sleep 0.02; done
+        """)
+        let release = dir.appendingPathComponent("tool.release")
+        defer { m.cancel() }
+        var picked = false
+        m.install("whisper:small") { picked = true }
+        await wait(m) { m.state("whisper:small") == .ready }
+        #expect(m.state("whisper:small") == .ready)
+        #expect(!picked)
+        #expect(m.working == "whisper:small")
+        try Data().write(to: release)
+        await wait(m) { picked }
+        #expect(picked)
+        #expect(m.working == nil)
+    }
+
     @Test func cancelBeforeTheFirstProgressLineAllowsAnImmediateRetry() async throws {
         let m = try models("""
         if [ "$3" = "parakeet:v3" ]; then
