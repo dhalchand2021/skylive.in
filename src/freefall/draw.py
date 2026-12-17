@@ -315,7 +315,7 @@ def parse(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds,
     )
     if verb == "answer" and toks and not starts and not prose_ok:
         # `answer The menu is at the top` (lowercase verb): the rest is the text.
-        body = rest.lstrip(":").strip().replace('"', '\\"')
+        body = rest.lstrip(":").strip().replace("\\", "\\\\").replace('"', '\\"')
         toks, starts = ['"' + body + '"'], True
     if not starts:
         return None
