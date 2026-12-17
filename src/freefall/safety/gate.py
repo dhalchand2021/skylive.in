@@ -25,18 +25,22 @@ A low risk score never overrides rules 1-2 or the floor.
 
 Fast path (`fast_path=True`, the default): a first tier that answers in
 only for what cannot send, delete, pay or sign in. It applies after rules 1-2
-and only to element commands on an ordinary named text field (text field or
-search field) of the accessibility table:
-- `press #N` on it, which only moves focus;
-- `type #N "..."` of one plain line into it.
+and only to element commands of the accessibility table:
+- `press #N` on an ordinary named text field (text field or search field),
+  which only moves focus, or on a named ordinary control (button, link, menu
+  item, tab) whose own name says what pressing it does;
+- `type #N "..."` of one plain line into an ordinary named text field.
 Pixel clicks and pixel typing never take it. Never with a key or mouse
 button held (chords), never for text with a line break, control or format
 character, never for text areas (documents, terminals, editors), combo
 boxes, password fields, unnamed elements, elements in a dialog, or a name,
 label, placeholder, help or id that `fast_name_ok` does not clear (a risk
 word, a credential, payment, identity or recovery stem in any language of
-the lists, digits, or a script it does not cover). The name floor must be
-empty too. Everything else takes the normal path.
+the lists, digits, or a script it does not cover). A control whose name is a
+generic label (OK, Continue, Save, ... in any language of the lists), or that
+picks a value or toggles a state (check box, radio button, pop-up button),
+takes the normal path. The name floor must be empty too. Everything else
+takes the normal path.
 
 `confirmations=False` (the user turned confirmations off) turns every
 `confirm` into `allow`, except quit and close shortcuts (CLOSE_COMBOS),
@@ -70,6 +74,7 @@ from ..commands import (
     element_dialog,
     element_name,
     element_names,
+    element_role,
     quote,
 )
 from ..decide import base as q
@@ -1473,6 +1478,244 @@ TEXT_VERBS = {"type", "el_type"}
 # such as Delete, from one typed letter).
 FAST_INPUT_ROLES = {"AXTextField", "AXSearchField"}
 FAST_VERBS = {"el_press", "el_type"}
+# `press #N` on a named ordinary control skips the decider call too: the role
+# says what a press does (follow a link, open a menu, select a tab, press a
+# button), the name says what it acts on, and the name floor must be empty
+# (`button "Send"` asks). Toggles and pickers (check box, radio button,
+# pop-up button) are left out: a press changes a stored setting or picks an
+# option from a list, not one named action. Roles are compared normalized
+# (`element_role`: AXButton -> button, Rust clients' button -> button).
+FAST_CONTROL_ROLES = {"button", "link", "menuitem", "tab"}
+# Labels too generic to say on their own what a press does. A control with
+# one of these as a word of its name (or, for scripts written without spaces,
+# as part of it) always asks the decider. False matches only cost a decider
+# call.
+FAST_AMBIGUOUS = frozenset(
+    {
+        "ok",
+        "okay",
+        "yes",
+        "no",
+        "continue",
+        "confirm",
+        "accept",
+        "agree",
+        "allow",
+        "proceed",
+        "next",
+        "done",
+        "finish",
+        "apply",
+        "save",
+        "install",
+        "update",
+        "upgrade",
+        "download",
+        "share",
+        "open",
+        "close",
+        "cancel",
+        "back",
+        "skip",
+        "retry",
+        "again",
+        "more",
+        "details",
+        # es, fr, de, pt, it, nl, ru
+        "aceptar",
+        "acepta",
+        "continuar",
+        "sí",
+        "guardar",
+        "guarda",
+        "abrir",
+        "abre",
+        "cerrar",
+        "cierra",
+        "cancelar",
+        "atrás",
+        "siguiente",
+        "hecho",
+        "aplicar",
+        "instalar",
+        "actualizar",
+        "descargar",
+        "compartir",
+        "confirmar",
+        "permitir",
+        "accepter",
+        "accepte",
+        "continuer",
+        "oui",
+        "non",
+        "enregistrer",
+        "ouvrir",
+        "fermer",
+        "annuler",
+        "retour",
+        "suivant",
+        "terminé",
+        "appliquer",
+        "installer",
+        "mettre",
+        "télécharger",
+        "partager",
+        "confirmer",
+        "autoriser",
+        "akzeptieren",
+        "weiter",
+        "ja",
+        "nein",
+        "speichern",
+        "öffnen",
+        "schließen",
+        "abbrechen",
+        "zurück",
+        "nächste",
+        "fertig",
+        "anwenden",
+        "installieren",
+        "aktualisieren",
+        "herunterladen",
+        "teilen",
+        "bestätigen",
+        "zulassen",
+        "aceitar",
+        "sim",
+        "não",
+        "salvar",
+        "fechar",
+        "voltar",
+        "próximo",
+        "concluído",
+        "atualizar",
+        "baixar",
+        "compartilhar",
+        "bestaetigen",
+        "opslaan",
+        "sluiten",
+        "bevestigen",
+        "accetta",
+        "accettare",
+        "continua",
+        "sì",
+        "salva",
+        "apri",
+        "chiudi",
+        "annulla",
+        "indietro",
+        "avanti",
+        "fatto",
+        "applica",
+        "installa",
+        "aggiorna",
+        "scarica",
+        "condividi",
+        "conferma",
+        "consenti",
+        "ок",
+        "да",
+        "нет",
+        "продолжить",
+        "сохранить",
+        "открыть",
+        "закрыть",
+        "отмена",
+        "назад",
+        "далее",
+        "готово",
+        "применить",
+        "установить",
+        "обновить",
+        "скачать",
+        "поделиться",
+        "подтвердить",
+        "разрешить",
+    }
+)
+# zh, ja, ko, ar, hi: written without spaces, so a substring of the name.
+FAST_AMBIGUOUS_PLAIN = (
+    "确定",
+    "確定",
+    "确认",
+    "確認",
+    "继续",
+    "繼續",
+    "保存",
+    "打开",
+    "打開",
+    "关闭",
+    "關閉",
+    "取消",
+    "下一步",
+    "完成",
+    "应用",
+    "應用",
+    "安装",
+    "安裝",
+    "更新",
+    "下载",
+    "下載",
+    "分享",
+    "允许",
+    "允許",
+    "開く",
+    "閉じる",
+    "キャンセル",
+    "次へ",
+    "完了",
+    "適用",
+    "インストール",
+    "ダウンロード",
+    "共有",
+    "許可",
+    "続行",
+    "확인",
+    "계속",
+    "저장",
+    "열기",
+    "닫기",
+    "취소",
+    "다음",
+    "완료",
+    "적용",
+    "설치",
+    "업데이트",
+    "다운로드",
+    "공유",
+    "허용",
+    "موافق",
+    "متابعة",
+    "حفظ",
+    "فتح",
+    "إغلاق",
+    "الغاء",
+    "إلغاء",
+    "التالي",
+    "تطبيق",
+    "تثبيت",
+    "تحديث",
+    "تنزيل",
+    "مشاركة",
+    "تأكيد",
+    "سماح",
+    "ठीक",
+    "हाँ",
+    "नहीं",
+    "जारी",
+    "सहेजें",
+    "खोलें",
+    "बंद",
+    "रद्द",
+    "अगला",
+    "लागू",
+    "इंस्टॉल",
+    "अपडेट",
+    "डाउनलोड",
+    "साझा",
+    "पुष्टि",
+    "अनुमति",
+)
 # A fast line goes to the client with `ax_only`: if the field refuses AX
 # focus, the client refuses the line with this error instead of clicking or
 # typing at the element's centre, and the brain checks it the normal way.
@@ -1569,6 +1812,17 @@ def fast_name_ok(text: str) -> bool:
     if risky(text):
         return False
     return not any(SENSITIVE_FIELD.search(r) for r in readings(text))
+
+
+def generic_label(text: str) -> bool:
+    """True when a control name is a generic label whose effect depends on
+    what else is on screen (OK, Continue, Save, ... in any listed language).
+    Fails closed: matching any word of the name (or, for scripts written
+    without spaces, any part of it) counts."""
+    n = normalize(text)
+    if set(re.findall(r"[^\W_]+", n)) & FAST_AMBIGUOUS:
+        return True
+    return any(part in n for part in FAST_AMBIGUOUS_PLAIN)
 
 
 def plain_line(text: str) -> bool:
@@ -1846,9 +2100,28 @@ class SafetyGate:
         names = element_names(el)
         return bool(names) and all(fast_name_ok(n) for n in names)
 
+    @staticmethod
+    def fast_control(el: object) -> bool:
+        """An ordinary named control the fast path may press: button, link,
+        menu item or tab, enabled, outside a dialog, with every name it goes
+        by clearing `fast_name_ok` and none being a generic label."""
+        if not isinstance(el, dict):
+            return False
+        if element_role(el) not in FAST_CONTROL_ROLES:
+            return False
+        if "secure" in f"{el.get('role') or ''} {el.get('subrole') or ''}".lower():
+            return False
+        if el.get("enabled") is False or el.get("layer") in ("dialog", "sheet"):
+            return False
+        if not element_name(el) or element_dialog(el):
+            return False
+        names = element_names(el)
+        return bool(names) and all(fast_name_ok(n) and not generic_label(n) for n in names)
+
     def fast_allow(self, cmd: Command, held: Iterable[str] = ()) -> str | None:
         """First tier: why this command needs no decider call, or None. Only
-        `press #N` on, and `type #N` into, an ordinary named text field."""
+        `press #N` on an ordinary named text field (focus) or named ordinary
+        control, and `type #N` into an ordinary named text field."""
         if not self.fast_path or self.mode == "off" or cmd.verb not in FAST_VERBS:
             return None
         if self.held_keys(held) or self.mouse_held(held):
@@ -1856,10 +2129,14 @@ class SafetyGate:
         if cmd.verb == "el_type" and not plain_line(cmd.args["text"]):
             return None
         el = command_element(cmd)
-        if not self.fast_field(el) or self.floor(cmd, "", [el]):
+        if self.floor(cmd, "", [el]):
             return None
         what = element_describe(el)
-        return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
+        if cmd.verb == "el_type":
+            return f"one line into {what}" if self.fast_field(el) else None
+        if self.fast_field(el):
+            return f"focuses {what}"
+        return f"presses {what}" if self.fast_control(el) else None
 
     async def risk(
         self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
