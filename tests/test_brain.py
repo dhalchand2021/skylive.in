@@ -139,6 +139,7 @@ def test_rejected_lines_feed_back_and_risky_commands_are_flagged():
     scripts = ["click 99999 1\n", 'type "pay now"\ndone "x"\n']
     decider = FakeDecider({"risk": 4})
     brain, provider, backend, _ = make(scripts, decider=decider)
+    brain.gate.local_risk = False  # this case checks the decider's score, not the floor route
     result = asyncio.run(brain.run("t"))
     ctx2 = provider.calls[1]["messages"][1].content
     assert "rejected 'click 99999 1'" in ctx2

@@ -82,7 +82,9 @@ from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
+from .risk_cache import DecisionCache
 from .terminal import ask_line
+from .triage import LocalTriage
 
 # Running a script straight from the network, however it is spelled:
 # - piped into a shell later on the same line (`curl x | sh`, `| /bin/bash`,
@@ -1884,8 +1886,15 @@ class SafetyGate:
         confirmations: bool = True,
         platform: str | None = None,
         fast_path: bool = True,
+        local_risk: bool = True,
+        cache: DecisionCache | None = None,
     ):
         self.fast_path = fast_path
+        # Second tier (safety/triage.py): a floor-forced confirm needs no
+        # decider call. `cache`: shared per session; None means no cache.
+        self.local_risk = local_risk
+        self.triage = LocalTriage()
+        self.cache = cache
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -2087,6 +2096,38 @@ class SafetyGate:
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
         return ""
 
+    def forced_floor(
+        self,
+        cmd: Command,
+        under: str = "",
+        targets: Sequence[dict] = (),
+        held: Iterable[str] = (),
+        app: str | None = None,
+    ) -> str:
+        """The rule-layer floor for this action: why it asks whatever the
+        decider scores, or "". Pure; assess() and LocalTriage both read it."""
+        floor = self.floor(cmd, under, targets)
+        if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
+            floor = "the focused element is unknown"
+        if not floor and presses_return(cmd):
+            # A known text field with focus is no reason to trust the
+            # score: Return in a chat composer sends, and a low score let
+            # it run (dev #353). It asks like unknown focus does, unless
+            # the field is a single-line search or address field, or a
+            # plain Return (Shift at most) in a document or text area of
+            # an editor app the client named.
+            plain = self.keys_down(cmd, held) <= {"return", "shift"}
+            editor = app if plain and self.platform == "macos" else None
+            field = next((el for el in self._elements(cmd, targets) if return_may_send(el, editor)), None)
+            if field is not None:
+                # Worded so the confirmation names it (dispatch.ask).
+                floor = f"the focused element is {element_describe(field)}, where Return may send"
+        if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
+            # Tab moves focus mid-text; the space or line break after it
+            # presses whatever took focus.
+            floor = "the focused element is unknown"
+        return floor
+
     @staticmethod
     def fast_field(el: object) -> bool:
         """An ordinary named text field the fast path may act on."""
@@ -2150,6 +2191,20 @@ class SafetyGate:
         text = f"{action}\n{context}".strip()
         images = [frame] if frame is not None else []
         t0 = time.perf_counter()
+        key = None
+        if self.cache is not None:
+            key = self.cache.key(
+                name=question.name,
+                levels=self.levels,
+                threshold=self.threshold,
+                decider=getattr(self.decider, "name", "decider"),
+                text=text,
+                jpeg=frame.jpeg if frame is not None else b"",
+            )
+            hit = self.cache.get(key)
+            if hit is not None:
+                cscore, cbackend = hit
+                return cscore, (time.perf_counter() - t0) * 1000, f"{cbackend} (cached)"
         answers = None
         backend = ""
         if self.decider is not None:
@@ -2177,6 +2232,8 @@ class SafetyGate:
                 problem = "no risk answer" if a is None else f"unusable risk score {a.score!r}"
                 backend = f"{backend} (decider returned {problem})"
             if score is None or not getattr(self.decider, "text_only", False):
+                if key is not None and score is not None:
+                    self.cache.put(key, score, backend)
                 ms = (time.perf_counter() - t0) * 1000
                 return score, ms, backend
         # The keyword heuristic cannot see the screen. With an element it
@@ -2199,6 +2256,8 @@ class SafetyGate:
             backend = f"{backend} (offline check returned no usable risk score)"
         elif decided is not None:
             score = max(score, decided)
+        if key is not None and score is not None and decided is not None:
+            self.cache.put(key, score, backend)
         return score, ms, backend
 
     async def assess(
@@ -2233,27 +2292,14 @@ class SafetyGate:
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+            floor = self.forced_floor(cmd, under, targets, held, app)
+            if self.local_risk:
+                route = self.triage.classify(floor)
+                if route is not None:
+                    # A floored check confirms whatever the decider scores, so
+                    # the local route gives the same verdict with no wait.
+                    return Verdict(route.action, route.reason, None, 0.0, self.triage.name)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
-            floor = self.floor(cmd, under, targets)
-            if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
-                floor = "the focused element is unknown"
-            if not floor and presses_return(cmd):
-                # A known text field with focus is no reason to trust the
-                # score: Return in a chat composer sends, and a low score let
-                # it run (dev #353). It asks like unknown focus does, unless
-                # the field is a single-line search or address field, or a
-                # plain Return (Shift at most) in a document or text area of
-                # an editor app the client named.
-                plain = self.keys_down(cmd, held) <= {"return", "shift"}
-                editor = app if plain and self.platform == "macos" else None
-                field = next((el for el in self._elements(cmd, targets) if return_may_send(el, editor)), None)
-                if field is not None:
-                    # Worded so the confirmation names it (dispatch.ask).
-                    floor = f"the focused element is {element_describe(field)}, where Return may send"
-            if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
-                # Tab moves focus mid-text; the space or line break after it
-                # presses whatever took focus.
-                floor = "the focused element is unknown"
             if score is None:
                 # No usable score (a broken decider, see risk()): ask rather
                 # than read nothing as "no risk".

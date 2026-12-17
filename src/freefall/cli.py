@@ -908,6 +908,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .providers import get_provider
     from .providers._http import aclose_all
     from .safety import KillSwitch, SafetyGate, terminal_confirm
+    from .safety.risk_cache import DecisionCache
     from .tasks import TaskStore
     from .telemetry import Telemetry
 
@@ -982,6 +983,8 @@ async def _run_async(args, cfg: Config) -> int:
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
         fast_path=cfg.risk_fast_path,
+        local_risk=cfg.risk_local,
+        cache=DecisionCache() if cfg.risk_cache else None,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain

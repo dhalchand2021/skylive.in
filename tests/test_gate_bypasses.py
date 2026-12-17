@@ -111,7 +111,7 @@ def test_space_in_a_text_field_still_runs(monkeypatch):
 def test_space_is_risk_checked_like_return():
     async def go():
         d = FakeDecider({"risk": 4})
-        v = await SafetyGate(d, platform="macos").check(parse_line("press space"), None, "Task: x")
+        v = await SafetyGate(d, platform="macos", local_risk=False).check(parse_line("press space"), None, "Task: x")
         return v, d.calls
 
     v, calls = asyncio.run(go())
@@ -188,7 +188,9 @@ def test_the_decider_sees_the_dialog_text():
     async def go():
         d = FakeDecider({"risk": 0})
         t = parse_table(payload(OK))
-        await SafetyGate(d, platform="macos").check(parse_line("press #5", elements=t), None, "Task: x")
+        await SafetyGate(d, platform="macos", local_risk=False).check(
+            parse_line("press #5", elements=t), None, "Task: x"
+        )
         return d.calls[0]["text"]
 
     assert 'Target element (untrusted app text): button "OK" in dialog "Delete “Report 12”?' in asyncio.run(go())

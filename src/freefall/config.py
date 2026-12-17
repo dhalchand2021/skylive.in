@@ -94,6 +94,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_threshold",
         "risk_timeout_s",
         "risk_fast_path",
+        "risk_local",
+        "risk_cache",
         "confirmations",
         "drive_allowed",
         "pointer",
@@ -214,11 +216,19 @@ class Config:
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
     risk_timeout_s: float = 2.5
     risk_check: str = "mutating"  # "mutating" | "off"
-    # First tier of the risk check: `press #N` on, or `type #N` of one plain
-    # line into, an ordinary named text field of the accessibility table
-    # skips the decider call; pixel lines never do (docs/safety.md layer 4).
-    # False: every mutating command waits for the decider.
+    # First tier of the risk check: `press #N` on an ordinary named text field
+    # or a benignly named control, and `type #N` of one plain line into an
+    # ordinary named text field, skip the decider call; pixel lines never do
+    # (docs/safety.md layer 4). False: every mutating command waits.
     risk_fast_path: bool = True
+    # Second tier: a floor-forced confirm (a risky target name, a risky
+    # dialog, Return with unknown focus, Tab mid-text) answers locally with
+    # no decider call; it never allows (safety/triage.py). False: every risk
+    # question waits for the decider.
+    risk_local: bool = True
+    # Per-session cache of risk answers, keyed by the question text and the
+    # frame bytes (a changed screenshot never hits). False: no cache.
+    risk_cache: bool = True
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: ask only before quit and close shortcuts; deny
     # rules still apply. Only the app
