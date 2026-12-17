@@ -417,16 +417,28 @@ def test_config_default_and_untrusted_cwd_config():
 
 
 # ---------------------------------------------- brain and server, no model
-async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None, risk_score=0):
+async def run_task(
+    monkeypatch,
+    script,
+    platform="macos",
+    reply=None,
+    sent=None,
+    risk_score=0,
+    dedup=False,
+    events=None,
+    state=None,
+):
     """Fake planner writes `script` against FIELD/SEARCH/SEND; returns
     (lines the client ran, first line of each risk question). `reply(cmd)`
     gives the client's result fields for a command (default ok); `sent`
-    collects every command dict the client got."""
+    collects every command dict the client got. With `dedup=True`, repeat
+    `cmd_id`s are dropped without a result, like macOS `SeenCommands`."""
     decider = FakeDecider({"risk": risk_score, "step_done": 1.0})
     monkeypatch.setattr("freefall.decide.fake.create", lambda *_: decider)
     planner = FakeProvider(script=[script, 'done "stopped"\n'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
     ran = []
+    seen_ids = set()
     as_brain_host(monkeypatch, platform)
     async with client(decider="fake", platform=platform) as (ws, s):
         await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND))
@@ -435,11 +447,16 @@ async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None,
         async with asyncio.timeout(5):
             while True:
                 event = json.loads(await ws.recv())
+                if events is not None:
+                    events.append(event)
                 kind, data = event["type"], event["data"]
                 if kind == "computer.commands":
                     for c in data["cmds"]:
                         if sent is not None:
                             sent.append(c)
+                        if dedup and c["cmd_id"] in seen_ids:
+                            continue  # macOS SeenCommands drops duplicate ids without ack
+                        seen_ids.add(c["cmd_id"])
                         result = dict(cmd_id=c["cmd_id"], at=1, ok=True)
                         if reply is not None:
                             result.update(reply(c))
@@ -449,6 +466,10 @@ async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None,
                 elif kind == "confirm.request":
                     await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
                 elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
+                    if state is not None:
+                        state["task_state"] = data.get("state")
+                        state["typed_line"] = s.typed_line.text
+                        state["typed_overflow"] = s.typed_line.overflow
                     break
     risk = [c["text"].split("\n")[0] for c in decider.calls if "risk" in c["questions"]]
     return ran, risk
@@ -470,6 +491,38 @@ def test_a_fast_line_whose_ax_focus_fails_is_checked_again_and_resent(monkeypatc
     assert ran[0] == 'type #1 "Jev"'
 
 
+def test_fast_path_retry_uses_a_fresh_cmd_id_and_tracks_typed_line_once(monkeypatch):
+    # macOS `SeenCommands` drops a duplicate `cmd_id` without replying, so the
+    # fallback retry after `ax_focus_failed` must take a new `cmd_id`, track
+    # `typed_line` only once, and never withdraw the retry's preview.
+    sent, events, state = [], [], {}
+
+    def reply(c):
+        return dict(ok=False, error="ax_focus_failed") if c.get("ax_only") else {}
+
+    ran, risk = asyncio.run(
+        run_task(
+            monkeypatch,
+            'type #1 "Jev"\ndone "typed"\n',
+            reply=reply,
+            sent=sent,
+            dedup=True,
+            events=events,
+            state=state,
+        )
+    )
+    typed = [c for c in sent if c["line"] == 'type #1 "Jev"']
+    assert [c.get("ax_only") for c in typed] == [True, None]
+    assert typed[0]["cmd_id"] != typed[1]["cmd_id"]
+    assert risk == ['Proposed action: type #1 "Jev"']
+    assert ran[0] == 'type #1 "Jev"'
+    assert state["typed_line"] == "Jev" and not state["typed_overflow"]
+    withdrawn = [
+        e["data"]["cmd_id"] for e in events if e["type"] == "computer.safety.finished" and e["data"].get("withdrawn")
+    ]
+    assert withdrawn == []
+
+
 def test_a_fast_line_whose_recheck_asks_is_not_resent_when_declined(monkeypatch):
     # The decider now scores it risky; the test declines the confirmation.
     sent = []
@@ -483,6 +536,104 @@ def test_a_fast_line_whose_recheck_asks_is_not_resent_when_declined(monkeypatch)
     typed = [c for c in sent if c["line"] == 'type #1 "Jev"']
     assert [c.get("ax_only") for c in typed] == [True]  # declined: never sent again
     assert risk == ['Proposed action: type #1 "Jev"'] and ran == []
+
+
+def test_fast_path_retry_declined_restores_typed_line_and_withdraws_retry_preview(monkeypatch):
+    # A prior typed line stays intact; when the next line's `ax_only` try fails
+    # and the fallback confirmation is declined, untyped text must not poison
+    # `typed_line` and the retry's preview must be withdrawn.
+    sent, events, state = [], [], {}
+
+    def reply(c):
+        if c["line"] == 'type #1 "cd"' and c.get("ax_only"):
+            return dict(ok=False, error="ax_focus_failed")
+        return {}
+
+    ran, _ = asyncio.run(
+        run_task(
+            monkeypatch,
+            'type #1 "ab"\ntype #1 "cd"\ndone "typed"\n',
+            reply=reply,
+            sent=sent,
+            risk_score=4,
+            dedup=True,
+            events=events,
+            state=state,
+        )
+    )
+    assert ran == ['type #1 "ab"']
+    assert state["typed_line"] == "ab" and not state["typed_overflow"]
+    failed_try = next(c for c in sent if c["line"] == 'type #1 "cd"')
+    confirm = next(e["data"] for e in events if e["type"] == "confirm.request")
+    assert confirm["cmd_id"] != failed_try["cmd_id"]
+    withdrawn = [
+        e["data"]["cmd_id"] for e in events if e["type"] == "computer.safety.finished" and e["data"].get("withdrawn")
+    ]
+    assert withdrawn == [confirm["cmd_id"]]
+
+
+def test_fast_path_retry_stopped_during_recheck_restores_typed_line_and_withdraws_preview(monkeypatch):
+    # Stopping while the fallback re-check runs (even when the decider scores it
+    # low and finalize tracks the text) must not send attempt 2, must restore
+    # `typed_line` in `_skip_stopped`, and must withdraw the retry's preview.
+    from freefall.brain.loop import Brain
+    from freefall.safety.gate import SafetyGate
+
+    sent, events, state = [], [], {}
+    real_assess = SafetyGate.assess
+    real_skip = Brain._skip_stopped
+    stopped, skipped_before = [], []
+
+    def reply(c):
+        if c["line"] == 'type #1 "cd"' and c.get("ax_only"):
+            return dict(ok=False, error="ax_focus_failed")
+        return {}
+
+    async def assess_then_stop(self, cmd, frame=None, context="", **kw):
+        v = await real_assess(self, cmd, frame, context, **kw)
+        if kw.get("allow_fast") is False and not stopped:
+            stopped.append(1)
+            assert self.s.planning is not None
+            self.s.planning.killswitch.trigger("user")
+        return v
+
+    def spy_skip(self, *a, **kw):
+        skipped_before.append(self.gate.typed_line)
+        return real_skip(self, *a, **kw)
+
+    monkeypatch.setattr(SafetyGate, "assess", assess_then_stop)
+    monkeypatch.setattr(Brain, "_skip_stopped", spy_skip)
+    ran, _ = asyncio.run(
+        run_task(
+            monkeypatch,
+            'type #1 "ab"\ntype #1 "cd"\ndone "typed"\n',
+            reply=reply,
+            sent=sent,
+            risk_score=0,
+            dedup=True,
+            events=events,
+            state=state,
+        )
+    )
+    assert stopped and ran == ['type #1 "ab"']
+    assert [c["line"] for c in sent] == ['type #1 "ab"', 'type #1 "cd"']
+    assert state["task_state"] == "stopped"
+    assert [e["data"]["code"] for e in events if e["type"] == "error"] == ["stopped"]
+    assert skipped_before == ["abcd"]  # finalize tracked "cd", then _skip_stopped ran
+    assert state["typed_line"] == "ab" and not state["typed_overflow"]
+    started = [e["data"]["cmd_id"] for e in events if e["type"] == "computer.safety.started"]
+    assert len(started) == 3  # "ab" try 1, "cd" try 1, "cd" retry
+    assert started[2] != started[1]
+    assert any(
+        e["type"] == "computer.safety.finished"
+        and e["data"].get("cmd_id") == started[2]
+        and e["data"].get("outcome") == "allow"
+        for e in events
+    )
+    withdrawn = [
+        e["data"]["cmd_id"] for e in events if e["type"] == "computer.safety.finished" and e["data"].get("withdrawn")
+    ]
+    assert withdrawn == [started[2]]
 
 
 def test_ordinary_fast_lines_carry_ax_only_and_other_lines_do_not(monkeypatch):

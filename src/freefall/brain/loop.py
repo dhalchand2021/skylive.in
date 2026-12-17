@@ -1079,17 +1079,27 @@ class Brain:
         release that let go of a held mouse button (those run after a stop)."""
         return (self.killswitch.stopped or self.interrupted.is_set()) and not self._releasing
 
-    def _skip_stopped(self, cmd: Command, timing: ActionTiming, held: set[str] | None = None) -> None:
+    def _skip_stopped(
+        self,
+        cmd: Command,
+        timing: ActionTiming,
+        held: set[str] | None = None,
+        typed: tuple[str, bool] | None = None,
+    ) -> None:
         """The run stopped while this line waited for the gate (the decider,
         or the user's answer): it is not sent. Not a failure or a denial, so
-        an interrupt stays an interrupt and does not become a stop. `held` is
-        the gate's held keys before this line's finalize."""
+        an interrupt stays an interrupt and does not become a stop. `held` and
+        `typed` are the gate's held keys and typed line before this line's
+        finalize."""
         timing.dispatched_t = self.clock.now()
         timing.extra["skipped"] = "interrupted"
         if held is not None and held != self.gate.held:
             # finalize counted a hold (or a release) that never reached the OS.
             self.gate.held.clear()
             self.gate.held.update(held)
+        if typed is not None:
+            # finalize counted text or Return that never reached the OS.
+            self.gate.typed_line, self.gate.typed_overflow = typed
         if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
             self._turn_actions.pop()  # _repeats recorded a line that never ran
         if cmd.verb in draw.ALL_DRAW_VERBS:
@@ -1101,6 +1111,9 @@ class Brain:
         self.print(f"  SKIPPED {cmd.raw}: stopped before it was sent")
         self._log("stop_skipped", line=cmd.raw)
         self._finish_timing(timing)
+
+    async def _next_cmd_id(self, cmd: Command, frame: Frame) -> None:
+        """Allocate a fresh command id before re-sending a line (`SessionBrain`)."""
 
     async def _finalize(self, cmd: Command, assessed: Verdict) -> Verdict:
         """gate.finalize. In the CLI the user answers a confirmation at the
@@ -1383,6 +1396,7 @@ class Brain:
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
         hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
         held = set(self.gate.held)  # restored if a stop skips this line after finalize
+        typed = (self.gate.typed_line, self.gate.typed_overflow)
         if mouse and cmd.verb == "hold" and hold_at is None:
             # With no known point, a refused release could not move back to
             # where the button went down: refuse the hold instead.
@@ -1422,27 +1436,35 @@ class Brain:
         if self._stopping():
             # Stopped while the gate ran (a decider call, a confirmation):
             # a stopped run sends nothing more.
-            self._skip_stopped(cmd, timing, held)
+            self._skip_stopped(cmd, timing, held, typed)
             return
         refocus_error = refocus_error or await self._still_in_front(cmd)
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
         if refocus_error:
+            self.gate.typed_line, self.gate.typed_overflow = typed
             res = ExecResult(cmd, error=refocus_error)
         else:
             res = await self.executor.execute(
                 replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
             )
         if res.error == STOPPED_BEFORE_SEND:
-            self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
+            self._skip_stopped(cmd, timing, held, typed)  # the sink saw the stop before it posted
             return
         if verdict.fast and res.error and res.error.startswith(AX_FOCUS_FAILED):
             # The fast path assumed AX focus. The field refused it, and the
             # client did not fall back to a click or keys at the element's
-            # centre (`ax_only`). Check the line the normal way (the decider,
-            # and the user if it asks), then send it without the flag.
+            # centre (`ax_only`). Nothing was typed or pressed, so restore the
+            # gate's typed line, take a fresh command id (the client already
+            # recorded the first id as seen), check the line the normal way,
+            # then send it without the flag.
+            self.gate.typed_line, self.gate.typed_overflow = typed
+            if self._stopping():
+                self._skip_stopped(cmd, timing, held, typed)
+                return
             self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
             self._log("fast_path_fallback", line=cmd.raw)
+            await self._next_cmd_id(cmd, frame)
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(cmd, again)
@@ -1453,19 +1475,21 @@ class Brain:
             if verdict.action == "deny":
                 res = ExecResult(cmd, error=f"denied: {verdict.reason}")
             elif self._stopping():
-                self._skip_stopped(cmd, timing, held)  # stopped during the re-check: no re-send
+                self._skip_stopped(cmd, timing, held, typed)  # stopped during the re-check: no re-send
                 return
             elif refocus_error := await self._refocus(cmd):  # the re-check may have asked
+                self.gate.typed_line, self.gate.typed_overflow = typed
                 res = ExecResult(cmd, error=refocus_error)
             elif self._stopping():
-                self._skip_stopped(cmd, timing, held)
+                self._skip_stopped(cmd, timing, held, typed)
                 return
             elif refocus_error := await self._still_in_front(cmd):
+                self.gate.typed_line, self.gate.typed_overflow = typed
                 res = ExecResult(cmd, error=refocus_error)
             else:
                 res = await self.executor.execute(cmd, frame)
                 if res.error == STOPPED_BEFORE_SEND:
-                    self._skip_stopped(cmd, timing, held)
+                    self._skip_stopped(cmd, timing, held, typed)
                     return
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
