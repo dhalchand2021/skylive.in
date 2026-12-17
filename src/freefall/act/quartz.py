@@ -10,6 +10,15 @@ import time
 
 from .events import OSEvent
 
+# Pause after each posted text chunk (the Python CLI backend, `freefall run
+# --live`; Freefall.app types through its own Swift CGEventPoster). Safari's web
+# fields reordered or dropped chunks posted 4 ms apart in CLI runs. This is a
+# mitigation, not a guarantee: one long answer lost a chunk at 30 ms too. A
+# 600-character answer is about 30 chunks (~1 s); the 2,000-character maximum is
+# 100 chunks (~3 s), with the kill switch and the user-input check still running
+# between chunks.
+TYPE_PACE_S = 0.03
+
 OUR_TAG = 0x05C7D1FE  # "freefall" marker in kCGEventSourceUserData
 
 
@@ -152,7 +161,7 @@ class QuartzBackend:
                 ev = Q.CGEventCreateKeyboardEvent(self.source, 0, down)
                 Q.CGEventKeyboardSetUnicodeString(ev, len(e.text.encode("utf-16-le")) // 2, e.text)
                 self._post(ev, e.flags)
-            time.sleep(0.004)
+            time.sleep(TYPE_PACE_S)
             return
         if e.kind == "scroll":
             ev = Q.CGEventCreateScrollWheelEvent(self.source, Q.kCGScrollEventUnitLine, 2, e.dy, e.dx)
