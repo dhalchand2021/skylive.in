@@ -9,10 +9,9 @@ tools as Gemini Live or OpenAI Realtime, run by the same LiveAgent):
           -> tool calls run by the LiveAgent; results go back to the model
           -> a plain text answer becomes a `say` call, shown on screen
 
-Spec: `mistral:<chat model>`, e.g. `mistral:mistral-large-latest` (default),
-`mistral:mistral-medium-latest` (faster, but acts on an unclear request
-instead of asking) or `mistral:mistral-small-latest` (weaker at reading the
-screen).
+Spec: `mistral:<chat model>`, e.g. `mistral:mistral-5-flash` (default),
+`mistral:mistral-5-nano`, `mistral:mistral-large-latest` (slower) or
+`mistral:mistral-small-latest` (weaker at reading the screen).
 Key: MISTRAL_API_KEY.
 
 A turn is not a stream: the end of speech is a pause, then one transcription
@@ -40,14 +39,18 @@ from ..providers.openai_compatible import delta_text
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage, resample_pcm16
 
-# In a spoken test, mistral-large asked which apps or files were meant when
-# a request to quit or delete left it open, 9 of 9 times; mistral-medium
-# never asked (it pressed cmd+q or searched), and was about 0.7 s faster.
-DEFAULT_MODEL = "mistral-large-latest"
-# mistral-large thinks before every answer by default (up to 20 s in a test);
-# its lowest level kept a spoken turn near two seconds (worst 4.3 s). The
-# other models answer without thinking unless asked.
-REASONING = {"mistral-large": "low"}
+# Mistral 5 Flash (a preview model, December 2026) at its lowest reasoning
+# level: on the FixtureApp bench 5 of 5 runs, about 1.6 s from the end of
+# speech to the first action in one model call, where mistral-large took
+# 2.0 s and two calls. On fixed screens it asked which report or apps were
+# meant 20 of 20 times; mistral-large quit every app without asking 3 of 10
+# times when told to quit the apps not in use.
+DEFAULT_MODEL = "mistral-5-flash"
+# mistral-large and the Mistral 5 models think before every answer by default
+# (mistral-large up to 20 s in a test). Their lowest level keeps a step near
+# a second; at its default level Mistral 5 Flash once wrote its reasoning
+# into a tool call. mistral-medium answers without thinking unless asked.
+REASONING = {"mistral-large": "low", "mistral-5": "low"}
 STT_SPEC = "mistral:voxtral-mini-latest"
 RATE = 24_000
 
@@ -74,7 +77,8 @@ IGNORE_TOOL = {
     },
 }
 
-# mistral-large sometimes answers with a point to click
+# mistral-large (and the Mistral 5 models at their default reasoning level)
+# sometimes answers with a point to click
 # ({"point2d": [21, 46], "label": "quit slack"}) or writes the call out
 # (act(lines=["click @\"Calculator icon in the Dock\""])) instead of calling `act`.
 NOT_WORDS = (
@@ -86,6 +90,11 @@ AFTER_TOOLS = (
     "Screen after those tools ran. Compare it with what the user asked: if that is not visible yet, keep going "
     "or say in one sentence what is missing; reply that it is done only if this screen shows it."
 )
+
+
+def reasoning_effort(model: str) -> str:
+    """The `reasoning_effort` a model is asked for; empty: none is sent."""
+    return next((e for prefix, e in REASONING.items() if model.startswith(prefix)), "")
 
 
 def rms(pcm: bytes) -> float:
@@ -431,8 +440,7 @@ class MistralLiveBackend:
             "tool_choice": "auto",
             "max_tokens": 400,
         }
-        effort = next((e for prefix, e in REASONING.items() if self.model.startswith(prefix)), "")
-        if effort:
+        if effort := reasoning_effort(self.model):
             payload["reasoning_effort"] = effort
             payload["max_tokens"] += 1600  # thinking counts against it
         t0 = time.monotonic()

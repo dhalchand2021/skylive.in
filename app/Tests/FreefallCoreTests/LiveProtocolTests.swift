@@ -54,7 +54,7 @@ import Testing
 
     @Test func mistralPlannerRunsLiveWithItsOwnKey() {
         let planner = "mistral:mistral-medium-latest"
-        let live = "mistral:mistral-large-latest"  // Live has its own model, whatever the planner's
+        let live = "mistral:mistral-5-flash"  // Live has its own model, whatever the planner's
         #expect(LiveProviders.forApp(nil, planner: planner) == live)
         #expect(LiveProviders.forApp(nil, planner: "Mistral:mistral-small-latest") == live)
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live", planner: planner) == "gemini-live:gemini-4-live")

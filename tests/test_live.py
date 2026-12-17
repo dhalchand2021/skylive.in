@@ -1582,10 +1582,11 @@ def test_mistral_live_ignores_speech_that_is_not_a_request(monkeypatch, message)
         'act(lines=["click @\\"Calculator icon in the Dock\\""])',
     ],
 )
-def test_mistral_live_large_thinks_briefly_and_never_shows_a_data_reply(monkeypatch, reply):
-    """mistral-large (the default) thinks before every answer (up to 20 s a
-    turn): it asks for its lowest level. It sometimes writes data as its
-    reply; that is never shown, and it is asked again for a tool or words."""
+def test_mistral_live_thinks_briefly_and_never_shows_a_data_reply(monkeypatch, reply):
+    """The default model, Mistral 5 Flash, thinks before every answer unless
+    asked otherwise: it asks for its lowest level. A model sometimes writes
+    data as its reply; that is never shown, and it is asked again for a tool
+    or words."""
     from unittest.mock import patch
 
     import httpx
@@ -1627,9 +1628,25 @@ def test_mistral_live_large_thinks_briefly_and_never_shows_a_data_reply(monkeypa
     assert [(e.name, e.args) for e in events if e.kind == "tool_call"] == [
         ("act", {"lines": ['open "Slack"', "press cmd+q"]})
     ]
-    assert bodies[0]["model"] == "mistral-large-latest"
+    assert bodies[0]["model"] == "mistral-5-flash"
     assert bodies[0]["reasoning_effort"] == "low" and bodies[0]["max_tokens"] == 2000
     assert bodies[1]["messages"][-1] == {"role": "user", "content": ml.NOT_WORDS}
+
+
+@pytest.mark.parametrize(
+    ("model", "effort"),
+    [
+        ("mistral-5-flash", "low"),
+        ("mistral-5-nano", "low"),
+        ("mistral-large-latest", "low"),
+        ("mistral-medium-latest", ""),  # answers without thinking; accepts only none or high
+        ("mistral-small-latest", ""),
+    ],
+)
+def test_mistral_live_asks_thinking_models_for_their_lowest_reasoning_level(model, effort):
+    from freefall.live.mistral import reasoning_effort
+
+    assert reasoning_effort(model) == effort
 
 
 def test_mistral_live_drops_an_early_transcript_when_speech_goes_on(monkeypatch):

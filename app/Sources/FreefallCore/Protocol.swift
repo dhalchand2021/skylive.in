@@ -143,9 +143,9 @@ public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-live-1"
     public static let appVendors: Set<String> = ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai", "mistral"]
     /// Planner vendors that also run Live with the same key, and their Live
-    /// model (Mistral: the brain's Voxtral and chat cascade, on mistral-large,
-    /// which asks back on an unclear request where the planner's default acts).
-    public static let plannerLive: [String: String] = ["mistral": "mistral:mistral-large-latest"]
+    /// model (Mistral: the brain's Voxtral and chat cascade, on Mistral 5
+    /// Flash, which asks back on an unclear request and acts in one step).
+    public static let plannerLive: [String: String] = ["mistral": "mistral:mistral-5-flash"]
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {
