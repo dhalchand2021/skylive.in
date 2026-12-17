@@ -59,14 +59,16 @@ def test_parakeet_keeps_its_own_language_detection(runtime):
     assert "language" not in runtime.load_model.return_value.recognize.call_args.kwargs
 
 
-@pytest.mark.parametrize("spec", ["whisper:small", "whisper:turbo"])
-def test_whisper_uses_its_own_language_tokens_per_utterance(runtime, monkeypatch, tmp_path, spec):
+@pytest.mark.parametrize("spec,cantonese", [("whisper:small", None), ("whisper:turbo", "yue")])
+def test_whisper_uses_its_own_language_tokens_per_utterance(runtime, monkeypatch, tmp_path, spec, cantonese):
     tokens = {"<|fr|>": 50265, "<|mr|>": 50320, "<|haw|>": 50352, "<|transcribe|>": 50359, "<|0.00|>": 50364}
+    if cantonese:
+        tokens["<|yue|>"] = 50358  # Added to the large-v3 vocabulary.
     (tmp_path / "added_tokens.json").write_text(json.dumps(tokens), encoding="utf-8")
     monkeypatch.setattr(local_speech, "model_dir", lambda _: tmp_path)
     local_speech._run(spec, None)
-    for code in ("fr-FR", "auto", "mr-IN", "zz", "haw", ""):
+    for code in ("fr-FR", "auto", "mr-IN", "zz", "haw", "yue-HK", ""):
         recognize(spec, code)
     assert runtime.load_model.call_count == 1
     calls = runtime.load_model.return_value.recognize.call_args_list
-    assert [call.kwargs.get("language") for call in calls] == ["fr", None, "mr", None, "haw", None]
+    assert [call.kwargs.get("language") for call in calls] == ["fr", None, "mr", None, "haw", cantonese, None]
