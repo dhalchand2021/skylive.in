@@ -243,7 +243,11 @@ pub fn run_with_output(
     } else {
         output(format!("{NOT_VERIFIED} at {}", a.brain));
     }
-    output(disclosure::line(&created, &disclosure::env_base_url));
+    // A self-hosted server's address as the brain reads it: the environment,
+    // else the brain's config file (an Ollama gateway set there is not here).
+    let config = disclosure::read_user_config();
+    let base_url = |vendor: &str| disclosure::base_url(vendor, &disclosure::env_base_url, config.as_deref());
+    output(disclosure::line(&created, &base_url));
     // No request, no frame: a bare launch (the Linux menu entry, the Windows
     // Start menu check) only checks the connection and sends no frame. The
     // binaries give such a run the fake backends, so no screen backend (on
@@ -255,7 +259,7 @@ pub fn run_with_output(
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
         // A brain on another machine receives the screen itself.
-        let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
+        let mut recipients = disclosure::recipients(&created, &base_url);
         recipients.extend(disclosure::brain_recipient(&a.brain));
         gate.check(&recipients, &mut output)?;
     }

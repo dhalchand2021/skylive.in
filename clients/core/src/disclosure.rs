@@ -7,10 +7,14 @@
 //! Same rule as the app (`Disclosure.recipient`): offline checks, push to
 //! talk turned off and speech-to-text on this computer send nothing; a
 //! self-hosted server (Ollama, LM Studio, vLLM, Nemotron, OpenAI-compatible)
-//! is named only when its address is not loopback. Unlike the app, a vendor
-//! this list does not know is named by its own id rather than left out.
+//! is named only when its address is not loopback. That address is read as
+//! the brain reads it: the FREEFALL_<VENDOR>_BASE_URL variable, else
+//! `[base_urls]` in the brain's user config file (`base_url`). Unlike the
+//! app, a vendor this list does not know is named by its own id rather than
+//! left out.
 
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 
 use crate::protocol::SessionCreated;
 
@@ -144,6 +148,118 @@ pub fn env_base_url(vendor: &str) -> Option<String> {
     let upper = vendor.to_ascii_uppercase().replace('-', "_");
     let name = format!("FREEFALL_{upper}_BASE_URL");
     std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// A vendor's address as a brain started from this shell reads it
+/// (`Config.base_url_unchecked`): `env` (FREEFALL_<VENDOR>_BASE_URL) first,
+/// else `<vendor>` under `[base_urls]` in the brain's user config file. None
+/// when neither sets it (the brain's default). The README tells a user with
+/// a keyed Ollama gateway to set its address in that file, so reading only
+/// the environment named such a server as staying on this computer.
+pub fn base_url(vendor: &str, env: &dyn Fn(&str) -> Option<String>, config: Option<&str>) -> Option<String> {
+    env(vendor).or_else(|| config.and_then(|text| config_base_url(vendor, text)))
+}
+
+/// The brain's user config file, `~/.config/freefall/config.toml`, with the
+/// home the brain uses (Python's `Path.home()`: USERPROFILE on Windows, HOME
+/// elsewhere). The working-directory `freefall.toml` is left out: the brain
+/// ignores `base_urls` there (config.CWD_CONFIG_UNTRUSTED).
+pub fn user_config_path() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = std::env::var_os(name).filter(|h| !h.is_empty())?;
+    Some(Path::new(&home).join(".config").join("freefall").join("config.toml"))
+}
+
+/// The brain reads no more of a config file than this (config.MAX_CONFIG_BYTES).
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+/// The text of the brain's user config file, None when there is none.
+pub fn read_user_config() -> Option<String> {
+    let path = user_config_path()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(&path).ok()
+}
+
+/// `vendor` under `[base_urls]` in the brain's TOML config, also written as
+/// `base_urls.<vendor> = "..."` or `base_urls = { <vendor> = "..." }` at the
+/// top level. Not a full TOML parser, only the shapes an address is written
+/// in, like the Mac app's `Disclosure.configValue`; CRLF line ends and a `#`
+/// inside a quoted value are read as the brain's `tomllib` reads them.
+pub fn config_base_url(vendor: &str, text: &str) -> Option<String> {
+    let mut section = String::new();
+    for raw in text.lines() {
+        let line = strip_comment(raw).trim();
+        if line.starts_with('[') {
+            section = dotted_key(line.trim_matches(|c: char| c == '[' || c == ']' || c.is_whitespace()));
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = dotted_key(key);
+        let value = value.trim();
+        let found = if (section == "base_urls" && key == vendor)
+            || (section.is_empty() && key == format!("base_urls.{vendor}"))
+        {
+            Some(unquote(value))
+        } else if section.is_empty() && key == "base_urls" && value.starts_with('{') {
+            inline_value(value, vendor)
+        } else {
+            None
+        };
+        if let Some(url) = found.filter(|u| !u.is_empty()) {
+            return Some(url);
+        }
+    }
+    None
+}
+
+/// `line` without a `#` comment; a `#` inside quotes is part of the value.
+fn strip_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        match quote {
+            Some('"') if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' => return &line[..i],
+            None => {}
+        }
+    }
+    line
+}
+
+/// `a . "b"` as `a.b`: a TOML key with its parts unquoted.
+fn dotted_key(key: &str) -> String {
+    key.split('.')
+        .map(|part| unquote(part.trim()))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn unquote(value: &str) -> String {
+    let v = value.trim();
+    for q in ['"', '\''] {
+        if v.len() >= 2 && v.starts_with(q) && v.ends_with(q) {
+            return v[1..v.len() - 1].to_string();
+        }
+    }
+    v.to_string()
+}
+
+/// `vendor` in an inline table, `{ ollama = "https://..." , vllm = "..." }`.
+fn inline_value(table: &str, vendor: &str) -> Option<String> {
+    let inner = table.trim().strip_prefix('{')?.trim_end().strip_suffix('}')?;
+    inner.split(',').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (dotted_key(key) == vendor).then(|| unquote(value))
+    })
 }
 
 /// Who receives what: each hosted service with the brain's jobs that send
@@ -315,6 +431,67 @@ mod tests {
             recipient("openai-compatible:x", &none).as_deref(),
             Some("the OpenAI-compatible server set in the brain's config")
         );
+    }
+
+    #[test]
+    fn a_gateway_in_the_brain_config_is_read_in_every_shape() {
+        let url = Some("https://ollama.com/v1".to_string());
+        for text in [
+            "[base_urls]\nollama = \"https://ollama.com/v1\"\n",
+            "[base_urls]\r\nollama = \"https://ollama.com/v1\"\r\n",
+            "provider = \"ollama:kimi-k3\"\nbase_urls.ollama = 'https://ollama.com/v1'\n",
+            "base_urls = { vllm = \"http://127.0.0.1:8000/v1\", ollama = \"https://ollama.com/v1\" }\n",
+            "[ base_urls ] # gateways\n\"ollama\" = \"https://ollama.com/v1\" # keyed\n",
+        ] {
+            assert_eq!(config_base_url("ollama", text), url, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_vendor_under_base_urls_counts() {
+        let text = "[keys]\nollama = \"OLLAMA_API_KEY\"\n[base_urls]\nvllm = \"http://gpu-box.lan:8000/v1\"\n\
+                    # ollama = \"https://ollama.com/v1\"\n";
+        assert_eq!(config_base_url("ollama", text), None);
+        assert_eq!(
+            config_base_url("vllm", text).as_deref(),
+            Some("http://gpu-box.lan:8000/v1")
+        );
+        assert_eq!(config_base_url("ollama", "[base_urls]\nollama = \"\"\n"), None);
+        assert_eq!(
+            config_base_url("ollama", "[base_urls]\nollama = \"http://gw.lan/v1#x\" # note\n").as_deref(),
+            Some("http://gw.lan/v1#x")
+        );
+    }
+
+    #[test]
+    fn the_environment_wins_over_the_config_like_the_brain() {
+        let text = "[base_urls]\nollama = \"https://ollama.com/v1\"\n";
+        let env_lo = |_: &str| Some("http://127.0.0.1:11434/v1".to_string());
+        assert_eq!(
+            base_url("ollama", &env_lo, Some(text)).as_deref(),
+            Some("http://127.0.0.1:11434/v1")
+        );
+        assert_eq!(
+            base_url("ollama", &none, Some(text)).as_deref(),
+            Some("https://ollama.com/v1")
+        );
+        assert_eq!(base_url("ollama", &none, None), None);
+    }
+
+    #[test]
+    fn an_ollama_gateway_set_only_in_the_config_is_named() {
+        // The README's keyed-gateway setup: no FREEFALL_OLLAMA_BASE_URL in the
+        // shell, the address in config.toml. Reading only the environment said
+        // the screen stays on this computer.
+        let text = "[base_urls]\r\nollama = \"https://ollama.com/v1\"\r\n";
+        let from_config = |v: &str| base_url(v, &none, Some(text));
+        let c = created("ollama:deepseek-v4.1-flash", "local", "off", false);
+        assert_eq!(
+            line(&c, &from_config),
+            "hosted services the brain sends screen, text or audio to: the Ollama server at ollama.com (planner)"
+        );
+        assert_eq!(recipients(&c, &from_config), ["the Ollama server at ollama.com"]);
+        assert!(line(&c, &none).starts_with("hosted services: none"));
     }
 
     #[test]
