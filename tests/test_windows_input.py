@@ -218,6 +218,10 @@ def test_backend_factory_selects_by_platform():
     [
         ("a\r\nb", 1),
         ("中" * 19 + "\r\nnext", 1),
+        # Moving the CRLF to the next event must still leave room for both UTF-16 units of an emoji.
+        ("中" * 19 + "\r\n" + "文" * 17 + "😀", 1),
+        ("😀" * 9 + "a\r\nnext", 1),
+        ("😀" * 9 + "\r\nnext", 1),
         ("x" * 39 + "\r\n", 1),
         ("x" * 19 + "\r\n" + "y" * 17 + "\r\nend", 2),
         # A trailing zero-width joiner must not pull the CR into the preceding event.
@@ -240,7 +244,7 @@ def test_type_posts_one_return_per_line_break_across_chunks(backend, text, retur
     result = asyncio.run(executor.execute(parse_line("type " + quote(text)), None))
     assert result.error is None
     assert "".join(e.text for e in result.events) == text
-    assert all(0 < len(e.text) <= TYPE_CHUNK for e in result.events)
+    assert all(0 < len(e.text.encode("utf-16-le")) // 2 <= TYPE_CHUNK for e in result.events)
     flags = [i.ki.dwFlags for batch in sent for i in batch if i.ki.wVk == W.VK_NAMES["return"]]
     assert flags == [0, W.KEYEVENTF_KEYUP] * returns
 
