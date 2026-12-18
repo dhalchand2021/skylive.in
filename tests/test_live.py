@@ -350,6 +350,41 @@ def test_provider_disconnect_releases_live_session_for_restart():
     asyncio.run(run())
 
 
+def test_live_backend_failure_releases_session_for_restart():
+    from freefall.live.agent import LiveAgent
+
+    class BrokenBackend:
+        name = "broken:live"
+        max_fps = 1.0
+
+        def __init__(self):
+            self.closed = False
+
+        async def events(self):
+            if False:
+                yield
+            raise RuntimeError("event stream failed")
+
+        async def close(self):
+            self.closed = True
+
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        backend = BrokenBackend()
+        agent = LiveAgent(s, backend, None, None)
+        s.live = agent
+        agent.loops = [asyncio.create_task(agent._events())]
+        await asyncio.wait_for(agent.loops[0], 2)
+        return s, backend
+
+    s, backend = asyncio.run(run())
+    assert backend.closed
+    assert s.live is None
+    states = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.state"]
+    assert states == [dict(on=False, provider="broken:live", error="live session closed")]
+
+
 def test_live_ignores_unchanged_and_unrelated_tables(monkeypatch):
     monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 30)
 
