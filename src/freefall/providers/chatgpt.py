@@ -41,6 +41,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -181,21 +182,118 @@ def _candidate_dirs(home: Path) -> list[str]:
         str(home / ".cargo/bin"),
     ]
     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
+    if sys.platform == "win32":
+        # npm's global folder (codex.cmd) and the usual per-user install roots.
+        appdata = os.environ.get("APPDATA")
+        localappdata = os.environ.get("LOCALAPPDATA")
+        if appdata:
+            dirs.insert(0, os.path.join(appdata, "npm"))
+        if localappdata:
+            dirs += [os.path.join(localappdata, "Programs", "Codex"), os.path.join(localappdata, "Microsoft", "WindowsApps")]
     return dirs
 
 
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
-        return (
-            "Freefall could not find a trusted Codex CLI because file ownership checks "
-            "are unavailable on this platform. Choose another provider."
-        )
-    return None
+    """Why ownership cannot be checked here, or None when it can (POSIX uid, or Windows ACLs)."""
+    if hasattr(os, "getuid") or sys.platform == "win32":
+        return None
+    return (
+        "Freefall could not find a trusted Codex CLI because file ownership checks "
+        "are unavailable on this platform. Choose another provider."
+    )
+
+
+# Windows trust, the ACL counterpart of the POSIX check below: the owner must be
+# this user, SYSTEM, Administrators or TrustedInstaller, and no broad group
+# (Everyone, Authenticated Users, Users) may write, delete or change the ACL.
+_WINDOWS_TRUSTED_OWNERS = {"S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"}
+_WINDOWS_UNTRUSTED_WRITERS = {"S-1-1-0", "S-1-5-11", "S-1-5-32-545"}
+_WINDOWS_WRITE_MASK = 0x00000002 | 0x00000004 | 0x00000010 | 0x00000040 | 0x00000100 | 0x00010000 | 0x00040000 | 0x10000000 | 0x40000000
+# FILE_WRITE_DATA, FILE_APPEND_DATA, FILE_WRITE_EA, FILE_DELETE_CHILD,
+# FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC, GENERIC_ALL, GENERIC_WRITE.
+
+
+def windows_acl_trusted(owner_sid: str | None, allowed: Sequence[tuple[str, int]], user_sid: str | None) -> bool:
+    """The Windows trust rule, pure: a trusted owner, and no broad group with write access."""
+    if not owner_sid or (owner_sid != user_sid and owner_sid not in _WINDOWS_TRUSTED_OWNERS):
+        return False
+    return not any(sid in _WINDOWS_UNTRUSTED_WRITERS and mask & _WINDOWS_WRITE_MASK for sid, mask in allowed)
+
+
+def _windows_sid_string(advapi32: Any, sid: Any) -> str | None:
+    import ctypes
+
+    text = ctypes.c_wchar_p()
+    if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+        return None
+    try:
+        return text.value
+    finally:
+        ctypes.windll.kernel32.LocalFree(text)
+
+
+def _windows_user_sid() -> str | None:
+    """This process's user SID as a string, or None."""
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32, kernel32 = ctypes.windll.advapi32, ctypes.windll.kernel32
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        return None
+    try:
+        size = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))  # TokenUser
+        buf = ctypes.create_string_buffer(size.value)
+        if not advapi32.GetTokenInformation(token, 1, buf, size, ctypes.byref(size)):
+            return None
+        sid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p)).contents
+        return _windows_sid_string(advapi32, sid)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _windows_safe_owner(path: Path) -> bool:
+    """windows_acl_trusted() on the file's real owner and DACL (GetNamedSecurityInfoW)."""
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32, kernel32 = ctypes.windll.advapi32, ctypes.windll.kernel32
+    owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+    rc = advapi32.GetNamedSecurityInfoW(str(path), 1, 0x00000001 | 0x00000004, ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(descriptor))
+    if rc != 0 or not descriptor:
+        return False
+    try:
+        owner_sid = _windows_sid_string(advapi32, owner)
+        allowed: list[tuple[str, int]] = []
+        if dacl:
+            acl = ctypes.cast(dacl, ctypes.POINTER(wintypes.WORD * 4)).contents
+            ace_count = acl[2]  # AclRevision, Sbz1, AclSize, AceCount, Sbz2 as WORDs
+            offset = 8
+            for _ in range(ace_count):
+                ace = ctypes.cast(dacl.value + offset, ctypes.POINTER(wintypes.BYTE * 8)).contents
+                ace_type, ace_size = ace[0], int.from_bytes(bytes(ace[2:4]), "little")
+                if ace_size < 8:
+                    return False
+                if ace_type == 0:  # ACCESS_ALLOWED_ACE: header, mask, then the SID
+                    mask = int.from_bytes(bytes(ace[4:8]), "little")
+                    sid = _windows_sid_string(advapi32, ctypes.c_void_p(dacl.value + offset + 8))
+                    if sid:
+                        allowed.append((sid, mask))
+                offset += ace_size
+        return windows_acl_trusted(owner_sid, allowed, _windows_user_sid())
+    except Exception:
+        return False
+    finally:
+        kernel32.LocalFree(descriptor)
 
 
 def _safe_owner(path: Path) -> bool:
-    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin).
+    On Windows: windows_acl_trusted() on the file's owner and DACL."""
+    if sys.platform == "win32":
+        return _windows_safe_owner(path)
     if ownership_issue():
         return False
     try:
@@ -260,9 +358,10 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
-            return found
+        for name in ("codex.exe", "codex.cmd", "codex.bat") if sys.platform == "win32" else ("codex",):
+            found = trusted_executable(os.path.join(folder, name))
+            if found:
+                return found
     return None
 
 
@@ -270,6 +369,12 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
 # never the brain's API keys (OPENAI_API_KEY and friends) or anything else.
 _ENV_KEEP = {
     "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SystemRoot",
+    "COMSPEC",
+    "PATHEXT",
     "USER",
     "LOGNAME",
     "SHELL",
@@ -311,12 +416,21 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     return out
 
 
+def command_argv(argv: list[str]) -> list[str]:
+    """`argv` as the OS can run it: a Windows .cmd/.bat launcher (npm's codex.cmd)
+    cannot be CreateProcess'd directly, so it runs through cmd.exe with the
+    launcher as one quoted argument; everything else runs as itself."""
+    if sys.platform == "win32" and argv and Path(argv[0]).suffix.lower() in (".cmd", ".bat"):
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", subprocess.list2cmdline(argv)]
+    return argv
+
+
 def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | None:
     """Run a Codex CLI command: trimmed environment, home folder as the working
     folder (no project config from wherever the brain was started)."""
     try:
         return subprocess.run(
-            argv,
+            command_argv(argv),
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -484,7 +598,7 @@ class ProcessTransport(Transport):
     async def start(self) -> None:
         try:
             self.proc = await asyncio.create_subprocess_exec(
-                *self.argv,
+                *command_argv(self.argv),
                 cwd=self.cwd,
                 env=self.env,
                 stdin=asyncio.subprocess.PIPE,

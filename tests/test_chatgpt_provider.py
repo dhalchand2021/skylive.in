@@ -119,8 +119,9 @@ def unexpected_status(_):
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    """No getuid and no Windows ACLs: neither discovery nor an explicit path can establish trust."""
     exe = make_exe(tmp_path / "bin/codex")
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delattr(os, "getuid", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("PATH", str(exe.parent))
@@ -885,3 +886,29 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+def test_windows_acl_trust_rule():
+    """The Windows counterpart of the POSIX owner check: trusted owner, no broad-group write."""
+    user = "S-1-5-21-1000"
+    write = 0x00000002  # FILE_WRITE_DATA
+    read = 0x00000001  # FILE_READ_DATA
+    assert chatgpt.windows_acl_trusted(user, [("S-1-5-32-545", read)], user)
+    assert chatgpt.windows_acl_trusted("S-1-5-18", [], user)  # SYSTEM
+    assert chatgpt.windows_acl_trusted("S-1-5-32-544", [("S-1-1-0", read)], user)  # Administrators
+    assert not chatgpt.windows_acl_trusted("S-1-5-21-2000", [], user)  # somebody else owns it
+    assert not chatgpt.windows_acl_trusted(user, [("S-1-1-0", write)], user)  # Everyone can write
+    assert not chatgpt.windows_acl_trusted(user, [("S-1-5-11", write)], user)  # Authenticated Users
+    assert not chatgpt.windows_acl_trusted(user, [("S-1-5-32-545", 0x10000000)], user)  # Users, GENERIC_ALL
+    assert not chatgpt.windows_acl_trusted(None, [], user)
+
+
+def test_windows_cmd_launcher_runs_through_cmd_exe(monkeypatch):
+    """npm's codex.cmd cannot be CreateProcess'd directly; codex.exe can."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
+    argv = chatgpt.command_argv([r"C:\Users\u\AppData\Roaming\npm\codex.cmd", "login", "status"])
+    assert argv[:3] == [r"C:\Windows\System32\cmd.exe", "/d", "/c"]
+    assert "codex.cmd" in argv[3] and "login" in argv[3]
+    exe = [r"C:\Program Files\Codex\codex.exe", "login", "status"]
+    assert chatgpt.command_argv(exe) == exe
