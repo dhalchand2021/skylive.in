@@ -330,7 +330,13 @@ class WindowsAudio:
                 self._on_pcm(pcm)
             except Exception:
                 self._report("Microphone consumer failed; audio chunk was discarded.")
-        loop.call_soon(self._drain_input, token, loop)
+        try:
+            loop.call_soon(self._drain_input, token, loop)
+        except RuntimeError:
+            with self._lock:
+                if token == self._input_generation:
+                    self._input_pending.clear()
+                    self._input_scheduled = False
 
     def _ensure_output(self, generation: int) -> bool:
         with self._output_io:
