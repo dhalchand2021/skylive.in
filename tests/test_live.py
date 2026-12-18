@@ -18,6 +18,7 @@ from freefall.live.fake import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend, usage_from
 from freefall.live.openai import OpenAIRealtimeBackend
 from freefall.live.openai import usage_from as oa_usage
+from freefall.providers.base import ProviderError
 from freefall.server.session import Session
 from freefall.types import Frame
 
@@ -191,6 +192,84 @@ def test_openai_crops_cannot_outlive_their_screen(monkeypatch):
     assert [json.loads(c.args[0])["type"] for c in second.send.await_args_list] == [
         "session.update", "conversation.item.create"
     ]
+
+
+def test_openai_connect_failure_closes_websocket(monkeypatch):
+    cm = AsyncMock()
+    ws = AsyncMock()
+    ws.send.side_effect = OSError("broken pipe")
+    cm.__aenter__.return_value = ws
+    monkeypatch.setattr("freefall.live.openai.connect", Mock(return_value=cm))
+
+    async def run():
+        backend = OpenAIRealtimeBackend(api_key="k")
+        with pytest.raises(OSError):
+            await backend.connect("sys", [])
+        return backend
+
+    backend = asyncio.run(run())
+    cm.__aexit__.assert_awaited_once()
+    assert backend._ws is None and backend._cm is None
+
+
+def test_openai_close_during_connect_does_not_keep_socket(monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    ws = AsyncMock()
+    exits = []
+
+    class CM:
+        async def __aenter__(self):
+            entered.set()
+            await release.wait()
+            return ws
+
+        async def __aexit__(self, *args):
+            exits.append(args)
+
+    monkeypatch.setattr("freefall.live.openai.connect", Mock(return_value=CM()))
+
+    async def run():
+        backend = OpenAIRealtimeBackend(api_key="k")
+        connecting = asyncio.create_task(backend.connect("sys", []))
+        await asyncio.wait_for(entered.wait(), 1)
+        await backend.close()
+        release.set()
+        with pytest.raises(ProviderError, match="closed"):
+            await asyncio.wait_for(connecting, 1)
+        return backend
+
+    backend = asyncio.run(run())
+    assert len(exits) == 1
+    assert backend._ws is None and backend._cm is None
+
+
+def test_openai_events_report_malformed_frames_without_stopping():
+    class WS:
+        def __init__(self):
+            self.frames = [
+                "not json",
+                json.dumps(["not", "an", "object"]),
+                json.dumps({"type": "response.output_audio.delta", "delta": "!!!"}),
+                json.dumps({"type": "response.output_text.delta", "delta": "still alive"}),
+            ]
+
+        async def recv(self):
+            if not self.frames:
+                raise RuntimeError("connection lost")
+            frame = self.frames.pop(0)
+            if isinstance(frame, Exception):
+                raise frame
+            return frame
+
+    async def run():
+        backend = OpenAIRealtimeBackend(api_key="k")
+        backend._ws = WS()
+        return [event async for event in backend.events()]
+
+    events = asyncio.run(run())
+    assert [event.kind for event in events].count("error") == 4
+    assert any(event.kind == "transcript_out" and event.text == "still alive" for event in events)
+    assert events[-1].kind == "closed"
 
 
 def local_session():
