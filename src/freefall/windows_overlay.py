@@ -2254,7 +2254,7 @@ class CompanionOverlay:
             self._tick_id = self.root.after(TICK_MS, self._after_tick)
         except Exception as exc:
             self._errors.append(f"after: {exc}")
-            self._closed = True
+            self._close_on_root()
 
     def _after_tick(self) -> None:
         self._tick_id = None
@@ -2291,7 +2291,7 @@ class CompanionOverlay:
             if len(self._errors) > 32:
                 del self._errors[:-32]
             if tk is not None and isinstance(exc, tk.TclError):
-                self._closed = True
+                self._close_on_root()
 
     def _advance(self) -> None:
         now = self._now()

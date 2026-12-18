@@ -414,6 +414,125 @@ class MemoryTransport(chatgpt.Transport):
         await self.from_codex.put(None)
 
 
+class BlockingTransport(chatgpt.Transport):
+    def __init__(self):
+        self.sent = []
+        self.closed = asyncio.Event()
+        self.close_called = False
+
+    async def send(self, msg):
+        self.sent.append(msg)
+
+    async def recv(self):
+        await self.closed.wait()
+        return None
+
+    async def close(self):
+        self.close_called = True
+        self.closed.set()
+
+
+def test_codex_request_failure_and_cancellation_clear_pending():
+    class FailingSend(BlockingTransport):
+        async def send(self, msg):
+            raise ProviderError("write failed")
+
+    async def run():
+        failed = chatgpt.CodexClient(FailingSend())
+        with pytest.raises(ProviderError, match="write failed"):
+            await failed.request("initialize", {})
+        assert failed._pending == {}
+
+        transport = BlockingTransport()
+        client = chatgpt.CodexClient(transport)
+        client._reader = asyncio.create_task(client._read_loop())
+        await asyncio.sleep(0)
+        pending = asyncio.create_task(client.request("slow", {}, timeout=10))
+        while not transport.sent:
+            await asyncio.sleep(0)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert client._pending == {}
+        await client.close()
+
+    asyncio.run(run())
+
+
+def test_codex_close_fails_pending_requests_and_awaits_reader():
+    async def run():
+        transport = BlockingTransport()
+        client = chatgpt.CodexClient(transport)
+        client._reader = asyncio.create_task(client._read_loop())
+        await asyncio.sleep(0)
+        pending = asyncio.create_task(client.request("slow", {}, timeout=10))
+        while not transport.sent:
+            await asyncio.sleep(0)
+        await client.close()
+        assert pending.done()
+        with pytest.raises(ProviderError, match="not running"):
+            await pending
+        assert client._pending == {} and client._reader is None
+        assert transport.close_called
+
+    asyncio.run(run())
+
+
+def test_process_transport_close_cancellation_still_kills_child():
+    class Stdin:
+        def __init__(self):
+            self.closed = False
+
+        def is_closing(self):
+            return self.closed
+
+        def close(self):
+            self.closed = True
+
+    class FakeProcess:
+        pid = 424242
+        returncode = None
+
+        def __init__(self):
+            self.stdin = Stdin()
+            self.wait_started = asyncio.Event()
+            self.killed = False
+
+        async def wait(self):
+            self.wait_started.set()
+            await asyncio.sleep(60)
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+
+    async def run():
+        transport = chatgpt.ProcessTransport(["codex", "app-server"], env={})
+        proc = FakeProcess()
+        transport.proc = proc
+        chatgpt._LIVE_PIDS.add(proc.pid)
+        err_started = asyncio.Event()
+
+        async def drain():
+            err_started.set()
+            await asyncio.sleep(60)
+
+        err_task = asyncio.create_task(drain())
+        await err_started.wait()
+        transport._err_task = err_task
+        closing = asyncio.create_task(transport.close())
+        await asyncio.wait_for(proc.wait_started.wait(), 1)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        assert proc.killed
+        assert proc.pid not in chatgpt._LIVE_PIDS
+        assert err_task.done()
+        assert transport._err_task is None
+
+    asyncio.run(run())
+
+
 async def fake_codex(t: MemoryTransport, on_turn):
     while True:
         msg = await t.to_codex.get()

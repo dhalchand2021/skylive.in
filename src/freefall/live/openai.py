@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import json
 import ssl
 from typing import Any, AsyncIterator, Sequence
@@ -70,6 +71,8 @@ class OpenAIRealtimeBackend:
         self._ws = None
         self._cm = None
         self._lock = asyncio.Lock()
+        self._conn_id = 0
+        self._closed = False
         self._images: list[str] = []
         self._crops_since_full = 0
         self._seq = 0
@@ -78,7 +81,13 @@ class OpenAIRealtimeBackend:
         self._last_audio = 0
 
     def url(self) -> str:
-        return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
+        if self.base_url.startswith("https://"):
+            prefix = "wss://" + self.base_url[len("https://"):]
+        elif self.base_url.startswith("http://"):
+            prefix = "ws://" + self.base_url[len("http://"):]
+        else:
+            raise ProviderError("Realtime base URL must use HTTP or HTTPS")
+        return prefix + "/realtime?" + urlencode({"model": self.model})
 
     def session_update(self, system: str, tools: Sequence[ToolSpec]) -> dict:
         audio_in: dict[str, Any] = {
@@ -106,23 +115,60 @@ class OpenAIRealtimeBackend:
         return {"type": "session.update", "session": session}
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
-        self._cm = connect(
-            self.url(),
-            ssl=ssl.create_default_context(cafile=certifi.where()),
+        self._conn_id += 1
+        conn_id = self._conn_id
+        self._closed = False
+        await self._drop_socket()
+        if self._closed or self._conn_id != conn_id:
+            raise ProviderError("Realtime WebSocket was closed while connecting")
+        url = self.url()
+        ssl_context = (
+            ssl.create_default_context(cafile=certifi.where())
+            if url.startswith("wss://")
+            else None
+        )
+        cm = connect(
+            url,
+            ssl=ssl_context,
             additional_headers={"Authorization": f"Bearer {self._key}"},
             max_size=16 << 20,
         )
-        self._ws = await self._cm.__aenter__()
-        await self._send(self.session_update(system, tools))
-        self._images.clear()
-        self._crops_since_full = 0
-        self.prefers_crops = False  # no full screen in the new conversation yet
+        published = False
+        try:
+            ws = await cm.__aenter__()
+            if self._closed or self._conn_id != conn_id:
+                raise ProviderError("Realtime WebSocket was closed while connecting")
+            self._cm = cm
+            self._ws = ws
+            published = True
+            await self._send(self.session_update(system, tools))
+            if self._closed or self._conn_id != conn_id:
+                raise ProviderError("Realtime WebSocket was closed while connecting")
+            self._images.clear()
+            self._crops_since_full = 0
+            self.prefers_crops = False  # no full screen in the new conversation yet
+        except BaseException:
+            if self._cm is cm:
+                self._cm = None
+                self._ws = None
+                should_exit = True
+            else:
+                should_exit = not published
+            if should_exit:
+                try:
+                    await cm.__aexit__(None, None, None)
+                except Exception:
+                    pass
+            raise
 
     async def _send(self, payload: dict) -> None:
         if self._ws is None:
             raise ProviderError("Realtime WebSocket is not connected")
         async with self._lock:
-            await self._ws.send(json.dumps(payload))
+            ws = self._ws
+            if ws is None:
+                raise ProviderError("Realtime WebSocket is not connected")
+            await ws.send(json.dumps(payload))
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         from .base import resample_pcm16
@@ -178,44 +224,98 @@ class OpenAIRealtimeBackend:
         await self._send({"type": "response.create"})
 
     async def events(self) -> AsyncIterator[LiveEvent]:
+        ws = self._ws
         while True:
+            if ws is None or self._closed:
+                yield LiveEvent("closed")
+                return
             try:
-                ev = json.loads(await self._ws.recv())
+                raw = await ws.recv()
             except ConnectionClosed as exc:
                 yield LiveEvent("error", text=f"closed ({exc.code})")
                 yield LiveEvent("closed")
                 return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                yield LiveEvent("error", text=f"receive failed: {type(exc).__name__}")
+                yield LiveEvent("closed")
+                return
+            try:
+                ev = json.loads(raw)
+            except (TypeError, ValueError):
+                yield LiveEvent("error", text="realtime event was not valid JSON")
+                continue
+            if not isinstance(ev, dict):
+                yield LiveEvent("error", text="realtime event was not an object")
+                continue
             kind = ev.get("type", "")
             if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
-                yield LiveEvent("transcript_out", text=ev.get("delta", ""))
+                delta = ev.get("delta")
+                yield LiveEvent("transcript_out", text=delta if isinstance(delta, str) else "")
             elif kind == "response.output_audio.delta":
-                yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
+                delta = ev.get("delta")
+                try:
+                    if not isinstance(delta, str):
+                        raise TypeError("audio delta is not text")
+                    audio = base64.b64decode(delta, validate=True)
+                except (binascii.Error, TypeError, ValueError):
+                    yield LiveEvent("error", text="realtime audio delta was not valid base64")
+                    continue
+                yield LiveEvent("audio_out", audio=audio)
             elif kind == "conversation.item.input_audio_transcription.delta":
-                yield LiveEvent("transcript_in", text=ev.get("delta", ""))
+                delta = ev.get("delta")
+                yield LiveEvent("transcript_in", text=delta if isinstance(delta, str) else "")
             elif kind == "conversation.item.input_audio_transcription.completed":
-                yield LiveEvent("transcript_in", text=ev.get("transcript", ""), final=True)
+                text = ev.get("transcript")
+                yield LiveEvent("transcript_in", text=text if isinstance(text, str) else "", final=True)
             elif kind == "input_audio_buffer.speech_started":
                 yield LiveEvent("activity", active=True)
             elif kind == "input_audio_buffer.speech_stopped":
                 yield LiveEvent("activity", active=False)
             elif kind == "response.function_call_arguments.done":
                 try:
-                    args = json.loads(ev.get("arguments") or "{}")
-                except ValueError:
-                    args = {"_raw": ev.get("arguments")}
-                yield LiveEvent("tool_call", call_id=ev.get("call_id", ""), name=ev.get("name", ""), args=args)
+                    parsed = json.loads(ev.get("arguments") or "{}")
+                except (TypeError, ValueError):
+                    parsed = None
+                args = parsed if isinstance(parsed, dict) else {"_raw": ev.get("arguments")}
+                call_id = ev.get("call_id")
+                name = ev.get("name")
+                yield LiveEvent(
+                    "tool_call",
+                    call_id=call_id if isinstance(call_id, str) else "",
+                    name=name if isinstance(name, str) else "",
+                    args=args,
+                )
             elif kind == "response.done":
                 resp = ev.get("response") or {}
+                if not isinstance(resp, dict):
+                    yield LiveEvent("error", text="realtime response payload was not an object")
+                    continue
                 if resp.get("status") == "cancelled":
                     yield LiveEvent("interrupted")
-                if resp.get("usage"):
-                    yield LiveEvent("usage", usage=usage_from(resp["usage"]))
+                if isinstance(resp.get("usage"), dict):
+                    try:
+                        usage = usage_from(resp["usage"])
+                    except (OverflowError, TypeError, ValueError):
+                        yield LiveEvent("error", text="realtime usage payload was invalid")
+                    else:
+                        yield LiveEvent("usage", usage=usage)
                 yield LiveEvent("turn_complete")
             elif kind == "error":
-                err = ev.get("error") or {}
-                yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
+                err = ev.get("error")
+                if isinstance(err, dict):
+                    detail = err.get("code") or err.get("message") or "error"
+                else:
+                    detail = err or "error"
+                yield LiveEvent("error", text=str(detail)[:200])
 
     async def close(self) -> None:
+        self._closed = True
+        self._conn_id += 1
+        await self._drop_socket()
+
+    async def _drop_socket(self) -> None:
         cm, self._cm, self._ws = self._cm, None, None
         if cm is not None:
             try:

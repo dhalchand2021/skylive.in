@@ -1954,6 +1954,8 @@ class Accessibility:
         if not self._target_valid(target):
             return {"ok": False, "error": "invalid_target"}
         for candidate in hits:
+            if not candidate.enabled:
+                return {"ok": False, "error": "element_disabled"}
             result, attempted = _perform_press(
                 candidate.control,
                 candidate.role,

@@ -119,6 +119,43 @@ def test_bridge_rejects_a_listener_that_does_not_speak_freefall(tmp_path):
     asyncio.run(run())
 
 
+def test_bridge_closes_probe_writer_when_the_handshake_fails(tmp_path, monkeypatch):
+    async def run():
+        class Writer:
+            closed = False
+            waited = False
+
+            def write(self, _data):
+                pass
+
+            async def drain(self):
+                raise OSError("reset during probe")
+
+            def close(self):
+                self.closed = True
+
+            async def wait_closed(self):
+                self.waited = True
+
+        class Reader:
+            async def readline(self):
+                return b""
+
+        writer = Writer()
+
+        async def fake_open_connection(*_args, **_kwargs):
+            return Reader(), writer
+
+        monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+        path = tmp_path / "probe.json"
+        path.write_text(json.dumps({"port": 43210, "token": "tok"}), encoding="utf-8")
+        assert await Bridge._open_windows(path) is None
+        assert writer.closed
+        assert writer.waited
+
+    asyncio.run(run())
+
+
 def test_bridge_falls_back_when_a_probe_listener_closes_before_the_request(tmp_path, monkeypatch):
     async def run():
         async def handler(reader, writer):

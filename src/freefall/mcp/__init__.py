@@ -64,6 +64,8 @@ class Bridge:
     async def _open_windows(path):
         """(reader, writer, token) for the brain's loopback control port, or
         None when no brain is running (missing, stale or malformed endpoint)."""
+        writer = None
+        keep_open = False
         try:
             endpoint = json.loads(Path(path).read_text(encoding="utf-8"))
             port, token = int(endpoint["port"]), endpoint["token"]
@@ -78,11 +80,18 @@ class Bridge:
                 reader.readline(), WINDOWS_CONTROL_PROBE_TIMEOUT
             ))
             if response != {"ok": True, "service": "freefall-control", "version": 1}:
-                writer.close()
                 return None
+            keep_open = True
+            return reader, writer, token
         except (OSError, ValueError, KeyError, TypeError, TimeoutError):
             return None
-        return reader, writer, token
+        finally:
+            if writer is not None and not keep_open:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except (OSError, RuntimeError):
+                    pass
 
     async def call(self, op, **args):
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))

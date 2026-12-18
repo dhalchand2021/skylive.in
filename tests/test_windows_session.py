@@ -164,6 +164,51 @@ def test_monitor_start_exception_also_unwinds_resources(tmp_path):
     asyncio.run(run())
 
 
+def test_rollback_survives_cancelled_control_cleanup(tmp_path, monkeypatch):
+    captures, monitors = [], []
+
+    class CancellingControl:
+        path = tmp_path / "control.json"
+
+        async def __aexit__(self, *_args):
+            raise asyncio.CancelledError()
+
+    async def fake_start_control(_hub, _path):
+        return CancellingControl()
+
+    def capture_factory(**kwargs):
+        value = Capture(**kwargs)
+        captures.append(value)
+        return value
+
+    def monitor_factory(*args, **kwargs):
+        value = Monitor(*args, **kwargs)
+        monitors.append(value)
+        return value
+
+    monkeypatch.setattr("freefall.windows_session.socket_path", lambda _port: tmp_path / "control.json")
+    monkeypatch.setattr("freefall.windows_session._start_windows_control", fake_start_control)
+
+    async def run():
+        client = make_client(tmp_path, capture_factory=capture_factory, monitor_factory=monitor_factory)
+
+        async def fail_publish():
+            raise RuntimeError("publish failed")
+
+        client.session.publish_tasks = fail_publish
+        with pytest.raises(RuntimeError, match="publish failed"):
+            await client.open(dict(mode="dry-run", speech=False))
+        assert client.capture_lane.closed and client.ax_lane.closed
+        for _ in range(100):
+            if captures and captures[0].closed:
+                break
+            await asyncio.sleep(0.01)
+        assert captures and captures[0].closed
+        assert monitors and monitors[0].closed
+
+    asyncio.run(run())
+
+
 def test_audio_close_runs_even_when_input_stop_fails(tmp_path):
     class BrokenAudio:
         def __init__(self):
@@ -185,6 +230,124 @@ def test_audio_close_runs_even_when_input_stop_fails(tmp_path):
         client.audio = audio
         await client.close()
         assert audio.closed
+
+    asyncio.run(run())
+
+
+def test_audio_end_still_submits_when_pointer_lookup_fails(tmp_path, monkeypatch):
+    class FakeAudio:
+        stopped = False
+
+        async def stop_input(self):
+            self.stopped = True
+
+        def interrupt(self):
+            pass
+
+        def close(self):
+            pass
+
+    def unavailable_pointer():
+        raise RuntimeError("cursor unavailable")
+
+    async def run():
+        audio = FakeAudio()
+        client = make_client(tmp_path, audio_factory=lambda *args, **kwargs: audio)
+        received = []
+
+        async def receive(message):
+            received.append(json.loads(message))
+
+        try:
+            await client.open(dict(mode="dry-run", speech=False), control=False)
+            client.session.receive = receive
+            client.session.audio.extend(b"\x01\x00")
+            monkeypatch.setattr("freefall.capture.displays.cursor_position", unavailable_pointer)
+            await client.handle(dict(type="audio.end"))
+            assert audio.stopped
+            assert received == [dict(type="input.audio.end", data={})]
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
+def test_audio_stop_failure_does_not_abort_session_cleanup(tmp_path, monkeypatch):
+    class BrokenAudio:
+        def __init__(self):
+            self.stop_calls = 0
+
+        async def stop_input(self):
+            self.stop_calls += 1
+            raise OSError("device disappeared")
+
+        def interrupt(self):
+            pass
+
+        def close(self):
+            pass
+
+    async def run():
+        client = make_client(tmp_path, audio_factory=lambda *args, **kwargs: BrokenAudio())
+        calls = []
+
+        async def live_stop():
+            calls.append("live_stop")
+
+        async def session_stop():
+            calls.append("session_stop")
+
+        async def receive(message):
+            calls.append(("receive", json.loads(message)))
+
+        monkeypatch.setattr("freefall.capture.displays.cursor_position", lambda: None)
+        try:
+            await client.open(dict(mode="dry-run", speech=False), control=False)
+            client._audio()
+            client.session.live_stop = live_stop
+            client.session.stop = session_stop
+            client.session.receive = receive
+
+            with pytest.raises(OSError, match="device disappeared"):
+                await client.handle(dict(type="stop"))
+            assert calls == ["live_stop", "session_stop"]
+
+            calls.clear()
+            with pytest.raises(OSError, match="device disappeared"):
+                await client.handle(dict(type="live.stop"))
+            assert calls == ["live_stop"]
+
+            calls.clear()
+            client.session.audio.extend(b"\x01\x00")
+            with pytest.raises(OSError, match="device disappeared"):
+                await client.handle(dict(type="audio.end"))
+            assert calls == [("receive", dict(type="input.audio.end", data={}))]
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
+def test_scheduled_interrupt_is_dropped_after_close_or_loop_shutdown(tmp_path):
+    async def run():
+        client = make_client(tmp_path)
+        scheduled = []
+        client.loop = SimpleNamespace(call_soon_threadsafe=scheduled.append)
+        client._schedule_interrupt("escape")
+        assert len(scheduled) == 1
+        await client.close()
+        epoch = client.epoch
+        scheduled[0]()
+        await asyncio.sleep(0)
+        assert client.epoch == epoch
+
+        class ClosedLoop:
+            def call_soon_threadsafe(self, _callback):
+                raise RuntimeError("Event loop is closed")
+
+        client.closed = False
+        client.loop = ClosedLoop()
+        client._schedule_interrupt("escape")
 
     asyncio.run(run())
 
@@ -219,6 +382,25 @@ def test_exited_input_monitor_cannot_rearm_drive(tmp_path):
                 client.session.validate_mode("drive")
             with pytest.raises(ValueError, match="monitoring"):
                 client.rearm()
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
+def test_exited_input_monitor_is_not_advertised_as_drive(tmp_path):
+    class ExitedMonitor(Monitor):
+        def start(self):
+            self._thread = SimpleNamespace(is_alive=lambda: False)
+            return self
+
+    async def run():
+        client = make_client(tmp_path, monitor_factory=ExitedMonitor)
+        try:
+            await client.open(dict(mode="dry-run", speech=False), control=False)
+            assert "drive" not in client.session.modes
+            ready = [data for kind, data in client.events.items if kind == "ready"]
+            assert ready and "drive" not in ready[-1]["modes"]
         finally:
             await client.close()
 
@@ -467,6 +649,39 @@ def test_capture_loss_stops_private_session_without_screen_fallback(tmp_path):
             assert c.capture.options["private"] and c.capture.options["target"] == c.target
         finally:
             await c.close()
+    asyncio.run(run())
+
+
+def test_accessibility_failure_does_not_pause_screen_capture(tmp_path):
+    class BrokenAccessibility(Accessibility):
+        def elements(self, *args):
+            raise RuntimeError("UIA elements unavailable")
+
+    async def run():
+        client = make_client(tmp_path)
+        try:
+            await client.open(dict(mode="background", target=37, capture="app", speech=False), control=False)
+            original_frontmost = client.targets.frontmost_target
+
+            def fail_frontmost():
+                raise RuntimeError("UIA frontmost unavailable")
+
+            client.targets.frontmost_target = fail_frontmost
+            before = client.session.ring.seq
+            await client.capture_once()
+            assert client.capture_error is None
+            assert client.session.ring.seq > before
+
+            client.targets.frontmost_target = original_frontmost
+            client.ax = BrokenAccessibility()
+            await client.capture_once()
+            assert client.capture_error is None
+            logs = [data["text"] for kind, data in client.events.items if kind == "log"]
+            assert any("UIA frontmost unavailable" in text for text in logs)
+            assert any("UIA elements unavailable" in text for text in logs)
+        finally:
+            await client.close()
+
     asyncio.run(run())
 
 

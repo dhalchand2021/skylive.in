@@ -191,6 +191,11 @@ class LiveAgent:
         for t in others:
             t.cancel()
         await asyncio.gather(*others, return_exceptions=True)
+        self.cancel_tools()
+        tool_tasks = [t for t in self.tasks if t is not asyncio.current_task()]
+        for t in tool_tasks:
+            t.cancel()
+        await asyncio.gather(*tool_tasks, return_exceptions=True)
         await self.backend.close()
 
     def cancel_tools(self) -> None:
@@ -269,17 +274,24 @@ class LiveAgent:
         return Frame(buf.getvalue(), x1 - x0, y1 - y0, f.t, seq=f.seq, meta=dict(f.meta, crop=[x0, y0, x1 - x0, y1 - y0])), note
 
     async def _events(self) -> None:
-        async for ev in self.backend.events():
-            try:
-                await self._on_event(ev)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
-            if ev.kind == "closed":
-                if self.s.live is self:
-                    await self.s.live_stop(disconnected=True)
-                return
+        try:
+            async for ev in self.backend.events():
+                try:
+                    await self._on_event(ev)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+                if ev.kind == "closed":
+                    if self.s.live is self:
+                        await self.s.live_stop(disconnected=True)
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+        if self.s.live is self:
+            await self.s.live_stop(disconnected=True)
 
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
@@ -323,8 +335,9 @@ class LiveAgent:
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
-            result = {"ok": False, "error": "stopped by the user"}
-            await self._reply(ev, result)
+            if not self.closed:
+                result = {"ok": False, "error": "stopped by the user"}
+                await self._reply(ev, result)
             raise
         except TypeError as exc:
             result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}

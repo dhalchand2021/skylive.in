@@ -109,8 +109,16 @@ def _api():
     return user32, kernel32
 
 
+def _stop_requested(monitor) -> bool:
+    event = getattr(monitor, "_stop_requested", None)
+    return bool(event is not None and event.is_set())
+
+
 def run_hook(monitor) -> None:
     """Install both hooks on the calling thread and pump messages until stopped."""
+    if monitor.error or _stop_requested(monitor):
+        monitor._ready.set()
+        return
     user32, kernel32 = _api()
     msg = wintypes.MSG()
     # Create this thread's message queue before another thread can post WM_QUIT.
@@ -146,6 +154,10 @@ def run_hook(monitor) -> None:
         monitor.error = f"could not install keyboard hook (Windows error {ctypes.get_last_error()})"
         monitor._ready.set()
         return
+    if monitor.error or _stop_requested(monitor):
+        user32.UnhookWindowsHookEx(h_keyboard)
+        monitor._ready.set()
+        return
     h_mouse = user32.SetWindowsHookExW(WH_MOUSE_LL, mouse_proc_ref, hmod, 0)
     if not h_mouse:
         err = ctypes.get_last_error()
@@ -154,10 +166,21 @@ def run_hook(monitor) -> None:
         monitor._ready.set()
         return
     # Both callback objects stay in this stack frame until we unhook.
-    monitor._hook_thread_id = int(kernel32.GetCurrentThreadId())
-    monitor._ready.set()
+    thread_id = int(kernel32.GetCurrentThreadId())
+    registered = False
     try:
-        while not monitor.error:
+        lock = getattr(monitor, "_hook_lock", None)
+        if lock is None:
+            if not monitor.error and not _stop_requested(monitor):
+                monitor._hook_thread_id = thread_id
+                registered = True
+        else:
+            with lock:
+                if not monitor.error and not _stop_requested(monitor):
+                    monitor._hook_thread_id = thread_id
+                    registered = True
+        monitor._ready.set()
+        while registered and not monitor.error and not _stop_requested(monitor):
             ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
             if ret == -1:
                 raise ctypes.WinError(ctypes.get_last_error())
@@ -166,16 +189,42 @@ def run_hook(monitor) -> None:
     finally:
         user32.UnhookWindowsHookEx(h_keyboard)
         user32.UnhookWindowsHookEx(h_mouse)
-        monitor._hook_thread_id = None
+        lock = getattr(monitor, "_hook_lock", None)
+        if lock is None:
+            if getattr(monitor, "_hook_thread_id", None) == thread_id:
+                monitor._hook_thread_id = None
+        else:
+            with lock:
+                if getattr(monitor, "_hook_thread_id", None) == thread_id:
+                    monitor._hook_thread_id = None
 
 
 def stop_hook(monitor) -> None:
-    thread_id = getattr(monitor, "_hook_thread_id", None)
+    event = getattr(monitor, "_stop_requested", None)
+    if event is None:
+        event = threading.Event()
+        monitor._stop_requested = event
+    event.set()
+    lock = getattr(monitor, "_hook_lock", None)
+    if lock is None:
+        thread_id = getattr(monitor, "_hook_thread_id", None)
+    else:
+        with lock:
+            thread_id = getattr(monitor, "_hook_thread_id", None)
     if not thread_id:
         return
     user32, _kernel32 = _api()
-    user32.PostThreadMessageW(int(thread_id), WM_QUIT, 0, 0)
+    if not user32.PostThreadMessageW(int(thread_id), WM_QUIT, 0, 0):
+        return
     thread = getattr(monitor, "_thread", None)
     if thread is not None and thread.is_alive() and thread is not threading.current_thread():
         thread.join(timeout=2.0)
-    monitor._hook_thread_id = None
+    if thread is not None and thread.is_alive():
+        return
+    if lock is None:
+        if getattr(monitor, "_hook_thread_id", None) == thread_id:
+            monitor._hook_thread_id = None
+    else:
+        with lock:
+            if getattr(monitor, "_hook_thread_id", None) == thread_id:
+                monitor._hook_thread_id = None

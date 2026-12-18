@@ -425,20 +425,37 @@ class ProcessTransport(Transport):
         p = self.proc
         if p is None:
             return
-        if p.returncode is None:
-            try:
-                if p.stdin and not p.stdin.is_closing():
-                    p.stdin.close()
-                await asyncio.wait_for(p.wait(), 2)
-            except (asyncio.TimeoutError, ProcessLookupError, OSError):
+        try:
+            if p.returncode is None:
+                try:
+                    if p.stdin and not p.stdin.is_closing():
+                        p.stdin.close()
+                    await asyncio.wait_for(p.wait(), 2)
+                except asyncio.TimeoutError:
+                    try:
+                        p.kill()
+                        await p.wait()
+                    except (ProcessLookupError, OSError):
+                        pass
+                except (ProcessLookupError, OSError):
+                    pass
+        except BaseException:
+            if p.returncode is None:
                 try:
                     p.kill()
-                    await p.wait()
-                except ProcessLookupError:
+                except (ProcessLookupError, OSError):
                     pass
-        _LIVE_PIDS.discard(p.pid)
-        if self._err_task:
-            self._err_task.cancel()
+            raise
+        finally:
+            _LIVE_PIDS.discard(p.pid)
+            await self._stop_stderr()
+
+    async def _stop_stderr(self) -> None:
+        task, self._err_task = self._err_task, None
+        if task is not None:
+            task.cancel()
+            if task is not asyncio.current_task():
+                await asyncio.gather(task, return_exceptions=True)
 
 
 # ------------------------------------------------------------------ JSON-RPC client
@@ -480,17 +497,23 @@ class CodexClient:
                     fut = self._pending.pop(msg["id"], None)
                     if fut and not fut.done():
                         fut.set_result(msg)
-        except ProviderError:
+        except asyncio.CancelledError:
+            raise
+        except Exception:
             pass
         finally:
             self.closed = True
             gone = ProviderError("the Codex CLI stopped" + (f": {self.t.stderr_tail()}" if self.t.stderr_tail() else ""))
-            for fut in self._pending.values():
-                if not fut.done():
-                    fut.set_exception(gone)
-            self._pending.clear()
+            self._fail_requests(gone)
             for q in self._threads.values():
                 q.put_nowait(None)
+
+    def _fail_requests(self, error: ProviderError) -> None:
+        pending = list(self._pending.values())
+        self._pending.clear()
+        for fut in pending:
+            if not fut.done():
+                fut.set_exception(error)
 
     async def _refuse(self, msg: dict) -> None:
         await self.reply(msg, error={"code": -32601, "message": "not supported by Freefall"})
@@ -502,12 +525,13 @@ class CodexClient:
         rid = self._next
         fut = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
-        await self.t.send({"method": method, "id": rid, "params": params})
         try:
+            await self.t.send({"method": method, "id": rid, "params": params})
             msg = await asyncio.wait_for(fut, timeout)
         except asyncio.TimeoutError as exc:
-            self._pending.pop(rid, None)
             raise ProviderError(f"the Codex CLI did not answer {method} in {timeout:.0f} s") from exc
+        finally:
+            self._pending.pop(rid, None)
         if "error" in msg:
             err = msg["error"] if isinstance(msg["error"], dict) else {}
             raise ProviderError(f"Codex {method} failed: {str(err.get('message') or 'error')[:200]}")
@@ -533,9 +557,15 @@ class CodexClient:
 
     async def close(self) -> None:
         self.closed = True
-        await self.t.close()
-        if self._reader:
-            self._reader.cancel()
+        self._fail_requests(ProviderError("the Codex CLI is not running"))
+        reader, self._reader = self._reader, None
+        if reader is not None and reader is not asyncio.current_task():
+            reader.cancel()
+        try:
+            await self.t.close()
+        finally:
+            if reader is not None and reader is not asyncio.current_task():
+                await asyncio.gather(reader, return_exceptions=True)
 
 
 # One app-server per command line, on the event loop that started it.
@@ -572,10 +602,16 @@ async def shared_client(argv: list[str], cwd: str | None,
 
 async def close_all() -> None:
     """Stop every app-server this process started (tests, shutdown)."""
+    errors: list[BaseException] = []
     for key, client in list(_CLIENTS.items()):
         _CLIENTS.pop(key, None)
-        await client.close()
+        try:
+            await client.close()
+        except BaseException as exc:
+            errors.append(exc)
     _LOCKS.clear()
+    if errors:
+        raise errors[0]
 
 
 # ------------------------------------------------------------------------ provider

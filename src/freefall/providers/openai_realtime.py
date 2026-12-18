@@ -50,9 +50,14 @@ class OpenAIRealtime:
             + "/realtime?"
             + urlencode({"model": self.model})
         )
+        ssl_context = (
+            ssl.create_default_context(cafile=certifi.where())
+            if websocket_base.startswith("wss://")
+            else None
+        )
         async with connect(
             url,
-            ssl=ssl.create_default_context(cafile=certifi.where()),
+            ssl=ssl_context,
             additional_headers={"Authorization": f"Bearer {key}"},
         ) as ws:
             self.timing.mark_headers()
@@ -113,15 +118,39 @@ class OpenAIRealtime:
                 await send("input_audio_buffer.commit")
             await send("response.create")
             while True:
-                event = json.loads(await asyncio.wait_for(ws.recv(), timeout=60))
-                if event["type"] == "response.output_text.delta":
+                raw = await asyncio.wait_for(ws.recv(), timeout=60)
+                try:
+                    event = json.loads(raw)
+                except (TypeError, ValueError) as exc:
+                    raise ProviderError("Realtime sent invalid JSON") from exc
+                if not isinstance(event, dict):
+                    raise ProviderError("Realtime sent a non-object payload")
+                kind = event.get("type")
+                if not isinstance(kind, str) or not kind:
+                    raise ProviderError("Realtime sent an event without a type")
+                if kind == "response.output_text.delta":
+                    delta = event.get("delta")
+                    if not isinstance(delta, str):
+                        raise ProviderError("Realtime text delta was not a string")
                     self.timing.mark_token()
-                    yield event["delta"]
-                elif event["type"] == "error":
-                    raise ProviderError(f"Realtime error: {event['error'].get('code')}")
-                elif event["type"] == "response.done":
+                    yield delta
+                elif kind == "error":
+                    err = event.get("error")
+                    if isinstance(err, dict):
+                        detail = err.get("code") or err.get("message") or "unknown"
+                    elif isinstance(err, str):
+                        detail = err or "unknown"
+                    else:
+                        detail = "unknown"
+                    raise ProviderError(f"Realtime error: {str(detail)[:200]}")
+                elif kind == "response.done":
+                    response = event.get("response")
+                    if not isinstance(response, dict):
+                        raise ProviderError("Realtime response payload was not an object")
+                    status = response.get("status")
+                    if not isinstance(status, str):
+                        raise ProviderError("Realtime response was missing status")
                     self.timing.mark_done()
-                    status = event["response"]["status"]
                     if status != "completed":
                         raise ProviderError(f"Realtime response: {status}")
                     return

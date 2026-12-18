@@ -280,7 +280,7 @@ class WindowsSession:
         if self.monitor.error:
             self.events.log(self.monitor.error)
         modes = ["dry-run", "guide"] + (["background"] if self.target is not None else [])
-        if self.hooks_available:
+        if self._hooks_healthy():
             modes.append("drive")
         capabilities = ["ax.query", "live", "voice.out"]
         if self.target is not None:
@@ -332,34 +332,37 @@ class WindowsSession:
             control, self.control = self.control, None
             try:
                 await control.__aexit__(None, None, None)
-            except Exception:
+            except BaseException:
                 pass
         jobs = [task for task in (self.capture_task, self.dispatch_task, self.action_task)
                 if task is not None]
         for task in jobs:
             task.cancel()
         if jobs:
-            await asyncio.gather(*jobs, return_exceptions=True)
+            try:
+                await asyncio.gather(*jobs, return_exceptions=True)
+            except BaseException:
+                pass
         try:
             await self.session.close()
-        except Exception:
+        except BaseException:
             pass
         if self.monitor is not None:
             monitor = self.monitor
             try:
                 monitor.stop()
-            except Exception:
+            except BaseException:
                 pass
         if self.audio is not None:
             audio = self.audio
             try:
                 await audio.stop_input()
-            except Exception:
+            except BaseException:
                 pass
             finally:
                 try:
                     audio.close()
-                except Exception:
+                except BaseException:
                     pass
         capture = self.capture
         if capture is not None:
@@ -369,8 +372,26 @@ class WindowsSession:
         self.ax_lane.close()
 
     def _schedule_interrupt(self, scope):
-        if self.loop is not None and not self.closed:
-            self.loop.call_soon_threadsafe(lambda: asyncio.create_task(self.interrupt(scope)))
+        loop = self.loop
+        if loop is None or self.closed:
+            return
+
+        async def trigger():
+            if self.closed:
+                return
+            try:
+                await self.interrupt(scope)
+            except Exception as exc:
+                self.events.log(f"Input interruption failed: {exc}")
+
+        def schedule():
+            if not self.closed:
+                asyncio.create_task(trigger())
+
+        try:
+            loop.call_soon_threadsafe(schedule)
+        except RuntimeError:
+            pass
 
     def _physical_input(self, kind):
         if self.session.mode not in {"drive", "dry-run"} or self.closed:
@@ -549,18 +570,36 @@ class WindowsSession:
             await self.capture_once()
 
     async def _read_elements(self, frame):
-        front = await self.ax_lane.call(self.targets.frontmost_target)
+        try:
+            front = await self.ax_lane.call(self.targets.frontmost_target)
+        except Exception as exc:
+            self.events.log(f"Accessibility unavailable: {exc}")
+            front = None
         state = await self._client_state(front=front)
         if state != self._last_state:
             await self.session.receive(json.dumps(dict(type="client.state", data=state)))
             self._last_state = state
         if self.target is None:
             return
-        if not await self.ax_lane.call(self.targets.validate_target, self.target):
+        try:
+            target_valid = await self.ax_lane.call(self.targets.validate_target, self.target)
+        except Exception as exc:
+            self.events.log(f"Accessibility unavailable: {exc}")
+            return
+        if not target_valid:
             raise RuntimeError("The selected process exited; select the application again")
-        elements = await self.ax_lane.call(self.ax.elements, self.target, frame.meta["region"], [frame.width, frame.height])
-        data = dict(table=f"win_{frame.seq}", frame_seq=frame.seq, frame=[frame.width, frame.height], elements=elements)
-        table = parse_table(data)
+        try:
+            elements = await self.ax_lane.call(
+                self.ax.elements, self.target, frame.meta["region"], [frame.width, frame.height]
+            )
+            data = dict(
+                table=f"win_{frame.seq}", frame_seq=frame.seq,
+                frame=[frame.width, frame.height], elements=elements,
+            )
+            table = parse_table(data)
+        except Exception as exc:
+            self.events.log(f"Accessibility unavailable: {exc}")
+            return
         self.tables[table.table] = (table, self.target, frame.meta["region"])
         while len(self.tables) > 8:
             self.tables.popitem(last=False)
@@ -771,15 +810,30 @@ class WindowsSession:
             except ValueError as exc:
                 self.events.log(str(exc))
 
+    @staticmethod
+    async def _cleanup(*actions):
+        failure = None
+        for action in actions:
+            if action is None:
+                continue
+            try:
+                await action()
+            except BaseException as exc:
+                if failure is None:
+                    failure = exc
+        if failure is not None:
+            raise failure
+
     async def handle(self, message):
         if not isinstance(message, dict) or not isinstance(message.get("type"), str):
             raise ValueError("Invalid desktop message")
         kind = message.get("type")
         if kind == "stop":
-            await self.session.live_stop()
-            if self.audio is not None:
-                await self.audio.stop_input()
-            await self.session.stop()
+            await self._cleanup(
+                self.session.live_stop,
+                self.audio.stop_input if self.audio is not None else None,
+                self.session.stop,
+            )
         elif kind == "confirm":
             await self.session.receive(json.dumps(dict(type="confirm.reply", data=dict(
                 confirm_id=message.get("id"), approved=message.get("approved") is True))))
@@ -797,14 +851,21 @@ class WindowsSession:
             if not await self._audio().start_input():
                 raise ValueError("Microphone is unavailable; check Windows microphone privacy and the selected device")
         elif kind == "audio.end":
-            await self._audio().stop_input()
-            await asyncio.sleep(0)
-            if self.session.audio:
-                from .capture.displays import cursor_position
+            async def submit_audio():
+                await asyncio.sleep(0)
+                if self.session.audio:
+                    from .capture.displays import cursor_position
 
-                pointer = await self.capture_lane.call(cursor_position)
-                data = {"pointer": {"x": pointer[0], "y": pointer[1]}} if pointer is not None else {}
-                await self.session.receive(json.dumps(dict(type="input.audio.end", data=data)))
+                    data = {}
+                    try:
+                        pointer = await self.capture_lane.call(cursor_position)
+                        if pointer is not None:
+                            data = {"pointer": {"x": pointer[0], "y": pointer[1]}}
+                    except Exception:
+                        pass
+                    await self.session.receive(json.dumps(dict(type="input.audio.end", data=data)))
+
+            await self._cleanup(self._audio().stop_input, submit_audio)
         elif kind == "live.start":
             self.voice_vad = None
             await self.session.live_start(message.get("provider"))
@@ -820,9 +881,10 @@ class WindowsSession:
             if not await self._audio().start_input():
                 raise ValueError("Microphone is unavailable")
         elif kind == "live.stop":
-            if self.audio is not None:
-                await self.audio.stop_input()
-            await self.session.live_stop()
+            await self._cleanup(
+                self.audio.stop_input if self.audio is not None else None,
+                self.session.live_stop,
+            )
         elif kind == "speech":
             if type(message.get("enabled")) is not bool:
                 raise ValueError("invalid speech setting")

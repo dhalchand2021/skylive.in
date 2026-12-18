@@ -389,6 +389,35 @@ def test_capture_bounds_pending_data_and_scheduled_loop_handles():
     audio.close()
 
 
+def test_capture_drain_discards_pending_audio_if_loop_closes():
+    class Loop:
+        def __init__(self):
+            self.pending = []
+            self.closed = False
+
+        def call_soon_threadsafe(self, callback, *args):
+            self.pending.append((callback, args))
+
+        def call_soon(self, *args):
+            if self.closed:
+                raise RuntimeError("Event loop is closed")
+            self.pending.append(args)
+
+    loop = Loop()
+    received = []
+    audio = audio_mod.WindowsAudio(received.append, lambda _error: None)
+    audio._input_generation = 1
+    audio._want_input = True
+    for index in range(10):
+        audio._capture(index.to_bytes(2, "little"), 1, loop, None)
+    callback, args = loop.pending.pop(0)
+    loop.closed = True
+    callback(*args)
+    assert len(received) == 4
+    assert not audio._input_pending and not audio._input_scheduled
+    audio.close()
+
+
 def test_output_buffer_is_bounded_zero_filled_and_not_reopened_after_close(monkeypatch):
     sd = install_audio(monkeypatch)
     errors = []

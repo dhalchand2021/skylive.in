@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
+import os
 from pathlib import Path
 import queue
+import shutil
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -178,3 +182,101 @@ def test_smoke_distinguishes_task_republish_from_second_completed_turn(monkeypat
     assert result["ok"] is True
     assert result["tasks_completed"] == 2
     assert [command["type"] for command in commands] == ["start", "text", "shutdown"]
+
+
+def test_smoke_worker_demo_cleans_up_after_pipe_and_reap_failures(monkeypatch, tmp_path):
+    smoke = load_smoke()
+    cleanup = []
+
+    class Input:
+        def write(self, text):
+            cleanup.append("stdin.write")
+            raise BrokenPipeError("worker closed stdin")
+
+        def flush(self):
+            cleanup.append("stdin.flush")
+
+        def close(self):
+            cleanup.append("stdin.close")
+            raise BrokenPipeError("worker closed stdin")
+
+    class Output:
+        def __init__(self, name):
+            self.name = name
+
+        def __iter__(self):
+            return iter(())
+
+        def close(self):
+            cleanup.append(self.name + ".close")
+
+    class Process:
+        def __init__(self, *args, **kwargs):
+            self.stdin = Input()
+            self.stdout = Output("stdout")
+            self.stderr = Output("stderr")
+            self.returncode = None
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            cleanup.append("kill")
+            raise OSError("kill failed")
+
+        def wait(self, timeout=None):
+            cleanup.append("wait")
+            raise subprocess.TimeoutExpired("worker", timeout)
+
+    monkeypatch.setattr(smoke.subprocess, "Popen", Process)
+    result = smoke.worker_demo(tmp_path / "worker.exe", tmp_path, {}, 0.01)
+    assert result["ok"] is False
+    assert result["exit_code"] is None
+    assert any("stdin failed" in error for error in result["errors"])
+    assert "stdin.close" in cleanup
+    assert "kill" in cleanup
+    assert "wait" in cleanup
+    assert "stdout.close" in cleanup and "stderr.close" in cleanup
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell packaging script is Windows-only")
+def test_build_script_removes_stale_archive_when_a_gate_fails(tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copyfile(ROOT / "scripts" / "build-windows.ps1", scripts / "build-windows.ps1")
+    fake_python = tmp_path / ".venv" / "Scripts" / "python.exe"
+    fake_python.parent.mkdir(parents=True)
+    shutil.copyfile(
+        Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "whoami.exe",
+        fake_python,
+    )
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    archive = dist / "Freefall-Windows-x64.zip"
+    checksum = dist / "Freefall-Windows-x64.zip.sha256"
+    archive.write_bytes(b"stale package")
+    checksum.write_text("stale checksum\n", encoding="utf-8")
+
+    completed = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(scripts / "build-windows.ps1"),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert completed.returncode != 0
+    assert not archive.exists()
+    assert not checksum.exists()
+    report = json.loads((dist / "Windows-build.json").read_text(encoding="utf-8"))
+    assert report["ok"] is False
+    assert report["steps"][0]["exit_code"] != 0
+    assert (dist / "Windows-interpreter.log").is_file()

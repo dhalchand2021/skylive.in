@@ -716,3 +716,79 @@ def test_live_session_resumption_on_goaway_and_socket_drop():
     # Expired handles (> 2 hours) must not be reused.
     clock.advance(RESUMPTION_HANDLE_TTL_S + 1.0)
     assert provider.state.valid_handle(clock()) is None
+
+
+@pytest.mark.parametrize("frame", [json.dumps({"error": "quota"}), b"\xff"])
+def test_live_connect_failure_closes_socket_and_normalizes_protocol_errors(frame):
+    ws = AsyncMock()
+    ws.recv.return_value = frame
+    cm = AsyncMock()
+    cm.__aenter__.return_value = ws
+
+    async def _run():
+        provider = GeminiLiveProvider(api_key="k", clock=FakeClock())
+        with patch("freefall.providers.gemini_live.connect", return_value=cm):
+            session = provider.open_session()
+            with pytest.raises(ProviderError) as exc_info:
+                await session.connect()
+            return session, str(exc_info.value)
+
+    session, error = asyncio.run(_run())
+    cm.__aexit__.assert_awaited_once()
+    assert session._ws is None and session._ws_cm is None
+    assert ("quota" in error) if isinstance(frame, str) else ("invalid" in error)
+
+
+def test_live_close_during_connect_closes_websocket_without_reopening():
+    entered, release = asyncio.Event(), asyncio.Event()
+    ws = AsyncMock()
+    ws.recv.return_value = json.dumps({"setupComplete": {}})
+    exits = []
+
+    class CM:
+        async def __aenter__(self):
+            entered.set()
+            await release.wait()
+            return ws
+
+        async def __aexit__(self, *args):
+            exits.append(args)
+
+    async def _run():
+        provider = GeminiLiveProvider(api_key="k", clock=FakeClock())
+        with patch("freefall.providers.gemini_live.connect", return_value=CM()):
+            session = provider.open_session()
+            connecting = asyncio.create_task(session.connect())
+            await asyncio.wait_for(entered.wait(), 1)
+            await session.close()
+            release.set()
+            with pytest.raises(ProviderError, match="closed"):
+                await asyncio.wait_for(connecting, 1)
+            return session
+
+    session = asyncio.run(_run())
+    assert len(exits) == 1
+    assert session._ws is None and session._ws_cm is None
+
+
+def test_live_backend_handles_non_mapping_error_payload():
+    from freefall.live.gemini import GeminiLiveBackend
+
+    class Session:
+        def __init__(self):
+            self.messages = [{"error": "quota exceeded"}]
+
+        async def recv_message(self):
+            if not self.messages:
+                raise ProviderError("closed")
+            return self.messages.pop(0)
+
+    backend = GeminiLiveBackend(api_key="k")
+    backend.session = Session()
+
+    async def _run():
+        return [event async for event in backend.events()]
+
+    events = asyncio.run(_run())
+    assert events[0].kind == "error"
+    assert "quota exceeded" in events[0].text

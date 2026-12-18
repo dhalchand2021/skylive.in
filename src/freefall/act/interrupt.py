@@ -36,6 +36,8 @@ class UserInputMonitor:
         self._loop = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
+        self._stop_requested = threading.Event()
+        self._hook_lock = threading.Lock()
 
     # Exposed for tests: feed a synthetic event description.
     def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None,
@@ -127,10 +129,12 @@ class UserInputMonitor:
         Q.CFRunLoopRun()
 
     def start(self) -> "UserInputMonitor":
+        self._stop_requested.clear()
         self._thread = threading.Thread(target=self._run, name="freefall-input-tap", daemon=True)
         self._thread.start()
         if not self._ready.wait(2.0):
             self.error = "input monitor startup timed out"
+            self.stop()
         return self
 
     def stop(self) -> None:

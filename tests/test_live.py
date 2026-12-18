@@ -18,6 +18,7 @@ from freefall.live.fake import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend, usage_from
 from freefall.live.openai import OpenAIRealtimeBackend
 from freefall.live.openai import usage_from as oa_usage
+from freefall.providers.base import ProviderError
 from freefall.server.session import Session
 from freefall.types import Frame
 
@@ -118,6 +119,26 @@ def test_openai_session_update_has_tools_and_vad():
     assert b.prefers_crops and b.max_fps <= 1
 
 
+def test_openai_http_base_url_uses_ws_without_tls(monkeypatch):
+    cm = AsyncMock()
+    ws = AsyncMock()
+    cm.__aenter__.return_value = ws
+    connect_mock = Mock(return_value=cm)
+    monkeypatch.setattr("freefall.live.openai.connect", connect_mock)
+
+    async def run():
+        backend = OpenAIRealtimeBackend(
+            api_key="k", base_url="http://127.0.0.1:8080/v1"
+        )
+        assert backend.url().startswith("ws://127.0.0.1:8080/v1/realtime?")
+        await backend.connect("sys", [])
+        await backend.close()
+
+    asyncio.run(run())
+    assert connect_mock.call_args.args[0].startswith("ws://127.0.0.1:8080/v1/realtime?")
+    assert connect_mock.call_args.kwargs.get("ssl") is None
+
+
 @pytest.mark.parametrize(("limit", "expected"), [(1, "FFFFF"), (2, "FCFFC"), (3, "FCCFC")])
 def test_openai_crops_keep_a_full_screen_in_context(limit, expected):
     from freefall.live.agent import LiveAgent
@@ -191,6 +212,84 @@ def test_openai_crops_cannot_outlive_their_screen(monkeypatch):
     assert [json.loads(c.args[0])["type"] for c in second.send.await_args_list] == [
         "session.update", "conversation.item.create"
     ]
+
+
+def test_openai_connect_failure_closes_websocket(monkeypatch):
+    cm = AsyncMock()
+    ws = AsyncMock()
+    ws.send.side_effect = OSError("broken pipe")
+    cm.__aenter__.return_value = ws
+    monkeypatch.setattr("freefall.live.openai.connect", Mock(return_value=cm))
+
+    async def run():
+        backend = OpenAIRealtimeBackend(api_key="k")
+        with pytest.raises(OSError):
+            await backend.connect("sys", [])
+        return backend
+
+    backend = asyncio.run(run())
+    cm.__aexit__.assert_awaited_once()
+    assert backend._ws is None and backend._cm is None
+
+
+def test_openai_close_during_connect_does_not_keep_socket(monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    ws = AsyncMock()
+    exits = []
+
+    class CM:
+        async def __aenter__(self):
+            entered.set()
+            await release.wait()
+            return ws
+
+        async def __aexit__(self, *args):
+            exits.append(args)
+
+    monkeypatch.setattr("freefall.live.openai.connect", Mock(return_value=CM()))
+
+    async def run():
+        backend = OpenAIRealtimeBackend(api_key="k")
+        connecting = asyncio.create_task(backend.connect("sys", []))
+        await asyncio.wait_for(entered.wait(), 1)
+        await backend.close()
+        release.set()
+        with pytest.raises(ProviderError, match="closed"):
+            await asyncio.wait_for(connecting, 1)
+        return backend
+
+    backend = asyncio.run(run())
+    assert len(exits) == 1
+    assert backend._ws is None and backend._cm is None
+
+
+def test_openai_events_report_malformed_frames_without_stopping():
+    class WS:
+        def __init__(self):
+            self.frames = [
+                "not json",
+                json.dumps(["not", "an", "object"]),
+                json.dumps({"type": "response.output_audio.delta", "delta": "!!!"}),
+                json.dumps({"type": "response.output_text.delta", "delta": "still alive"}),
+            ]
+
+        async def recv(self):
+            if not self.frames:
+                raise RuntimeError("connection lost")
+            frame = self.frames.pop(0)
+            if isinstance(frame, Exception):
+                raise frame
+            return frame
+
+    async def run():
+        backend = OpenAIRealtimeBackend(api_key="k")
+        backend._ws = WS()
+        return [event async for event in backend.events()]
+
+    events = asyncio.run(run())
+    assert [event.kind for event in events].count("error") == 4
+    assert any(event.kind == "transcript_out" and event.text == "still alive" for event in events)
+    assert events[-1].kind == "closed"
 
 
 def local_session():
@@ -269,6 +368,69 @@ def test_provider_disconnect_releases_live_session_for_restart():
             await s.live_stop()
 
     asyncio.run(run())
+
+
+def test_live_backend_failure_releases_session_for_restart():
+    from freefall.live.agent import LiveAgent
+
+    class BrokenBackend:
+        name = "broken:live"
+        max_fps = 1.0
+
+        def __init__(self):
+            self.closed = False
+
+        async def events(self):
+            if False:
+                yield
+            raise RuntimeError("event stream failed")
+
+        async def close(self):
+            self.closed = True
+
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        backend = BrokenBackend()
+        agent = LiveAgent(s, backend, None, None)
+        s.live = agent
+        agent.loops = [asyncio.create_task(agent._events())]
+        await asyncio.wait_for(agent.loops[0], 2)
+        return s, backend
+
+    s, backend = asyncio.run(run())
+    assert backend.closed
+    assert s.live is None
+    states = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.state"]
+    assert states == [dict(on=False, provider="broken:live", error="live session closed")]
+
+
+def test_live_agent_close_awaits_tool_tasks_without_late_reply():
+    from freefall.live.agent import LiveAgent
+
+    async def run():
+        s, _ = local_session()
+        backend = FakeLiveBackend()
+        backend.send_tool_result = AsyncMock()
+        backend.close = AsyncMock()
+        agent = LiveAgent(s, backend, None, None)
+        started = asyncio.Event()
+
+        async def slow_say(text=""):
+            started.set()
+            await asyncio.Event().wait()
+
+        agent.tool_say = slow_say
+        await agent._on_event(LiveEvent("tool_call", call_id="c1", name="say", args={"text": "hi"}))
+        task = next(iter(agent.tasks))
+        await asyncio.wait_for(started.wait(), 1)
+        await asyncio.wait_for(agent.close(), 1)
+        return task, backend
+
+    task, backend = asyncio.run(run())
+    assert task.done() and task.cancelled()
+    backend.send_tool_result.assert_not_awaited()
+    backend.close.assert_awaited_once()
 
 
 def test_live_ignores_unchanged_and_unrelated_tables(monkeypatch):

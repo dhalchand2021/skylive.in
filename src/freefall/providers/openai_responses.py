@@ -71,16 +71,32 @@ class OpenAIResponses:
                     if data == "[DONE]":
                         self.timing.mark_done()
                         return
-                    event = json.loads(data)
-                    kind = event["type"]
+                    try:
+                        event = json.loads(data)
+                    except ValueError as exc:
+                        raise ProviderError("OpenAI Responses sent invalid SSE JSON") from exc
+                    if not isinstance(event, dict):
+                        raise ProviderError("OpenAI Responses sent a non-object SSE payload")
+                    kind = event.get("type")
+                    if not isinstance(kind, str) or not kind:
+                        raise ProviderError("OpenAI Responses sent an event without a type")
                     if kind == "response.output_text.delta":
+                        delta = event.get("delta")
+                        if not isinstance(delta, str):
+                            raise ProviderError("OpenAI Responses sent an invalid text delta")
                         self.timing.mark_token()
-                        yield event["delta"]
+                        yield delta
                     elif kind == "response.completed":
+                        response = event.get("response")
+                        if not isinstance(response, dict):
+                            raise ProviderError("OpenAI Responses sent an invalid completed response")
+                        usage = response.get("usage")
+                        if usage is not None and not isinstance(usage, dict):
+                            raise ProviderError("OpenAI Responses sent invalid usage")
                         self.timing.mark_done()
-                        usage = event["response"].get("usage") or {}
-                        self.timing.input_tokens = usage.get("input_tokens")
-                        self.timing.output_tokens = usage.get("output_tokens")
+                        if usage:
+                            self.timing.input_tokens = usage.get("input_tokens")
+                            self.timing.output_tokens = usage.get("output_tokens")
                         return
                     elif kind in (
                         "error",
