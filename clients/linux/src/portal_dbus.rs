@@ -553,11 +553,26 @@ impl Capture for PortalCapture {
 /// compositor's dialog).
 pub struct RemoteInput {
     session: Rc<PortalSession>,
+    hold: input::Hold,
 }
 
 impl RemoteInput {
     pub fn new(session: Rc<PortalSession>) -> Self {
-        RemoteInput { session }
+        RemoteInput {
+            session,
+            hold: input::Hold::default(),
+        }
+    }
+
+    /// Event coordinates for a window stream start at 0,0 (the capture's own
+    /// display). A monitor stream keeps the compositor position.
+    fn event_bounds(stream: &Stream) -> Option<[f64; 4]> {
+        let bounds = stream.bounds(None)?;
+        Some(if stream.source_type == Some(portal::SOURCE_WINDOW) {
+            [0.0, 0.0, bounds[2], bounds[3]]
+        } else {
+            bounds
+        })
     }
 }
 
@@ -575,42 +590,89 @@ impl Input for RemoteInput {
         if mode != Mode::Drive {
             return input::ElementsOnly.post(events, mode, target);
         }
-        let s = &self.session;
-        let handle = ObjectPath::from(&s.handle);
-        let origin = s.stream.position.unwrap_or([0, 0]);
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => s.notify(
-                    "NotifyPointerMotionAbsolute",
-                    &(
-                        &handle,
-                        Options::new(),
-                        s.stream.node,
-                        x - origin[0] as f64,
-                        y - origin[1] as f64,
-                    ),
-                )?,
-                Op::Button { button, press } => s.notify(
-                    "NotifyPointerButton",
-                    &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
-                )?,
-                Op::Scroll { x_button, count } => {
-                    let axis: u32 = if x_button >= 6 { 1 } else { 0 };
-                    let steps = if x_button == 4 || x_button == 6 {
-                        -(count as i32)
-                    } else {
-                        count as i32
-                    };
-                    s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))?
-                }
-                Op::Key { keysym, press } => s.notify(
-                    "NotifyKeyboardKeysym",
-                    &(&handle, Options::new(), keysym as i32, press as u32),
-                )?,
-                Op::Sleep { ms } => std::thread::sleep(std::time::Duration::from_millis(ms)),
+        let ops = input::ops(events)?;
+        if target.is_some() {
+            let bounds = Self::event_bounds(&self.session.stream).ok_or("off_target_window")?;
+            let keys_on_target = self.session.stream.source_type == Some(portal::SOURCE_WINDOW);
+            input::guard_private(
+                events,
+                (f64::NAN, f64::NAN),
+                &|x, y| input::contains(bounds, x, y),
+                keys_on_target,
+            )?;
+        }
+        for op in ops {
+            if let Err(err) = self.send(&op) {
+                let _ = self.release_all();
+                return Err(err);
             }
         }
         Ok("hid-events")
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.hold.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let names = self.hold.names();
+        let ups = self.hold.release_ops();
+        self.hold.clear();
+        let mut failed: Option<String> = None;
+        for op in ups {
+            if let Err(err) = self.send(&op) && failed.is_none() {
+                failed = Some(err);
+            }
+        }
+        match failed {
+            Some(err) => Err(err),
+            None => Ok(names),
+        }
+    }
+}
+
+impl RemoteInput {
+    fn send(&mut self, op: &Op) -> Result<(), String> {
+        let s = &self.session;
+        let handle = ObjectPath::from(&s.handle);
+        let origin = s.stream.position.unwrap_or([0, 0]);
+        match *op {
+            Op::Motion { x, y } => s.notify(
+                "NotifyPointerMotionAbsolute",
+                &(
+                    &handle,
+                    Options::new(),
+                    s.stream.node,
+                    x - origin[0] as f64,
+                    y - origin[1] as f64,
+                ),
+            )?,
+            Op::Button { button, press } => {
+                s.notify(
+                    "NotifyPointerButton",
+                    &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
+                )?;
+                self.hold.note_button(button, press);
+            }
+            Op::Scroll { x_button, count } => {
+                let axis: u32 = if x_button >= 6 { 1 } else { 0 };
+                let steps = if x_button == 4 || x_button == 6 {
+                    -(count as i32)
+                } else {
+                    count as i32
+                };
+                s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))?;
+            }
+            Op::Key { keysym, press } => {
+                s.notify(
+                    "NotifyKeyboardKeysym",
+                    &(&handle, Options::new(), keysym as i32, press as u32),
+                )?;
+                self.hold.note_key(keysym, press);
+            }
+            Op::Sleep { ms } => std::thread::sleep(std::time::Duration::from_millis(ms)),
+        }
+        Ok(())
     }
 }
 
