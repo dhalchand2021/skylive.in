@@ -229,6 +229,34 @@ final class FakeRecognizer: OnDeviceRecognizer {
         #expect(r.heard == [PCMChunker.littleEndian([7, 8, 9])])
     }
 
+    @Test func anActiveTaskRetiresAStopAcknowledgementThatNeverCame() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A
+        s.userStop()
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string("Paused")]))
+        // A second Stop while the brain is still Paused: no Paused label comes.
+        s.resumeInput()
+        talk(s)
+        s.userStop()
+        s.resumeInput()
+        // An ordinary task runs and ends.
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": .string("Thinking")]))
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 2, data: ["label": .string("Listening")]))
+        // B is transcribed as the spoken word "stop": the brain sends a fresh Paused.
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([4, 4]), seq: 5)
+        s.endAudio()
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 3, data: ["label": .string("Paused")]))
+        // C asks for the fallback: it is C that must be transcribed, not B.
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8, 9]), seq: 6)
+        s.endAudio()
+        audioError(s, fallback: true)
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([7, 8, 9])])
+    }
+
     @Test func whenAppleCannotHearItTheBrainsMessageShows() async throws {
         let (s, sent, errors) = session(FakeRecognizer(result: .failure(OnDeviceSpeechError.nothingHeard)))
         talk(s)

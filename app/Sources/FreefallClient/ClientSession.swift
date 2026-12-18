@@ -941,7 +941,12 @@ public final class ClientSession {
             if let l = try? env.payload(LabelUpdated.self) {
                 // The planner starting is the sign that a transcription
                 // succeeded and was handed over; a task ending is not.
-                if l.label == "Thinking" || l.label == "Working" { talk.settleOldest() }
+                if l.label == "Thinking" || l.label == "Working" {
+                    talk.settleOldest()
+                    // The brain has left Paused and is acting again: a Stop
+                    // acknowledgement that never came will never come.
+                    stopAckPending = false
+                }
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
@@ -989,7 +994,10 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
-                if t.state == "active" { talk.settleOldest() }
+                if t.state == "active" {
+                    talk.settleOldest()
+                    stopAckPending = false  // an active task: any earlier Stop acknowledgement is stale
+                }
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }
