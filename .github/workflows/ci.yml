@@ -150,14 +150,21 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: System packages (virtual display, accessibility bus, GTK, PipeWire headers)
+      - name: System packages (virtual display, accessibility bus, GTK, Qt, PipeWire headers)
         run: |
           # Nothing comes from the runner's preinstalled packages.microsoft.com
           # source; drop it so an outage there cannot fail apt-get update.
           { grep -rls 'packages\.microsoft\.com' /etc/apt/sources.list.d || true; } | xargs -r sudo rm -f
           sudo apt-get update
+          # Only the Xvfb fixture uses Qt. Keep the distro bindings and XCB plugin together.
+          source /etc/os-release
+          case "$VERSION_ID" in
+            24.04) qt=(python3-pyqt6=6.6.1-2build4 qt6-qpa-plugins=6.4.2+dfsg-21.1build5) ;;
+            26.04) qt=(python3-pyqt6=6.10.2-2build5 qt6-qpa-plugins=6.10.2+dfsg-7) ;;
+            *) echo "No Qt fixture pins for Ubuntu $VERSION_ID" >&2; exit 1 ;;
+          esac
           sudo apt-get install -y --no-install-recommends xvfb at-spi2-core dbus dbus-x11 \
-            python3-gi gir1.2-gtk-3.0 libpipewire-0.3-dev clang
+            python3-gi gir1.2-gtk-3.0 libpipewire-0.3-dev clang "${qt[@]}"
       - name: Install the brain for the client run
         run: |
           python -m pip install --disable-pip-version-check -e ".[dev]"
@@ -166,7 +173,9 @@ jobs:
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_TOOLCHAIN"
-      - name: Real X11 and AT-SPI backends against Xvfb and two GTK windows
+      - name: Real X11 and AT-SPI backends against GTK and Qt on Xvfb
+        env:
+          FREEFALL_QT_E2E: "1"
         run: clients/linux/scripts/e2e.sh
       - name: Wayland capture build (PipeWire)
         run: cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
