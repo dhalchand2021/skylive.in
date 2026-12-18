@@ -14,6 +14,7 @@ from freefall.config import Config
 from freefall.server.session import Session
 from freefall.types import Frame
 
+from brain_host import as_brain_host
 from test_brain import make
 
 MAIL_NOTE = "Sign emails with 'Best, Sam'"
@@ -230,9 +231,12 @@ def test_session_uses_the_target_app_before_the_reported_front_app(tmp_path):
         ("linux", r"C:\Windows\notepad.exe", None),
     ],
 )
-def test_private_notes_use_the_windows_executable_name_only_as_a_fallback(tmp_path, store, platform, target, expected):
+def test_private_notes_use_the_windows_executable_name_only_as_a_fallback(
+    tmp_path, store, monkeypatch, platform, target, expected
+):
     from freefall.providers.fake import FakeProvider
 
+    as_brain_host(monkeypatch, platform)
     store.add("Notepad", "short note")
     store.add(r"C:\Custom\Notepad.exe", "specific note")
     store.add("Paint", "unrelated note")
