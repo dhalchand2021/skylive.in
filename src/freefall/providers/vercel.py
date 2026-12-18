@@ -117,7 +117,16 @@ class VercelProvider(OpenAICompatibleProvider):
                     self.timing.mark_token()
                     yield text
                 for tc in delta.get("tool_calls") or []:
-                    slot = calls.setdefault(int(tc.get("index", len(calls))), {"name": "", "arguments": ""})
+                    # The default applies only when the key is absent: a
+                    # present null or a non-numeric value would reach int()
+                    # and take every call collected so far down with it,
+                    # since they are flushed only after this loop.
+                    raw_index = tc.get("index")
+                    try:
+                        index = len(calls) if raw_index is None else int(raw_index)
+                    except (TypeError, ValueError):
+                        index = len(calls)
+                    slot = calls.setdefault(index, {"name": "", "arguments": ""})
                     fn = tc.get("function") or {}
                     slot["name"] += fn.get("name") or ""
                     slot["arguments"] += fn.get("arguments") or ""
