@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import AVFoundation
 import CoreGraphics
@@ -1157,5 +1158,154 @@ import Testing
         )
         let out = ex.axType("hello", field: okField, planned: [])
         #expect(out?.ok == true && out?.via == "ax-value")
+    }
+
+    // MARK: Private mode boundTarget and numeric PID resolution
+
+    private func runningTargetApp() throws -> (app: NSRunningApplication, target: String) {
+        let app = try #require(
+            Apps.find("Finder")
+                ?? NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier != nil && $0.bundleURL != nil }
+        )
+        let target = try #require(app.bundleIdentifier ?? app.localizedName)
+        return (app, target)
+    }
+
+    @Test func deadBoundTargetFailsClosedAcrossExecutorEntryPoints() throws {
+        let (app, target) = try runningTargetApp()
+        let pid = app.processIdentifier
+        let ex = Executor(mode: .background, targetApp: target, poster: RecordingPoster())
+        ex.boundTarget = { ProcessIdentity(pid: pid, startSec: 0, startUsec: 0) }
+        ex.targetAlive = { _ in false }
+
+        #expect(ex.targetPID(at: nil) == nil)
+        #expect(ex.windowStack() == nil)
+        let snap = ElementSnapshot(role: "AXButton", name: "OK", frame: [0, 0, 20, 20], enabled: true, pid: pid)
+        let elem = ex.executeElement(.pressElement(n: 1), node: AXNode.application(pid: pid), expected: snap, mapping: nil)
+        #expect(!elem.ok && elem.error == "no_target_app")
+        if let path = app.bundleURL?.path {
+            #expect(!ex.isTargetApp(path))
+        }
+    }
+
+    @Test func liveBoundTargetWinsOverSameNamedProcess() throws {
+        let (app, target) = try runningTargetApp()
+        let otherPID = app.processIdentifier
+        let boundID = ProcessIdentity(pid: 999_999, startSec: 1, startUsec: 0)
+        let ex = Executor(mode: .background, targetApp: target, poster: RecordingPoster())
+        ex.boundTarget = { boundID }
+        ex.targetAlive = { $0 == boundID }
+
+        #expect(ex.targetPID(at: nil) == boundID.pid)
+        let stack = try #require(ex.windowStack())
+        #expect(!stack.contains { $0.isTarget }, "windows of another same-named instance must not match the bound pid")
+
+        let otherSnap = ElementSnapshot(role: "AXButton", name: "OK", frame: [0, 0, 20, 20], enabled: true, pid: otherPID)
+        let rejected = ex.executeElement(.pressElement(n: 1), node: AXNode.application(pid: otherPID), expected: otherSnap, mapping: nil)
+        #expect(!rejected.ok && rejected.error == "off_target_element")
+
+        let boundSnap = ElementSnapshot(role: "AXButton", name: "OK", frame: [0, 0, 20, 20], enabled: true, pid: boundID.pid)
+        let accepted = ex.executeElement(.pressElement(n: 1), node: AXNode.application(pid: boundID.pid), expected: boundSnap, mapping: nil)
+        #expect(!accepted.ok && accepted.error == "stale_target", "bound instance's element must pass target PID check")
+
+        // A live bound process matches only its own bundle path.
+        let realBound = try #require(ProcessIdentity.of(otherPID))
+        ex.boundTarget = { realBound }
+        ex.targetAlive = { _ in true }
+        #expect(ex.targetPID(at: nil) == otherPID)
+        if let path = app.bundleURL?.path {
+            #expect(ex.isTargetApp(path))
+        }
+        #expect(!ex.isTargetApp("/Applications/UnrelatedFreefallTestApp.app"))
+    }
+
+    @Test func numericPIDTargetAppResolvesAcrossExecutorAndTargetFrontmost() throws {
+        let (app, _) = try runningTargetApp()
+        let pid = app.processIdentifier
+        let ex = Executor(mode: .background, targetApp: String(pid), poster: RecordingPoster())
+
+        #expect(ex.targetPID(at: nil) == pid)
+        #expect(ex.keyTarget()?.pid == pid)
+        #expect(ex.windowStack() != nil)
+        let snap = ElementSnapshot(role: "AXButton", name: "OK", frame: [0, 0, 20, 20], enabled: true, pid: pid)
+        let elem = ex.executeElement(.pressElement(n: 1), node: AXNode.application(pid: pid), expected: snap, mapping: nil)
+        #expect(!elem.ok && elem.error == "stale_target", "numeric PID target must resolve instead of failing no_target_app")
+        if let path = app.bundleURL?.path {
+            #expect(ex.isTargetApp(path))
+        }
+
+        if let front = Apps.frontmost {
+            var pidCfg = SessionConfig()
+            pidCfg.captureMode = .app
+            pidCfg.targetApp = String(front.processIdentifier)
+            #expect(ClientSession(config: pidCfg).targetFrontmost())
+
+            if let frontTarget = front.bundleIdentifier ?? front.localizedName {
+                var boundCfg = SessionConfig()
+                boundCfg.captureMode = .app
+                boundCfg.targetApp = frontTarget
+                let s = ClientSession(config: boundCfg)
+                let cap = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { _ in }
+                cap.bound = ProcessIdentity(pid: front.processIdentifier, startSec: 0, startUsec: 0)
+                s.capturer = cap
+                #expect(!s.targetFrontmost(), "dead boundTarget must fail closed even when same-named app is frontmost")
+                let liveBound = try #require(ProcessIdentity.of(front.processIdentifier))
+                cap.bound = liveBound
+                #expect(s.targetFrontmost())
+            }
+        }
+    }
+
+    @MainActor @Test func clientSessionWiresBoundTargetToSimulationAndRunDraw() async throws {
+        let (app, target) = try runningTargetApp()
+        let pid = app.processIdentifier
+        let m = Mapping(shotW: 1000, shotH: 500, display: DisplayGeometry(id: 1, x: 100, y: 50, widthPt: 500, heightPt: 250, scale: 2))
+
+        // Dead boundTarget: simulation fails closed and runDraw passes nil pid (never unbound same-named app).
+        var cfg = SessionConfig()
+        cfg.mode = .guide
+        cfg.captureMode = .app
+        cfg.targetApp = target
+        cfg.inputTap = false
+        let s = ClientSession(config: cfg, overlay: OverlayController())
+        s.latest = m
+        let cap = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { _ in }
+        let dead = ProcessIdentity(pid: pid, startSec: 0, startUsec: 0)
+        cap.bound = dead
+        s.capturer = cap
+        #expect(s.executor.boundTarget() == dead)
+        #expect(s.simulation.boundTarget() == dead)
+        #expect(s.executor.targetPID(at: nil) == nil)
+        #expect(s.simulation.targetPID(at: nil) == nil)
+
+        var seenPID: pid_t? = -1
+        var finished = false
+        s.drawLookup = { _, lookupPID, _ in seenPID = lookupPID; return (nil, []) }
+        s.events.commandDone = { _, _ in finished = true }
+        s.queue = [WireCommand(cmdID: "c1", line: "box 10 10 50 50", mode: "guide")]
+        s.pump()
+        let end1 = Date().addingTimeInterval(3)
+        while !finished && Date() < end1 { try? await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(finished)
+        #expect(seenPID == nil)
+
+        // Numeric PID target: runDraw resolves the numeric PID for password-field checks.
+        var pidCfg = SessionConfig()
+        pidCfg.mode = .guide
+        pidCfg.captureMode = .app
+        pidCfg.targetApp = String(pid)
+        pidCfg.inputTap = false
+        let s2 = ClientSession(config: pidCfg, overlay: OverlayController())
+        s2.latest = m
+        var seenPID2: pid_t?
+        var finished2 = false
+        s2.drawLookup = { _, lookupPID, _ in seenPID2 = lookupPID; return (nil, []) }
+        s2.events.commandDone = { _, _ in finished2 = true }
+        s2.queue = [WireCommand(cmdID: "c2", line: "box 10 10 50 50", mode: "guide")]
+        s2.pump()
+        let end2 = Date().addingTimeInterval(3)
+        while !finished2 && Date() < end2 { try? await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(finished2)
+        #expect(seenPID2 == pid)
     }
 }
