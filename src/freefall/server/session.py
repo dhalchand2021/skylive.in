@@ -664,14 +664,7 @@ class Session:
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
-                was_paused = self.status == "Paused"
                 await self.stop()
-                if was_paused:
-                    # The brain was already Paused, so stop()'s label was a no-op.
-                    # Say it anyway: this is the only sign that the recording was
-                    # heard and ended the turn, and the app must not keep it
-                    # waiting for a fallback that a later recording's error asks for.
-                    await self.label("Paused", force=True)
                 return
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
@@ -1676,7 +1669,11 @@ class Session:
             # cancelled while waiting.
             self.stopping = False
         if notify:
-            await self.label("Paused")
+            # Say so even when the label was already Paused: a Stop (the app's
+            # button, Esc twice, a spoken stop) is how the app knows the
+            # recording it was transcribing is answered. Its label change
+            # alone missed a second stop while the brain stayed Paused.
+            await self.label("Paused", force=True)
             await self.publish_tasks()
 
     async def close(self):

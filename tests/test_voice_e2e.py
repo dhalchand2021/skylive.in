@@ -404,3 +404,26 @@ def test_a_second_spoken_stop_while_already_paused_is_still_acknowledged(lang, o
 
     wire(local(lang), body, monkeypatch)
     assert offline == []
+
+
+def test_a_local_stop_while_already_paused_is_acknowledged_too(offline, whisper, monkeypatch):  # noqa: F811
+    """A Stop the app sends while the brain is already Paused also gets its
+    Paused label. Without it the app's pending acknowledgement stayed set and
+    the next spoken "stop"'s Paused was taken for it."""
+    as_brain_host(monkeypatch, "macos")
+    whisper.text = RECORDED["en_stop"]
+
+    async def body(c, created, planner):
+        await c.speak("en_stop")
+        await c.wait(paused)
+        await c.settle()
+        # Now the brain is Paused. The app presses Stop: Esc twice sends this nack.
+        mark = len(c.events)
+        await c.send("computer.input.nack", scope="escape", cmd_ids=[], released=[])
+        await c.wait(paused, start=mark)
+        await c.settle()
+        assert sum(1 for e in c.events[mark:] if paused(e)) == 1
+        assert planner.calls == [] and c.lines == []
+
+    wire(local("en"), body, monkeypatch)
+    assert offline == []
