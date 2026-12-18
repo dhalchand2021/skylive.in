@@ -468,7 +468,7 @@ public final class Executor {
         }
 
         // Fallback: events to the process; the real pointer stays put.
-        if case .type(let text) = cmd, !text.isEmpty {
+        if preferAX, case .type(let text) = cmd, !text.isEmpty {
             return backgroundTypeFallback(text, planned: planned, pid: pid, field: backgroundField(app: app),
                                           cursor: cursor)
         }
@@ -536,8 +536,10 @@ public final class Executor {
         let trusted = isAccessibilityTrusted()
         let secure = field?.isSecure ?? false
         var before: String?
+        var beforeRange: NSRange?
         if trusted, !secure, let field {
             before = field.readValue()
+            beforeRange = field.readRange()
         }
         let t = clock.now()
         do {
@@ -569,8 +571,20 @@ public final class Executor {
                                observed: observed, planned: planned, cursor: cursor)
         }
         let timeout = fallbackTypeTimeout?(text.count) ?? Self.backgroundTypeTimeout(forLength: text.count)
-        guard let after = waitForAXValue(field, timeout: timeout, matching: {
-            Self.didAXInsert(text, before: before, after: $0, requireCountIncrease: true)
+        let requireCountIncrease = (beforeRange?.length ?? 0) == 0
+        var fuzzyCandidate: String?
+        guard let after = waitForAXValue(field, timeout: timeout, matching: { value in
+            if Self.didAXInsertVerbatim(text, before: before, after: value,
+                                        requireCountIncrease: requireCountIncrease) {
+                return true
+            }
+            guard Self.didAXInsertFuzzy(text, before: before, after: value) else {
+                fuzzyCandidate = nil
+                return false
+            }
+            let stable = fuzzyCandidate == value
+            fuzzyCandidate = value
+            return stable
         }) else {
             return ExecOutcome(ok: false, error: "type_not_delivered", via: via, postedAt: t,
                                observed: observed, planned: planned, cursor: cursor)
@@ -727,29 +741,49 @@ public final class Executor {
         return count
     }
 
-    /// True when `after` reflects inserting `text` into `before`, allowing
-    /// editor normalization (e.g. Electron/Chromium `contenteditable` reporting
-    /// `"\n"` when empty and `text + "\n"` after insert, or NBSP spaces).
-    static func didAXInsert(_ text: String, before: String, after: String, requireCountIncrease: Bool) -> Bool {
+    /// True when `after` reflects inserting `text` into `before` verbatim,
+    /// allowing editor normalization (e.g. Electron/Chromium `contenteditable`
+    /// reporting `"\n"` when empty and `text + "\n"` after insert, or NBSP
+    /// spaces). When `requireCountIncrease` is set, an existing occurrence of
+    /// `text` must appear more often unless the whole field became `text`.
+    static func didAXInsertVerbatim(_ text: String, before: String, after: String, requireCountIncrease: Bool) -> Bool {
         let normText = normalizeAXText(text)
         guard !normText.isEmpty else { return false }
         let normBefore = normalizeAXText(before)
         let normAfter = normalizeAXText(after)
-        guard normAfter != normBefore else { return false }
-        if normAfter.contains(normText) {
-            if requireCountIncrease && normBefore.contains(normText) {
-                return occurrenceCount(of: normText, in: normAfter) > occurrenceCount(of: normText, in: normBefore)
-            }
-            return true
+        guard normAfter != normBefore, normAfter.contains(normText) else { return false }
+        if requireCountIncrease && normBefore.contains(normText) && normAfter != normText {
+            return occurrenceCount(of: normText, in: normAfter) > occurrenceCount(of: normText, in: normBefore)
         }
-        // Autocorrect / typographic substitution: the text did not appear
-        // verbatim, but the field changed by about the typed text's length.
+        return true
+    }
+
+    /// True when `after` looks like an autocorrect / typographic substitution
+    /// or a selected-text replacement of `text`. Tolerance is capped so a long
+    /// truncated delivery is never accepted as a fuzzy match.
+    static func didAXInsertFuzzy(_ text: String, before: String, after: String) -> Bool {
+        let normText = normalizeAXText(text)
+        guard !normText.isEmpty else { return false }
+        let normBefore = normalizeAXText(before)
+        let normAfter = normalizeAXText(after)
+        guard normAfter != normBefore, !normAfter.contains(normText) else { return false }
         let delta = normAfter.count - normBefore.count
-        let tolerance = max(2, normText.count / 4)
+        let tolerance = min(12, max(2, normText.count / 4))
+        // Autocorrect / typographic substitution: the field changed by about
+        // the typed text's length.
         if delta > 0, abs(delta - normText.count) <= tolerance { return true }
         // Replacement of near-equal length (e.g. selected text autocorrected in place).
-        if abs(delta) <= tolerance, abs(normAfter.count - normText.count) <= tolerance { return true }
+        if normText.count >= 2, abs(delta) <= tolerance, abs(normAfter.count - normText.count) <= tolerance {
+            return true
+        }
         return false
+    }
+
+    /// True when `after` reflects inserting `text` into `before`, allowing
+    /// editor normalization and autocorrect-shaped fuzzy matches.
+    static func didAXInsert(_ text: String, before: String, after: String, requireCountIncrease: Bool) -> Bool {
+        didAXInsertVerbatim(text, before: before, after: after, requireCountIncrease: requireCountIncrease)
+            || didAXInsertFuzzy(text, before: before, after: after)
     }
 
     func waitForAXInsert(_ text: String, before: String, field: AXTextField, requireCountIncrease: Bool) -> String? {
@@ -760,9 +794,13 @@ public final class Executor {
         let settle = timeout ?? axTypeSettleTimeout
         let stepUs: useconds_t = 10_000  // 10 ms
         let maxPolls = max(0, Int((settle * 1000 / 10).rounded()))
+        let deadline = Date().addingTimeInterval(max(0, settle))
         for attempt in 0...maxPolls {
+            if attempt > 0 {
+                if Date() >= deadline { break }
+                axTypeSleep(stepUs)
+            }
             if let after = field.readValue(), accept(after) { return after }
-            if attempt < maxPolls { axTypeSleep(stepUs) }
         }
         return nil
     }

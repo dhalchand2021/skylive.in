@@ -1282,7 +1282,7 @@ import Testing
             let poster = UpdatePoster(before: before, after: after)
             let ex = Executor(mode: .background, poster: poster)
             ex.isAccessibilityTrusted = { true }
-            ex.fallbackTypeTimeout = { _ in 0.01 }
+            ex.fallbackTypeTimeout = { _ in 0.05 }
             ex.axTypeSleep = { _ in }
             let field = Executor.AXTextField(
                 readValue: { poster.value },
@@ -1442,5 +1442,113 @@ import Testing
         let axOut = ex.axType("b", field: axField, planned: [])
         #expect(axOut?.ok == true && axOut?.via == "ax-value")
         #expect(axOut?.observed["value"]?.count == 200)
+    }
+
+    @Test func backgroundTypeFallbackAcceptsSelectionReplacement() {
+        #expect(Executor.didAXInsert("hello", before: "hello world", after: "hello", requireCountIncrease: true))
+        #expect(Executor.didAXInsert("hello", before: "hello world", after: "hello", requireCountIncrease: false))
+        #expect(!Executor.didAXInsert("hello", before: "hello world", after: "hello world!", requireCountIncrease: true))
+
+        final class ReplacePoster: EventPoster {
+            var value = "hello world"
+            func post(_ e: OSEvent, to target: PostTarget) throws { value = "hello" }
+        }
+        let ranges: [NSRange?] = [NSRange(location: 0, length: 11), nil]
+        for range in ranges {
+            let poster = ReplacePoster()
+            let ex = Executor(mode: .background, poster: poster)
+            ex.isAccessibilityTrusted = { true }
+            ex.fallbackTypeTimeout = { _ in 0.02 }
+            ex.axTypeSleep = { _ in }
+            let field = Executor.AXTextField(
+                readValue: { poster.value },
+                isSettable: { _ in false },
+                set: { _, _ in false },
+                readRange: { range }
+            )
+            let out = ex.backgroundTypeFallback("hello", planned: [OSEvent(.unicode, text: "hello")],
+                                                pid: 42, field: field)
+            #expect(out.ok && out.error == nil)
+            #expect(out.observed["value"] == "hello")
+        }
+    }
+
+    @Test func waitForAXValueStopsAtWallClockDeadlineWithSlowReads() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSleep = { _ in }
+        var attempts = 0
+        let field = Executor.AXTextField(
+            readValue: {
+                attempts += 1
+                Thread.sleep(forTimeInterval: 0.03)
+                return "Draft: "
+            },
+            isSettable: { _ in false },
+            set: { _, _ in false }
+        )
+        let maxPolls = Int((0.05 * 1000 / 10).rounded())
+        let out = ex.waitForAXValue(field, timeout: 0.05) { _ in false }
+        #expect(out == nil)
+        #expect(attempts < maxPolls)
+
+        ex.axTypeSleep = { _ in }
+        var reads = 0
+        let fast = Executor.AXTextField(
+            readValue: { reads += 1; return "Draft: " },
+            isSettable: { _ in false },
+            set: { _, _ in false }
+        )
+        let settle = 0.2
+        let capped = ex.waitForAXValue(fast, timeout: settle) { _ in false }
+        #expect(capped == nil)
+        #expect(reads == Int((settle * 1000 / 10).rounded()) + 1)
+    }
+
+    @Test func backgroundTypeVerificationRejectsTruncatedLongText() {
+        let long = String(repeating: "a", count: 200)
+        let partial = String(long.prefix(150))
+        #expect(!Executor.didAXInsert(long, before: "", after: partial, requireCountIncrease: true))
+
+        final class PartialPoster: EventPoster {
+            var value = ""
+            let partial: String
+            init(_ partial: String) { self.partial = partial }
+            func post(_ e: OSEvent, to target: PostTarget) throws { value = partial }
+        }
+        let poster = PartialPoster(partial)
+        let ex = Executor(mode: .background, poster: poster)
+        ex.isAccessibilityTrusted = { true }
+        ex.fallbackTypeTimeout = { _ in 0.05 }
+        ex.axTypeSleep = { _ in }
+        let field = Executor.AXTextField(
+            readValue: { poster.value },
+            isSettable: { _ in false },
+            set: { _, _ in false }
+        )
+        let out = ex.backgroundTypeFallback(long, planned: [OSEvent(.unicode, text: long)], pid: 42, field: field)
+        #expect(!out.ok && out.error == "type_not_delivered")
+    }
+
+    @Test func backgroundTypeVerificationWaitsForStableFuzzyMatch() {
+        let before = "Draft: "
+        let polls = ["Draft: the c", "Draft: the cat", "Draft: the cat"]
+        var reads = 0
+        let field = Executor.AXTextField(
+            readValue: {
+                defer { reads += 1 }
+                return reads == 0 ? before : polls[min(reads - 1, polls.count - 1)]
+            },
+            isSettable: { _ in false },
+            set: { _, _ in false }
+        )
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.isAccessibilityTrusted = { true }
+        ex.fallbackTypeTimeout = { _ in 0.2 }
+        ex.axTypeSleep = { _ in }
+        let out = ex.backgroundTypeFallback("teh cat", planned: [OSEvent(.unicode, text: "teh cat")],
+                                            pid: 42, field: field)
+        #expect(out.ok)
+        #expect(out.observed["value"] == "Draft: the cat")
+        #expect(reads == 4)  // before + three polls (two fuzzy changes, then stable)
     }
 }
