@@ -48,12 +48,14 @@ from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
     FOCUS_KEYS,
+    LINE_BREAKS,
     MODIFIER_KEYS,
     TEXT_VERBS,
     SafetyGate,
     Verdict,
     _unside,
     leaves_field_at,
+    search_or_address_field,
     typed_key,
 )
 from ..safety.acting import acting
@@ -490,6 +492,7 @@ class Brain:
         # held mouse button went down.
         self._pointer_at: tuple[int, int] | None = None
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
+        self._focus_from_client = False  # True when _focus was carried from client_focus for this turn only
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
         self._hold_points: dict[int, tuple[int, int] | None] = {}  # id(hold mouse line) -> where it presses
@@ -737,6 +740,7 @@ class Brain:
         planned at stream time as if it would: drop the focus it planned."""
         if moves_focus(cmd):
             self._focus = None
+            self._focus_from_client = False
 
     def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
         self._not_run(cmd)
@@ -980,23 +984,41 @@ class Brain:
         elif v == "release":
             self._planned_held.discard(a["key"])
         if moves_focus(cmd):
+            was_stale = self._client_stale
             self._client_stale = True
             if v in ("el_type", "type") and leaves_field_at(a["text"]) >= 0:
                 # A typed Tab, backtab or Escape (any control character but a
                 # line break) can move focus to a control the brain cannot
                 # name: the next Space, Return or spaced text asks.
                 self._focus = None
+                self._focus_from_client = False
             elif v in ("el_focus", "el_type"):
                 self._focus = a.get("element")
+                self._focus_from_client = False
             elif v == "type":
-                pass  # typing stays in the focused element
+                # Plain single-line typing without a shortcut modifier stays in
+                # a verified search/address field for subsequent lines of the
+                # same reply (public #2048); never carried across turns.
+                if any(ch in LINE_BREAKS for ch in a["text"]) or bool(held - {"shift", "rightshift"}):
+                    self._focus = None
+                    self._focus_from_client = False
+                elif (
+                    self._focus is None
+                    and not was_stale
+                    and (cf := self.client_focus()) is not None
+                    and search_or_address_field(cf)
+                ):
+                    self._focus = cf
+                    self._focus_from_client = True
             elif v in ("el_press", "click", "double") or focus_key:
                 # A text field keeps focus once clicked; a button may open a
                 # dialog whose default button takes it.
                 el = a.get("element") if v == "el_press" else (targets[0] if targets else None)
                 self._focus = el if el and el.get("role") in TEXT_ROLES else None
+                self._focus_from_client = False
             else:
                 self._focus = None
+                self._focus_from_client = False
         return {"targets": targets, "held": held}
 
     async def _let_go_before_exit(self, why: str) -> None:
@@ -1796,6 +1818,9 @@ class Brain:
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
+        if self._focus_from_client:
+            self._focus = None
+            self._focus_from_client = False
         self._client_stale = False
         self._planned_held = set(self.gate.held)
         table = self.table

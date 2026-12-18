@@ -624,6 +624,27 @@ WINDOWS_SEND_COMBOS = [{"control", "return"}, {"option", "s"}]
 # client's `ax_focus` report).
 FOCUS_KEYS = {"return", "space"}
 SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
+SINGLE_LINE_ROLES = {"AXTextField", "AXSearchField", "AXComboBox", "field", "combobox"}
+ADDRESS_BAR_IDS = frozenset({"web_browser_address_and_search_field", "urlbar-input"})
+ADDRESS_BAR_NAMES = frozenset({"address and search bar", "search or enter address"})
+
+
+def search_or_address_field(el: dict) -> bool:
+    """A real search field (AXSearchField) or a browser's address bar
+    (ADDRESS_BAR_IDS, ADDRESS_BAR_NAMES): its Return searches or loads."""
+    role = str(el.get("role") or "")
+    if role == "AXSearchField":
+        return True
+    if role not in SINGLE_LINE_ROLES:
+        return False
+    ident = el.get("id")
+    if isinstance(ident, str) and ident.strip().lower() in ADDRESS_BAR_IDS:
+        return True
+    for key in ("title", "label", "name", "placeholder"):
+        val = el.get(key)
+        if isinstance(val, str) and val.strip().lower() in ADDRESS_BAR_NAMES:
+            return True
+    return False
 
 
 def is_focus_key(cmd: Command) -> bool:
