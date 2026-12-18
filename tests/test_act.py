@@ -205,6 +205,16 @@ def test_type_chunks_and_scroll_direction():
     assert plan("scroll 10 10 0 -5")[1].dy == 1
 
 
+def test_type_keeps_crlf_and_emoji_within_the_utf16_budget():
+    from freefall.commands import quote
+
+    # After CRLF and 17 more units, the emoji needs a new event (#1262).
+    first, second = "中" * 19, "\r\n" + "文" * 17
+    events = plan("type " + quote(first + second + "😀"))
+    assert [e.text for e in events] == [first, second, "😀"]
+    assert [len(e.text.encode("utf-16-le")) // 2 for e in events] == [19, 19, 2]
+
+
 def test_drag_has_down_moves_up():
     kinds = [e.kind for e in plan("drag 0 0 100 100") if e.kind != "sleep"]
     assert kinds[0] == "mouse_move" and kinds[1] == "mouse_down" and kinds[-1] == "mouse_up"
