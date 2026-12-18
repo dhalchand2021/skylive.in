@@ -278,6 +278,10 @@ class Session:
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
+        # The confirmation the gate is waiting on (dispatch.WireGate.ask):
+        # id, summary, task and when it expires. MCP reads it; only
+        # freefall_confirm with mcp_confirm on may answer it over MCP.
+        self.waiting_confirm = None
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
@@ -935,6 +939,9 @@ class Session:
         not read the task as done. "completed", "stopped", and None while it
         is active or queued. state, notes and task_id are unchanged."""
         d = self.describe(t)
+        waiting = self.confirm_view(t.id)
+        if waiting is not None:
+            d["confirmation"] = waiting
         if d["state"] == "stopped":
             d["outcome"] = "stopped"
         elif d["state"] == "done":
@@ -942,6 +949,40 @@ class Session:
         else:
             d["outcome"] = None
         return d
+
+    def confirm_view(self, task_id=None):
+        """The pending confirmation as MCP sees it, or None: its id, what it
+        would do and the seconds left before no answer counts as no. With
+        `task_id`, only when that task is the one waiting."""
+        w = self.waiting_confirm
+        if w is None or (task_id is not None and w["task_id"] != task_id):
+            return None
+        left = max(0.0, w["deadline"] - time.monotonic())
+        return dict(id=w["id"], summary=w["summary"], expires_in_s=round(left, 1))
+
+    def answer_confirm(self, confirm_id, approve):
+        """freefall_confirm: approve or decline the pending confirmation.
+
+        Off unless the user turned on `mcp_confirm`. It answers the one step
+        the gate is waiting on, by its id, and nothing else: it cannot turn
+        confirmations off, answer a later step, or approve after the wait ran
+        out (then the step was already declined)."""
+        if getattr(self.cfg, "mcp_confirm", False) is not True:
+            raise ValueError(
+                "answering confirmations over MCP is off: set mcp_confirm = true in your "
+                "Freefall config (or FREEFALL_MCP_CONFIRM=1) to allow it"
+            )
+        if not isinstance(approve, bool):
+            raise ValueError("approve must be true or false")
+        w = self.waiting_confirm
+        if w is None or not isinstance(confirm_id, str) or confirm_id != w["id"]:
+            raise ValueError("no pending confirmation with that id: it was answered, timed out or never existed")
+        future = self.pending.get(w["id"])
+        if future is None or future.done():
+            raise ValueError("no pending confirmation with that id: it was answered, timed out or never existed")
+        log(f"confirmation {w['id']} {'approved' if approve else 'declined'} over MCP")
+        self.resolve(w["id"], approve)
+        return dict(id=w["id"], approved=approve)
 
     async def publish_tasks(self, completed=None, candidate=None):
         if self.ws is None:
@@ -1747,6 +1788,7 @@ class Session:
                     label=self.status,
                     mode=self.mode,
                     tasks=await self.call("tasks"),
+                    confirmation=self.confirm_view(),
                 )
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
@@ -1766,6 +1808,8 @@ class Session:
             case "stop":
                 await self.stop()
                 return dict(stopped=True)
+            case "confirm":
+                return self.answer_confirm(args.get("id"), args.get("approve"))
             case "run_task":
                 args.pop("user", None)
                 # The caller names where frames go only within what the user

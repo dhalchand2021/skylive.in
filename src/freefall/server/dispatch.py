@@ -3,6 +3,7 @@
 import base64
 import math
 import os
+import time
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -177,15 +178,23 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
-        )
+        summary = what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else "")
+        # MCP sees the pending step (freefall_task_status, freefall_observe)
+        # and, with mcp_confirm on, may answer it (freefall_confirm).
+        s.waiting_confirm = dict(id=key, summary=summary, task_id=s.current, deadline=time.monotonic() + 60)
+        try:
+            approved = await s.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=summary,
+                countdown_s=60,
+            )
+        finally:
+            if s.waiting_confirm is not None and s.waiting_confirm["id"] == key:
+                s.waiting_confirm = None
         await s.label("Working")
         return approved is True
 

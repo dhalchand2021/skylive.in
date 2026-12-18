@@ -96,6 +96,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_fast_path",
         "confirmations",
         "drive_allowed",
+        # Answering confirmations over MCP (freefall_confirm).
+        "mcp_confirm",
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
@@ -235,6 +237,13 @@ class Config:
     # that started this brain. Off: their drive_consent is ignored. The app
     # that started the brain sets it per session (public #958).
     drive_allowed: bool = False
+    # Let an MCP client answer a pending confirmation (freefall_confirm), for
+    # example to relay it to the user's phone when they are away from the Mac.
+    # Off: only the app's pill (or the client's --confirm policy) answers.
+    # The MCP caller can approve or decline the one pending step only; it can
+    # never turn confirmations off. FREEFALL_MCP_CONFIRM=1 or
+    # `mcp_confirm = true` in the user config turns it on.
+    mcp_confirm: bool = False
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and

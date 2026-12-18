@@ -378,6 +378,7 @@ Tools:
 | `freefall_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |
 | `freefall_stop` | Stop the planner and cancel pending commands |
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
+| `freefall_confirm` | Approve or decline the step Freefall is waiting on, by the `confirmation.id` that `freefall_task_status`, `freefall_tasks` or `freefall_observe` shows. Off unless you set `mcp_confirm = true` in your user config (or `FREEFALL_MCP_CONFIRM=1`); for relaying your own answer, for example from your phone. It cannot turn confirmations off, and no answer within 60 s is still no |
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
