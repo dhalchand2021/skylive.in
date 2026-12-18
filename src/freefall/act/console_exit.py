@@ -115,10 +115,15 @@ class ConsoleExitRelease:
             self._down.button = None
 
     def start(self) -> ConsoleExitRelease:
+        if self._routine is not None:
+            return self
         if self._kernel32 is None:
             if sys.platform != "win32":
                 return self
             self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        if isinstance(self._kernel32, ctypes.CDLL):
+            self._kernel32.SetConsoleCtrlHandler.argtypes = [_HANDLER_ROUTINE, ctypes.c_int]
+            self._kernel32.SetConsoleCtrlHandler.restype = ctypes.c_int
         routine = _HANDLER_ROUTINE(self._on_event)
         if self._kernel32.SetConsoleCtrlHandler(routine, True):
             self._routine = routine  # Windows holds only the pointer: keep it alive

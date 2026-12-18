@@ -182,7 +182,9 @@ def stop_hook(monitor) -> None:
     if not thread_id:
         return
     user32, _kernel32 = _api()
-    monitor._hook_stop_requested.set()
+    stop_req = getattr(monitor, "_hook_stop_requested", None)
+    if stop_req is not None:
+        stop_req.set()
     user32.PostThreadMessageW(int(thread_id), WM_QUIT, 0, 0)
     thread = getattr(monitor, "_thread", None)
     if thread is not None and thread.is_alive() and thread is not threading.current_thread():

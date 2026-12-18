@@ -125,3 +125,32 @@ def test_a_windows_folder_others_can_read_is_reported_as_shared(tmp_path):
     users = "*S-1-5-32-545:(OI)(CI)(R)"  # by SID: group names are localized
     subprocess.run(["icacls", str(folder), "/grant", users], check=True, capture_output=True)
     assert "(shared, writable; Users can read it)" in joined(datadir.report(folder))
+
+
+def test_task_store_in_folder_with_uri_special_chars_is_readable(tmp_path):
+    import sqlite3
+
+    folder = tmp_path / "data#1%20"
+    folder.mkdir()
+    db = sqlite3.connect(folder / datadir.TASKS_FILE)
+    try:
+        db.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY)")
+        db.commit()
+    finally:
+        db.close()
+    text = joined(datadir.report(folder))
+    assert "tasks.sqlite" in text
+    assert "cannot be" not in text
+
+
+def test_tree_size_does_not_follow_symlinks(tmp_path):
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"x" * 4096)
+    folder = tmp_path / "runs"
+    folder.mkdir()
+    (folder / "local.jsonl").write_bytes(b"a" * 100)
+    try:
+        (folder / "link.jsonl").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlink creation not permitted in this environment")
+    assert datadir._tree_size(folder) == 100

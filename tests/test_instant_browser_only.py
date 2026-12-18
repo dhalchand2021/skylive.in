@@ -80,6 +80,8 @@ def test_windows_browser_executable_paths_use_local_shortcuts(app):
         r"C:\Apps\Firefox Helper.exe",
         r".\chrome.exe",
         r"C:\Apps\chrome",
+        "C:\\Apps\\chrome.exe\\",
+        "C:/Apps/chrome.exe/",
     ],
 )
 def test_windows_paths_need_a_recognized_browser_executable(app):

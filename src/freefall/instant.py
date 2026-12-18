@@ -156,6 +156,8 @@ def is_browser(app: str | None, *, platform: str | None = None) -> bool:
     name = app.strip().lower()
     windows = resolve_platform(platform) == "windows"
     if "\\" in name or "/" in name:
+        if name.endswith(("\\", "/")):
+            return False
         path = PureWindowsPath(name)
         if not windows or not path.is_absolute() or path.suffix != ".exe":
             return False

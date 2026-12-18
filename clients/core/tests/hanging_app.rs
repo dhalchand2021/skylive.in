@@ -239,3 +239,57 @@ fn a_press_that_was_given_up_never_happens_later() {
     assert_eq!(app.pressed.load(SeqCst), 1);
     app.hangs.store(false, SeqCst);
 }
+
+#[test]
+fn dropping_offthread_withdraws_an_inflight_permit() {
+    let app = App::default();
+    let app_for_worker = app.clone();
+    let trips = Arc::new(AtomicU64::new(0));
+    let trips_sig = trips.clone();
+    // Panic inside signals() on the first poll after the worker starts hanging,
+    // unwinding OffThread::call before give_up() withdraws the permit so Drop must.
+    let mut ax = OffThread::start(
+        LONG,
+        Box::new(move || {
+            if trips_sig.fetch_add(1, SeqCst) >= 3 {
+                panic!("simulated caller unwind");
+            }
+            (0, 0)
+        }),
+        move |permit| {
+            Ok(Slow {
+                app: app_for_worker,
+                permit,
+            })
+        },
+    )
+    .unwrap();
+    app.hangs.store(true, SeqCst);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _ = ax.act(APP, &AxElement::default(), &AxAction::Press);
+    }));
+    app.hangs.store(false, SeqCst);
+    sleep(Duration::from_millis(40));
+    assert_eq!(app.pressed.load(SeqCst), 0, "Drop must withdraw the in-flight permit");
+}
+
+#[test]
+fn a_panicking_worker_does_not_leave_running_stuck() {
+    struct Panics;
+    impl Accessibility for Panics {
+        fn tree(&mut self, _: TargetBinding, _: [f64; 4], _: [u32; 2]) -> Result<Vec<AxNode>, String> {
+            panic!("simulated worker panic");
+        }
+        fn act(&mut self, _: TargetBinding, _: &AxElement, _: &AxAction) -> Result<&'static str, String> {
+            Ok("ok")
+        }
+    }
+    let mut ax = OffThread::start(LONG, Box::new(|| (0, 0)), |_| Ok(Panics)).unwrap();
+    let first = ax.tree(APP, [0.0; 4], [1, 1]).unwrap_err();
+    assert!(first.contains("ended"), "{first}");
+    // Subsequent calls must return immediately rather than waiting `LONG` for `running`.
+    let start = Instant::now();
+    let second = ax.tree(APP, [0.0; 4], [1, 1]).unwrap_err();
+    assert!(second.contains("ended"), "{second}");
+    assert!(start.elapsed() < AT_ONCE, "stuck waiting on panicked job");
+}

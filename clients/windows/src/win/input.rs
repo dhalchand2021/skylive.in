@@ -16,8 +16,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationValuePattern,
-    UIA_TextPatternId, UIA_ValuePatternId,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
     PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
+use windows::core::Interface;
 
 use super::{monitor, probe};
 use crate::background::{self, Msg};
@@ -47,6 +48,9 @@ pub struct WinInput {
 }
 
 const MAX_ANCESTOR_DEPTH: usize = 40;
+/// Short COM timeout for Drive typing readback so a wedged window skips
+/// verification promptly instead of stalling for Windows' 20 s default.
+const READBACK_UIA_TIMEOUT_MS: u32 = 500;
 
 #[derive(Clone, Copy)]
 enum TextSource {
@@ -366,7 +370,18 @@ impl WinInput {
     fn uia(&mut self) -> Option<&IUIAutomation> {
         if self.uia.is_none() {
             // SAFETY: COM (MTA) is initialized by win::init; failure only skips readback.
-            self.uia = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok();
+            // Prefer CUIAutomation8 / IUIAutomation2 so transaction and connection
+            // timeouts stay bounded instead of blocking 20 s on a hung window.
+            self.uia = unsafe {
+                CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                    .ok()
+                    .and_then(|uia2| {
+                        let _ = uia2.SetTransactionTimeout(READBACK_UIA_TIMEOUT_MS);
+                        let _ = uia2.SetConnectionTimeout(READBACK_UIA_TIMEOUT_MS);
+                        uia2.cast::<IUIAutomation>().ok()
+                    })
+                    .or_else(|| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok())
+            };
         }
         self.uia.as_ref()
     }

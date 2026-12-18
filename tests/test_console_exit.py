@@ -86,6 +86,7 @@ RUN_EVENTS = ["mouse_move", "mouse_down", "key_down", "mouse_drag", "mouse_up", 
 def test_start_adds_the_handler_and_close_takes_it_away_once():
     k32 = Kernel32()
     guard = ConsoleExitRelease(lambda: None, lambda _: None, kernel32=k32).start()
+    guard.start()  # idempotent: never registers a duplicate handler
     assert [add for _, add in k32.calls] == [True]
     guard.close()
     guard.close()

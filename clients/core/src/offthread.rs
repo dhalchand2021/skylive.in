@@ -137,11 +137,20 @@ impl OffThread {
         let (tx, answer) = channel();
         let running = self.running.clone();
         let job: Job = Box::new(move |ax| {
+            struct RunningGuard(Arc<AtomicBool>);
+            impl Drop for RunningGuard {
+                fn drop(&mut self) {
+                    self.0.store(false, SeqCst);
+                }
+            }
+            let _guard = RunningGuard(running);
             let r = f(ax);
-            running.store(false, SeqCst);
             let _ = tx.send(r);
         });
-        self.jobs.send(job).map_err(|_| "uia: its thread ended")?;
+        if self.jobs.send(job).is_err() {
+            self.running.store(false, SeqCst);
+            return Err("uia: its thread ended".into());
+        }
         loop {
             match answer.recv_timeout(LOOK_EVERY) {
                 Ok(r) => return r,
@@ -153,6 +162,12 @@ impl OffThread {
                 }
             }
         }
+    }
+}
+
+impl Drop for OffThread {
+    fn drop(&mut self) {
+        self.permit.withdraw();
     }
 }
 

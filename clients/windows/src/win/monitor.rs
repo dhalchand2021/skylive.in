@@ -109,6 +109,9 @@ impl Monitor {
         let (tx, rx) = channel();
         let sink = SINK.get_or_init(|| Mutex::new(None));
         *sink.lock().map_err(|_| "monitor: poisoned")? = Some((tx, InputArbiter::new()));
+        // Clear any hook-loss flag from a previous session in this process before
+        // installing fresh hooks.
+        LOST.store(false, Ordering::SeqCst);
         now();
         let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
         std::thread::Builder::new()

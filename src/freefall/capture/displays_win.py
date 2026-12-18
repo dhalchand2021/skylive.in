@@ -47,6 +47,8 @@ user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINF
 user32.GetMonitorInfoW.restype = wintypes.BOOL
 user32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT), _MONITORENUMPROC, wintypes.LPARAM]
 user32.EnumDisplayMonitors.restype = wintypes.BOOL
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+user32.GetCursorPos.restype = wintypes.BOOL
 
 
 def _display_number(device: str, fallback: int) -> int:

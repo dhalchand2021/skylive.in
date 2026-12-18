@@ -47,16 +47,20 @@ def _human(size: int) -> str:
 
 
 def _tree_size(path: Path) -> int:
-    if path.is_file():
-        try:
-            return path.stat().st_size
-        except OSError:
-            return 0
+    try:
+        info = path.stat(follow_symlinks=False)
+    except OSError:
+        return 0
+    if stat.S_ISREG(info.st_mode):
+        return info.st_size
+    if not stat.S_ISDIR(info.st_mode):
+        return 0
     total = 0
     for entry in path.rglob("*"):
         try:
-            if entry.is_file():
-                total += entry.stat().st_size
+            entry_info = entry.stat(follow_symlinks=False)
+            if stat.S_ISREG(entry_info.st_mode):
+                total += entry_info.st_size
         except OSError:
             continue
     return total
@@ -96,8 +100,11 @@ def _windows_readers(folder: Path) -> list[str]:
         ctypes.POINTER(ctypes.c_void_p),
     ]
     advapi.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    advapi.GetAce.restype = wintypes.BOOL
     advapi.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    advapi.ConvertSidToStringSidW.restype = wintypes.BOOL
     kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel.LocalFree.restype = ctypes.c_void_p
 
     dacl, sd = ctypes.c_void_p(), ctypes.c_void_p()
     # SE_FILE_OBJECT, DACL_SECURITY_INFORMATION
@@ -113,6 +120,8 @@ def _windows_readers(folder: Path) -> list[str]:
             ace = ctypes.c_void_p()
             if not advapi.GetAce(dacl, i, ctypes.byref(ace)):
                 raise ctypes.WinError(ctypes.get_last_error())
+            if not ace.value:
+                continue
             raw = ctypes.cast(ace, ctypes.POINTER(ctypes.c_uint8))
             mask = ctypes.cast(ace.value + 4, ctypes.POINTER(ctypes.c_uint32))[0]
             if raw[0] != 0 or not mask & _READ_BITS:  # ACCESS_ALLOWED_ACE_TYPE only
@@ -120,8 +129,10 @@ def _windows_readers(folder: Path) -> list[str]:
             text = wintypes.LPWSTR()
             if not advapi.ConvertSidToStringSidW(ace.value + 8, ctypes.byref(text)):
                 raise ctypes.WinError(ctypes.get_last_error())
-            sid = text.value
-            kernel.LocalFree(text)
+            try:
+                sid = text.value
+            finally:
+                kernel.LocalFree(text)
             name = _BROAD_SIDS.get(sid or "")
             if name and name not in found:
                 found.append(name)
@@ -182,11 +193,13 @@ def _writable(folder: Path) -> str:
         break
     else:
         return "not writable (no free file name)"
-    os.close(fd)
     try:
-        name.unlink()
-    except OSError:
-        pass
+        os.close(fd)
+    finally:
+        try:
+            name.unlink(missing_ok=True)
+        except OSError:
+            pass
     return "writable"
 
 
@@ -212,7 +225,11 @@ def _tasks_problem(path: Path) -> str:
     if not path.exists():
         return ""
     try:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        uri = f"{path.resolve().as_uri()}?mode=ro"
+    except (OSError, ValueError):
+        uri = f"file:{path}?mode=ro"
+    try:
+        db = sqlite3.connect(uri, uri=True)
     except sqlite3.Error as exc:
         return f"cannot be opened ({exc})"
     try:

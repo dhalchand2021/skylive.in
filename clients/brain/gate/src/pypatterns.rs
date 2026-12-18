@@ -14,15 +14,15 @@ pub const WINDOWS_DENY_TEXT: &str = r###"(?:^|[;&|({'\r\n"]|(?:(?:\b(?:cmd|power
                (?:\.exe)?(?=[\s/;"']|$)
           | (?:invoke-expression|iex)\s*+\(
           | \[scriptblock\]::create\s*+\(
-          | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
-          | sc(?:\.exe)?\s+(?:\\\\[^\s]+\s+)?(?:delete|stop)\b
-          | net1?(?:\.exe)?\s+stop\b
-          | reg(?:\.exe)?\s+(?:delete|import|restore)\b
-          | vssadmin(?:\.exe)?\s+delete\b
-          | wmic(?:\.exe)?\s++shadowcopy\b[^;&|\r\n]*?\bdelete\b
-          | wmic(?:\.exe)?\s++[^;&|\r\n]*?\bcall\s++(?:stopservice|terminate|uninstall)\b
-          | robocopy(?:\.exe)?\s++[^;&|\r\n]*?\s++/(?:mir|purge)\b
-          | icacls(?:\.exe)?\s++[^;&|\r\n]*?\s++/(?:deny|remove|reset|setowner|grant|restore|setintegritylevel|inheritance:r)\b
+          | format(?:\.com|\.exe)?['"]?\s+(?:[a-z]:|/)
+          | sc(?:\.exe)?['"]?\s+(?:\\\\[^\s]+\s+)?(?:delete|stop)\b
+          | net1?(?:\.exe)?['"]?\s+stop\b
+          | reg(?:\.exe)?['"]?\s+(?:delete|import|restore)\b
+          | vssadmin(?:\.exe)?['"]?\s+delete\b
+          | wmic(?:\.exe)?['"]?\s++shadowcopy\b[^;&|\r\n]*?\bdelete\b
+          | wmic(?:\.exe)?['"]?\s++[^;&|\r\n]*?\bcall\s++(?:stopservice|terminate|uninstall)\b
+          | robocopy(?:\.exe)?['"]?\s++[^;&|\r\n]*?\s++/(?:mir|purge)\b
+          | icacls(?:\.exe)?['"]?\s++[^;&|\r\n]*?\s++/(?:deny|remove|reset|setowner|grant|restore|setintegritylevel|inheritance:r)\b
           | (?:powershell|pwsh)(?:\.exe)?['"]?[\s'",@(]++(?:(?![-/–—―]e(?:c|n(?:c(?:o(?:d(?:ed?\w*+)?)?)?)?)?(?=[\s'",]))[-/–—―](?:(?:ep|ex\w*+|w\w*+|v\w*+|o\w*+|if|inp\w*+|psc\w*+|config\w*+|custom\w*+|settings\w*+)\s++(?:"[^"\r\n]*+"|'[^'\r\n]*+'|[^\s;&|()<>"'/-][^\s;&|()<>"']*+)|[\w:]++)[\s'",@(]++)*+[-/–—―]e(?:c|n(?:c(?:o(?:d(?:ed?\w*+)?)?)?)?)?(?=[\s'",])
           | (?:set|add)-mppreference\b[^;&|\r\n]*?\s[-–—―](?:d\w*+|exclusion\w*+)
         )

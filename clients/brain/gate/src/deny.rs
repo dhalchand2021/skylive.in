@@ -9,6 +9,7 @@
 //! stops after a backtrack limit; a search that hits it, or any other engine
 //! error, denies (fails closed).
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use fancy_regex::{Regex as Fancy, RegexBuilder};
@@ -89,12 +90,16 @@ pub fn windows_search(text: &str) -> Result<bool, fancy_regex::Error> {
         vec![text]
     };
     for t in candidates {
-        if re.is_match(t)? || ps_concat_denied(re, t)? {
+        if re.is_match(t)? {
+            return Ok(true);
+        }
+        let ps_expanded = expand_ps_concat(t);
+        if ps_expanded.as_ref() != t && re.is_match(ps_expanded.as_ref())? {
             return Ok(true);
         }
         if t.contains(['^', '`', '\'', '"']) {
             let n = normalizer();
-            let out = n.win_continuation.replace_all(t, " ");
+            let out = n.win_continuation.replace_all(ps_expanded.as_ref(), " ");
             let out = n.quoted.replace_all(&out, |c: &Captures| {
                 c.get(1).or_else(|| c.get(2)).map_or("", |m| m.as_str()).to_string()
             });
@@ -103,6 +108,14 @@ pub fn windows_search(text: &str) -> Result<bool, fancy_regex::Error> {
             let out = n.ps_backtick.replace_all(&no_carets, "${1}");
             if re.is_match(out.as_ref())? {
                 return Ok(true);
+            }
+            if t.contains('^') {
+                let unquoted = n.cmd_quote_caret.replace_all(t, "${1}");
+                let caret_free = drop_carets(&unquoted);
+                let ps_caret = expand_ps_concat(&caret_free);
+                if ps_caret.as_ref() != caret_free.as_str() && re.is_match(ps_caret.as_ref())? {
+                    return Ok(true);
+                }
             }
         }
     }
@@ -122,13 +135,15 @@ fn ps_concat_call_re() -> &'static Regex {
 fn ps_concat_string_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"(?s)'[^']*'|'(?:[^']|'')*'|"(?:[^"`]|`.)*""#).expect("PowerShell quoted string pattern compiles")
+        Regex::new(r#"(?s)'(?:[^']|'')*'|"(?:[^"`]|`.)*""#).expect("PowerShell quoted string pattern compiles")
     })
 }
 
 fn ps_quoted_value(token: &str) -> String {
     if token.starts_with('\'') && token.ends_with('\'') && token.len() >= 2 {
-        return token[1..token.len() - 1].replace("''", "'");
+        // Treat doubled single quotes as empty so both PowerShell escaping and
+        // adjacent-quote splitting (`'Rem''ove'+'-Item'`) resolve cleanly (#1694).
+        return token[1..token.len() - 1].replace("''", "");
     }
     if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
         let body = &token[1..token.len() - 1];
@@ -148,42 +163,34 @@ fn ps_quoted_value(token: &str) -> String {
     token.to_string()
 }
 
-/// PowerShell call operator with a command name joined from quoted pieces:
-/// `& ('Remove'+'-Item') x`. The pieces are joined and the result is checked
-/// as a command at the start of the line.
-fn ps_concat_commands(text: &str) -> Vec<String> {
-    let mut joined = Vec::new();
-    for captures in ps_concat_call_re().captures_iter(text) {
+/// Replace PowerShell `& ('a'+'b')` calls in place with `& ab`, preserving
+/// trailing arguments and quoting joined paths that contain whitespace.
+fn expand_ps_concat(text: &str) -> Cow<'_, str> {
+    if !text.contains('&') || !text.contains('(') || !text.contains('+') || !text.contains(')') {
+        return Cow::Borrowed(text);
+    }
+    ps_concat_call_re().replace_all(text, |captures: &Captures| {
+        let full = captures.get(0).map_or("", |m| m.as_str());
         let Some(inner) = captures.get(1) else {
-            continue;
+            return full.to_string();
         };
-        let inner = inner.as_str();
         let mut value = String::new();
-        for quote in ps_concat_string_re().find_iter(inner) {
+        for quote in ps_concat_string_re().find_iter(inner.as_str()) {
             value.push_str(&ps_quoted_value(quote.as_str()));
         }
-        if !value.is_empty() {
-            joined.push(value);
+        if value.is_empty() {
+            return full.to_string();
         }
-    }
-    joined
-}
-
-fn ps_concat_denied(re: &Fancy, text: &str) -> Result<bool, fancy_regex::Error> {
-    for command in ps_concat_commands(text) {
-        if re.is_match(&command)? {
-            return Ok(true);
-        }
-    }
-    if text.contains('^') {
-        let unquoted = normalizer().cmd_quote_caret.replace_all(text, "${1}");
-        for command in ps_concat_commands(&drop_carets(&unquoted)) {
-            if re.is_match(&command)? {
-                return Ok(true);
+        if value.chars().any(is_space) && (value.contains('\\') || value.contains('/')) {
+            if !value.contains('"') {
+                return format!("& \"{value}\"");
+            }
+            if !value.contains('\'') {
+                return format!("& '{value}'");
             }
         }
-    }
-    Ok(false)
+        format!("& {value}")
+    })
 }
 
 /// Expand simple cmd.exe `set` assignments and `%var%` / `!var!` uses in

@@ -443,7 +443,24 @@ impl Accessibility for WinAx {
             .ok_or("stale_target")?
             .clone();
         let live = self.store.get(found.handle).ok_or("stale_target")?.clone();
+        // Live fail-closed check before reading any value or invoking a pattern:
+        // the target may have exited, recycled its HWND, or toggled password mode
+        // since the cached table was built.
+        if probe::start_time(target.pid) != Some(target.start_time) {
+            return Err("stale_target".into());
+        }
+        // SAFETY: live read of process id and IsPassword only (never a value).
+        let (live_pid, live_is_password) = unsafe {
+            (
+                live.CurrentProcessId().ok().map(|p| p as u32),
+                live.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true),
+            )
+        };
+        if live_pid != Some(target.pid) {
+            return Err("stale_target".into());
+        }
         let mut e = found;
+        e.is_password |= live_is_password;
         e.patterns = Self::patterns(&live);
         // The current text, to append to (never read for a password field:
         // plan_act refuses those before anything is read or written).
@@ -578,6 +595,13 @@ impl WinAx {
     /// cached UIA round-trip. Any UIA error returns `Err(())` so the caller can
     /// fail closed for that window.
     fn read_window_secure(&self, root: isize) -> Result<Vec<[f64; 4]>, ()> {
+        if self.permit.wanted().is_err() {
+            return Err(());
+        }
+        // SAFETY: IsHungAppWindow reads window responsiveness without messaging the target.
+        if unsafe { IsHungAppWindow(probe::hwnd(root)) }.as_bool() {
+            return Err(());
+        }
         // SAFETY: UIA queries on this thread's client; only IsPassword,
         // IsOffscreen, and BoundingRectangle are read.
         unsafe {
@@ -588,6 +612,9 @@ impl WinAx {
             let n = found.Length().map_err(|_| ())?.max(0) as usize;
             let mut out = Vec::with_capacity(n.min(uia::SECURE_SCAN_LIMIT));
             for i in 0..n {
+                if self.permit.wanted().is_err() {
+                    return Err(());
+                }
                 if out.len() >= uia::SECURE_SCAN_LIMIT {
                     break;
                 }
@@ -630,6 +657,7 @@ impl WinAx {
 
     /// See `Accessibility::secure_fields`.
     fn secure(&mut self, target: Option<TargetBinding>) -> Result<Vec<[f64; 4]>, String> {
+        self.permit.wanted()?;
         // The focused element, whatever process it is in: fails closed.
         // SAFETY: live reads of IsPassword and the bounds, never a value.
         let focused = unsafe { self.uia.GetFocusedElement() }.ok().map(|e| uia::FocusedRead {
