@@ -766,6 +766,7 @@ class Brain:
             assessment.cancel()
         timing.dispatched_t = self.clock.now()
         timing.extra["verdict"] = "deny"
+        timing.extra["verdict_reason"] = "not allowed in this mode"
         if not self.cfg.guide:
             # Background: never a `done` from a turn whose plan could not run.
             if self._refused_turn:
@@ -774,6 +775,7 @@ class Brain:
                 self._refused_turn = True
                 if (why := self._type_too_long(cmd)) is not None:
                     n = len(cmd.args.get("text", ""))
+                    timing.extra["verdict_reason"] = "too long for one type line"
                     self.confirmed.append(f"type ({n} characters) (refused: too long for one type line)")
                     self.feedback.append(f"{why} The rest of that turn was skipped.")
                     self.print(f"  REFUSED type of {n} characters: too long for one type line")
@@ -781,6 +783,7 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 if self.cfg.private_drive:
+                    timing.extra["verdict_reason"] = "not allowed in Private mode"
                     self.confirmed.append(f"{cmd.as_written} (refused: private mode)")
                     if resolve_platform(self.cfg.platform) == "macos":
                         why = (
@@ -797,6 +800,7 @@ class Brain:
                     self._log("private_refused", line=cmd.raw)
                     self._finish_timing(timing)
                     return
+                timing.extra["verdict_reason"] = "not allowed in Background mode"
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
                 can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
                 how = (
@@ -812,6 +816,7 @@ class Brain:
                 self._log("background_refused", line=cmd.raw)
             self._finish_timing(timing)
             return
+        timing.extra["verdict_reason"] = "Guide mode never acts"
         self.confirmed.append(f"{cmd.as_written} (refused: guide mode never acts)")
         self.feedback.append(
             f"{cmd.as_written} refused: Guide mode never acts. Show it with point, circle or arrow "
@@ -1469,6 +1474,8 @@ class Brain:
         else:
             verdict = await self._finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
+        if verdict.action == "deny":
+            timing.extra["verdict_reason"] = verdict.reason
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
         if verdict.risk is not None:
@@ -1523,6 +1530,8 @@ class Brain:
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
             timing.extra["risk_backend"] = verdict.backend
+            if verdict.action == "deny":
+                timing.extra["verdict_reason"] = verdict.reason
             if verdict.risk is not None:
                 timing.extra["risk"] = round(verdict.risk, 3)
             if verdict.action == "deny":
@@ -2469,9 +2478,11 @@ class Brain:
             return None
         if self._app_check():
             return 0.0
+        recent = "; ".join(self.confirmed[-4:])
         answers = await self._decide(
             [dq.step_done()],
             text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
+            + (f"\nRecent actions: {recent}" if recent else "")
             + await self._app_state(frame),
             images=[frame],
         )
@@ -2495,9 +2506,12 @@ class Brain:
         frame = self.ring.newest()
         if frame is None:
             return None
+        recent = "; ".join(self.confirmed[-4:])
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
+            text=f"Task: {self.task}\nExpected effect: {summary}"
+            + (f"\nRecent actions: {recent}" if recent else "")
+            + await self._app_state(frame),
             images=[frame],
         )
         if not answers or answers[0].probability is None:

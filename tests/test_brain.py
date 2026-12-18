@@ -187,6 +187,15 @@ def test_step_done_verification_and_timing_table():
     assert "obs" in table and "done" in table
 
 
+def test_step_done_context_names_recent_actions():
+    brain, provider, backend, decider = make(['scroll 10 10 0 1\ndone "finished"\n'])
+    result = asyncio.run(brain.run("scroll the page"))
+    assert result.status == "done"
+    step = next(c for c in decider.calls if "step_done" in c["questions"])
+    assert "Recent actions: scroll" in step["text"]
+    assert "done" in step["text"]
+
+
 def test_no_commands_produces_feedback():
     brain, provider, backend, _ = make(["I think I should click.\n", 'done "ok"\n'])
     asyncio.run(brain.run("t"))
