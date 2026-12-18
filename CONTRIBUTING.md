@@ -73,6 +73,10 @@ changes, so every change goes through the same steps:
   real screen or input), and the security checks above (secret scan on the
   full history, known-vulnerability audit of every pinned dependency,
   license and source checks, workflow policy).
+- **Say what and why, and how you tested it.** The `pr-body` check fails
+  until the description's "What and why" and "How it was tested" have a few
+  real words ("Summary" or "Test plan" headings count too). For anything a
+  user sees or does, add a screenshot, a short video or the exact steps.
 - **The safety gate holds.** It asks before sending a
   message or email, deleting, purchases and payments, and entering
   credentials. No answer within 60 s means no, a client with no screen

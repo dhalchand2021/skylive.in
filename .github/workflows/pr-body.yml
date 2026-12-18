@@ -1,0 +1,35 @@
+# The description check: a pull request from outside fills in "What and why"
+# and "How it was tested" (CONTRIBUTING.md). Drafts, bots and maintainers skip
+# it. It runs the base branch's script, never the pull request's, and reads the
+# description from the event file, so nothing a pull request says reaches a
+# shell. It runs again when the description is edited.
+name: PR body
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-body-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-body:
+    name: pr-body
+    if: >-
+      !github.event.pull_request.draft
+      && github.event.pull_request.user.type != 'Bot'
+      && !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - name: What and why, how it was tested
+        run: python3 scripts/ci/pr_body.py "$GITHUB_EVENT_PATH"

@@ -10,7 +10,9 @@
 ## How it was tested
 
 <!-- What you ran and on which platform (macOS / Windows / Linux).
-     Note anything you could not test. CI runs the same checks. -->
+     Note anything you could not test. CI runs the same checks.
+     For anything a user sees or does: a screenshot, a short video or the exact steps.
+     The pr-body check fails while this section or "What and why" is empty. -->
 
 ## Checklist
 
