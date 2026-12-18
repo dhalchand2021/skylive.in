@@ -364,6 +364,107 @@ pub fn read_tree(
     Ok((roots, w.listed))
 }
 
+/// Largest inset, on each side, of a top-level window's children from its
+/// extents for their union to count as the window without its client-side
+/// shadow (GTK's is about 26 points).
+pub const MAX_SHADOW: i32 = 64;
+
+/// The sizes a Private-mode window stream of the target may have, read
+/// without walking the whole tree: for each of the target's showing
+/// top-level windows, its extents and, when it lies inside them with each
+/// inset at most [`MAX_SHADOW`], the union of its showing children's
+/// extents. GTK on Wayland counts its client-side shadow in the window's
+/// extents; a compositor that cuts the shadow away streams about the
+/// children's union. A union further in is a part of the window, not the
+/// window, and is left out. Only the target's own connections are read.
+pub fn window_sizes(
+    src: &mut dyn Source,
+    target: TargetBinding,
+    probe: &dyn ProcessProbe,
+) -> Result<Vec<[i32; 2]>, String> {
+    let mut out = Vec::new();
+    for app in target_apps(src, target, probe)? {
+        for top in src.children(&app).unwrap_or_default() {
+            if top.bus != app.bus {
+                continue;
+            }
+            let Ok(info) = src.info(&top) else { continue };
+            if !has_state(&info.states, state::SHOWING) {
+                continue;
+            }
+            let Some(top_rect) = info.extents.filter(|e| e[2] > 0 && e[3] > 0) else {
+                continue;
+            };
+            out.push([top_rect[2], top_rect[3]]);
+            let mut union: Option<[i32; 4]> = None;
+            for kid in src.children(&top).unwrap_or_default() {
+                if kid.bus != top.bus {
+                    continue;
+                }
+                let Ok(k) = src.info(&kid) else { continue };
+                let Some([x, y, w, h]) = k.extents.filter(|e| e[2] > 0 && e[3] > 0) else {
+                    continue;
+                };
+                if !has_state(&k.states, state::SHOWING) {
+                    continue;
+                }
+                union = Some(match union {
+                    None => [x, y, x + w, y + h],
+                    Some(u) => [u[0].min(x), u[1].min(y), u[2].max(x + w), u[3].max(y + h)],
+                });
+            }
+            if let Some(u) = union
+                && shadow_trimmed(top_rect, u)
+            {
+                out.push([u[2] - u[0], u[3] - u[1]]);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether children spanning `union` (`[x1, y1, x2, y2]`) are the window
+/// `top` (`[x, y, w, h]`) without a shadow: inside it, each inset at most
+/// [`MAX_SHADOW`].
+fn shadow_trimmed(top: [i32; 4], union: [i32; 4]) -> bool {
+    let [x, y, w, h] = top.map(i64::from);
+    let [x1, y1, x2, y2] = union.map(i64::from);
+    let insets = [x1 - x, y1 - y, x + w - x2, y + h - y2];
+    insets.iter().all(|i| (0..=i64::from(MAX_SHADOW)).contains(i))
+}
+
+/// The sizes of every other app's showing top-level windows, by app name:
+/// only the extents of the application roots' children, no deeper. A
+/// connection is another app's unless its pid is the target's and its start
+/// time still matches.
+pub fn other_windows(
+    src: &mut dyn Source,
+    target: TargetBinding,
+    probe: &dyn ProcessProbe,
+) -> Result<Vec<(String, [i32; 2])>, String> {
+    let mut out = Vec::new();
+    for app in src.apps()? {
+        if src.pid(&app.bus) == Some(target.pid) && probe.start_time(target.pid) == Some(target.start_time) {
+            continue;
+        }
+        let tops = src.children(&app).unwrap_or_default();
+        if tops.is_empty() {
+            continue;
+        }
+        let name = src.app_name(&app).unwrap_or_default();
+        for top in tops {
+            let Ok(info) = src.info(&top) else { continue };
+            if !has_state(&info.states, state::SHOWING) {
+                continue;
+            }
+            if let Some([_, _, w, h]) = info.extents.filter(|e| e[2] > 0 && e[3] > 0) {
+                out.push((name.clone(), [w, h]));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The listed object an element of the table refers to (same role, title,
 /// label and rect as the last walk saw).
 pub fn find<'a>(
@@ -838,6 +939,82 @@ pub mod tests {
         };
         assert_eq!(dialog("OK").as_deref(), Some("Delete report? This cannot be undone."));
         assert_eq!(dialog("Go"), None);
+    }
+
+    #[test]
+    fn window_sizes_read_only_the_targets_showing_top_levels() {
+        let mut bus = FakeBus::fixture();
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
+        // The window. The union of its showing children on its own
+        // connection (Name, Password and Go: 200 x 90) is a part of the
+        // window, not the window without a shadow, so it is left out.
+        assert_eq!(window_sizes(&mut bus, target, &probe).unwrap(), vec![[400, 300]]);
+        assert!(bus.info_reads.iter().all(|o| o.bus != ":1.9"));
+        assert!(
+            !bus.info_reads.contains(&obj(":1.5", "/pw/inner")),
+            "nothing under a top-level's children is read"
+        );
+        let reused = TargetBinding {
+            pid: 10,
+            start_time: 99,
+        };
+        assert!(
+            window_sizes(&mut FakeBus::fixture(), reused, &probe)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn window_sizes_trim_only_a_shadow() {
+        let mut bus = FakeBus::fixture();
+        // GTK: a 372 x 289 window with a 26-point shadow around 320 x 237.
+        bus.nodes.get_mut(&obj(":1.5", "/w")).unwrap().0.extents = Some([84, 84, 372, 289]);
+        for (o, e) in [
+            ("/name", [110, 110, 320, 24]),
+            ("/pw", [110, 140, 10, 10]),
+            ("/go", [110, 300, 80, 47]),
+        ] {
+            bus.nodes.get_mut(&obj(":1.5", o)).unwrap().0.extents = Some(e);
+        }
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
+        assert_eq!(
+            window_sizes(&mut bus, target, &probe).unwrap(),
+            vec![[372, 289], [320, 237]]
+        );
+        assert!(shadow_trimmed([0, 0, 400, 300], [0, 0, 400, 300]));
+        assert!(shadow_trimmed([0, 0, 400, 300], [64, 64, 336, 236]));
+        assert!(!shadow_trimmed([0, 0, 400, 300], [65, 0, 400, 300]));
+        assert!(
+            !shadow_trimmed([0, 0, 400, 300], [0, 0, 401, 300]),
+            "outside the window"
+        );
+    }
+
+    #[test]
+    fn other_windows_read_only_other_apps_top_levels() {
+        let mut bus = FakeBus::fixture();
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
+        assert_eq!(
+            other_windows(&mut bus, target, &probe).unwrap(),
+            vec![("other".to_string(), [50, 20])]
+        );
+        assert!(
+            !bus.info_reads
+                .iter()
+                .any(|o| o.bus == ":1.5" && o.path != "/org/a11y/atspi/accessible/root"),
+            "the target's windows are not read"
+        );
+        // A reused pid is another app.
+        let reused = TargetBinding {
+            pid: 10,
+            start_time: 99,
+        };
+        let others = other_windows(&mut FakeBus::fixture(), reused, &probe).unwrap();
+        assert!(others.iter().any(|(_, s)| *s == [400, 300]), "{others:?}");
     }
 
     #[test]
