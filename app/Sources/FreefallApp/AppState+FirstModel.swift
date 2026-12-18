@@ -20,9 +20,10 @@ extension AppState {
     /// or to one no check could beat.
     func pickFirstModel(then done: @escaping () -> Void) {
         guard providerPickedForMe else { done(); return }
-        let fromKeys = ModelChoice.firstWorking(keySaved: keyIsSaved, chatgpt: .unchecked, ollamaModels: [])
+        let fromKeys = ModelChoice.firstWorking(keySaved: keyIsSaved, chatgpt: .unchecked, ollamaModels: [],
+                                                custom: customProvider)
         applyFirstModel(fromKeys)
-        guard ModelChoice.mayImprove(provider: provider) else { done(); return }
+        guard ModelChoice.mayImprove(provider: provider, custom: customProvider) else { done(); return }
         // Both checks call back on the main queue; the pick runs after the second.
         var remaining = 2
         var pulled: [String] = []
@@ -31,7 +32,7 @@ extension AppState {
             guard remaining == 0, let self else { return }
             if self.providerPickedForMe {  // the user may have chosen meanwhile
                 self.applyFirstModel(ModelChoice.firstWorking(keySaved: self.keyIsSaved, chatgpt: self.chatgptSignIn,
-                                                              ollamaModels: pulled))
+                                                              ollamaModels: pulled, custom: self.customProvider))
             }
             done()
         }
@@ -95,9 +96,10 @@ struct ModelPicksNote: View {
     /// The model in use; a provider with no picks shows its measured result.
     var model: String?
     var picks: ModelPicks = .shared
+    var custom: CustomProvider? = nil
 
     var lines: [String] {
-        let p = BrainLaunch.provider(named: provider)
+        let p = BrainLaunch.provider(named: provider, custom: custom)
         guard !p.scripted, provider != "Local" || picks.providers["ollama"] != nil else { return [] }
         return picks.lines(vendor: p.vendor, providerName: p.name, model: model ?? p.defaultModel)
     }

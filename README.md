@@ -394,6 +394,8 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
+| `custom:<model>` | the Custom provider from Settings > Models in the app (any OpenAI-compatible API with a base URL and key) |
+| `<vendor>:<model>` for any other name with a base URL set | a custom OpenAI-compatible provider from config or the environment (below) |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
@@ -414,6 +416,25 @@ Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by de
 In the app, download and pick one in Settings > Voice. From the command line: `freefall speech-model install parakeet:v3`, then `freefall serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with Freefall.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this Mac and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
 
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
+
+### Custom OpenAI-compatible provider
+
+Any service that speaks the OpenAI Chat Completions API (`/chat/completions`, images as `image_url`, Bearer key) works as a provider. In Freefall.app, open **Settings > Models > Custom provider**, enter a name (shown in the disclosure), the base URL (for example `https://api.groq.com/openai/v1`, `https://api.together.xyz/v1`, `https://api.mistral.ai/v1`), a model id and the API key. The key is kept in your login Keychain as `CUSTOM_API_KEY`, and the app hands the base URL and key only to the brain it starts. A loopback address such as `http://127.0.0.1:1234/v1` needs no key. Saved, the provider appears in the Provider picker and onboarding, and the brain uses the `custom:<model>` spec.
+
+From the command line or `~/.config/freefall/config.toml`, any vendor name the brain does not know built in becomes an OpenAI-compatible provider once it has a base URL. Its key is read from `<VENDOR>_API_KEY` (a hyphen becomes an underscore), unless `[keys]` names another variable:
+
+```toml
+provider = "my-gateway:<model>"
+
+[base_urls]
+my-gateway = "https://api.example.com/v1"
+
+# Optional: read the key from another variable instead of MY_GATEWAY_API_KEY
+# [keys]
+# my-gateway = "MY_GATEWAY_KEY"
+```
+
+The base URL follows the brain's URL rules: `https://`, or `http://` only to this Mac (or with `FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1`), and never credentials in the URL. `freefall doctor` lists custom providers and their key variable, and `freefall doctor --ping --ping-spec my-gateway:<model>` tests one with a tiny request.
 
 Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
 
@@ -541,7 +562,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 ollama = "http://127.0.0.1:12345/v1"
 ```
 
-Replace the example URL with your gateway URL; for a gateway on another host, use HTTPS. The key goes only to that address, and `openai-compatible:<model>` keeps its own `OPENAI_COMPATIBLE_API_KEY`. To read the key from another variable, name it under `[keys]`, for example `ollama = "OPENAI_COMPATIBLE_API_KEY"`. The brain Freefall.app starts gets only the keys saved in the app, which has no Ollama key field yet: use a brain you start yourself and turn off "Start the brain automatically" in Settings > Brain.
+Replace the example URL with your gateway URL; for a gateway on another host, use HTTPS. The key goes only to that address, and `openai-compatible:<model>` keeps its own `OPENAI_COMPATIBLE_API_KEY`. To read the key from another variable, name it under `[keys]`, for example `ollama = "OPENAI_COMPATIBLE_API_KEY"`. In the app, **Settings > Models > Custom provider** does the same with its own key field and base URL: use it for a gateway that needs a Bearer key. A brain you start yourself, and the command line, read your environment instead.
 
 **What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
 

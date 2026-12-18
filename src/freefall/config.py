@@ -43,6 +43,20 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "dexter": ["FREEFALL_DEXTER_KEY"],
 }
 
+
+def custom_key_env(vendor: str) -> str:
+    """Default key variable for a custom OpenAI-compatible vendor.
+
+    A vendor the brain does not know is an OpenAI-compatible server the user
+    pointed it at (`[base_urls] my-gateway = "https://..."`, or
+    `FREEFALL_MY_GATEWAY_BASE_URL`). Its key is read from
+    `<VENDOR>_API_KEY` unless `[keys]` names another variable: "my-gateway" ->
+    "MY_GATEWAY_API_KEY". The app saves a custom provider's key as
+    CUSTOM_API_KEY, which matches `custom:...`.
+    """
+    return "".join(ch if ch.isalnum() else "_" for ch in vendor.strip().upper()) + "_API_KEY"
+
+
 DEFAULT_BASE_URLS: dict[str, str] = {
     "openai": "https://api.openai.com/v1",
     "anthropic": "https://api.anthropic.com/v1",
@@ -308,8 +322,20 @@ class Config:
     provider_note: str = field(default="", repr=False, compare=False)
 
     # ---- secrets (never stored, read from env at call time) ----
+    def key_env_names(self, vendor: str) -> list[str]:
+        """Environment variables tried for `vendor`'s key, in order.
+
+        Built-in vendors use their configured or default names. A custom
+        OpenAI-compatible vendor with no `[keys]` entry reads its own
+        `<VENDOR>_API_KEY`, so two custom providers never share a key.
+        """
+        names = self.key_envs.get(vendor)
+        if names:
+            return list(names)
+        return [] if vendor in DEFAULT_KEY_ENVS else [custom_key_env(vendor)]
+
     def api_key(self, vendor: str) -> str | None:
-        for name in self.key_envs.get(vendor, []):
+        for name in self.key_env_names(vendor):
             value = os.environ.get(name)
             if value:
                 return value
@@ -317,7 +343,7 @@ class Config:
 
     def api_key_source(self, vendor: str) -> str | None:
         """Name of the env var that supplies the key (never the value)."""
-        for name in self.key_envs.get(vendor, []):
+        for name in self.key_env_names(vendor):
             if os.environ.get(name):
                 return name
         return None

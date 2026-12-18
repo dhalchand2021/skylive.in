@@ -164,6 +164,14 @@ final class AppState: ObservableObject {
             if !pickingFirstModel { providerPickedForMe = false }  // a typed model is kept at the next launch too
         }
     }
+    /// The optional custom OpenAI-compatible provider (Settings > Models).
+    /// Its name, base URL and model live in UserDefaults; its key stays in the
+    /// login Keychain as CUSTOM_API_KEY.
+    @Published var customProvider: CustomProvider? {
+        didSet {
+            if let cp = customProvider { cp.save(to: defaults) } else { CustomProvider.clear(from: defaults) }
+        }
+    }
     /// The provider came from `ModelChoice.firstWorking`, not from the user,
     /// so a better one found later (a Codex sign-in, a pulled Ollama model)
     /// may replace it. Any choice the user makes clears it.
@@ -450,6 +458,9 @@ final class AppState: ObservableObject {
         self.microphones = microphones
         self.mic = mic
         let d = store
+        let loadedCustom = CustomProvider.loadMigrating(from: d)
+        let custom = loadedCustom.provider
+        customProvider = custom
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
         // self-test settings keep the plain default.
@@ -465,8 +476,29 @@ final class AppState: ObservableObject {
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         if let saved = d.string(forKey: "provider") {
-            provider = saved
-            model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
+            let resolved = BrainLaunch.provider(named: saved, custom: custom)
+            let restoredProvider: String
+            let restoredModel: String
+            // A saved label that the old custom slot used before it was renamed
+            // on migration: the built-in that took the label wins. The saved
+            // model belonged to the old custom slot (a different endpoint), so
+            // start the built-in on its own default model, and save the
+            // canonical provider label so the pickers show the selection.
+            if let migratedFrom = loadedCustom.migratedFrom, !resolved.custom,
+               saved.caseInsensitiveCompare(migratedFrom) == .orderedSame {
+                restoredProvider = resolved.name
+                restoredModel = resolved.defaultModel
+                d.set(restoredProvider, forKey: "provider")
+                d.set(restoredModel, forKey: "model")
+            } else {
+                let alias = saved.caseInsensitiveCompare(CustomProvider.vendor) == .orderedSame
+                restoredProvider = resolved.name.caseInsensitiveCompare(saved) == .orderedSame || (alias && resolved.custom)
+                    ? resolved.name : saved
+                restoredModel = d.string(forKey: "model") ?? resolved.defaultModel
+                if restoredProvider != saved { d.set(restoredProvider, forKey: "provider") }
+            }
+            provider = restoredProvider
+            model = restoredModel
         } else if Self.existingInstall(d) {
             // An install from before the first-model pick saved the provider
             // only when it changed: its implicit choice was OpenAI. Keep it
@@ -482,7 +514,7 @@ final class AppState: ObservableObject {
             // in pickFirstModel). Nothing is sent before the disclosure names
             // this provider's company.
             let first = ModelChoice.firstWorking(keySaved: { AppState.keyPresence.has($0) }, chatgpt: .unchecked,
-                                                 ollamaModels: [])
+                                                 ollamaModels: [], custom: custom)
             provider = first.provider
             model = first.model
             // didSet does not run in init: save the pick, or the next launch
@@ -544,7 +576,17 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
-    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
+    /// The pickers' provider list, with the configured custom slot included.
+    var availableProviders: [BrainLaunch.Provider] { BrainLaunch.providers(custom: customProvider) }
+
+    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model, custom: customProvider) }
+
+    /// Non-secret environment for the brain we start: a custom provider's base
+    /// URL becomes FREEFALL_CUSTOM_BASE_URL (the same rule the brain reads).
+    var customEnvironment: [String: String] {
+        guard let cp = customProvider else { return [:] }
+        return [CustomProvider.baseURLEnvVar: cp.baseURL]
+    }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
@@ -584,7 +626,7 @@ final class AppState: ObservableObject {
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
-                              baseURL: { self.brainBaseURL(vendor: $0) })
+                              baseURL: { self.brainBaseURL(vendor: $0) }, custom: customProvider)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -610,12 +652,13 @@ final class AppState: ObservableObject {
     /// its config file); nil for the company's own API. The onboarding key
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
-        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        if vendor == CustomProvider.vendor, let cp = customProvider { return cp.baseURL }
+        return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL, custom: customProvider)
     }
 
     var disclosureText: String {
@@ -683,14 +726,16 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider),
+                                     custom: customProvider)
     }
 
     /// What to say when the app uses a brain it did not start.
     var externalBrainNote: String {
-        let account = BrainLaunch.provider(named: provider).keyAccount
+        let account = BrainLaunch.provider(named: provider, custom: customProvider).keyAccount
         return BrainLaunch.externalBrainNote(brainURL: brainURL, provider: provider,
-                                             keySaved: account.map { KeychainStore.has(account: $0) } ?? false)
+                                             keySaved: account.map { KeychainStore.has(account: $0) } ?? false,
+                                             custom: customProvider)
     }
 
     /// Checks this app's own permissions for a request, records what it found
@@ -714,8 +759,9 @@ final class AppState: ObservableObject {
 
     /// Writes the status file `freefall-client doctor` reads (no keys, no text).
     func recordStatus(_ permissions: InputReadiness.Permissions? = nil) {
-        let account = BrainLaunch.provider(named: provider).keyAccount
-        let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
+        let p = BrainLaunch.provider(named: provider, custom: customProvider)
+        let key = p.keyRequired ? (p.keyAccount.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed")
+            : "not-needed"
         recordReadiness(InputReadiness.Status(checkedAt: Date(), appPath: Bundle.main.bundlePath,
                                               permissions: permissions ?? currentPermissions(), provider: provider,
                                               modelKey: key, talkShortcutProblem: shortcutNote))
@@ -723,8 +769,8 @@ final class AppState: ObservableObject {
 
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
-        let p = BrainLaunch.provider(named: provider)
-        guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
+        let p = BrainLaunch.provider(named: provider, custom: customProvider)
+        guard let account = p.keyAccount, p.keyRequired, !keyIsSaved(account) else { return nil }
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
@@ -813,6 +859,7 @@ final class AppState: ObservableObject {
         let accounts = self.brainAccounts
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
+                          environment: self.firstLook ? [:] : self.customEnvironment,
                           keys: { read(accounts) }, done: done)
     }
 
@@ -871,7 +918,7 @@ final class AppState: ObservableObject {
             useDemoModel()
         } else {
             provider = name
-            model = ModelChoice.preselectedModel(provider: name)
+            model = ModelChoice.preselectedModel(provider: name, custom: customProvider)
         }
         applyBrainSettings()
     }
@@ -1056,6 +1103,37 @@ final class AppState: ObservableObject {
     func useDemoModel() {
         provider = "Demo"
         model = BrainLaunch.provider(named: "Demo").defaultModel
+    }
+
+    // MARK: - Custom provider (Settings > Models)
+
+    /// Save the custom provider slot (or update it). When it is the selected
+    /// provider, its label and default model follow, and the brain restarts
+    /// so it gets the new base URL.
+    func saveCustomProvider(_ cp: CustomProvider) {
+        let old = customProvider
+        AppState.keyPresence.clear()
+        if cp != old { customProvider = cp }  // didSet persists to UserDefaults
+        if provider == old?.displayName || provider.caseInsensitiveCompare(CustomProvider.vendor) == .orderedSame {
+            provider = cp.displayName
+            if model.isEmpty || model == old?.defaultModel { model = cp.defaultModel }
+        }
+        applyBrainSettings()
+    }
+
+    /// Remove the custom provider slot and its key. The selected model falls
+    /// back to the usual default (OpenRouter) so nothing keeps pointing at a
+    /// provider that is no longer configured.
+    func removeCustomProvider() {
+        guard let old = customProvider else { return }
+        customProvider = nil
+        AppState.keyPresence.clear()
+        KeychainStore.delete(account: CustomProvider.keyAccount)
+        if provider == old.displayName || provider.caseInsensitiveCompare(CustomProvider.vendor) == .orderedSame {
+            provider = ModelChoice.defaultProvider
+            model = ModelChoice.preselectedModel(provider: provider, custom: nil)
+        }
+        applyBrainSettings()
     }
 
     /// A safe first run: a dry-run session (nothing is posted to any app) with

@@ -1,5 +1,7 @@
 """OpenAI-compatible Chat Completions streaming: Ollama, LM Studio, vLLM, any
-server that speaks /v1/chat/completions. OpenRouter subclasses this."""
+server that speaks /v1/chat/completions, and user-defined custom vendors (a
+vendor with a base URL configured and no built-in adapter). OpenRouter
+subclasses this."""
 
 from __future__ import annotations
 
@@ -131,8 +133,10 @@ def is_ollama(vendor: str, base_url: str) -> bool:
         return False
 
 
-def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompatibleProvider:
-    key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
+def create(model: str, config, vendor: str = "openai-compatible", custom: bool = False) -> OpenAICompatibleProvider:
+    # lmstudio and vllm keep sharing OPENAI_COMPATIBLE_API_KEY as before; a
+    # custom vendor reads its own `<VENDOR>_API_KEY` (or [keys] override).
+    key_vendor = vendor if (custom or vendor in config.key_envs) else "openai-compatible"
     base_url = config.base_url(vendor)
     think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
     return OpenAICompatibleProvider(

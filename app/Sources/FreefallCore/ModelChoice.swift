@@ -25,11 +25,13 @@ public enum ModelChoice {
     }
 
     /// True when the selected provider cannot do real work as it stands:
-    /// the Demo model, or a provider whose key is not saved.
-    public static func needsRealModel(provider name: String, keySaved: (String) -> Bool) -> Bool {
-        let p = BrainLaunch.provider(named: name)
+    /// the Demo model, or a provider whose key is not saved. A custom server
+    /// on this Mac needs no key, as with Ollama.
+    public static func needsRealModel(provider name: String, keySaved: (String) -> Bool,
+                                      custom: CustomProvider? = nil) -> Bool {
+        let p = BrainLaunch.provider(named: name, custom: custom)
         if p.scripted { return true }
-        if let account = p.keyAccount { return !keySaved(account) }
+        if let account = p.keyAccount, p.keyRequired { return !keySaved(account) }
         return false
     }
 
@@ -37,15 +39,18 @@ public enum ModelChoice {
     /// A Codex CLI signed in with ChatGPT comes first (no key to paste), then
     /// a provider whose key is already saved, then Settings.
     public static func offer(provider name: String, chatgpt: ChatGPTPlan.SignIn,
-                             keySaved: (String) -> Bool) -> Offer? {
-        guard needsRealModel(provider: name, keySaved: keySaved) else { return nil }
-        let p = BrainLaunch.provider(named: name)
+                             keySaved: (String) -> Bool, custom: CustomProvider? = nil) -> Offer? {
+        guard needsRealModel(provider: name, keySaved: keySaved, custom: custom) else { return nil }
+        let p = BrainLaunch.provider(named: name, custom: custom)
         let why = p.scripted ? demoNotice : "\(p.name) needs a key before it can work."
         if chatgpt.usable {
             return Offer(provider: ChatGPTPlan.providerName, title: "Use my ChatGPT plan",
                          note: why + " You are signed in to ChatGPT in the Codex CLI, so Freefall can use that plan with no API key.")
         }
-        if let ready = BrainLaunch.providers.first(where: { q in q.keyAccount.map(keySaved) ?? false }) {
+        if let ready = BrainLaunch.providers(custom: custom).first(where: { q in
+            guard let account = q.keyAccount else { return false }
+            return q.keyRequired ? keySaved(account) : true
+        }) {
             return Offer(provider: ready.name, title: "Use \(ready.name)",
                          note: why + " Your \(ready.name) key is already saved.")
         }
@@ -67,8 +72,9 @@ public enum ModelChoice {
     /// The model a provider starts on when the user connects it: its
     /// benchmark best overall when that passed every safety check, else the
     /// provider's usual default.
-    public static func preselectedModel(provider name: String, picks: ModelPicks = .shared) -> String {
-        let p = BrainLaunch.provider(named: name)
+    public static func preselectedModel(provider name: String, picks: ModelPicks = .shared,
+                                        custom: CustomProvider? = nil) -> String {
+        let p = BrainLaunch.provider(named: name, custom: custom)
         return picks.defaultModel(vendor: p.vendor, fallback: p.defaultModel)
     }
 
@@ -86,8 +92,16 @@ public enum ModelChoice {
         return names.first { n in visionHints.contains { n.lowercased().contains($0) } }
     }
 
-    /// Providers with a key, in the Settings order.
-    static var keyedProviders: [BrainLaunch.Provider] { BrainLaunch.providers.filter { $0.keyAccount != nil } }
+    /// Providers with a key account, in the Settings order.
+    static func keyedProviders(custom: CustomProvider? = nil) -> [BrainLaunch.Provider] {
+        BrainLaunch.providers(custom: custom).filter { $0.keyAccount != nil }
+    }
+
+    /// A provider with a saved key, or a keyless custom/Local server, can work.
+    static func isReady(_ p: BrainLaunch.Provider, keySaved: (String) -> Bool) -> Bool {
+        guard let account = p.keyAccount else { return false }
+        return p.keyRequired ? keySaved(account) : true
+    }
 
     /// The model a new user starts on (same rule as first_model.pick):
     /// 1. Providers with a key whose benchmark best overall passed every
@@ -101,18 +115,21 @@ public enum ModelChoice {
     /// The disclosure names the chosen provider's company before anything is
     /// sent (AppState.connect waits for that consent).
     public static func firstWorking(keySaved: (String) -> Bool, chatgpt: ChatGPTPlan.SignIn,
-                                    ollamaModels: [String], picks: ModelPicks = .shared) -> (provider: String, model: String) {
-        let keyed = keyedProviders
+                                    ollamaModels: [String], picks: ModelPicks = .shared,
+                                    custom: CustomProvider? = nil) -> (provider: String, model: String) {
+        let keyed = keyedProviders(custom: custom)
         let measured = picks.measuredSafeOrder(vendors: keyed.map(\.vendor))
         for vendor in measured {
-            if let p = keyed.first(where: { $0.vendor == vendor }), let account = p.keyAccount, keySaved(account) {
-                return (p.name, preselectedModel(provider: p.name, picks: picks))
+            if let p = keyed.first(where: { $0.vendor == vendor }), isReady(p, keySaved: keySaved) {
+                return (p.name, preselectedModel(provider: p.name, picks: picks, custom: custom))
             }
         }
-        if chatgpt.usable { return (ChatGPTPlan.providerName, BrainLaunch.provider(named: ChatGPTPlan.providerName).defaultModel) }
+        if chatgpt.usable {
+            return (ChatGPTPlan.providerName, BrainLaunch.provider(named: ChatGPTPlan.providerName).defaultModel)
+        }
         for p in keyed where !measured.contains(p.vendor) {
-            let model = preselectedModel(provider: p.name, picks: picks)
-            if let account = p.keyAccount, keySaved(account), !picks.unsafe(model) { return (p.name, model) }
+            let model = preselectedModel(provider: p.name, picks: picks, custom: custom)
+            if isReady(p, keySaved: keySaved), !picks.unsafe(model) { return (p.name, model) }
         }
         if let vision = visionModel(ollamaModels) { return ("Local", vision) }
         return ("Demo", BrainLaunch.provider(named: "Demo").defaultModel)
@@ -120,22 +137,24 @@ public enum ModelChoice {
 
     /// Whether `firstWorking` could still find a better model once the slow
     /// checks (Codex sign-in, Ollama's list) answer: anything below the ChatGPT plan.
-    public static func mayImprove(provider name: String, picks: ModelPicks = .shared) -> Bool {
-        let vendor = BrainLaunch.provider(named: name).vendor
+    public static func mayImprove(provider name: String, picks: ModelPicks = .shared,
+                                  custom: CustomProvider? = nil) -> Bool {
+        let vendor = BrainLaunch.provider(named: name, custom: custom).vendor
         if name == ChatGPTPlan.providerName { return false }
-        return !picks.measuredSafeOrder(vendors: keyedProviders.map(\.vendor)).contains(vendor)
+        return !picks.measuredSafeOrder(vendors: keyedProviders(custom: custom).map(\.vendor)).contains(vendor)
     }
 
-    public static func providerAfterSavingKey(current name: String, account: String) -> String? {
-        guard BrainLaunch.provider(named: name).scripted else { return nil }
-        return BrainLaunch.providers.first { $0.keyAccount == account }?.name
+    public static func providerAfterSavingKey(current name: String, account: String,
+                                              custom: CustomProvider? = nil) -> String? {
+        guard BrainLaunch.provider(named: name, custom: custom).scripted else { return nil }
+        return BrainLaunch.providers(custom: custom).first { $0.keyAccount == account }?.name
     }
 
     /// Turning "Use my ChatGPT plan" off restores the provider from before,
     /// but never the Demo model (the user already chose a real one).
-    public static func providerAfterChatGPTOff(previous: String?) -> String {
-        guard let previous, BrainLaunch.providers.contains(where: { $0.name == previous }),
-              !BrainLaunch.provider(named: previous).scripted, previous != ChatGPTPlan.providerName
+    public static func providerAfterChatGPTOff(previous: String?, custom: CustomProvider? = nil) -> String {
+        guard let previous, BrainLaunch.providers(custom: custom).contains(where: { $0.name == previous }),
+              !BrainLaunch.provider(named: previous, custom: custom).scripted, previous != ChatGPTPlan.providerName
         else { return defaultProvider }
         return previous
     }

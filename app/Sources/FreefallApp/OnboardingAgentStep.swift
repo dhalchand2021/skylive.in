@@ -17,8 +17,20 @@ extension OnboardingView {
         ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
     ]
 
-    var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
-    var hasKey: Bool { chosen.keyAccount.map { state.keyIsSaved($0) } ?? true }
+    /// Built-in providers plus the custom OpenAI-compatible slot when one is
+    /// configured in Settings > Models.
+    var manualProviderChoices: [(value: String, title: String)] {
+        var out = Self.manualProviders
+        if let cp = state.customProvider { out.append((cp.displayName, cp.displayName)) }
+        return out
+    }
+
+    var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider, custom: state.customProvider) }
+    var hasKey: Bool {
+        guard let account = chosen.keyAccount, chosen.keyRequired else { return true }
+        return state.keyIsSaved(account)
+    }
+    var isManualProvider: Bool { manualProviderChoices.contains { $0.value == state.provider } }
 
     var checkingAccounts: Bool { state.agentAccounts.isEmpty || state.agentAccounts.values.contains(.checking) }
     var signedInCLIs: [AgentCLI] { AgentAccounts.signedIn(state.agentAccounts) }
@@ -27,17 +39,18 @@ extension OnboardingView {
     /// set up (its key saved, or Ollama). A first run on the default provider
     /// with no key and a signed-in account keeps it folded: the account comes first.
     var showManual: Bool {
-        let manual = Self.manualProviders.contains { $0.value == state.provider }
-        return manualOpen ?? (signedInCLIs.isEmpty && !checkingAccounts || manual && hasKey)
+        manualOpen ?? (signedInCLIs.isEmpty && !checkingAccounts || isManualProvider && hasKey)
     }
 
     /// Who receives data with this provider, from the same rule as the
     /// disclosure (Live off, as it is during setup).
     func dataLine(_ provider: String) -> String {
-        let model = provider == state.provider ? state.model : ModelChoice.preselectedModel(provider: provider)
+        let model = provider == state.provider ? state.model
+            : ModelChoice.preselectedModel(provider: provider, custom: state.customProvider)
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
-                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
+                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal,
+                                      custom: state.customProvider)
         return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
     }
 
@@ -221,9 +234,9 @@ extension OnboardingView {
                        value: showManual ? "Open" : "Closed")
             if showManual {
                 VStack(alignment: .leading, spacing: 10) {
-                    OBSegments(label: "Provider", options: Self.manualProviders,
+                    OBSegments(label: "Provider", options: manualProviderChoices,
                                selection: Binding(get: { state.provider }, set: { pick($0) }))
-                    if Self.manualProviders.contains(where: { $0.value == state.provider }) {
+                    if isManualProvider {
                         if state.provider == "Local" {
                             Text(BrainLaunch.localPullHint(model: state.model))
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
@@ -231,7 +244,7 @@ extension OnboardingView {
                             keyRow
                         }
                         modelRow
-                        ModelPicksNote(provider: state.provider, model: state.model)
+                        ModelPicksNote(provider: state.provider, model: state.model, custom: state.customProvider)
                         Text(dataLine(state.provider)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
                     }
                     if !state.chatgptSignIn.usable, state.chatgptSignIn != .unchecked, state.chatgptSignIn != .missing {
@@ -289,7 +302,9 @@ extension OnboardingView {
                 Label("Could not save to Keychain. Try again.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(OB.ink)
             }
-            Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
+            Text(chosen.custom
+                 ? "Your key for \(chosen.name), if it needs one. Kept as \(account) in your login Keychain."
+                 : "Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
                 .font(.callout).foregroundStyle(OB.ink2)
         }
     }
@@ -318,8 +333,9 @@ extension OnboardingView {
         let provider = chosen.name, key = keyDraft.value
         keyCheck = .checking
         Task { @MainActor in
-            // Where the brain will send this key: a custom base URL (a gateway) when one is set.
-            let base = KeyCheck.vendor(provider: provider).flatMap { state.brainBaseURL(vendor: $0) }
+            // Where the brain will send this key: a custom base URL (a gateway)
+            // when one is set, or the custom provider's own endpoint.
+            let base = chosen.baseURL ?? KeyCheck.vendor(provider: provider).flatMap { state.brainBaseURL(vendor: $0) }
             let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
             let verdict = await KeyCheck.check(provider: provider, key: key, baseURL: base, allowCleartext: cleartext,
                                                send: Self.send)

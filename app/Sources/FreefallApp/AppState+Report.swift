@@ -16,7 +16,7 @@ extension AppState {
     }
 
     func reportFacts(now: Date = Date()) -> DiagnosticReport.Facts {
-        let account = BrainLaunch.provider(named: provider).keyAccount
+        let account = BrainLaunch.provider(named: provider, custom: customProvider).keyAccount
         let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
         let brainState: String = switch status {
         case .off: "off"
@@ -39,7 +39,7 @@ extension AppState {
     /// every saved key, not only the current brain's, since brain.1-3.log may
     /// come from a brain that used another provider.
     func diagnosticReport() -> String {
-        let secrets = Array(brainKeys(BrainLaunch.everyKeyAccount(stored: savedKeyAccounts())).values)
+        let secrets = Array(brainKeys(BrainLaunch.everyKeyAccount(stored: savedKeyAccounts(), custom: customProvider)).values)
         return DiagnosticReport.text(reportFacts(), logs: brainLogsForReport(), secrets: secrets)
     }
 

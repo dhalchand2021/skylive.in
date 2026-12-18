@@ -94,9 +94,20 @@ public enum KeyCheck {
     public static func plan(provider: String, key: String, baseURL: String? = nil,
                             allowCleartext: Bool = false) -> Plan {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !k.isEmpty, let r = route(provider) else { return .none }
-        let custom = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        guard !k.isEmpty else { return .none }
+        let custom = CustomProvider.normalizeBaseURL(baseURL ?? "")
+        // A custom provider (display name or vendor "custom") has no built-in
+        // route: its base URL is the only address, checked the same way as a
+        // built-in provider pointed at a custom base URL (GET <base>/models).
+        guard let r = route(provider) else {
+            guard !custom.isEmpty else { return .none }
+            guard brainAllows(baseURL: custom, allowCleartext: allowCleartext),
+                  let url = URL(string: custom + "/models") else { return .saveUnchecked }
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            req.httpMethod = "GET"
+            req.setValue("Bearer \(k)", forHTTPHeaderField: "Authorization")
+            return .send(req, custom: true)
+        }
         let isCustom = !custom.isEmpty && custom != r.base
         if isCustom && !brainAllows(baseURL: custom, allowCleartext: allowCleartext) { return .saveUnchecked }
         guard let url = URL(string: (isCustom ? custom : r.base) + r.path) else { return .saveUnchecked }

@@ -12,8 +12,35 @@ public enum BrainLaunch {
         public let keyAccount: String?  // Keychain account = env var name
         public let defaultModel: String
         public let keyHint: String  // where to get a key, plain words
+        /// The endpoint of a custom OpenAI-compatible provider (`custom:...`);
+        /// nil for the built-in providers, whose URLs live in the brain.
+        public let baseURL: String?
+
+        public init(name: String, vendor: String, keyAccount: String?, defaultModel: String, keyHint: String,
+                    baseURL: String? = nil) {
+            self.name = name
+            self.vendor = vendor
+            self.keyAccount = keyAccount
+            self.defaultModel = defaultModel
+            self.keyHint = keyHint
+            self.baseURL = baseURL
+        }
+
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
+
+        /// A user-added OpenAI-compatible provider (the app's "Custom provider" slot).
+        public var custom: Bool { baseURL != nil }
+
+        /// A key is optional for a custom server on this Mac (loopback), as for
+        /// Ollama/LM Studio/vLLM; a hosted custom endpoint needs one.
+        public var keyOptional: Bool {
+            guard let baseURL, let host = URL(string: baseURL)?.host else { return false }
+            return Disclosure.isLoopback(host: host)
+        }
+
+        /// True when the provider cannot work until its key is saved.
+        public var keyRequired: Bool { keyAccount != nil && !keyOptional }
     }
 
     /// What a change of provider, model or key does to a running setup.
@@ -62,18 +89,28 @@ public enum BrainLaunch {
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
 
+    /// The provider list with the configured custom slot (if any), before
+    /// ChatGPT plan and Demo so it reads as a model provider.
+    public static func providers(custom: CustomProvider?) -> [Provider] {
+        guard let custom else { return providers }
+        let tailStart = providers.firstIndex { $0.name == ChatGPTPlan.providerName || $0.scripted } ?? providers.endIndex
+        return Array(providers[..<tailStart]) + [custom.provider] + Array(providers[tailStart...])
+    }
+
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the
     /// brain uses for push-to-talk speech-to-text and the safety checker (it
     /// falls back to an offline checker without one). Other saved keys stay
     /// in the Keychain.
-    public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
+    public static func brainKeyAccounts(provider name: String, liveProvider: String,
+                                        custom: CustomProvider? = nil) -> [String] {
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY", "gemini-duplex": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
                        "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        for a in [provider(named: name, custom: custom).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 })
+        where !out.contains(a) {
             out.append(a)
         }
         return out
@@ -97,11 +134,15 @@ public enum BrainLaunch {
     /// leaves a brain with stale keys behind. A brain started by hand keeps
     /// its own environment; this is only the app's launch.
     public static func childEnvironment(base: [String: String], keys: [String: String],
-                                        ownerToken: String? = nil) -> [String: String] {
+                                        ownerToken: String? = nil,
+                                        extra: [String: String] = [:]) -> [String: String] {
         var env = base.filter { !isInheritedAPIKeyEnv($0.key) }
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
+        // Non-secret settings the app owns (a custom provider's base URL)
+        // override whatever the shell the app was opened from had.
+        for (k, v) in extra where !v.isEmpty { env[k] = v }
         if let ownerToken { env[ownerTokenEnv] = ownerToken }
         env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
         env["FREEFALL_EXIT_WITH_APP"] = "1"
@@ -180,8 +221,9 @@ public enum BrainLaunch {
 
     /// Plain words when the app talks to a brain it did not start: keys saved
     /// in the app are not pushed to it.
-    public static func externalBrainNote(brainURL: String, provider name: String, keySaved: Bool) -> String {
-        let p = provider(named: name)
+    public static func externalBrainNote(brainURL: String, provider name: String, keySaved: Bool,
+                                         custom: CustomProvider? = nil) -> String {
+        let p = provider(named: name, custom: custom)
         var note = "Using the brain already running at \(brainURL)."
         if let account = p.keyAccount, keySaved {
             note += " Your \(p.name) key is saved in Freefall, but this brain was started outside the app and uses its own environment (\(account))."
@@ -264,15 +306,25 @@ public enum BrainLaunch {
     /// Live models' and any other the app stored (`stored`, read from the
     /// Keychain). A report scrubs them all: an older brain log may come from
     /// another provider than the one selected now.
-    public static func everyKeyAccount(stored: [String]) -> [String] {
+    public static func everyKeyAccount(stored: [String], custom: CustomProvider? = nil) -> [String] {
         var out: [String] = []
-        let known = providers.compactMap(\.keyAccount) + ["GEMINI_API_KEY", "OPENAI_API_KEY"]
+        let customAccount = custom == nil ? [] : [CustomProvider.keyAccount]
+        let known = providers.compactMap(\.keyAccount) + ["GEMINI_API_KEY", "OPENAI_API_KEY"] + customAccount
         for a in known + stored where !a.isEmpty && !out.contains(a) { out.append(a) }
         return out
     }
 
-    public static func provider(named name: String) -> Provider {
-        providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
+    public static func provider(named name: String, custom: CustomProvider? = nil) -> Provider {
+        // Built-in providers always win over a custom slot with the same label
+        // (a saved custom name can become a built-in in a later release).
+        if let builtIn = providers.first(where: { $0.name.lowercased() == name.lowercased() }) {
+            return builtIn
+        }
+        if let custom, name.caseInsensitiveCompare(custom.displayName) == .orderedSame
+            || name.caseInsensitiveCompare(CustomProvider.vendor) == .orderedSame {
+            return custom.provider
+        }
+        return providers[0]
     }
 
     /// What to run once before the Local model works: the exact `ollama pull`
@@ -288,8 +340,8 @@ public enum BrainLaunch {
     }
 
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
-    public static func spec(provider name: String, model: String) -> String {
-        let p = provider(named: name)
+    public static func spec(provider name: String, model: String, custom: CustomProvider? = nil) -> String {
+        let p = provider(named: name, custom: custom)
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         return "\(p.vendor):\(m.isEmpty ? p.defaultModel : m)"
     }

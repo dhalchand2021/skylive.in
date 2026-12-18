@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__, app_status
-from .config import Config, ConfigError, load_config, split_spec
+from .config import DEFAULT_BASE_URLS, DEFAULT_KEY_ENVS, Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -112,6 +112,14 @@ def _config_from_args(args) -> Config:
     return cfg
 
 
+def _key_env_display(cfg: Config, vendor: str) -> str:
+    """The env var name a key vendor reads in sentences (never a value)."""
+    if vendor in KEY_ENV_FOR:
+        return KEY_ENV_FOR[vendor]
+    names = cfg.key_env_names(vendor)
+    return names[0] if names else f"a {vendor} key"
+
+
 def _key_vendor(spec: str) -> str | None:
     """The vendor whose key a spec needs (None = no key needed)."""
     vendor, rest = split_spec(spec)
@@ -156,9 +164,21 @@ def _key_vendor(spec: str) -> str | None:
     }.get(vendor, vendor)
 
 
+def _is_local_custom(cfg: Config, spec: str) -> bool:
+    """A custom OpenAI-compatible provider (`vendor:model` with a base URL the
+    brain does not know built in) on this computer: no key required."""
+    from .providers import VENDORS
+    from .safety.egress import is_local
+
+    vendor, _ = split_spec(spec)
+    return vendor not in VENDORS and bool(cfg.base_url_unchecked(vendor)) and is_local("provider", spec, cfg)
+
+
 def _vendor_has_key(cfg: Config, spec: str) -> bool:
     key_vendor = _key_vendor(spec)
-    return key_vendor is None or cfg.api_key(key_vendor) is not None
+    if key_vendor is None or cfg.api_key(key_vendor) is not None:
+        return True
+    return _is_local_custom(cfg, spec)
 
 
 # ---------------------------------------------------------------------- doctor
@@ -279,11 +299,16 @@ def _ping_specs(cfg: Config) -> list[str]:
 
     # Match adapters, not keys: Gemini Live shares a key with the text adapter.
     selected, _ = split_spec(cfg.provider)
-    return [
+    specs = [
         cfg.provider if VENDORS.get(selected) == VENDORS[vendor] else default
         for vendor, default in DEFAULT_PING_MODELS.items()
         if cfg.api_key(vendor)
     ]
+    # A custom OpenAI-compatible provider has no default ping model of its
+    # own: ping the configured spec so `doctor --ping` covers it too.
+    if selected not in VENDORS and cfg.provider not in specs:
+        specs.append(cfg.provider)
+    return specs
 
 
 async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
@@ -440,10 +465,10 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
     """Plain words: the selected model, and whether its key is available. Never a key value."""
     lines = []
     key_vendor = _key_vendor(cfg.provider)
-    if key_vendor is None:
+    if key_vendor is None or (_is_local_custom(cfg, cfg.provider) and cfg.api_key_source(key_vendor) is None):
         lines.append(f"Selected model: {cfg.provider} (needs no key)")
     else:
-        env = " or ".join(cfg.key_envs.get(key_vendor, [])) or f"a {key_vendor} key"
+        env = " or ".join(cfg.key_env_names(key_vendor)) or f"a {key_vendor} key"
         src = cfg.api_key_source(key_vendor)
         lines.append(
             f"Selected model: {cfg.provider}. Its key {env} is available here (from ${src})."
@@ -452,9 +477,16 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
             "request to a brain started here fails."
         )
     if app_provider:
-        account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
+        app_key = APP_PROVIDERS.get(app_provider.lower())
+        account = KEY_ENV_FOR.get(app_key or "")
         if account is None:
-            lines.append(f"Freefall.app uses {app_provider}, which needs no key.")
+            if app_provider.lower() in {"local", "demo", "chatgpt plan", "chatgpt"} or app_key is not None:
+                lines.append(f"Freefall.app uses {app_provider}, which needs no key.")
+            else:
+                lines.append(
+                    f"Freefall.app uses {app_provider} (a custom provider). Its key stays in the app's "
+                    "Keychain and goes only to the brain the app starts."
+                )
         elif app_key_saved:
             lines.append(
                 f"Freefall.app uses {app_provider}. Its key {account} is saved in the Keychain and goes "
@@ -587,7 +619,7 @@ def _model_fixes(
         # The key's vendor, not the spec's: claude:... and openai-responses:...
         # need the Anthropic and OpenAI keys the app's providers use.
         key_vendor = _key_vendor(cfg.provider) or vendor
-        env = KEY_ENV_FOR.get(key_vendor, f"the {key_vendor} key")
+        env = _key_env_display(cfg, key_vendor)
         alt = next((DEFAULT_PING_MODELS[v] for v in DEFAULT_PING_MODELS if v in key_vendors), None)
         hint = f", or use a model you have a key for: --provider {alt}" if alt else ""
         fix = f"The configured model {cfg.provider} needs {env}, which is not set. Set {env} in your environment{hint}."
@@ -626,7 +658,8 @@ def doctor_notes(cfg: Config) -> list[str]:
     if not _vendor_has_key(cfg, cfg.decider):
         # The variable this checker reads (GEMINI_API_KEY for gemini-decision).
         vendor = _key_vendor(cfg.decider) or "openai"
-        env = (cfg.key_envs.get(vendor) or [KEY_ENV_FOR.get(vendor, "OPENAI_API_KEY")])[0]
+        names = cfg.key_env_names(vendor)
+        env = names[0] if names else KEY_ENV_FOR.get(vendor, "OPENAI_API_KEY")
         notes.append(
             f"The safety checker {cfg.decider} has no key, so Freefall uses the offline 'local' checker. "
             f"That works; set {env} for a smarter one."
@@ -694,7 +727,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         fix = None
         if missing:
             fix = (
-                f"Voice uses {cfg.stt}, which needs {KEY_ENV_FOR.get(key, 'a ' + key + ' key')}. Set it, or keep "
+                f"Voice uses {cfg.stt}, which needs {_key_env_display(cfg, key)}. Set it, or keep "
                 "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
             )
         return line, fix
@@ -761,6 +794,24 @@ def _port_open(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+def _custom_vendors(cfg: Config) -> list[str]:
+    """Custom OpenAI-compatible vendor names with a base URL configured.
+
+    They are not in `providers.VENDORS`: any vendor with `[base_urls]` or
+    FREEFALL_<VENDOR>_BASE_URL set resolves to the OpenAI-compatible adapter.
+    """
+    from .providers import VENDORS
+
+    names = set(cfg.base_urls)
+    prefix, suffix = "FREEFALL_", "_BASE_URL"
+    for env in os.environ:
+        if env.startswith(prefix) and env.endswith(suffix) and len(env) > len(prefix) + len(suffix):
+            names.add(env[len(prefix) : -len(suffix)].lower().replace("_", "-"))
+    names.add(split_spec(cfg.provider)[0])
+    builtins = set(VENDORS) | set(DEFAULT_BASE_URLS) | set(DEFAULT_KEY_ENVS) | {"nemotron"}
+    return sorted(v for v in names if v and v not in builtins and cfg.base_url_unchecked(v))
+
+
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
@@ -790,7 +841,7 @@ def cmd_doctor(args) -> int:
         print(f"\nDisplays: error {exc}")
     print()
     print_report("Provider keys (env var names only, values never printed):")
-    for vendor in (
+    builtin_vendors = [
         "openai",
         "anthropic",
         "gemini",
@@ -800,9 +851,16 @@ def cmd_doctor(args) -> int:
         "openai-compatible",
         "typesafe",
         "deepgram",
-    ):
+    ]
+    custom_vendors = _custom_vendors(cfg)
+    for vendor in builtin_vendors + custom_vendors:
         src = cfg.api_key_source(vendor)
-        status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
+        if src:
+            status = f"found in ${src}"
+        elif vendor in custom_vendors and _is_local_custom(cfg, f"{vendor}:probe"):
+            status = "not needed (a server on this Mac)"
+        else:
+            status = "missing (" + " | ".join(cfg.key_env_names(vendor)) + ")"
         print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
     print("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
@@ -847,7 +905,7 @@ def cmd_doctor(args) -> int:
     print_report("Agent CLIs signed in on this Mac (their own status command only):")
     for line in agent_accounts_check():
         print_report(line, first="  ", rest="    ")
-    keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
+    keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)} | {v for v in _custom_vendors(cfg) if cfg.api_key(v)}
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
@@ -1723,7 +1781,7 @@ def serve_notes(cfg: Config) -> list[str]:
     from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):
-        env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")
+        env = _key_env_display(cfg, key_vendor or "")
         if from_app is not None:
             notes.append(
                 f"model {cfg.provider} needs {env}, which is not saved in Freefall.app: tasks will fail "
@@ -1745,9 +1803,12 @@ def serve_notes(cfg: Config) -> list[str]:
             notes.append(note)
     elif key_vendor is not None:
         src = cfg.api_key_source(key_vendor)
-        supplied = set(filter(None, (from_app or "").split(",")))
-        where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
-        notes.append(f"model {cfg.provider} uses {src}, {where}")
+        if src:
+            supplied = set(filter(None, (from_app or "").split(",")))
+            where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
+            notes.append(f"model {cfg.provider} uses {src}, {where}")
+        else:
+            notes.append(f"model {cfg.provider} needs no key (a server on this computer)")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
     if split_spec(cfg.stt)[0] == LOCAL_VENDOR:

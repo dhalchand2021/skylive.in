@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import re
 from typing import Any
 
 from ..config import Config, ConfigError, split_spec
 from .base import Frame, Message, Provider, ProviderError, StreamTiming, ToolSpec
 
 __all__ = ["get_provider", "VENDORS", "Provider", "Message", "Frame", "ToolSpec", "StreamTiming", "ProviderError"]
+
+# A custom OpenAI-compatible vendor name ("my-gateway", "groq", "custom") as it
+# appears before the colon in a provider spec. It must not look like a path or
+# carry whitespace: it becomes part of env var names and error messages.
+CUSTOM_VENDOR = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 # vendor alias -> module name inside freefall.providers
 VENDORS: dict[str, str] = {
@@ -58,13 +64,23 @@ def get_provider(spec: str, config: Config | None = None) -> Provider:
     config = config or Config()
     vendor, model = split_spec(spec)
     mod_name = VENDORS.get(vendor)
+    custom = False
     if mod_name is None:
-        raise ConfigError(f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}")
+        # Any other vendor name with a base URL configured (in [base_urls] or
+        # FREEFALL_<VENDOR>_BASE_URL) is a custom OpenAI-compatible server.
+        if not CUSTOM_VENDOR.match(vendor) or not config.base_url_unchecked(vendor):
+            raise ConfigError(
+                f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}, or a custom "
+                "OpenAI-compatible vendor with a base URL set (FREEFALL_<VENDOR>_BASE_URL or [base_urls])"
+            )
+        mod_name, custom = "openai_compatible", True
     if not model and vendor not in ("fake", "chatgpt", "codex"):  # chatgpt: = Codex's default model
         raise ConfigError(f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>")
     try:
         module = importlib.import_module(f"{__name__}.{mod_name}")
     except ModuleNotFoundError as exc:
         raise ConfigError(f"provider {vendor!r} is not available in this build ({exc.name})") from exc
-    extra = {"vendor": vendor} if mod_name == "openai_compatible" else {}
+    extra: dict[str, Any] = {"vendor": vendor} if mod_name == "openai_compatible" else {}
+    if custom:
+        extra["custom"] = True
     return instantiate(module, "Provider", model, config, **extra)

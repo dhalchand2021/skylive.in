@@ -14,8 +14,9 @@ the user's own configuration instead of taking the caller's word:
   allows any model of that vendor, and `*` allows any spec (the user opts
   out of the check);
 - local ones that send nothing off this computer: the offline deciders, the
-  scripted `fake` provider, and self-hosted servers (Ollama, LM Studio,
-  vLLM, OpenAI-compatible, Nemotron) whose configured address is loopback.
+  scripted `fake` provider, built-in self-hosted servers (Ollama, LM Studio,
+  vLLM, OpenAI-compatible, Nemotron) and custom OpenAI-compatible vendors
+  whose configured base URL is loopback.
 
 Anything else is refused with a ValueError that says what is allowed. It is
 never replaced by another backend.
@@ -46,6 +47,16 @@ def _loopback_server(cfg: Config, vendor: str) -> bool:
     return _is_loopback(urlsplit(url).hostname)
 
 
+def _self_hosted(cfg: Config, vendor: str) -> bool:
+    """A built-in self-hosted vendor, or a custom OpenAI-compatible one (a
+    vendor name the brain does not know with a base URL configured)."""
+    if vendor in SELF_HOSTED:
+        return True
+    from ..providers import VENDORS
+
+    return vendor not in VENDORS and bool(cfg.base_url_unchecked(vendor))
+
+
 def is_local(kind: str, spec: str, cfg: Config) -> bool:
     """True when `spec` keeps everything on this computer."""
     vendor, rest = split_spec(spec)
@@ -54,10 +65,10 @@ def is_local(kind: str, spec: str, cfg: Config) -> bool:
             return True
         if vendor == "structured":  # structured:<provider spec>
             return bool(rest) and is_local("provider", rest, cfg)
-        return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
+        return _self_hosted(cfg, vendor) and _loopback_server(cfg, vendor)
     if vendor in OFFLINE_PROVIDERS:
         return True
-    return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
+    return _self_hosted(cfg, vendor) and _loopback_server(cfg, vendor)
 
 
 # Speech-to-text that sends no audio anywhere: the scripted fake, and "off"

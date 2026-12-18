@@ -46,11 +46,24 @@ public enum Disclosure {
     }
 
     /// The planner's recipient as people read it: "OpenAI", or for a router
-    /// that passes the request on, "OpenRouter (Google model)".
-    public static func plannerName(provider: String, model: String?) -> String? {
-        guard let company = company(vendor: BrainLaunch.provider(named: provider).vendor) else { return nil }
+    /// that passes the request on, "OpenRouter (Google model)". A custom
+    /// OpenAI-compatible provider is named by the user's label and its host
+    /// ("Groq (api.groq.com)"), or nil when it runs on this Mac (loopback).
+    public static func plannerName(provider: String, model: String?, custom: CustomProvider? = nil) -> String? {
+        let p = BrainLaunch.provider(named: provider, custom: custom)
+        if p.custom, let custom { return customRecipient(custom) }
+        guard let company = company(vendor: p.vendor) else { return nil }
         guard let model, let routed = modelCompany(model), routed != company else { return company }
         return "\(company) (\(routed) model)"
+    }
+
+    /// A custom provider's recipient: "Groq (api.groq.com)" or "the server at
+    /// api.groq.com"; nil for a loopback address (nothing leaves this Mac).
+    public static func customRecipient(_ custom: CustomProvider) -> String? {
+        guard let host = custom.host, !host.isEmpty else { return custom.displayName }
+        if isLoopback(host: host) { return nil }
+        let name = custom.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "the server at \(host)" : "\(name) (\(host))"
     }
 
     /// Brain specs that send nothing anywhere: the offline safety checks, the
@@ -74,15 +87,17 @@ public enum Disclosure {
     /// model the brain runs, a server at a loopback address). A vendor this
     /// list does not know is named by its own id, never left out.
     /// `baseURL`: a self-hosted vendor's address as the brain reads it.
-    public static func recipient(spec: String?, baseURL: (String) -> String? = { _ in nil }) -> String? {
+    public static func recipient(spec: String?, baseURL: (String) -> String? = { _ in nil },
+                                 custom: CustomProvider? = nil) -> String? {
         guard let raw = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         if raw == unknownSpeechSpec { return "an unknown speech-to-text service" }
         let parts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         let vendor = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
         let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
         if offlineSpecs.contains(vendor) { return nil }
-        if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL) }  // structured:<provider spec>
+        if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL, custom: custom) }  // structured:<provider spec>
         if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
+        if let custom, vendor == CustomProvider.vendor { return customRecipient(custom) }
         if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
         guard let company = company(vendor: vendor) else { return vendor }
         if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
@@ -108,17 +123,20 @@ public enum Disclosure {
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
                                   localBaseURL: String? = nil, voiceLocal: Bool = false,
                                   decider: String? = nil,
-                                  brainSpecs: [String] = [], baseURL: (String) -> String? = { _ in nil }) -> [String] {
+                                  brainSpecs: [String] = [], baseURL: (String) -> String? = { _ in nil },
+                                  custom: CustomProvider? = nil) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
-        add(plannerName(provider: provider, model: model))
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        add(plannerName(provider: provider, model: model, custom: custom))
+        if BrainLaunch.provider(named: provider, custom: custom).vendor == "ollama" {
+            add(localServer(baseURL: localBaseURL))
+        }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
         add(deciderCompany(decider))
         if openAIKey { add("OpenAI") }
-        brainSpecs.forEach { add(recipient(spec: $0, baseURL: baseURL)) }
+        brainSpecs.forEach { add(recipient(spec: $0, baseURL: baseURL, custom: custom)) }
         return out
     }
 
@@ -244,9 +262,12 @@ public enum Disclosure {
     /// Who receives per-app notes: the planner only (they go into its prompt),
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.
-    public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
-        return plannerName(provider: provider, model: model)
+    public static func notesRecipient(provider: String, model: String?, localBaseURL: String?,
+                                      custom: CustomProvider? = nil) -> String? {
+        if BrainLaunch.provider(named: provider, custom: custom).vendor == "ollama" {
+            return localServer(baseURL: localBaseURL)
+        }
+        return plannerName(provider: provider, model: model, custom: custom)
     }
 
     /// Per-app notes (Settings > Privacy), in "What leaves your Mac" and the notes section.
@@ -268,10 +289,11 @@ public enum Disclosure {
     /// Turning Live on later asks again with it named (`Consent`).
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
                                 openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                memoryOn: Bool = false, decider: String? = nil) -> String {
+                                memoryOn: Bool = false, decider: String? = nil,
+                                custom: CustomProvider? = nil) -> String {
         firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
                                         openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal,
-                                        decider: decider),
+                                        decider: decider, custom: custom),
                  voiceLocal: voiceLocal, memoryOn: memoryOn)
     }
 

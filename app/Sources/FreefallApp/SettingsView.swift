@@ -175,16 +175,16 @@ struct SettingsView: View {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
                         state.provider = name
-                        state.model = ModelChoice.preselectedModel(provider: name)
+                        state.model = ModelChoice.preselectedModel(provider: name, custom: state.customProvider)
                         state.brainSettingsChanged()
                     })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                        ForEach(state.availableProviders, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
                 }
             }
-            ModelPicksNote(provider: state.provider, model: state.model)
+            ModelPicksNote(provider: state.provider, model: state.model, custom: state.customProvider)
             ChatGPTPlanRow(state: state)
         }
     }
@@ -206,10 +206,17 @@ struct SettingsView: View {
 
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyAccount = "OPENAI_API_KEY"
+    @ViewState var customName = ""
+    @ViewState var customBaseURL = ""
+    @ViewState var customModel = ""
+    @ViewState var customKeyDraft = KeychainDraft()
+    @ViewState var customError: String?
+    @ViewState var customNote: String?
 
     var models: some View {
         Form {
             brainSection
+            customProviderSection
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
@@ -236,6 +243,124 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
+        .onAppear { loadCustomDraft() }
+    }
+
+    // MARK: - Custom OpenAI-compatible provider
+
+    var customKeySaved: Bool {
+        state.customProvider != nil && state.keyIsSaved(CustomProvider.keyAccount)
+    }
+
+    var customProviderSection: some View {
+        Section(header: FormHeader("Custom provider")) {
+            Text("Connect any service that speaks the OpenAI Chat Completions API: its base URL, a model id and its API key. Works with hosted APIs (Groq, Together, Mistral, your own gateway) and local servers (LM Studio, vLLM, Ollama). Screen frames, task text and accessibility text go to this URL.")
+                .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            LabeledContent("Name") {
+                TextField("Custom", text: $customName).textFieldStyle(.roundedBorder).frame(width: 220)
+            }
+            LabeledContent("Base URL") {
+                TextField("https://api.example.com/v1", text: $customBaseURL)
+                    .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 300)
+            }
+            LabeledContent("Model") {
+                TextField("model id", text: $customModel)
+                    .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 300)
+            }
+            if customKeySaved && !customKeyDraft.replacing {
+                LabeledContent("API key") {
+                    HStack(spacing: 8) {
+                        Text("Saved in Keychain").foregroundStyle(P.ink2)
+                        Button("Replace") { customKeyDraft.beginReplacement() }
+                    }
+                }
+            } else {
+                LabeledContent("API key") {
+                    HStack(spacing: 8) {
+                        SecureField(customKeySaved ? "Paste the new key" : "Leave blank for a local server", text: $customKeyDraft.value)
+                            .textFieldStyle(.roundedBorder).frame(width: 220)
+                        if customKeySaved {
+                            Button("Cancel") { customKeyDraft = KeychainDraft() }
+                        }
+                    }
+                }
+            }
+            if let error = customError {
+                Text(error).font(T.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            if let note = customNote {
+                Text(note).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 10) {
+                Button(state.customProvider == nil ? "Save custom provider" : "Update custom provider") { saveCustomProvider() }
+                    .accessibilityHint("Validates the URL and model, saves the key to the login Keychain and restarts the brain if needed")
+                if state.customProvider != nil {
+                    Button("Remove") { removeCustomProvider() }
+                        .accessibilityHint("Removes the custom provider and its saved key")
+                }
+            }
+            Text("The URL must start with https:// (or http:// for a server on this Mac). The key is kept in your login Keychain as \(CustomProvider.keyAccount) and handed only to the brain Freefall starts. A remote custom provider needs a key; a loopback server on this Mac does not.")
+                .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    func loadCustomDraft() {
+        guard let cp = state.customProvider else {
+            customName = ""
+            customBaseURL = ""
+            customModel = ""
+            customKeyDraft = KeychainDraft()
+            return
+        }
+        customName = cp.name
+        customBaseURL = cp.baseURL
+        customModel = cp.defaultModel
+        customKeyDraft = KeychainDraft()
+        customError = nil
+    }
+
+    func saveCustomProvider() {
+        customError = nil
+        customNote = nil
+        let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+        if let problem = CustomProvider.problem(name: customName, baseURL: customBaseURL, model: customModel,
+                                               allowCleartext: cleartext) {
+            customError = problem
+            return
+        }
+        guard let cp = CustomProvider.validated(name: customName, baseURL: customBaseURL, model: customModel,
+                                                allowCleartext: cleartext) else { return }
+        let newKey = customKeyDraft.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keySaved = customKeySaved  // only an existing configured slot may keep its saved key
+        if customKeyDraft.replacing && newKey.isEmpty {
+            customError = "Paste the new key, or Cancel."
+            return
+        }
+        if newKey.isEmpty && !keySaved && !cp.isLoopback {
+            customError = "Enter the provider's API key, or use a local server address on this Mac (no key needed)."
+            return
+        }
+        if !newKey.isEmpty {
+            guard customKeyDraft.save(using: { KeychainStore.save($0, account: CustomProvider.keyAccount) }) else {
+                customError = "Could not save the key to the Keychain. Try again."
+                return
+            }
+        }
+        customKeyDraft = KeychainDraft()
+        state.saveCustomProvider(cp)
+        customName = cp.name
+        customBaseURL = cp.baseURL
+        customModel = cp.defaultModel
+        customNote = state.provider == cp.displayName
+            ? "Saved. Freefall is using \(cp.displayName)."
+            : "Saved. Pick \(cp.displayName) under Provider and model above to use it."
+    }
+
+    func removeCustomProvider() {
+        state.removeCustomProvider()
+        loadCustomDraft()
+        customError = nil
+        customNote = "Custom provider removed."
     }
 
     var safety: some View { Form { safetySection } }

@@ -1090,7 +1090,12 @@ class Session:
 
         vendor = _key_vendor(spec)
         if vendor is not None and self.cfg.api_key(vendor) is None:
-            envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
+            from ..providers import VENDORS
+            from ..safety.egress import is_local
+
+            if vendor not in VENDORS and is_local("provider", spec, self.cfg):
+                return  # a custom OpenAI-compatible server on this computer needs no key
+            envs = self.cfg.key_env_names(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
