@@ -425,20 +425,37 @@ class ProcessTransport(Transport):
         p = self.proc
         if p is None:
             return
-        if p.returncode is None:
-            try:
-                if p.stdin and not p.stdin.is_closing():
-                    p.stdin.close()
-                await asyncio.wait_for(p.wait(), 2)
-            except (asyncio.TimeoutError, ProcessLookupError, OSError):
+        try:
+            if p.returncode is None:
+                try:
+                    if p.stdin and not p.stdin.is_closing():
+                        p.stdin.close()
+                    await asyncio.wait_for(p.wait(), 2)
+                except asyncio.TimeoutError:
+                    try:
+                        p.kill()
+                        await p.wait()
+                    except (ProcessLookupError, OSError):
+                        pass
+                except (ProcessLookupError, OSError):
+                    pass
+        except BaseException:
+            if p.returncode is None:
                 try:
                     p.kill()
-                    await p.wait()
-                except ProcessLookupError:
+                except (ProcessLookupError, OSError):
                     pass
-        _LIVE_PIDS.discard(p.pid)
-        if self._err_task:
-            self._err_task.cancel()
+            raise
+        finally:
+            _LIVE_PIDS.discard(p.pid)
+            await self._stop_stderr()
+
+    async def _stop_stderr(self) -> None:
+        task, self._err_task = self._err_task, None
+        if task is not None:
+            task.cancel()
+            if task is not asyncio.current_task():
+                await asyncio.gather(task, return_exceptions=True)
 
 
 # ------------------------------------------------------------------ JSON-RPC client

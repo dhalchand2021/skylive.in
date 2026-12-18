@@ -478,6 +478,61 @@ def test_codex_close_fails_pending_requests_and_awaits_reader():
     asyncio.run(run())
 
 
+def test_process_transport_close_cancellation_still_kills_child():
+    class Stdin:
+        def __init__(self):
+            self.closed = False
+
+        def is_closing(self):
+            return self.closed
+
+        def close(self):
+            self.closed = True
+
+    class FakeProcess:
+        pid = 424242
+        returncode = None
+
+        def __init__(self):
+            self.stdin = Stdin()
+            self.wait_started = asyncio.Event()
+            self.killed = False
+
+        async def wait(self):
+            self.wait_started.set()
+            await asyncio.sleep(60)
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+
+    async def run():
+        transport = chatgpt.ProcessTransport(["codex", "app-server"], env={})
+        proc = FakeProcess()
+        transport.proc = proc
+        chatgpt._LIVE_PIDS.add(proc.pid)
+        err_started = asyncio.Event()
+
+        async def drain():
+            err_started.set()
+            await asyncio.sleep(60)
+
+        err_task = asyncio.create_task(drain())
+        await err_started.wait()
+        transport._err_task = err_task
+        closing = asyncio.create_task(transport.close())
+        await asyncio.wait_for(proc.wait_started.wait(), 1)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        assert proc.killed
+        assert proc.pid not in chatgpt._LIVE_PIDS
+        assert err_task.done()
+        assert transport._err_task is None
+
+    asyncio.run(run())
+
+
 async def fake_codex(t: MemoryTransport, on_turn):
     while True:
         msg = await t.to_codex.get()
