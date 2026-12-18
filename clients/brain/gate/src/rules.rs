@@ -11,7 +11,10 @@
 
 use std::collections::BTreeSet;
 
-use crate::deny::{deny_text, join_continuations, normalize_for_deny, starts_freefall_agent, windows_deny_text};
+use crate::deny::{
+    DEFENDER_REASON, deny_text, join_continuations, normalize_for_deny, starts_freefall_agent, windows_asks,
+    windows_deny_text,
+};
 
 /// The client's OS (session.create `platform`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,11 +335,17 @@ impl Rules {
         {
             return Some(Verdict::new(Action::Deny, "dangerous shell text"));
         }
-        match starts_freefall_agent(text) {
-            Some(Action::Deny) => Some(Verdict::new(
+        let agent = starts_freefall_agent(text);
+        if agent == Some(Action::Deny) {
+            return Some(Verdict::new(
                 Action::Deny,
                 "starts another Freefall agent with its checks off",
-            )),
+            ));
+        }
+        if self.platform == Platform::Windows && windows_asks(text) {
+            return Some(Verdict::new(Action::Confirm, DEFENDER_REASON));
+        }
+        match agent {
             Some(Action::Confirm) => Some(Verdict::new(Action::Confirm, "starts another Freefall agent")),
             _ => None,
         }

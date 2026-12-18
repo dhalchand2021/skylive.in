@@ -82,7 +82,32 @@ pub fn deny_search(text: &str) -> Result<bool, fancy_regex::Error> {
 /// variables, and caret-stripped text; an error is the backtrack limit, which
 /// [`windows_deny_text`] turns into a deny.
 pub fn windows_search(text: &str) -> Result<bool, fancy_regex::Error> {
-    let re = windows_deny_re();
+    windows_search_with(windows_deny_re(), text)
+}
+
+fn windows_ask_re() -> &'static Fancy {
+    static RE: OnceLock<Fancy> = OnceLock::new();
+    RE.get_or_init(|| {
+        let flags = Flags {
+            ignore_case: true,
+            multiline: false,
+            verbose: false,
+            dotall: false,
+        };
+        build(&translate(pypatterns::WINDOWS_ASK_TEXT, flags))
+    })
+}
+
+/// Python `windows_asks(text)`: changes to Microsoft Defender's protection
+/// (`WINDOWS_ASK_TEXT`, #1797). An engine error asks.
+pub fn windows_asks(text: &str) -> bool {
+    windows_search_with(windows_ask_re(), text).unwrap_or(true)
+}
+
+/// Python `DEFENDER_REASON`.
+pub const DEFENDER_REASON: &str = "changes Microsoft Defender's protection";
+
+fn windows_search_with(re: &Fancy, text: &str) -> Result<bool, fancy_regex::Error> {
     let expanded = cmd_variable_text(text);
     let candidates: Vec<&str> = if expanded != text {
         vec![text, expanded.as_str()]

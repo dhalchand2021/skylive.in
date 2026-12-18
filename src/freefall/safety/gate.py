@@ -410,31 +410,53 @@ def _expand_ps_concat(text: str) -> str:
     return out
 
 
-def windows_deny(text: str) -> bool:
-    """WINDOWS_DENY_TEXT on the raw text, expanded cmd.exe variables,
-    PowerShell call/dot-sourcing expressions (#1694), and again without
-    cmd.exe ^, PowerShell backtick, continuation, and inline quote obfuscation (#607)."""
+WINDOWS_ASK_TEXT = re.compile(
+    r'''\b(?:set|add)-mppreference\b'''
+    r'''|\breg(?:\.exe)?["']?\s++add\b[^;&|\r\n]*windows\s*+defender'''
+    r'''|\b(?:set|new)-itemproperty\b[^;&|\r\n]*windows\s*+defender'''
+    r'''|\bmsft_mppreference\b'''
+    r'''|\bsc(?:\.exe)?["']?\s++(?:["']?\\\\[^\s"'&|;]++["']?\s++)?(?:stop|config|delete)\s++["']?(?:windefend|windows\s++defender\s++antivirus\s++service)\b'''
+    r'''|\b(?:(?:stop|set|suspend)-service|spsv)\b[^;&|\r\n]*\b(?:windefend|windows\s++defender\s++antivirus\s++service)\b'''
+    r'''|\bnet1?(?:\.exe)?["']?\s++stop\s++(?:/y(?:es)?\s++)*+["']?(?:windefend|windows\s++defender\s++antivirus\s++service)\b''',
+    re.I,
+)
+DEFENDER_REASON = "changes Microsoft Defender's protection"
+
+
+def _windows_search(rx: re.Pattern, text: str) -> bool:
+    """`rx` on the raw text, expanded cmd.exe variables, PowerShell
+    call/dot-sourcing expressions (#1694), and again without cmd.exe ^,
+    PowerShell backtick, continuation, and inline quote obfuscation (#607)."""
     expanded = _cmd_variable_text(text)
     candidates = [text] + ([expanded] if expanded != text else [])
     for t in candidates:
-        if WINDOWS_DENY_TEXT.search(t):
+        if rx.search(t):
             return True
         ps_expanded = _expand_ps_concat(t)
-        if ps_expanded != t and WINDOWS_DENY_TEXT.search(ps_expanded):
+        if ps_expanded != t and rx.search(ps_expanded):
             return True
         if any(ch in t for ch in ("^", "`", "'", '"')):
             base = re.sub(r"[\^`]\r?\n", " ", t)
             if "^" in base:
                 base = _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", base))
             ps_norm = _expand_ps_concat(base)
-            if ps_norm != base and WINDOWS_DENY_TEXT.search(ps_norm):
+            if ps_norm != base and rx.search(ps_norm):
                 return True
             out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", ps_norm)
             out = _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", out))
             out = re.sub(r"`(?=[A-Za-z0-9_.-])", "", out)
-            if WINDOWS_DENY_TEXT.search(out):
+            if rx.search(out):
                 return True
     return False
+
+
+def windows_deny(text: str) -> bool:
+    return _windows_search(WINDOWS_DENY_TEXT, text)
+
+
+def windows_asks(text: str) -> bool:
+    """WINDOWS_ASK_TEXT, read with the same deobfuscation as windows_deny (#1797)."""
+    return _windows_search(WINDOWS_ASK_TEXT, text)
 
 
 # Characters that type as Return: line feed and carriage return, Enter
@@ -1008,6 +1030,8 @@ class SafetyGate:
         agent = starts_freefall_agent(text)
         if agent == "deny":
             return Verdict("deny", "starts another Freefall agent with its checks off")
+        if self.platform == "windows" and windows_asks(text):
+            return Verdict("confirm", DEFENDER_REASON)
         if agent == "confirm":
             return Verdict("confirm", "starts another Freefall agent")
         return None
