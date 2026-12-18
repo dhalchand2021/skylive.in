@@ -1259,9 +1259,13 @@ class Session:
         self.stopped.add(self.current)
         self.tasks.done(self.current)
         self.current = None
+        # The task update first, as at a normal end, so a client waiting for
+        # its run sees "stopped" before the idle label. The label still goes
+        # out when publishing fails: clients release held input on it.
         with suppress(Exception):  # a disconnected client must not mask cancellation
-            await self.label("Listening")
             await self.publish_tasks()
+        with suppress(Exception):
+            await self.label("Listening")
 
     async def plan(self, b, t, routine=None):
         candidate = None
@@ -1727,8 +1731,12 @@ class Session:
             # cancelled while waiting.
             self.stopping = False
         if notify:
-            await self.label("Paused")
-            await self.publish_tasks()
+            # As in _cancelled_job: "stopped" first, and Paused even when
+            # publishing fails.
+            try:
+                await self.publish_tasks()
+            finally:
+                await self.label("Paused")
 
     async def close(self):
         async with AsyncExitStack() as cleanup:

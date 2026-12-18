@@ -126,8 +126,8 @@ def test_nack_stops_pending_and_requires_fresh_frame(monkeypatch):
             tick = s.ring.newest().t
             monkeypatch.setattr(s.clock, "now", lambda: tick)
             await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
-            await until(ws, "computer.label.updated", label="Paused")
             await until(ws, "task.updated", state="stopped")
+            await until(ws, "computer.label.updated", label="Paused")
             assert not s.pending and s.job.done()
             await send(ws, "input.text.append", text="retry")
             await until(ws, "computer.label.updated", label="Thinking")
