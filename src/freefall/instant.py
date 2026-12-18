@@ -343,10 +343,10 @@ def match(
         words = chord.replace("+", " ").split()
         if not words or len(words) > 5:
             return None
-        keys = parse_combo("+".join(words))
-        if keys is None:
+        parsed_keys = parse_combo("+".join(words))
+        if parsed_keys is None:
             return None
-        return Intent("press", keys=tuple(keys))
+        return Intent("press", keys=tuple(parsed_keys))
 
     m = _CLICK.match(low)
     if m:

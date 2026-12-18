@@ -23,6 +23,7 @@ See the Live mode section of the README.
 from __future__ import annotations
 
 import base64
+from typing import Any
 
 from ..types import Frame
 from .openai import OpenAIRealtimeBackend
@@ -41,7 +42,7 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
         return self.base_url.replace("https://", "wss://", 1) + f"/realtime?model={self.model}"
 
     def session_update(self, system: str, tools) -> dict:
-        session = {
+        session: dict[str, Any] = {
             "modalities": ["text", "audio"] if self.speak else ["text"],
             "instructions": system,
             "input_audio_format": "pcm16",

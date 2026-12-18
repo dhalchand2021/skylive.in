@@ -100,10 +100,10 @@ def fit_frame(frame: Frame, max_edge: int = MAX_EDGE) -> bytes:
     from PIL import Image
 
     with Image.open(BytesIO(frame.jpeg)) as im:
-        im = im.convert("RGB")
-        im.thumbnail((max_edge, max_edge))
+        converted = im.convert("RGB")
+        converted.thumbnail((max_edge, max_edge))
         buf = BytesIO()
-        im.save(buf, "JPEG", quality=80)
+        converted.save(buf, "JPEG", quality=80)
     return buf.getvalue()
 
 
@@ -142,8 +142,8 @@ class GeminiInteractionsBackend:
         self.voice = voice
         self._clock = clock
         self._connect = connector
-        self._cm = None
-        self._ws = None
+        self._cm: Any = None
+        self._ws: Any = None
         self._lock = asyncio.Lock()
         self._keepalive: asyncio.Task | None = None
         self._last_audio = -1e9
@@ -247,7 +247,8 @@ class GeminiInteractionsBackend:
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8")
         data = json.loads(raw)
-        events = data.get("events") if isinstance(data, dict) and isinstance(data.get("events"), list) else [data]
+        candidate = data.get("events") if isinstance(data, dict) else None
+        events: list[Any] = candidate if isinstance(candidate, list) else [data]
         return [e for e in events if isinstance(e, dict)]
 
     async def _send(self, payload: dict) -> None:

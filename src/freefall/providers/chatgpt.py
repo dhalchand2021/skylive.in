@@ -44,7 +44,7 @@ import subprocess
 from collections import deque
 from glob import glob
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Sequence
+from typing import Any, AsyncIterator, Callable, Mapping, Sequence
 
 from .. import __version__
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
@@ -202,7 +202,10 @@ def _safe_owner(path: Path) -> bool:
         st = path.stat()
     except OSError:
         return False
-    if st.st_uid not in (0, os.getuid()) or st.st_mode & 0o002:
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return False
+    if st.st_uid not in (0, getuid()) or st.st_mode & 0o002:
         return False
     return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS
 
@@ -225,7 +228,7 @@ def trusted_executable(path: str | Path) -> str | None:
     return None
 
 
-def _path_dirs(env: dict[str, str]) -> list[str]:
+def _path_dirs(env: Mapping[str, str]) -> list[str]:
     """PATH folders that may be searched: absolute only, never empty, relative or the current folder."""
     try:
         cwd = os.path.realpath(os.getcwd())
@@ -239,7 +242,7 @@ def _path_dirs(env: dict[str, str]) -> list[str]:
     return out
 
 
-def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
+def find_codex(config: Any = None, env: Mapping[str, str] | None = None, home: Path | None = None) -> str | None:
     """Absolute path to the user's Codex CLI, or None. Looks only; never installs.
 
     An explicit `codex_bin` / FREEFALL_CODEX_BIN must be an absolute path to
@@ -250,13 +253,13 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
     Codex command they run."""
     if ownership_issue():
         return None
-    env = os.environ if env is None else env
-    explicit = (getattr(config, "codex_bin", "") or env.get("FREEFALL_CODEX_BIN") or "").strip()
+    source_env = os.environ if env is None else env
+    explicit = (getattr(config, "codex_bin", "") or source_env.get("FREEFALL_CODEX_BIN") or "").strip()
     if explicit:
         p = os.path.expanduser(explicit)
         return trusted_executable(p) if os.path.isabs(p) else None
     seen: set[str] = set()
-    for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
+    for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(source_env)]:
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
@@ -295,8 +298,8 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     """A trimmed environment for Codex. PATH holds only trusted folders: where
     `codex` was found, where it really lives (an npm install runs
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
-    env = os.environ if env is None else env
-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    source_env = os.environ if env is None else env
+    out = {k: v for k, v in source_env.items() if k in _ENV_KEEP or k.startswith("LC_")}
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),

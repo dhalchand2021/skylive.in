@@ -587,8 +587,11 @@ class SessionBrain(Brain):
         is skipped (a Return after it must not submit half a text) and the
         model is told to split the line; refused too often in a row, the task
         stops, as for a client refusal."""
+        if not isinstance(self.executor, WireSink):
+            return False
         s = self.executor.s
         why = type_too_long(cmd, s.mode, s.platform)
+
         if why is None:
             return False
         self._not_run(cmd)

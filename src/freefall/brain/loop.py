@@ -15,7 +15,7 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Callable, TextIO, Protocol, TypedDict
 
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
@@ -23,6 +23,7 @@ from ..act.executor import ExecResult, type_refusal
 from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
+from ..types import Frame
 from .. import draw
 from ..commands import (
     GUIDE_VERBS,
@@ -58,7 +59,6 @@ from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
-from ..types import Frame
 from ..platforms import resolve_platform
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
@@ -354,6 +354,25 @@ class Printer:
 def _mono_to_session(clock: SessionClock, mono: float | None) -> float | None:
     return None if mono is None else clock.from_mono(mono)
 
+class ContextParts(TypedDict):
+    task: str
+    frame: Frame
+    turn: int
+    max_turns: int
+    held: str
+    confirmed: list[str]
+    feedback: list[str]
+    tasks_summary: str
+    notes: list[str] | None
+    transcript: list[str] | None
+    cursor_px: tuple[int, int] | None
+    hints: list[str] | None
+    dry_run: bool
+    space: str
+    elements: list[str] | None
+    elements_truncated: bool
+    guide: bool
+    app_notes: tuple[str, list[str]] | None
 
 class FrameSource(Protocol):
     def latest(self, n: int = 1) -> list[Frame]: ...
@@ -483,6 +502,7 @@ class Brain:
         # User takeovers that were not ignored: the CLI stops a type line
         # when this changes while it types (Executor.user_event_count).
         self.takeovers = 0
+        self.task: str = ""
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
@@ -691,7 +711,7 @@ class Brain:
         if moves_focus(cmd):
             self._focus = None
 
-    def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
+    def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Future | None) -> None:
         self._not_run(cmd)
         if assessment is not None:
             assessment.cancel()
@@ -752,7 +772,7 @@ class Brain:
         self._log("guide_refused", line=cmd.raw)
         self._finish_timing(timing)
 
-    def refuses_draw(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
+    def refuses_draw(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Future | None) -> bool:
         """Check a draw line once (capability and limits). True: refused here,
         with feedback for the model; the run goes on (a drawing is not an action)."""
         if cmd.verb not in draw.ALL_DRAW_VERBS:
@@ -773,7 +793,7 @@ class Brain:
         self._finish_timing(timing)
         return True
 
-    def skips_past_stroke_limit(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
+    def skips_past_stroke_limit(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Future | None) -> bool:
         """Count a line against this turn's mouse-drawing limits, once, in
         command order. True: it went past a limit, or an earlier line did, so
         it is skipped. A drawing is otherwise bounded only by the model's
@@ -1239,6 +1259,8 @@ class Brain:
             # A yes for this app: the ask recorded it as the target (clearing
             # pending) and the app the user answered in.
             target, answered_in = self._refocus_target, self._answered_in
+            assert target is not None
+            assert answered_in is not None
             front = await asyncio.to_thread(self.front_app.front_pid)
             if front != target and front != answered_in:
                 return self._refuse_keys(cmd, "other_app_in_front")
@@ -1316,7 +1338,7 @@ class Brain:
         cmd: Command,
         timing: ActionTiming,
         frame: Frame,
-        assessment: asyncio.Task | None = None,
+        assessment: asyncio.Future | None = None,
         plan: dict | None = None,
     ) -> None:
         """Gate and run one line. `plan` is the `_plan(cmd)` the caller made
@@ -1757,7 +1779,7 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
-        parts = dict(
+        parts: ContextParts = dict(
             task=self.task,
             frame=frame,
             turn=turn,
@@ -1779,9 +1801,12 @@ class Brain:
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
-        logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
-        )
+        logged_parts: ContextParts = {
+            **parts,
+            "hints": [h for h in self.hints if h not in self.private_hints],
+            "app_notes": None,
+        }
+        logged = build_context(**logged_parts)
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
@@ -2402,7 +2427,8 @@ class Brain:
             ):
                 # Overlap: the planner starts on the same frame while step_done
                 # judges it; the planner's commands wait for the answer.
-                self._hold = asyncio.Event()
+                hold = asyncio.Event()
+                self._hold = hold
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
@@ -2424,7 +2450,11 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                if (
+                    p is not None
+                    and self.cfg.early_done_threshold is not None
+                    and p >= self.cfg.early_done_threshold
+                ):
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -2433,7 +2463,7 @@ class Brain:
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
                     turn -= 1  # that planner turn was abandoned before it acted
                     break
-                self._hold.set()
+                hold.set()
                 self._hold = None
             try:
                 n, stopped = await turn_task
