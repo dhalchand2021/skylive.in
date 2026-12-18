@@ -227,6 +227,30 @@ def test_audio_end_still_submits_when_pointer_lookup_fails(tmp_path, monkeypatch
     asyncio.run(run())
 
 
+def test_scheduled_interrupt_is_dropped_after_close_or_loop_shutdown(tmp_path):
+    async def run():
+        client = make_client(tmp_path)
+        scheduled = []
+        client.loop = SimpleNamespace(call_soon_threadsafe=scheduled.append)
+        client._schedule_interrupt("escape")
+        assert len(scheduled) == 1
+        await client.close()
+        epoch = client.epoch
+        scheduled[0]()
+        await asyncio.sleep(0)
+        assert client.epoch == epoch
+
+        class ClosedLoop:
+            def call_soon_threadsafe(self, _callback):
+                raise RuntimeError("Event loop is closed")
+
+        client.closed = False
+        client.loop = ClosedLoop()
+        client._schedule_interrupt("escape")
+
+    asyncio.run(run())
+
+
 def test_failed_input_monitor_cannot_rearm_drive(tmp_path):
     async def run():
         client = make_client(tmp_path)

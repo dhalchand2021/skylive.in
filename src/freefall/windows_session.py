@@ -369,8 +369,26 @@ class WindowsSession:
         self.ax_lane.close()
 
     def _schedule_interrupt(self, scope):
-        if self.loop is not None and not self.closed:
-            self.loop.call_soon_threadsafe(lambda: asyncio.create_task(self.interrupt(scope)))
+        loop = self.loop
+        if loop is None or self.closed:
+            return
+
+        async def trigger():
+            if self.closed:
+                return
+            try:
+                await self.interrupt(scope)
+            except Exception as exc:
+                self.events.log(f"Input interruption failed: {exc}")
+
+        def schedule():
+            if not self.closed:
+                asyncio.create_task(trigger())
+
+        try:
+            loop.call_soon_threadsafe(schedule)
+        except RuntimeError:
+            pass
 
     def _physical_input(self, kind):
         if self.session.mode not in {"drive", "dry-run"} or self.closed:
