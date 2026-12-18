@@ -604,6 +604,7 @@ def evicted_pre_input_change(ts, still):
     [
         (1, 1),  # the pre-input change leaves the ring at the next frame
         (8, 8),  # eight identical frames push it out of the default ring
+        (9, 8),  # the control: a ninth slot keeps it in the ring
     ],
 )
 def test_a_pre_input_change_that_left_the_ring_still_does_not_count(monkeypatch, mode, ts, ring_size, still):
@@ -627,6 +628,47 @@ def test_a_real_change_after_the_evicted_one_still_counts(monkeypatch, mode):
     frames = evicted_pre_input_change(1.45, 8) + [(27, "red", 2.5, {"captured": 2.4}, 0, 0.11)]
     assert scroll_outcome(mode, frames, timeout=1.5, waited=waited) == "done"
     assert waited[-1] == 27
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize("ring_size", [1, 8])
+@pytest.mark.parametrize("captured, expected", [(1.4, "stopped"), (1.6, "done")])
+def test_metadata_that_comes_after_its_frame_left_the_ring_still_counts(
+    monkeypatch, mode, ring_size, captured, expected
+):
+    """#2082 review: changed JPEG 18 (ts 1.75, after the scroll at 1.5) is
+    pushed out of the ring by identical frames before its media.frame.meta
+    arrives. The session matched metadata only against the live ring, so a
+    pre-input `captured` was dropped and the change counted as a move. The
+    bundled clients send each JPEG and its metadata back to back; this
+    ordering is synthetic."""
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client(mode, ring_size=ring_size) as (ws, s):
+            s.cfg.app_response_timeout_s = 1.0
+            await send(ws, "input.text.append", text="scroll down")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1.5, ok=True)])
+            await asyncio.sleep(0.042)
+            await ws.send(frame(18, color="black", ts=1.75))
+            for seq in range(19, 19 + ring_size):
+                await ws.send(frame(seq, color="black", ts=1.8 + seq / 100))
+            await until_frame(s, 18 + ring_size)
+            assert all(f.seq != 18 for f in s.ring.latest(8))  # 18 has left the ring
+            await send(ws, "media.frame.meta", seq=18, display=7, captured=captured)
+            await asyncio.wait_for(s.job, 3)
+            return "stopped" if s.stopped else "done"
+
+    assert asyncio.run(run()) == expected
+
+
+async def until_frame(s, seq):
+    for _ in range(200):
+        if any(f.seq == seq for f in s.ring.latest(8)):
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError(f"frame {seq} never reached the ring")
 
 
 def test_dry_run_scroll_does_not_wait_for_the_screen(monkeypatch):

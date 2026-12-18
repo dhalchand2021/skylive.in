@@ -291,13 +291,16 @@ def test_ring_waits_for_late_metadata_once_the_client_sends_metadata():
         task = asyncio.create_task(meta())
         t0 = loop.time()
         found = await ring.wait_change_after(10.0, 0.38, client_t=1.5)
+        took, landed = loop.time() - t0, task.done()
         await task
-        return found, loop.time() - t0
+        return found, took, landed
 
-    found, _ = asyncio.run(go(1.4))
+    found, _, _ = asyncio.run(go(1.4))
     assert found is None  # captured before the input
-    found, took = asyncio.run(go(1.6))
-    assert found is not None and 0.15 <= took < 0.38  # captured after: taken when its meta lands
+    found, took, landed = asyncio.run(go(1.6))
+    # Captured after: taken only once its meta landed. Not timed from below:
+    # Windows' coarse loop clock can read 140 ms for a 150 ms sleep.
+    assert found is not None and landed and took < 0.38
 
 
 def test_ring_without_metadata_from_the_client_keeps_the_bounded_grace():
@@ -365,6 +368,33 @@ def test_ring_keeps_the_metadata_of_changed_frames_it_dropped():
     for i in range(CHANGE_LOG):  # the record is bounded too
         ring.push(Frame(b"", 1, 1, 3.0 + i, changed=True))
     assert len(ring.changed_meta_after(0)) == CHANGE_LOG and ring.changes == CHANGE_LOG + 1
+
+
+def test_ring_finds_the_kept_metadata_of_a_dropped_change():
+    ring = FrameRing(1)
+    ring.push(Frame(b"a", 1, 1, 1.0, changed=True, meta={"client_ts": 1.75}))
+    ring.push(Frame(b"a", 1, 1, 2.0, changed=False))  # unchanged frames are not kept
+    assert ring.changed_meta(1) == {"client_ts": 1.75}
+    assert ring.changed_meta(2) is None and ring.changed_meta(9) is None
+
+
+def test_session_fills_only_a_valid_capture_time_for_a_dropped_change(monkeypatch):
+    async def go():
+        async with client("background", platform="macos") as (ws, s):
+            s.cfg.ring_size, s.ring = 1, FrameRing(1)
+            out = []
+            for seq, captured in ((18, 1.4), (20, 9.0)):  # 9.0 is after the frame's own ts
+                await ws.send(HEADER.pack(1, 1.75, seq) + jpeg("black" if seq == 18 else "white"))
+                await ws.send(HEADER.pack(1, 1.8, seq + 1) + jpeg("black" if seq == 18 else "white"))
+                await until_frame(s, seq + 1)
+                await send(ws, "media.frame.meta", seq=seq, display=3, captured=captured)
+                await asyncio.sleep(0.05)
+                out.append(dict(s.ring.changed_meta(seq)))
+            return out
+
+    kept, bad = asyncio.run(go())
+    assert kept["captured"] == 1.4 and kept["display"] != 3  # only the capture time
+    assert "captured" not in bad
 
 
 def test_session_marks_a_client_that_sends_metadata(monkeypatch):

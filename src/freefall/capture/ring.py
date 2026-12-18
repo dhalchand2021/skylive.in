@@ -88,6 +88,14 @@ class FrameRing:
         with self._lock:
             return [meta for s, meta in self._changed if s > seq]
 
+    def changed_meta(self, seq: int) -> dict | None:
+        """The kept metadata of changed frame `seq`, in the ring or not."""
+        with self._lock:
+            for s, meta in reversed(self._changed):
+                if s == seq:
+                    return meta
+        return None
+
     def changed_after(self, t: float) -> Frame | None:
         """First kept frame marked changed with capture time > t."""
         with self._lock:

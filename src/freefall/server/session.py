@@ -257,6 +257,21 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 MAX_TALK_S = 120
 
 
+def capture_time(cap: object, ts: object) -> float | None:
+    """A frame's `captured` (client clock) if it can be trusted, else None.
+    Only a real time at or before the frame's own `ts` counts: _settle trusts
+    it to place the frame after an input."""
+    if (
+        isinstance(cap, (int, float))
+        and not isinstance(cap, bool)
+        and math.isfinite(cap)
+        and isinstance(ts, (int, float))
+        and cap <= ts
+    ):
+        return float(cap)
+    return None
+
+
 class Session:
     def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
@@ -740,30 +755,27 @@ class Session:
                     "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
                 ):
                     raise ValueError("invalid frame metadata")
+                live = False
                 for f in self.ring.latest(self.cfg.ring_size):
                     if f.seq == d["seq"]:
+                        live = True
                         f.meta.update(
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
-                        # When the pixels were captured (client clock). Only a
-                        # real time at or before the frame's own `ts` counts:
-                        # _settle trusts it to place the frame after an input.
-                        cap = d.get("captured")
-                        ts = f.meta.get("client_ts")
-                        if (
-                            isinstance(cap, (int, float))
-                            and not isinstance(cap, bool)
-                            and math.isfinite(cap)
-                            and isinstance(ts, (int, float))
-                            and cap <= ts
-                        ):
-                            f.meta["captured"] = float(cap)
+                        if (cap := capture_time(d.get("captured"), f.meta.get("client_ts"))) is not None:
+                            f.meta["captured"] = cap
                         # The JPEG comes first: until this arrives, _settle
                         # cannot tell whether the frame says when it was captured.
                         f.meta["meta_received"] = True
                         # This client sends metadata: later frames wait for
                         # theirs, however late (ring.wait_change_after).
                         self.ring.sends_meta = True
+                if not live and (kept := self.ring.changed_meta(d["seq"])) is not None and "captured" not in kept:
+                    # A changed frame that left the ring before its metadata
+                    # came: only its capture time is kept, for the check after
+                    # an input's wait (_moved_since_mutation, public #2082).
+                    if (cap := capture_time(d.get("captured"), kept.get("client_ts"))) is not None:
+                        kept["captured"] = cap
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
