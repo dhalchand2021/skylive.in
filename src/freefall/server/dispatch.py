@@ -399,19 +399,30 @@ def _cmd_serial(cmd_id) -> int:
 # itself, not the code: other bad_command errors still stop the task.
 LINUX_BACKGROUND_REFUSAL = "bad_command: background mode on Linux acts on elements only"
 LINUX_BACKGROUND_RECOVERY = (
-    "background mode on Linux acts on elements only. Use press #N, type #N or focus #N from this "
-    "turn's element list; clicks, coordinates and key presses (including press return) are refused "
+    "background mode on Linux acts on elements only. Use press #N or type #N from this "
+    "turn's element list; clicks, coordinates, focus and key presses (including press return) are refused "
     "here and need Drive mode. If the page needs a key no element can send, say so with say."
 )
 
 
-def recoverable(error, mode):
+LINUX_BACKGROUND_FOCUS_RECOVERY = (
+    "focusing that element would bring its app to the front, which Background mode never does, and "
+    "clicks and coordinates are refused on Linux too. Type into it with type #N, or press #N on a "
+    "control that is not a text field; if it really needs focus, say so with say and ask the user "
+    "to switch to Drive mode."
+)
+
+
+def recoverable(error, mode, platform=None):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
         return None
     if error.startswith(LINUX_BACKGROUND_REFUSAL):
         return LINUX_BACKGROUND_RECOVERY
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    if code == "background_focus" and mode == "background" and platform == "linux":
+        return LINUX_BACKGROUND_FOCUS_RECOVERY
+    return RECOVERY_HINTS.get(code)
 
 
 def client_to_session(at, frame):
@@ -576,7 +587,7 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+            elif (hint := recoverable(error, s.mode, s.platform)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1

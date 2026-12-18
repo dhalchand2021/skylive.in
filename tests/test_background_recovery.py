@@ -22,6 +22,7 @@ from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import (
     CLIPBOARD_NOTICE,
+    LINUX_BACKGROUND_FOCUS_RECOVERY,
     LINUX_BACKGROUND_RECOVERY,
     MAX_RECOVERIES,
     RECOVERY_HINTS,
@@ -157,6 +158,20 @@ def test_linux_background_hint_and_elements_only_refusal_recovers(monkeypatch):
     assert recoverable(refusal, "background") == LINUX_BACKGROUND_RECOVERY
     assert recoverable("bad_command: nothing to copy in that region", "background") is None
     assert recoverable(refusal, "drive") is None
+    # A bound field: focus is refused in Background, and the usual recovery
+    # (click it by position) is refused on Linux, so that hint would loop
+    # focus -> click -> focus. The Linux one sends the planner to type #N.
+    focus = "background_focus: focusing would steal the foreground in Background mode"
+    linux_focus = recoverable(focus, "background", "linux")
+    assert linux_focus == LINUX_BACKGROUND_FOCUS_RECOVERY
+    assert "type #N" in linux_focus and "Click it by its position" not in linux_focus
+    assert recoverable(focus, "background", "windows") == RECOVERY_HINTS["background_focus"]
+    assert "focus #N" not in LINUX_BACKGROUND_HINT
+    # No element table this turn: coordinates are refused here too, so the
+    # rejection must not suggest them; it tells the planner to say so.
+    rejected = parse_line('type #1 "test"', elements=None, elements_only=True)
+    assert "no control is available" in rejected.reason and "use coordinates" not in rejected.reason
+    assert "use coordinates" in parse_line('type #1 "test"', elements=None).reason
 
 
 @pytest.mark.parametrize(

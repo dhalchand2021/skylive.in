@@ -1811,7 +1811,8 @@ class Brain:
             elements=len(table) if table else 0,
         )
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None,
+                            elements_only=self.cfg.background and resolve_platform(self.cfg.platform) == "linux")
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
