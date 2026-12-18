@@ -12,6 +12,24 @@ import Testing
         #expect(w2 == 800 && h2 == 600)
     }
 
+    @Test func frameSizeKeepsUltrawideReadable() {
+        // 5120x1440 capped at 1280 would be 1280x360: too small to read.
+        let (w, h) = Mapping.frameSize(widthPt: 5120, heightPt: 1440, scale: 1)
+        #expect(w == 3200 && h == 900)
+        // Portrait counts too.
+        let (pw, ph) = Mapping.frameSize(widthPt: 1440, heightPt: 5120, scale: 1)
+        #expect(pw == 900 && ph == 3200)
+        // Stops at the long-edge limit.
+        let (lw, lh) = Mapping.frameSize(widthPt: 7680, heightPt: 1440, scale: 1)
+        #expect(lw == 3840 && lh == 720)
+        // A wide, short strip (a toolbar window) is never scaled up.
+        let (sw, sh) = Mapping.frameSize(widthPt: 2000, heightPt: 300, scale: 1)
+        #expect(sw == 2000 && sh == 300)
+        // Exactly 2:1 and narrower keep the old rule.
+        let (nw, nh) = Mapping.frameSize(widthPt: 2560, heightPt: 1280, scale: 1)
+        #expect(nw == 1280 && nh == 640)
+    }
+
     @Test func toGlobalAndBack() {
         let m = Mapping(shotW: 1280, shotH: 831, display: main)
         let p = m.toGlobal(640, 415)
