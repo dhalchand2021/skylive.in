@@ -596,6 +596,39 @@ def test_capture_loss_stops_private_session_without_screen_fallback(tmp_path):
     asyncio.run(run())
 
 
+def test_accessibility_failure_does_not_pause_screen_capture(tmp_path):
+    class BrokenAccessibility(Accessibility):
+        def elements(self, *args):
+            raise RuntimeError("UIA elements unavailable")
+
+    async def run():
+        client = make_client(tmp_path)
+        try:
+            await client.open(dict(mode="background", target=37, capture="app", speech=False), control=False)
+            original_frontmost = client.targets.frontmost_target
+
+            def fail_frontmost():
+                raise RuntimeError("UIA frontmost unavailable")
+
+            client.targets.frontmost_target = fail_frontmost
+            before = client.session.ring.seq
+            await client.capture_once()
+            assert client.capture_error is None
+            assert client.session.ring.seq > before
+
+            client.targets.frontmost_target = original_frontmost
+            client.ax = BrokenAccessibility()
+            await client.capture_once()
+            assert client.capture_error is None
+            logs = [data["text"] for kind, data in client.events.items if kind == "log"]
+            assert any("UIA frontmost unavailable" in text for text in logs)
+            assert any("UIA elements unavailable" in text for text in logs)
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
 def test_stop_releases_held_input_and_rejects_queued_old_epoch(tmp_path):
     async def run():
         posted = []

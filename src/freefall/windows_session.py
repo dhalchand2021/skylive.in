@@ -570,18 +570,36 @@ class WindowsSession:
             await self.capture_once()
 
     async def _read_elements(self, frame):
-        front = await self.ax_lane.call(self.targets.frontmost_target)
+        try:
+            front = await self.ax_lane.call(self.targets.frontmost_target)
+        except Exception as exc:
+            self.events.log(f"Accessibility unavailable: {exc}")
+            front = None
         state = await self._client_state(front=front)
         if state != self._last_state:
             await self.session.receive(json.dumps(dict(type="client.state", data=state)))
             self._last_state = state
         if self.target is None:
             return
-        if not await self.ax_lane.call(self.targets.validate_target, self.target):
+        try:
+            target_valid = await self.ax_lane.call(self.targets.validate_target, self.target)
+        except Exception as exc:
+            self.events.log(f"Accessibility unavailable: {exc}")
+            return
+        if not target_valid:
             raise RuntimeError("The selected process exited; select the application again")
-        elements = await self.ax_lane.call(self.ax.elements, self.target, frame.meta["region"], [frame.width, frame.height])
-        data = dict(table=f"win_{frame.seq}", frame_seq=frame.seq, frame=[frame.width, frame.height], elements=elements)
-        table = parse_table(data)
+        try:
+            elements = await self.ax_lane.call(
+                self.ax.elements, self.target, frame.meta["region"], [frame.width, frame.height]
+            )
+            data = dict(
+                table=f"win_{frame.seq}", frame_seq=frame.seq,
+                frame=[frame.width, frame.height], elements=elements,
+            )
+            table = parse_table(data)
+        except Exception as exc:
+            self.events.log(f"Accessibility unavailable: {exc}")
+            return
         self.tables[table.table] = (table, self.target, frame.meta["region"])
         while len(self.tables) > 8:
             self.tables.popitem(last=False)
