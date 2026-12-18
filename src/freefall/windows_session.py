@@ -280,7 +280,7 @@ class WindowsSession:
         if self.monitor.error:
             self.events.log(self.monitor.error)
         modes = ["dry-run", "guide"] + (["background"] if self.target is not None else [])
-        if self.hooks_available:
+        if self._hooks_healthy():
             modes.append("drive")
         capabilities = ["ax.query", "live", "voice.out"]
         if self.target is not None:

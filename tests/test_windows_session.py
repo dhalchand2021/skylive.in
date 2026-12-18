@@ -225,6 +225,25 @@ def test_exited_input_monitor_cannot_rearm_drive(tmp_path):
     asyncio.run(run())
 
 
+def test_exited_input_monitor_is_not_advertised_as_drive(tmp_path):
+    class ExitedMonitor(Monitor):
+        def start(self):
+            self._thread = SimpleNamespace(is_alive=lambda: False)
+            return self
+
+    async def run():
+        client = make_client(tmp_path, monitor_factory=ExitedMonitor)
+        try:
+            await client.open(dict(mode="dry-run", speech=False), control=False)
+            assert "drive" not in client.session.modes
+            ready = [data for kind, data in client.events.items if kind == "ready"]
+            assert ready and "drive" not in ready[-1]["modes"]
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
 def test_native_lane_cleanup_does_not_wait_for_a_stuck_callback():
     async def run():
         lane = NativeLane("test-native-cleanup")
