@@ -678,20 +678,27 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
-        self.audio.clear()
-        if self.live is not None:
-            self.live.cancel_tools()
-        self.fresh_after = self.clock.now()
-        self.fresh_after_seq = self.ring.seq
-        for job in (self.transcription, self.job):
-            if job and not job.done() and job != asyncio.current_task():
+        try:
+            self.audio.clear()
+            if self.live is not None:
+                self.live.cancel_tools()
+            self.fresh_after = self.clock.now()
+            self.fresh_after_seq = self.ring.seq
+            jobs = [
+                job
+                for job in (self.transcription, self.job)
+                if job and not job.done() and job != asyncio.current_task()
+            ]
+            for job in jobs:
                 job.cancel()
-                await asyncio.gather(job, return_exceptions=True)
-        if self.current:
-            self.stopped.add(self.current)
-            self.tasks.done(self.current)
-            self.current = None
-        self.stopping = False
+            if jobs:
+                await asyncio.gather(*jobs, return_exceptions=True)
+        finally:
+            if self.current:
+                self.stopped.add(self.current)
+                self.tasks.done(self.current)
+                self.current = None
+            self.stopping = False
         if notify:
             await self.label("Paused")
             await self.publish_tasks()
