@@ -33,6 +33,13 @@ def _last_error(message: str) -> PermissionError:
     return PermissionError(f"{message} (Windows error {code})")
 
 
+def _free_local(kernel32, value) -> None:
+    free = kernel32.LocalFree
+    free.argtypes = [wintypes.HLOCAL]
+    free.restype = wintypes.HLOCAL
+    free(value)
+
+
 def _current_user_sid() -> str:
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -66,9 +73,7 @@ def _current_user_sid() -> str:
         try:
             return value.value
         finally:
-            kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
-            kernel32.LocalFree.restype = wintypes.HLOCAL
-            kernel32.LocalFree(value)
+            _free_local(kernel32, value)
     finally:
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.restype = wintypes.BOOL
@@ -87,6 +92,7 @@ def _sddl(path: Path, *, inherit: bool) -> tuple[str, tuple[str, ...]]:
 
 def _set_dacl(path: Path, *, inherit: bool) -> None:
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     descriptor = ctypes.c_void_p()
     size = wintypes.DWORD()
     value, expected = _sddl(path, inherit=inherit)
@@ -106,11 +112,12 @@ def _set_dacl(path: Path, *, inherit: bool) -> None:
         if set(actual) != set(expected):
             raise PermissionError("Freefall control path does not have an owner-only Windows ACL")
     finally:
-        ctypes.windll.kernel32.LocalFree(descriptor)
+        _free_local(kernel32, descriptor)
 
 
 def _read_dacl(path: Path) -> tuple[str, ...]:
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     get_security = advapi32.GetFileSecurityW
     get_security.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPVOID,
                              wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
@@ -137,7 +144,7 @@ def _read_dacl(path: Path) -> tuple[str, ...]:
             dacl = dacl.split("S:", 1)[0]
         return tuple(re.findall(r"\([^)]*\)", dacl.replace("S-1-5-18", "SY")))
     finally:
-        ctypes.windll.kernel32.LocalFree(value)
+        _free_local(kernel32, value)
 
 
 def ensure_private_directory(path: Path) -> None:
