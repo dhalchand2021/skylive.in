@@ -11,6 +11,7 @@ pub mod draw;
 pub mod fakes;
 pub mod lines;
 pub mod media;
+pub mod offthread;
 pub mod owner;
 pub mod plan;
 pub mod privacy;

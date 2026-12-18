@@ -220,6 +220,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
             polls += 1;
             if polls == 2 { vec![esc(1.0), esc(1.3)] } else { vec![] }
         }),
+        owner_token: None,
     };
     let out = freefall_client_core::runner::run_with("freefall-test/0.1", &a, fakes::backends(None).0, hooks).unwrap();
     assert!(out.iter().any(|l| l == "stopped: Esc pressed twice"), "{out:?}");
@@ -260,6 +261,7 @@ fn the_runner_fails_when_the_input_monitor_is_lost() {
                 vec![]
             }
         }),
+        owner_token: None,
     };
     // Stopped everything, and failed: the binaries exit 1 with this on stderr.
     let mut out = Vec::new();
@@ -325,6 +327,11 @@ fn the_apps_brain_and_the_app_prove_the_owner_token_to_each_other() {
     let Some(b) = brain_with_token(Some(&token)) else {
         return;
     };
+    let addr = freefall_client_core::transport::loopback_addr(&b.url).unwrap();
+    assert_eq!(
+        freefall_client_core::owner::listener(addr, Duration::from_secs(1)),
+        freefall_client_core::owner::Listener::OwnerOnly
+    );
     // The app that started it: the brain proves the token back.
     let (backends, _) = fakes::backends(None);
     let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();

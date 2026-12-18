@@ -191,15 +191,17 @@ fn run_real(a: &Args, mode: CaptureMode, print: impl FnMut(String)) -> Result<()
     // brain starts or the disclosure says it is shared.
     let target = private_target(a)?;
     let exe = std::env::current_exe().unwrap_or_default();
-    let mut started = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
-    if let Some(b) = &started {
+    let mut ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
+    if let Some(b) = &ensured.started {
         for note in b.notes() {
             eprintln!("brain: {note}");
         }
     }
-    eprintln!("{}", disclosure_for(a, mode));
-    let result = real(a, target, mode, print);
-    match &mut started {
+    let mut run_args = a.clone();
+    run_args.brain = ensured.url;
+    eprintln!("{}", disclosure_for(&run_args, mode));
+    let result = real(&run_args, target, mode, ensured.owner_token, print);
+    match &mut ensured.started {
         // The brain this run started: if it died, its own output says why.
         Some(b) => result.map_err(|e| match b.exited() {
             Some(why) => format!("{e}\n{why}"),
@@ -231,7 +233,13 @@ fn private_target(_: &Args) -> Result<Option<TargetBinding>, String> {
 }
 
 #[cfg(windows)]
-fn real(a: &Args, target: Option<TargetBinding>, mode: CaptureMode, output: impl FnMut(String)) -> Result<(), String> {
+fn real(
+    a: &Args,
+    target: Option<TargetBinding>,
+    mode: CaptureMode,
+    owner_token: Option<String>,
+    output: impl FnMut(String),
+) -> Result<(), String> {
     if let (Some(name), Some(t)) = (&a.private, target)
         && let Some(note) = elevation_note(
             name,
@@ -249,15 +257,23 @@ fn real(a: &Args, target: Option<TargetBinding>, mode: CaptureMode, output: impl
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
+        owner_token,
     };
     runner::run_with_output(CLIENT_NAME, &session_args(a), backends, hooks, output)
 }
 
 #[cfg(not(windows))]
-fn real(_: &Args, _: Option<TargetBinding>, _: CaptureMode, _: impl FnMut(String)) -> Result<(), String> {
+fn real(
+    _: &Args,
+    _: Option<TargetBinding>,
+    _: CaptureMode,
+    owner_token: Option<String>,
+    _: impl FnMut(String),
+) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
+        owner_token,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -380,7 +396,7 @@ mod tests {
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), None, CaptureMode::Wgc, |_| {})
+            real(&runner::parse_args(&[]).unwrap(), None, CaptureMode::Wgc, None, |_| {})
                 .unwrap_err()
                 .contains("Windows only")
         );

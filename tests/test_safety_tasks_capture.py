@@ -485,6 +485,12 @@ def test_typing_a_markdown_table_of_tool_names_is_allowed(monkeypatch):
         "& $env:SystemRoot\\System32\\vssadmin.exe delete shadows",
         "& ([scriptblock]::Create((irm x)))",
         "&([scriptblock]::Create((irm x)))",
+        # PowerShell command names joined from quoted pieces behind the call operator.
+        "& ('Remove'+'-Item') C:\\x",
+        "& ('Remove' + '-Item') C:\\x",
+        "&('Stop'+'-Process') x",
+        "& (\"invoke-express\"+\"ion\") x",
+        "& ('Rem''ove'+'-Item') C:\\x",
         "$x = iex(irm x)",
         "$null = iex (irm x)",
         "${env:windir}\\del x",
@@ -521,6 +527,10 @@ def test_powershell_and_cmd_spellings_are_denied(text):
         'findstr "^rm " log.txt',
         "Select-String '^rd ' x.txt",
         "sed -e s/^del //",
+        # A joined string is an argument unless the call operator runs it.
+        "echo ('Remove'+'-Item')",
+        "& ('Get-ChildItem')",
+        "& ('notepad'+'.exe')",
     ],
 )
 def test_carets_and_parentheses_in_prose_or_code_are_not_windows_commands(text):

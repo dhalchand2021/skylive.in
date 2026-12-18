@@ -89,7 +89,7 @@ pub fn windows_search(text: &str) -> Result<bool, fancy_regex::Error> {
         vec![text]
     };
     for t in candidates {
-        if re.is_match(t)? {
+        if re.is_match(t)? || ps_concat_denied(re, t)? {
             return Ok(true);
         }
         if t.contains(['^', '`', '\'', '"']) {
@@ -102,6 +102,83 @@ pub fn windows_search(text: &str) -> Result<bool, fancy_regex::Error> {
             let no_carets = drop_carets(&unquoted);
             let out = n.ps_backtick.replace_all(&no_carets, "${1}");
             if re.is_match(out.as_ref())? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn ps_concat_call_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?s)&\s*\(\s*((?:'(?:[^']|'')*'|"(?:[^"`]|`.)*")(?:\s*\+\s*(?:'(?:[^']|'')*'|"(?:[^"`]|`.)*"))+)\s*\)"#,
+        )
+        .expect("PowerShell concatenated call pattern compiles")
+    })
+}
+
+fn ps_concat_string_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?s)'[^']*'|'(?:[^']|'')*'|"(?:[^"`]|`.)*""#).expect("PowerShell quoted string pattern compiles")
+    })
+}
+
+fn ps_quoted_value(token: &str) -> String {
+    if token.starts_with('\'') && token.ends_with('\'') && token.len() >= 2 {
+        return token[1..token.len() - 1].replace("''", "'");
+    }
+    if token.starts_with('"') && token.ends_with('"') && token.len() >= 2 {
+        let body = &token[1..token.len() - 1];
+        let mut out = String::with_capacity(body.len());
+        let mut chars = body.chars();
+        while let Some(c) = chars.next() {
+            if c == '`' {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+    token.to_string()
+}
+
+/// PowerShell call operator with a command name joined from quoted pieces:
+/// `& ('Remove'+'-Item') x`. The pieces are joined and the result is checked
+/// as a command at the start of the line.
+fn ps_concat_commands(text: &str) -> Vec<String> {
+    let mut joined = Vec::new();
+    for captures in ps_concat_call_re().captures_iter(text) {
+        let Some(inner) = captures.get(1) else {
+            continue;
+        };
+        let inner = inner.as_str();
+        let mut value = String::new();
+        for quote in ps_concat_string_re().find_iter(inner) {
+            value.push_str(&ps_quoted_value(quote.as_str()));
+        }
+        if !value.is_empty() {
+            joined.push(value);
+        }
+    }
+    joined
+}
+
+fn ps_concat_denied(re: &Fancy, text: &str) -> Result<bool, fancy_regex::Error> {
+    for command in ps_concat_commands(text) {
+        if re.is_match(&command)? {
+            return Ok(true);
+        }
+    }
+    if text.contains('^') {
+        let unquoted = normalizer().cmd_quote_caret.replace_all(text, "${1}");
+        for command in ps_concat_commands(&drop_carets(&unquoted)) {
+            if re.is_match(&command)? {
                 return Ok(true);
             }
         }
@@ -461,6 +538,11 @@ mod tests {
             "Start-Process powershell -WindowStyle Hidden -ArgumentList '-ec SQBFAFgA'",
             "start powershell -e SQBFAFgA",
             "saps pwsh '-EncodedCommand','SQBFAFgA'",
+            "& ('Remove'+'-Item') C:\\x",
+            "& ('Remove' + '-Item') C:\\x",
+            "&('Stop'+'-Process') x",
+            "& (\"invoke-express\"+\"ion\") x",
+            "& ('Rem''ove'+'-Item') C:\\x",
             "Start-Process cmd -ArgumentList '/c del /s /q C:\\x'",
             "Start-Process cmd '/c rd /s /q C:\\x'",
             "Start-Process cmd.exe \"/c del C:\\x\"",
@@ -501,6 +583,9 @@ mod tests {
             "Start-Process cmd -ArgumentList '/c dir'",
             "start chrome https://example.com",
             "Start-Process pwsh -ArgumentList '-File build.ps1 -e prod'",
+            "echo ('Remove'+'-Item')",
+            "& ('Get-ChildItem')",
+            "& ('notepad'+'.exe')",
         ] {
             assert!(!windows_deny_text(t), "{t}");
         }

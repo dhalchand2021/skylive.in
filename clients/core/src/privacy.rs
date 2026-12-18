@@ -153,6 +153,11 @@ pub fn plan_capture(
 /// Answers whether a pid is still the same process.
 pub trait ProcessProbe {
     fn start_time(&self, pid: u32) -> Option<u64>;
+    /// The app instance whose window is in front. None when the backend
+    /// cannot tell.
+    fn frontmost(&self) -> Option<TargetBinding> {
+        None
+    }
 }
 
 /// Checks every frame before it is sent. In Private mode the first frame from

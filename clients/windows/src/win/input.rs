@@ -11,7 +11,7 @@ use std::time::Duration;
 use freefall_client_core::backend::Input;
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
+use freefall_client_core::protocol::{Mode, Point};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -304,6 +304,16 @@ impl WinInput {
 impl Input for WinInput {
     fn name(&self) -> &'static str {
         "win32"
+    }
+
+    fn pointer(&self) -> Option<Point> {
+        let mut p = POINT::default();
+        // SAFETY: a valid out pointer. Per-monitor DPI aware: physical pixels.
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        Some(Point {
+            x: p.x as f64,
+            y: p.y as f64,
+        })
     }
 
     fn post(

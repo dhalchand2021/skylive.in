@@ -217,3 +217,21 @@ def test_without_an_owner_token_no_client_is_the_owner():
     for fields in [owner_fields(), {"owner_token": APP_OWNER_TOKEN}, {}]:
         assert not hub.is_owner(fields)
     assert not hub.owner_only
+
+
+def test_freefall_probe_distinguishes_owner_only_brains():
+    async def run():
+        with socket_dir() as tmp:
+            owned = Hub(Config(provider="fake", decider="fake"), owner_token=APP_OWNER_TOKEN)
+            async with ws_connection(owned.websocket, tmp + "/owned", uri="ws://localhost/v1/freefall-probe") as ws:
+                with pytest.raises(ConnectionClosed) as exc:
+                    await ws.recv()
+                assert exc.value.rcvd.code == 1008 and exc.value.rcvd.reason == "owner-only"
+
+            plain = Hub(Config(provider="fake", decider="fake"))
+            async with ws_connection(plain.websocket, tmp + "/plain", uri="ws://localhost/v1/freefall-probe") as ws:
+                with pytest.raises(ConnectionClosed) as exc:
+                    await ws.recv()
+                assert exc.value.rcvd.code == 1008 and exc.value.rcvd.reason == "expected /v1/session"
+
+    asyncio.run(run())

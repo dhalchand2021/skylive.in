@@ -10,6 +10,7 @@ pub mod monitor;
 pub mod probe;
 
 use freefall_client_core::backend::Backends;
+use freefall_client_core::offthread::{LIMIT, OffThread};
 use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Registry::{
@@ -171,9 +172,15 @@ pub fn backends_with_capture(
     background: bool,
     capture_mode: CaptureMode,
 ) -> Result<Backends, String> {
+    let capture = capture::WinCapture::new_with_mode(target, capture_mode)?;
+    // Only UI Automation waits for other programs, so it gets its own thread (#1782).
+    let ax = OffThread::start(LIMIT, Box::new(monitor::signals), move |permit| {
+        init()?;
+        ax::WinAx::new(background, permit)
+    })?;
     Ok(Backends {
-        capture: Box::new(capture::WinCapture::new_with_mode(target, capture_mode)?),
-        ax: Box::new(ax::WinAx::new(background)?),
+        capture: Box::new(capture),
+        ax: Box::new(ax),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
     })

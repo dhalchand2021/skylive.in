@@ -3,7 +3,7 @@
 
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::{AxElement, DisplayInfo, Mode, Point};
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -41,6 +41,10 @@ pub enum AxAction {
 }
 
 pub trait Accessibility {
+    /// From now on give up waiting for another program as soon as the user
+    /// presses Esc twice or, with `takeover`, uses the mouse or keyboard. The
+    /// session says this before a round of calls. See [`crate::offthread`].
+    fn watch(&mut self, _takeover: bool) {}
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.
@@ -48,6 +52,12 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// The element with keyboard focus when it belongs to the bound target:
+    /// what Space or Return would press. None when nothing of the target has
+    /// focus or the backend cannot tell. Reads only that process.
+    fn focus(&mut self, _target: TargetBinding) -> Option<Focus> {
+        None
+    }
     /// Password fields on screen now, `[x, y, w, h]` in global points, to
     /// black out of the next frame: their bounds only, never a value.
     /// `target` is the bound app in Private mode, None for full screen.
@@ -57,6 +67,16 @@ pub trait Accessibility {
     fn secure_fields(&mut self, _target: Option<TargetBinding>) -> Result<Vec<[f64; 4]>, String> {
         Ok(Vec::new())
     }
+}
+
+/// The focused element as `client.state` reports it (`ax_focus`): its role,
+/// its name and the title and text of the dialog around it ("" without one).
+/// Never a field's value.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Focus {
+    pub role: String,
+    pub title: String,
+    pub context: String,
 }
 
 pub trait Input {
@@ -75,6 +95,11 @@ pub trait Input {
     /// "user holds a modifier" check, and lets go of them in `release_all`.
     fn held(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// Where the pointer is, in global points. None when the backend cannot
+    /// tell; the session then sends no `client.state`.
+    fn pointer(&self) -> Option<Point> {
+        None
     }
     /// Let go of everything the agent holds; returns what was released. The
     /// session calls it on Esc twice, user takeover, a failed post, `release

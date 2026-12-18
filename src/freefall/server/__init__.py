@@ -101,7 +101,10 @@ class Hub:
 
     async def websocket(self, ws):
         if ws.request.path != "/v1/session":
-            await ws.close(1008, "expected /v1/session")
+            reason = (
+                "owner-only" if ws.request.path == "/v1/freefall-probe" and self.owner_only else "expected /v1/session"
+            )
+            await ws.close(1008, reason)
             return
         s = Session(self.cfg, ws, task_ids=self.task_ids)
         try:

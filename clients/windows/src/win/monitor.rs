@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::safety::UserEvent;
+use freefall_client_core::safety::{Decision, InputArbiter, UserEvent};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -19,7 +19,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::hooks::{self, Pumped};
 
-static SINK: OnceLock<Mutex<Option<Sender<UserEvent>>>> = OnceLock::new();
+/// The session's channel, and a second judge of the same events by the same
+/// rules, for while the session waits for another program (#1782).
+type Sink = Option<(Sender<UserEvent>, InputArbiter)>;
+static SINK: OnceLock<Mutex<Sink>> = OnceLock::new();
 /// Set when GetMessageW fails on the hook thread (the hooks are gone).
 static LOST: AtomicBool = AtomicBool::new(false);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
@@ -43,6 +46,18 @@ pub fn user_input_count() -> u64 {
     USER_INPUT.load(Ordering::SeqCst)
 }
 
+static STOPS: AtomicU64 = AtomicU64::new(0);
+static TAKEOVERS: AtomicU64 = AtomicU64::new(0);
+
+/// How often the user pressed Esc twice, and how often they took over. Both
+/// change once the hooks are lost.
+pub fn signals() -> (u64, u64) {
+    if LOST.load(Ordering::SeqCst) {
+        return (u64::MAX, u64::MAX);
+    }
+    (STOPS.load(Ordering::SeqCst), TAKEOVERS.load(Ordering::SeqCst))
+}
+
 fn forward(e: Option<UserEvent>) {
     if let Some(e) = &e
         && hooks::counts_as_user_input(e)
@@ -50,10 +65,16 @@ fn forward(e: Option<UserEvent>) {
         USER_INPUT.fetch_add(1, Ordering::SeqCst);
     }
     if let (Some(e), Some(sink)) = (e, SINK.get())
-        && let Ok(guard) = sink.lock()
-        && let Some(tx) = guard.as_ref()
+        && let Ok(mut guard) = sink.lock()
+        && let Some((tx, judge)) = guard.as_mut()
     {
         let _ = tx.send(e);
+        // After the send: who sees the count change finds the event.
+        match judge.observe(e, true) {
+            Decision::KillAll => STOPS.fetch_add(1, Ordering::SeqCst),
+            Decision::Interrupt => TAKEOVERS.fetch_add(1, Ordering::SeqCst),
+            Decision::Ignore => 0,
+        };
     }
 }
 
@@ -87,7 +108,7 @@ impl Monitor {
     pub fn start() -> Result<Monitor, String> {
         let (tx, rx) = channel();
         let sink = SINK.get_or_init(|| Mutex::new(None));
-        *sink.lock().map_err(|_| "monitor: poisoned")? = Some(tx);
+        *sink.lock().map_err(|_| "monitor: poisoned")? = Some((tx, InputArbiter::new()));
         now();
         let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
         std::thread::Builder::new()

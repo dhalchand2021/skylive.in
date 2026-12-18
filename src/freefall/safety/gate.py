@@ -282,7 +282,7 @@ _DEFENDER_OFF = (
 WINDOWS_DENY_TEXT = re.compile(
     rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL}|{_WIN_START}|{_PS_ASSIGN}|{_WIN_CALL})\s*+"""
     r"""
-        @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
+        @?(?:(?:"[^"\r\n]*[\\/]|'[^'\r\n]*[\\/]|(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/]))?
         (?:
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
                remove-item|remove-itemproperty|rp|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
@@ -356,14 +356,52 @@ def _cmd_variable_text(text: str) -> str:
     return out
 
 
+# PowerShell's call operator runs a command built from quoted string pieces:
+# `& ('Remove'+'-Item') x`, `& ("re"+"gi") save ...`. The raw pattern sees the
+# first quote as a command separator, so it cannot match the joined name.
+# Join those pieces and check the result as a command at the start of the line.
+_PS_CONCAT_CALL = re.compile(
+    r"""&\s*\(\s*((?:'(?:[^']|'')*'|"(?:[^"`]|`.)*")(?:\s*\+\s*(?:'(?:[^']|'')*'|"(?:[^"`]|`.)*"))+)\s*\)"""
+)
+_PS_CONCAT_STRING = re.compile("'[^']*'|'(?:[^']|'')*'|\"(?:[^\"`]|`.)*\"")
+
+
+def _ps_quoted_value(token: str) -> str:
+    if token[0] == "'":
+        return token[1:-1].replace("''", "'")
+    return re.sub(r"`(.)", r"\1", token[1:-1], flags=re.S)
+
+
+def _ps_concat_commands(text: str) -> list[str]:
+    joined = []
+    for match in _PS_CONCAT_CALL.finditer(text):
+        pieces = _PS_CONCAT_STRING.findall(match.group(1))
+        value = "".join(_ps_quoted_value(piece) for piece in pieces)
+        if value:
+            joined.append(value)
+    return joined
+
+
+def _ps_concat_denied(text: str) -> bool:
+    """PowerShell concatenated call-operator command names denied by the Windows pattern."""
+    if any(WINDOWS_DENY_TEXT.search(command) for command in _ps_concat_commands(text)):
+        return True
+    if "^" in text and any(
+        WINDOWS_DENY_TEXT.search(command)
+        for command in _ps_concat_commands(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text)))
+    ):
+        return True
+    return False
+
+
 def windows_deny(text: str) -> bool:
-    """WINDOWS_DENY_TEXT on the raw text, expanded cmd.exe variables, and
-    again without cmd.exe ^, PowerShell backtick, continuation, and inline
-    quote obfuscation (#607)."""
+    """WINDOWS_DENY_TEXT on the raw text, expanded cmd.exe variables,
+    PowerShell concatenated call-operator commands (#1694), and again without
+    cmd.exe ^, PowerShell backtick, continuation, and inline quote obfuscation (#607)."""
     expanded = _cmd_variable_text(text)
     candidates = [text] + ([expanded] if expanded != text else [])
     for t in candidates:
-        if WINDOWS_DENY_TEXT.search(t):
+        if WINDOWS_DENY_TEXT.search(t) or _ps_concat_denied(t):
             return True
         if any(ch in t for ch in ("^", "`", "'", '"')):
             out = re.sub(r"[\^`]\r?\n", " ", t)

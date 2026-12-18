@@ -15,9 +15,10 @@ use crate::backend::{AxAction, Backends};
 use crate::draw::{self, DrawSpec};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
+use crate::offthread::{INTERRUPTED, NOT_ANSWERING};
 use crate::owner::{self, OwnerRole};
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, PointerRule, UserEvent};
 use crate::transport::{Incoming, Transport};
@@ -96,6 +97,13 @@ pub const UNVERIFIED_BRAIN: &str = "Another program is answering on the brain's 
 pub const BRAIN_REFUSED: &str = "The brain closed the connection before the session started.";
 
 const KEEP_FRAMES: usize = 16;
+/// How long after a command ran before `client.state` goes out again. The
+/// brain only trusts a focus report that arrives this long after a line that
+/// may have moved focus (its FOCUS_REPORT_LAG_S), and the app needs the time
+/// to move focus anyway.
+pub const STATE_LAG: Duration = Duration::from_millis(1200);
+/// The pointer is compared this coarsely, to keep traffic low (as on macOS).
+const POINTER_STEP: f64 = 50.0;
 const KEEP_TABLES: usize = 8;
 
 pub struct Client<T: Transport> {
@@ -127,6 +135,12 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// The last command that ran, and when: `ax_focus.after_cmd`.
+    last_ran: Option<(String, Instant)>,
+    /// The last `client.state` sent, its pointer rounded to POINTER_STEP.
+    last_state: Option<ClientState>,
+    /// See [`STATE_LAG`]; tests shorten it.
+    pub state_lag: Duration,
     on_voice_out: Option<VoiceOutHandler>,
     on_draw: Option<DrawHandler>,
     /// Local-only notes (never sent to the brain or a model).
@@ -162,6 +176,9 @@ impl<T: Transport> Client<T> {
             pending_confirm: None,
             stopped: false,
             monitor: None,
+            last_ran: None,
+            last_state: None,
+            state_lag: STATE_LAG,
             on_voice_out: None,
             on_draw: None,
             log: Vec::new(),
@@ -423,6 +440,7 @@ impl<T: Transport> Client<T> {
         // Password fields are blacked out of the frame. When the backend
         // cannot tell whether the focused element is one, no frame is sent.
         let bound = self.cfg.scope.binding();
+        self.watch();
         match self.b.ax.secure_fields(bound) {
             Ok(rects) => plan.mask = rects,
             Err(why) => {
@@ -476,8 +494,21 @@ impl<T: Transport> Client<T> {
         Ok(true)
     }
 
+    /// The target's controls. One that hangs, or a wait the user cut short,
+    /// has none for now; the run goes on, or the stop comes next.
+    fn read_tree(&mut self, target: TargetBinding, region: [f64; 4], size: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        self.watch();
+        match self.b.ax.tree(target, region, size) {
+            Err(e) if e == INTERRUPTED || e == NOT_ANSWERING => {
+                self.log.push(e);
+                Ok(Vec::new())
+            }
+            read => read,
+        }
+    }
+
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
+        let tree = self.read_tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
@@ -522,7 +553,11 @@ impl<T: Transport> Client<T> {
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
-            None => return self.run_queue().map(|_| None),
+            None => {
+                self.run_queue()?;
+                self.publish_state()?;
+                return Ok(None);
+            }
             Some(Incoming::Binary(bytes)) => {
                 if let Ok((MediaKind::VoiceOut, ts, seq, payload)) = media::decode(&bytes)
                     && let Some(cb) = self.on_voice_out.as_mut()
@@ -584,7 +619,7 @@ impl<T: Transport> Client<T> {
                 // Only the bound target's elements; without one, nothing (no other app is read).
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => {
-                        let tree = self.b.ax.tree(target, m.region, m.frame)?;
+                        let tree = self.read_tree(target, m.region, m.frame)?;
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
                     }
                     _ => (Vec::new(), None),
@@ -622,6 +657,7 @@ impl<T: Transport> Client<T> {
         while let Some(c) = self.queue.front().cloned() {
             // The user moves first: a takeover or Esc twice since the last
             // command NACKs the rest, which then never run.
+            self.watch();
             if self.poll_user()? != Decision::Ignore {
                 break;
             }
@@ -635,6 +671,11 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
+            // Cut short: the command is still queued, so the NACK covers it.
+            if result.error.as_deref() == Some(INTERRUPTED) && self.poll_user()? != Decision::Ignore {
+                break;
+            }
+            self.last_ran = Some((c.cmd_id.clone(), Instant::now()));
             self.finished.push(result);
             self.queue.pop_front();
         }
@@ -777,6 +818,18 @@ impl<T: Transport> Client<T> {
     /// every command.
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
+    }
+
+    /// Whether the user's mouse and keyboard interrupt the agent now.
+    fn can_take_over(&self) -> bool {
+        let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
+        interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty())
+    }
+
+    /// Before a round of reads: what the user does from now on cuts it short.
+    fn watch(&mut self) {
+        let takeover = self.can_take_over();
+        self.b.ax.watch(takeover);
     }
 
     /// Feed everything the user did since the last poll to the session.
@@ -934,8 +987,7 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
-        let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        let busy = self.can_take_over();
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
@@ -975,12 +1027,74 @@ impl<T: Transport> Client<T> {
         pointer: Point,
         frontmost: Option<TargetBinding>,
     ) -> Result<(), String> {
-        let state = ClientState {
+        let state = self.state(held, pointer, frontmost, None);
+        self.send(ev::CLIENT_STATE, &state)
+    }
+
+    fn state(
+        &self,
+        held: Vec<String>,
+        pointer: Point,
+        frontmost: Option<TargetBinding>,
+        ax_focus: Option<AxFocus>,
+    ) -> ClientState {
+        ClientState {
             held,
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
+            ax_focus,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+        }
+    }
+
+    /// Send `client.state` when it changed: held keys, the pointer, whether
+    /// the target is in front and, in Private mode, the focused element of
+    /// the bound target (what Space or Return would press, for the brain's
+    /// safety gate). Without a bound target no app's focus is read, as for
+    /// element tables.
+    ///
+    /// Nothing goes out while commands are queued, for [`STATE_LAG`] after
+    /// the last one ran, or from a backend that cannot tell where the
+    /// pointer is. A report without `ax_focus` tells the brain nothing is
+    /// focused, so the brain asks before Space or Return as it does today.
+    pub fn publish_state(&mut self) -> Result<(), String> {
+        if self.session.is_none() || self.stopped || !self.queue.is_empty() {
+            return Ok(());
+        }
+        if self
+            .last_ran
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() < self.state_lag)
+        {
+            return Ok(());
+        }
+        let Some(pointer) = self.b.input.pointer() else {
+            return Ok(());
         };
+        let after_cmd = self.last_ran.as_ref().map(|(id, _)| id.clone());
+        let ax_focus = self
+            .binding()
+            .and_then(|target| {
+                self.watch();
+                self.b.ax.focus(target)
+            })
+            .filter(|f| !f.role.is_empty())
+            .map(|f| AxFocus {
+                role: f.role,
+                title: f.title,
+                context: (!f.context.trim().is_empty()).then_some(f.context),
+                after_cmd,
+            });
+        let state = self.state(self.b.input.held(), pointer, self.b.probe.frontmost(), ax_focus);
+        let mut coarse = state.clone();
+        coarse.pointer = Point {
+            x: (pointer.x / POINTER_STEP).round() * POINTER_STEP,
+            y: (pointer.y / POINTER_STEP).round() * POINTER_STEP,
+        };
+        if self.last_state.as_ref() == Some(&coarse) {
+            return Ok(());
+        }
+        self.last_state = Some(coarse);
         self.send(ev::CLIENT_STATE, &state)
     }
 

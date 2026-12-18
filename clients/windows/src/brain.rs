@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use freefall_client_core::owner::{self, Place};
+
 /// How long a brain may take to listen. Its first start can be slow while
 /// Windows scans the files; the Start menu entry waits as long.
 pub const START_WAIT: Duration = Duration::from_secs(60);
@@ -54,7 +56,15 @@ pub fn command(python: &Path, addr: SocketAddr) -> Command {
         // even if it crashes, so no brain outlives the run.
         .env("FREEFALL_EXIT_WITH_APP", "1")
         // A brain given an owner token serves only the app holding it.
-        .env_remove("FREEFALL_OWNER_TOKEN");
+        .env_remove(owner::TOKEN_ENV);
+    cmd
+}
+
+/// Same as [`command`], with a per-launch owner token so another local user or
+/// program cannot attach to the bundled brain this launch started (#1739).
+pub fn command_owned(python: &Path, addr: SocketAddr, token: &str) -> Command {
+    let mut cmd = command(python, addr);
+    cmd.env(owner::TOKEN_ENV, token);
     cmd
 }
 
@@ -248,20 +258,63 @@ fn describe(status: ExitStatus) -> String {
     }
 }
 
-/// Before a run: if nothing listens at `url` and this client is the one in
-/// an install, start the bundled brain. `Ok(None)` when a brain (or anything
-/// else) already listens, or there is no bundled brain: the run then
-/// connects, or says it cannot reach the brain, as before.
-pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Option<StartedBrain>, String> {
+const PROBE_WAIT: Duration = Duration::from_secs(1);
+
+/// Result of [`ensure`]: the brain process this run owns (if any), the URL to
+/// connect to (possibly moved off a port held by another program or another
+/// Freefall session), and the owner token to prove in `session.create`.
+pub struct Ensured {
+    pub started: Option<StartedBrain>,
+    pub url: String,
+    pub owner_token: Option<String>,
+}
+
+/// Before a run. A launcher (the Start menu entry) that started a brain for
+/// `url` gave its token in the environment: while something listens there,
+/// that brain must prove it. Otherwise, in an install, start the bundled brain
+/// with a fresh owner token when nothing listens at `url`, or on the next free
+/// port when another program or another owner-only Freefall session holds it
+/// (#1739). A plain Freefall brain someone else runs is used as it is.
+/// Outside an install nothing is started.
+pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Ensured, String> {
+    ensure_with(url, exe, wait, owner::from_env(url))
+}
+
+/// [`ensure`] with the launcher's token for `url` (None: no launcher).
+pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<String>) -> Result<Ensured, String> {
+    let unverified = || Ensured {
+        started: None,
+        url: url.to_string(),
+        owner_token: None,
+    };
     let addr = freefall_client_core::transport::loopback_addr(url)?;
-    if listening(addr) {
-        return Ok(None);
+    if let Some(token) = launcher
+        && listening(addr)
+    {
+        return Ok(Ensured {
+            owner_token: Some(token),
+            ..unverified()
+        });
     }
     let Some(python) = bundled_python(exe) else {
-        return Ok(None);
+        return Ok(unverified());
     };
-    eprintln!("No brain is running at {addr}: starting the bundled brain. It stops when this run ends.");
-    StartedBrain::start(command(&python, addr), addr, wait).map(Some)
+    match owner::place(addr, &|a| owner::listener(a, PROBE_WAIT))? {
+        Place::Use(_) => Ok(unverified()),
+        Place::Start { addr, moved } => {
+            if let Some(note) = moved {
+                eprintln!("{note}");
+            }
+            eprintln!("Starting the bundled brain on {addr}. It stops when this run ends.");
+            let token = owner::random_hex()?;
+            let started = StartedBrain::start(command_owned(&python, addr, &token), addr, wait)?;
+            Ok(Ensured {
+                started: Some(started),
+                url: owner::url(addr),
+                owner_token: Some(token),
+            })
+        }
+    }
 }
 
 /// The hint added to "cannot reach the brain" when this client did not
@@ -323,15 +376,22 @@ mod tests {
     fn nothing_starts_outside_an_install_or_when_a_brain_listens() {
         let exe = Path::new("freefall-windows.exe");
         let addr = free_addr();
-        assert!(
-            ensure(&format!("ws://{addr}/v1/session"), exe, START_WAIT)
-                .unwrap()
-                .is_none()
-        );
+        let ensured = ensure(&format!("ws://{addr}/v1/session"), exe, START_WAIT).unwrap();
+        assert!(ensured.started.is_none() && ensured.owner_token.is_none());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
-        assert!(ensure(&url, exe, START_WAIT).unwrap().is_none());
+        let ensured = ensure(&url, exe, START_WAIT).unwrap();
+        assert!(ensured.started.is_none() && ensured.owner_token.is_none());
+        assert_eq!(ensured.url, url);
         assert!(ensure("ws://example.com:8765/v1/session", exe, START_WAIT).is_err());
+
+        // With a launcher token for a listening brain, that token is kept.
+        let token = Some(owner::random_hex().unwrap());
+        let ensured = ensure_with(&url, exe, START_WAIT, token.clone()).unwrap();
+        assert_eq!(ensured.owner_token, token);
+        let gone = format!("ws://{addr}/v1/session");
+        let ensured = ensure_with(&gone, exe, START_WAIT, token).unwrap();
+        assert!(ensured.started.is_none() && ensured.owner_token.is_none());
     }
 
     #[test]

@@ -11,7 +11,7 @@
 #![cfg(windows)]
 
 use std::cell::RefCell;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
@@ -132,6 +132,9 @@ struct RecordingAx {
 }
 
 impl Accessibility for RecordingAx {
+    fn watch(&mut self, takeover: bool) {
+        self.inner.watch(takeover);
+    }
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         let t = self.inner.tree(target, region, frame)?;
@@ -140,6 +143,9 @@ impl Accessibility for RecordingAx {
     }
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         self.inner.act(target, element, action)
+    }
+    fn focus(&mut self, target: TargetBinding) -> Option<freefall_client_core::backend::Focus> {
+        self.inner.focus(target)
     }
     fn secure_fields(&mut self, target: Option<TargetBinding>) -> Result<Vec<[f64; 4]>, String> {
         self.inner.secure_fields(target)
@@ -956,4 +962,125 @@ fn rows_scrolled_out_of_view_are_not_read() {
         nodes < 3000,
         "the scrolled-out rows used none of the read: {nodes} nodes"
     );
+}
+
+/// The fixture as a Private-mode target, once its window is there.
+fn bound(fx: &Fixture) -> TargetBinding {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    assert_eq!(target.pid, fx.pid);
+    target
+}
+
+/// Esc down and up, marked as the agent's own with `EXTRA_INFO`, as the user's with 0.
+fn send_esc(extra: usize) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_ESCAPE,
+    };
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_ESCAPE,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: extra,
+            },
+        },
+    };
+    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    // SAFETY: two initialized keyboard records.
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    std::thread::sleep(Duration::from_millis(50));
+}
+
+/// `client.state` `ax_focus` on a real desktop: the focused element of the
+/// fixture is reported by role and name, and nothing is reported for an app
+/// that does not have the focus (#1295).
+#[test]
+fn the_focused_element_of_the_target_is_reported_and_no_other_apps() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let fx = fixture();
+    let target = bound(&fx);
+    let mut b = win::backends(Some(target), false).unwrap();
+    let bounds = b.capture.display_bounds(1).unwrap();
+    let frame = [bounds[2] as u32, bounds[3] as u32];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let field = loop {
+        let tree = b.ax.tree(target, bounds, frame).unwrap();
+        let (table, _) = privacy::element_table(&tree, target, frame);
+        if let Some(f) = table.into_iter().find(|e| e.role == "field") {
+            break f;
+        }
+        assert!(Instant::now() < deadline, "the fixture's text field never showed");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    b.ax.act(target, &field, &AxAction::Focus).unwrap();
+    let focus = loop {
+        if let Some(f) = b.ax.focus(target).filter(|f| f.role == "field") {
+            break f;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "focus never reached the field: {:?}",
+            b.ax.focus(target)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    eprintln!("focus e2e: {focus:?}");
+    assert_eq!(Some(focus.title.clone()), field.title.or(field.label));
+    assert_eq!(focus.context, "");
+    assert!(!focus.title.contains(SECRET) && !focus.context.contains(SECRET));
+    assert!(b.input.pointer().is_some());
+    assert_eq!(b.probe.frontmost(), Some(target));
+    let me = std::process::id();
+    let this = TargetBinding {
+        pid: me,
+        start_time: win::probe::start_time(me).unwrap(),
+    };
+    assert_eq!(b.ax.focus(this), None);
+}
+
+/// A program that really stops responding while its controls are read: Esc
+/// twice ends the wait at once, not when UI Automation gives up (#1782).
+#[test]
+fn escape_twice_ends_the_wait_for_an_app_that_hangs() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::offthread::INTERRUPTED;
+    win::init().unwrap();
+    let mut fx = fixture();
+    let target = bound(&fx);
+    let mut b = win::backends(Some(target), false).unwrap();
+    let _monitor = win::monitor::Monitor::start().unwrap();
+    let mut read = || b.ax.tree(target, [120.0, 120.0, 440.0, 200.0], [440, 200]);
+    assert!(!read().unwrap().is_empty(), "it answers at first");
+
+    writeln!(fx._proc.0.stdin.as_mut().unwrap(), "hang").unwrap();
+    assert_eq!(fx.out.recv_timeout(Duration::from_secs(5)).unwrap(), "hanging");
+    let hung = Instant::now();
+    let user = std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(1));
+        send_esc(0);
+        send_esc(0);
+        Instant::now()
+    });
+    while read() != Err(INTERRUPTED.into()) {
+        assert!(hung.elapsed() < Duration::from_secs(10), "no stop");
+    }
+    let stopped = Instant::now();
+    let late = stopped.saturating_duration_since(user.join().unwrap());
+    eprintln!("stopped {late:?} after Esc twice");
+    assert!(late < Duration::from_secs(1), "{late:?}");
 }

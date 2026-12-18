@@ -127,6 +127,8 @@ pub struct RunHooks {
     /// between brain messages and before every command (Esc twice stops
     /// everything, other input takes over).
     pub user_events: UserMonitor,
+    /// Owner token when this run (or its launcher) started the brain.
+    pub owner_token: Option<String>,
 }
 
 impl RunHooks {
@@ -135,6 +137,7 @@ impl RunHooks {
         RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
+            owner_token: None,
         }
     }
 }
@@ -168,6 +171,7 @@ pub fn run_with_output(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.owner_token = hooks.owner_token;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -253,6 +257,7 @@ fn wait_for_task<T: Transport>(
     let mut response: Option<Duration> = None;
     let mut regular = PERIOD;
     let mut last_frame = Duration::ZERO;
+    let mut last_error: Option<String> = None;
     loop {
         let now = elapsed();
         let remaining = budget.saturating_sub(now);
@@ -276,12 +281,16 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
-        if let Some(BrainEvent::TaskUpdated(t)) = event {
-            match t.state.as_str() {
+        match event {
+            Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
                 "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
+                "stopped" => return Err(last_error.unwrap_or_else(|| "task stopped".into())),
                 _ => {}
-            }
+            },
+            // Keep the brain's error text so a subsequent task.updated("stopped")
+            // reports why the task failed instead of a bare "task stopped" (#1654 / #1932).
+            Some(BrainEvent::Error(e)) if !e.message.trim().is_empty() => last_error = Some(e.message),
+            _ => {}
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
@@ -365,6 +374,39 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn stopped_task_reports_the_brains_preceding_error_message() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, _h) = fakes::backends(Some(FAKE_TARGET));
+        let mut cfg = ClientConfig::new("test");
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: FAKE_TARGET,
+            name: "Fixture".into(),
+        };
+        let mut c = Client::new(cfg, transport, backends);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+
+        let msg = "Model call failed (openrouter:google/gemini-3.1-flash-lite): no OpenRouter API key";
+        let err = json!({"code": "error", "message": msg});
+        let stopped = json!({"task_id": 1, "state": "stopped", "title": "test"});
+        brain.send_text(encode(ev::ERROR, Some("s_1"), 1.0, 2, &err)).unwrap();
+        brain
+            .send_text(encode(ev::TASK_UPDATED, Some("s_1"), 1.1, 3, &stopped))
+            .unwrap();
+
+        let outcome = wait_for_task(&mut c, Duration::from_secs(5), || Duration::ZERO);
+        assert_eq!(outcome, Err(msg.into()));
     }
 
     fn frame_times(mode: Mode, batches: &[(u64, &[&str])], done: u64) -> Vec<u128> {

@@ -15,27 +15,32 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, AxAction};
+use freefall_client_core::backend::{Accessibility, AxAction, Focus};
+use freefall_client_core::offthread::{LIMIT, NOT_ANSWERING, Permit};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VariantClear};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationCondition,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationCondition,
     IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
     IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
-    IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
-    UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
-    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
-    UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
-    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
+    IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope, TreeScope_Children, TreeScope_Descendants,
+    TreeScope_Element, TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
+    UIA_ControlTypePropertyId, UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
+    UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+    UIA_IsTextPatternAvailablePropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
+    UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId,
+    UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetForegroundWindow, GetWindow, GetWindowRect};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GW_OWNER, GetForegroundWindow, GetWindow, GetWindowRect, IsHungAppWindow,
+};
 use windows::core::{BSTR, Interface};
 
 use super::probe;
-use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
+use crate::uia::{self, FocusNode, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
 
 // The pure module's ids are the SDK's: checked when this compiles for Windows.
@@ -51,7 +56,20 @@ const _: () = {
     assert!(UIA_NativeWindowHandlePropertyId.0 == property::NATIVE_WINDOW_HANDLE);
     assert!(UIA_IsOffscreenPropertyId.0 == property::IS_OFFSCREEN);
     assert!(UIA_WindowIsModalPropertyId.0 == property::WINDOW_IS_MODAL);
+    assert!(UIA_IsDialogPropertyId.0 == property::IS_DIALOG);
+    assert!(UIA_IsTextPatternAvailablePropertyId.0 == uia::IS_TEXT_PATTERN_AVAILABLE);
 };
+
+/// Bounds of one bounded control-view walk (#1845): cap on-screen siblings per
+/// container and total wall-clock time so huge DOMs/lists never stall a read
+/// before limits run, while scrolled-down Win32 lists (#1591) still skip
+/// off-screen rows in memory and reach visible rows at the bottom.
+const MAX_VISIBLE_SIBLINGS: usize = 60;
+const READ_BUDGET: Duration = Duration::from_millis(250);
+
+fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
+    move |e| format!("uia: {what}: {e}")
+}
 
 /// ES_MULTILINE: a classic Win32 edit that takes several lines.
 const ES_MULTILINE: i32 = 0x0004;
@@ -63,18 +81,15 @@ fn native_multiline(hwnd: isize) -> bool {
     hwnd != 0 && unsafe { GetWindowLongW(probe::hwnd(hwnd), GWL_STYLE) } & ES_MULTILINE != 0
 }
 
-/// UIA timeout so an unresponsive app fails closed promptly instead of
-/// stalling the capture loop for Windows' default 20 s timeout.
-const UIA_TIMEOUT_MS: u32 = 800;
-
-fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
-    move |e| format!("uia: {what}: {e}")
-}
-
-/// A cached element of the target, as `uia::read_subtree` walks it (#1591),
-/// skipping nested duplicate top-level roots already opened in `all_roots` (#1451).
+/// A cached element of the target, walked one level at a time (`TreeScope_Element | TreeScope_Children`,
+/// #1845) with off-screen pruning (`uia::read_subtree`, #1591), duplicate top-level root deduplication
+/// (`all_roots`, #1451), and cooperative cancellation (`Permit`, #1782).
 struct CachedElement<'a> {
     el: IUIAutomationElement,
+    children_cached: bool,
+    cache: &'a IUIAutomationCacheRequest,
+    permit: &'a Permit,
+    deadline: Instant,
     current_root: isize,
     all_roots: &'a [isize],
 }
@@ -104,32 +119,86 @@ impl<'a> uia::Cached for CachedElement<'a> {
     }
 
     fn children(&self) -> impl Iterator<Item = Self> {
-        // SAFETY: as above; the list is the element's cached children.
-        let list = unsafe { self.el.GetCachedChildren() }.ok();
-        let n = list.as_ref().and_then(|l| unsafe { l.Length() }.ok()).unwrap_or(0);
-        let current_root = self.current_root;
-        let all_roots = self.all_roots;
-        (0..n).filter_map(move |i| {
-            let child = unsafe { list.as_ref()?.GetElement(i) }.ok()?;
+        let mut out = Vec::new();
+        if Instant::now() >= self.deadline || self.permit.wanted().is_err() {
+            return out.into_iter();
+        }
+        // SAFETY: cached reads on an element from this thread's UIA client.
+        let control_type = unsafe { self.el.CachedControlType() }.map(|c| c.0).unwrap_or(0);
+        // Do not spend a COM round-trip expanding off-screen leaf controls
+        // (such as thousands of scrolled-out Win32 ListBox rows in #1591);
+        // off-screen containers (panes/groups/documents) still expand so
+        // pinned visible controls inside them remain reachable.
+        if !self.children_cached
+            && self.is_offscreen() == Some(true)
+            && matches!(
+                control_type,
+                uia::control::LIST_ITEM
+                    | uia::control::TEXT
+                    | uia::control::IMAGE
+                    | uia::control::CHECK_BOX
+                    | uia::control::RADIO_BUTTON
+            )
+        {
+            return out.into_iter();
+        }
+        let parent = if self.children_cached {
+            Some(self.el.clone())
+        } else {
+            // One-level cache update (`TreeScope_Element | TreeScope_Children`):
+            // never pulls an unbounded subtree before limits run (#1845).
+            // SAFETY: element and cache belong to this thread's UIA client.
+            unsafe { self.el.BuildUpdatedCache(self.cache) }.ok()
+        };
+        let Some(parent) = parent else {
+            return out.into_iter();
+        };
+        // SAFETY: reads the element's cached direct children in memory.
+        let Ok(list) = (unsafe { parent.GetCachedChildren() }) else {
+            return out.into_iter();
+        };
+        let n = unsafe { list.Length() }.unwrap_or(0);
+        let mut visible_seen = 0usize;
+        for i in 0..n {
+            if Instant::now() >= self.deadline || self.permit.wanted().is_err() {
+                break;
+            }
+            let Ok(child) = (unsafe { list.GetElement(i) }) else {
+                continue;
+            };
             let native_hwnd = unsafe { child.CachedNativeWindowHandle() }
                 .map(|h| h.0 as isize)
                 .unwrap_or(0);
-            if uia::is_duplicate_root(native_hwnd, current_root, all_roots) {
-                return None;
+            if uia::is_duplicate_root(native_hwnd, self.current_root, self.all_roots) {
+                continue;
             }
-            Some(CachedElement {
+            let offscreen = unsafe { child.CachedIsOffscreen() }.ok().map(|b| b.as_bool());
+            if offscreen != Some(true) {
+                visible_seen += 1;
+                if visible_seen > MAX_VISIBLE_SIBLINGS {
+                    break;
+                }
+            }
+            out.push(CachedElement {
                 el: child,
-                current_root,
-                all_roots,
-            })
-        })
+                children_cached: false,
+                cache: self.cache,
+                permit: self.permit,
+                deadline: self.deadline,
+                current_root: self.current_root,
+                all_roots: self.all_roots,
+            });
+        }
+        out.into_iter()
     }
 }
 
 pub struct WinAx {
     /// Background mode (#747): focus-stealing UIA actions are refused.
     background: bool,
+    permit: Permit,
     uia: IUIAutomation,
+    walker: IUIAutomationTreeWalker,
     cache: IUIAutomationCacheRequest,
     secure_cache: IUIAutomationCacheRequest,
     secure_cond: IUIAutomationCondition,
@@ -143,20 +212,28 @@ pub struct WinAx {
 }
 
 impl WinAx {
-    pub fn new(background: bool) -> Result<WinAx, String> {
+    pub fn new(background: bool, permit: Permit) -> Result<WinAx, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
-            let uia: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
-            if let Ok(uia2) = uia.cast::<IUIAutomation2>() {
-                let _ = uia2.SetTransactionTimeout(UIA_TIMEOUT_MS);
-                let _ = uia2.SetConnectionTimeout(UIA_TIMEOUT_MS);
-            }
+            let uia2: IUIAutomation2 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation8"))?;
+            // Bound UIA RPCs to the off-thread limit instead of Windows' 20 s
+            // default so a wedged target releases this worker promptly (#1782).
+            uia2.SetTransactionTimeout(LIMIT.as_millis() as u32)
+                .map_err(err("time limit"))?;
+            let _ = uia2.SetConnectionTimeout(LIMIT.as_millis() as u32);
+            let uia: IUIAutomation = uia2.cast().map_err(err("IUIAutomation"))?;
+            let walker = uia.ControlViewWalker().map_err(err("control view walker"))?;
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
             }
-            cache.SetTreeScope(TreeScope_Subtree).map_err(err("tree scope"))?;
+            // Cache one level at a time (element + direct children, filtered by
+            // control view) so huge subtrees never stall inside TreeScope_Subtree
+            // before node, sibling, time, or user-cancel limits run (#1845).
+            cache
+                .SetTreeScope(TreeScope(TreeScope_Element.0 | TreeScope_Children.0))
+                .map_err(err("tree scope"))?;
             cache
                 .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
                 .map_err(err("tree filter"))?;
@@ -175,7 +252,9 @@ impl WinAx {
                 .map_err(err("secure condition"))?;
             Ok(WinAx {
                 background,
+                permit,
                 uia,
+                walker,
                 cache,
                 secure_cache,
                 secure_cond,
@@ -286,16 +365,27 @@ impl Accessibility for WinAx {
             .collect();
         let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
         let mut opened: Vec<(isize, isize, IUIAutomationElement)> = Vec::new();
+        let deadline = Instant::now() + READ_BUDGET;
         for hwnd in winlist::ax_windows(&classes) {
+            self.permit.wanted()?;
+            if Instant::now() >= deadline {
+                break;
+            }
             // A Store app is read from its CoreWindow: the frame around it
             // belongs to the frame host, and to_ax drops other processes' nodes.
             let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
             if pid != target.pid {
                 continue; // changed owner between the list and the read
             }
+            // Windows already calls it "not responding": do not wait for it (#1782).
+            // SAFETY: a plain query on a window handle.
+            if unsafe { IsHungAppWindow(probe::hwnd(root)) }.as_bool() {
+                return Err(NOT_ANSWERING.into());
+            }
             // SAFETY: a window of the target, checked just above.
             let el = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
                 Ok(r) => r,
+                Err(e) if e.code().0 as u32 == UIA_E_TIMEOUT => return Err(NOT_ANSWERING.into()),
                 Err(_) => continue, // closed between the list and the read
             };
             opened.push((hwnd, root, el));
@@ -309,10 +399,20 @@ impl Accessibility for WinAx {
         }
         let mut budget = uia::Budget::default();
         for (hwnd, root, el) in opened {
+            self.permit.wanted()?;
+            if self.store.len() >= uia::MAX_NODES || Instant::now() >= deadline {
+                break;
+            }
             // SAFETY: a plain DPI read of a live window (0 if it is gone).
             self.dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(probe::hwnd(hwnd)) };
+            let cache = self.cache.clone();
+            let permit = self.permit.clone();
             let root_el = CachedElement {
                 el,
+                children_cached: true,
+                cache: &cache,
+                permit: &permit,
+                deadline,
                 current_root: root,
                 all_roots: &all_roots,
             };
@@ -320,6 +420,7 @@ impl Accessibility for WinAx {
             let Some(mut e) = uia::read_subtree(&root_el, false, 0, None, &mut budget, &mut read) else {
                 continue;
             };
+            self.permit.wanted()?;
             // For uia::layer: a popup menu is a top-level window of its own,
             // and a dialog of another window has that window as its owner.
             e.top_level = true;
@@ -363,6 +464,8 @@ impl Accessibility for WinAx {
             None
         };
         let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        // The user may have stopped while the reads above waited for the app (#1782).
+        self.permit.take()?;
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {
             match &act {
@@ -389,6 +492,70 @@ impl Accessibility for WinAx {
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+
+    fn focus(&mut self, target: TargetBinding) -> Option<Focus> {
+        self.permit.wanted().ok()?;
+        if probe::start_time(target.pid) != Some(target.start_time) {
+            return None;
+        }
+        // SAFETY: live reads on elements from this thread's UIA client. Only
+        // elements of the target's process are read: the walk up stops at the
+        // first element of another process (the desktop, a Store app's frame).
+        unsafe {
+            let own = |e: &IUIAutomationElement| e.CurrentProcessId().is_ok_and(|p| p as u32 == target.pid);
+            let flag = |e: &IUIAutomationElement, id: i32| {
+                e.GetCurrentPropertyValue(UIA_PROPERTY_ID(id))
+                    .ok()
+                    .and_then(|v| bool::try_from(&v).ok())
+                    .unwrap_or(false)
+            };
+            let node = |e: &IUIAutomationElement| FocusNode {
+                control_type: e.CurrentControlType().map(|c| c.0).unwrap_or(0),
+                name: e.CurrentName().map(|s| s.to_string()).unwrap_or_default(),
+                help_text: e.CurrentHelpText().map(|s| s.to_string()).unwrap_or_default(),
+                class_name: e.CurrentClassName().map(|s| s.to_string()).unwrap_or_default(),
+                is_password: e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true), // unknown: treat as secret
+                is_dialog: flag(e, property::IS_DIALOG),
+                has_text_pattern: flag(e, uia::IS_TEXT_PATTERN_AVAILABLE),
+            };
+            let focused = self.uia.GetFocusedElement().ok()?;
+            if !own(&focused) {
+                return None;
+            }
+            let mut above: Vec<IUIAutomationElement> = Vec::new();
+            let mut parent = self.walker.GetParentElement(&focused).ok();
+            while let Some(p) = parent {
+                self.permit.wanted().ok()?;
+                if above.len() >= uia::FOCUS_DEPTH || !own(&p) {
+                    break;
+                }
+                parent = self.walker.GetParentElement(&p).ok();
+                above.push(p);
+            }
+            let nodes: Vec<FocusNode> = above.iter().map(node).collect();
+            // The text in the dialog around it: its text elements, a bounded
+            // read, never a password field's.
+            let mut texts = Vec::new();
+            if let Some(i) = uia::dialog_around(&nodes)
+                && let Ok(is_text) = self
+                    .uia
+                    .CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(uia::control::TEXT))
+                && let Ok(found) = above[i].FindAll(TreeScope_Descendants, &is_text)
+            {
+                for k in 0..found.Length().unwrap_or(0).min(uia::DIALOG_NODES as i32) {
+                    self.permit.wanted().ok()?;
+                    if let Ok(t) = found.GetElement(k)
+                        && own(&t)
+                        && !t.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true)
+                        && let Ok(name) = t.CurrentName()
+                    {
+                        texts.push(name.to_string());
+                    }
+                }
+            }
+            Some(uia::focus_report(&node(&focused), &nodes, &texts))
+        }
     }
 }
 
