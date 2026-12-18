@@ -346,7 +346,38 @@ cd app && ./scripts/test.sh                # use this rather than plain `swift t
 
 Freefall can work on a second, virtual screen while you keep yours. Press ⌃⇧⌘P, or choose **Use parallel screen** in the menu-bar panel, and voice and typed requests run there. The same command brings it back. **Watch** shows that screen full screen, so you can swipe between it and your own.
 
-- It needs the [Agent Screen](https://github.com/Fanzzzd/agent-screen) app, which provides the virtual screen.
+**Set it up.** The virtual screen comes from [Agent Screen](https://github.com/Fanzzzd/agent-screen), a separate free app (MIT, macOS 15 or later). You can hand this section to an AI agent. Steps for the agent:
+
+```bash
+brew tap fanzzzd/agent-screen && brew trust fanzzzd/agent-screen && brew install --cask agent-screen   # or the DMG from agentscreen.app/download, into /Applications
+open -a "Agent Screen"
+test -x "/Applications/Agent Screen.app/Contents/MacOS/AgentScreen" && echo "Agent Screen is installed"
+```
+
+Steps for you:
+
+1. In Agent Screen, allow **Accessibility** and **Screen & System Audio Recording**. Skip **Connect All Detected**: Freefall talks to Agent Screen by itself.
+2. In Freefall, press ⌃⇧⌘P. The panel shows **Parallel screen** when it is on.
+3. Hold the talk shortcut and speak, or type a request. Press **Watch** to see it work.
+
+**Until this is merged.** The parallel screen is an open pull request ([#1158](https://github.com/walidboulanouar/freefall/pull/1158)), so released builds don't have it yet. To use it today, build this branch next to the Freefall you have. Steps for the agent:
+
+```bash
+osascript -e 'quit app "Freefall"'
+git clone -b parallel-screen https://github.com/NadavGrossman/freefall freefall-parallel && cd freefall-parallel
+make app && open app/build/Freefall.app      # needs the Command Line Tools and Python 3.11+ or uv
+```
+
+Steps for you:
+
+1. Turn on this build of **Freefall** under Screen & System Audio Recording, Accessibility and Microphone. macOS asks again because the build is signed on your Mac, not with the release's signature.
+2. If macOS asks to let Freefall read its key from your Keychain, choose **Always Allow**. Your model, key and settings carry over.
+3. Set up Agent Screen as above.
+
+Nothing of your installed Freefall is changed. To go back, quit this build and open the one in Applications; if you built Freefall from source, run `make app` in that folder again. Run one Freefall at a time. When the pull request is merged, update Freefall as usual and delete the `freefall-parallel` folder.
+
+What to know:
+
 - One task runs at a time, on either screen. Stop it before switching.
 - Pictures of the parallel screen and your voice go to your model. Your own screen does not.
 - It stays open with its apps when you switch back, until you quit Freefall, change the model or a key, or close it in Agent Screen.
