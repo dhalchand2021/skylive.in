@@ -214,7 +214,7 @@ fmt: tools-python
 	$(TPY)/ruff format .
 	$(CARGO) fmt --manifest-path $(CLIENTS) --all
 
-# Lint: ruff (rules in pyproject.toml), ruff format, cargo fmt; mypy reports only.
+# Lint: ruff (rules in pyproject.toml), ruff format, cargo fmt; mypy is a ratchet.
 ci-lint: ci-style ci-types
 
 ci-style: tools-python venv
@@ -222,9 +222,21 @@ ci-style: tools-python venv
 	$(TPY)/ruff format --check .
 	$(CARGO) fmt --manifest-path $(CLIENTS) --all --check
 
+# mypy is a ratchet: the error count in src/ may go down, never up. The ceiling
+# is in scripts/ci/mypy-baseline.txt; fixed some? Lower it in the same change.
+MYPY_BASELINE := scripts/ci/mypy-baseline.txt
+
 ci-types: tools-python venv
-	@n=$$($(TPY)/mypy --python-executable $(PY) 2>&1 | grep -c ': error:' || true); \
-		echo "mypy (report only, not a gate yet): $$n error(s) in src/"
+	@out=$$($(TPY)/mypy --python-executable $(PY) 2>&1); \
+		echo "$$out" | grep -qE '^(Found [0-9]+ errors? in|Success:)' || { echo "$$out" | tail -n 20; echo "mypy did not finish"; exit 1; }; \
+		n=$$(echo "$$out" | grep -c ': error:' || true); \
+		max=$$(tr -cd '0-9' < $(MYPY_BASELINE)); \
+		if [ "$$n" -gt "$$max" ]; then \
+			echo "$$out" | grep ': error:'; \
+			echo "mypy: $$n error(s) in src/, more than the $$max in $(MYPY_BASELINE): fix the new ones"; exit 1; \
+		elif [ "$$n" -lt "$$max" ]; then \
+			echo "mypy: $$n error(s) in src/, down from $$max: set $(MYPY_BASELINE) to $$n"; \
+		else echo "mypy: $$n error(s) in src/, at the ceiling in $(MYPY_BASELINE)"; fi
 
 # The protocol schema is valid JSON Schema and every example in it validates,
 # and the brain's frames match it (tests/test_protocol_spec.py).
