@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from PIL import Image
 
+from freefall.commands import Command, parse_line
 from freefall.config import Config
 from freefall.elements import ElementStore
 from freefall.live import Resolver, make_backend, match_ax
@@ -536,6 +537,28 @@ def test_live_agent_end_to_end_with_fake_backend():
     assert acts[0]["done"][0].startswith("click 1036 568")  # search field center
     assert acts[1]["done"][0].startswith("click 952 640")  # second result center
     assert seen and any(t.get("vad") == "end" for t in trace)
+
+
+def test_live_prompt_path_survives_json_and_command_escapes():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            # Read the example as the backend sees it, after Python string escaping (#1937).
+            prompt = s.live.backend.system
+            (example,) = [line for line in prompt.splitlines() if line.lstrip().startswith("{") and "C:" in line]
+            args = json.loads(example)
+            (line,) = args["lines"]
+            s.live_act = AsyncMock(return_value=[f"{line} (ok)"])
+            assert (await s.live.tool_act(**args))["ok"]
+            s.live_act.assert_awaited_once_with([line])
+            cmd = parse_line(line)
+            assert isinstance(cmd, Command) and cmd.verb == "type"
+            assert cmd.args["text"] == r"C:\new\test.txt"
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
 
 
 def test_act_rejects_raw_coordinates_and_unknown_refs():

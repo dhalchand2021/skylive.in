@@ -22,6 +22,8 @@
 
 pub mod background;
 pub mod brain;
+#[cfg(any(windows, test))]
+mod display;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
@@ -46,6 +48,18 @@ pub const CLIENT_NAME: &str = "freefall-windows/0.1";
 /// `--capture VALUE`, falling back to `FREEFALL_CAPTURE`), then pass the rest
 /// to the shared runner parser.
 pub fn parse_windows_args(args: &[String], env_capture: Option<&str>) -> Result<(Args, CaptureMode), String> {
+    let (parsed, mode, display) = parse_windows_args_with_display(args, env_capture)?;
+    if display.is_some() {
+        return Err("--display requires parse_windows_args_with_display".into());
+    }
+    Ok((parsed, mode))
+}
+
+/// Same as [`parse_windows_args`], also allowing full-screen `--display N` (#1308).
+pub fn parse_windows_args_with_display(
+    args: &[String],
+    env_capture: Option<&str>,
+) -> Result<(Args, CaptureMode, Option<u32>), String> {
     let mut cli_mode: Option<CaptureMode> = None;
     let mut forwarded = Vec::with_capacity(args.len());
     let mut it = args.iter();
@@ -60,7 +74,7 @@ pub fn parse_windows_args(args: &[String], env_capture: Option<&str>) -> Result<
             forwarded.push(arg.clone());
         } else if matches!(
             arg.as_str(),
-            "--brain" | "--text" | "--mode" | "--private" | "--seconds"
+            "--brain" | "--text" | "--mode" | "--private" | "--display" | "--seconds"
         ) {
             // Preserve the option's value verbatim so `--text "--capture=gdi"` is never
             // hijacked as a Windows `--capture` flag.
@@ -101,8 +115,9 @@ pub fn parse_windows_args(args: &[String], env_capture: Option<&str>) -> Result<
         },
     };
     let usage = format!("{} [--capture wgc|fallback|dxgi|gdi]", runner::USAGE);
-    let parsed = runner::parse_args(&forwarded).map_err(|e| e.replace(runner::USAGE, &usage))?;
-    Ok((parsed, mode))
+    let (parsed, display) =
+        runner::parse_args_with_display(&forwarded).map_err(|e| e.replace(runner::USAGE, &usage))?;
+    Ok((parsed, mode, display))
 }
 
 /// Shown before the first frame: what is shared, with whom, and how to stop.
@@ -113,9 +128,13 @@ pub fn disclosure(a: &Args) -> String {
 /// Same as [`disclosure`], noting when fallback capture may omit Windows'
 /// yellow capture border.
 pub fn disclosure_for(a: &Args, mode: CaptureMode) -> String {
+    disclosure_on(a, mode, None)
+}
+
+fn disclosure_on(a: &Args, mode: CaptureMode, display: Option<u32>) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name} (Private mode)"),
-        None => "your full screen (display 1)".into(),
+        None => format!("your full screen (display {})", display.unwrap_or(1)),
     };
     let border = if mode.may_omit_yellow_border() && a.private.is_none() {
         "Fallback capture is enabled: Windows may not draw its yellow capture border around what is shared."
@@ -164,11 +183,43 @@ pub fn elevation_note(name: &str, target_elevated: Option<bool>, client_elevated
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--version"] {
+        println!("freefall-windows {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
+    if args.iter().any(|arg| arg == "--list-displays") {
+        if args.len() != 1 {
+            eprintln!("use --list-displays on its own");
+            return 2;
+        }
+        return runner::exit_code(list_displays());
+    }
+    // A local query only. Never start the brain, capture, or install hooks (#1296).
+    if args.iter().any(|arg| arg == "--list-apps") {
+        if args.len() != 1 {
+            eprintln!("use --list-apps on its own");
+            return 2;
+        }
+        return runner::exit_code(list_apps());
+    }
+    if args.iter().any(|arg| arg == "--check-capture") {
+        if args.len() != 1 {
+            eprintln!("use --check-capture on its own");
+            return 2;
+        }
+        return runner::exit_code(check_capture());
+    }
     let env_capture = std::env::var("FREEFALL_CAPTURE").ok();
-    let (a, mode) = match parse_windows_args(&args, env_capture.as_deref()) {
+    let (a, mode, display) = match parse_windows_args_with_display(&args, env_capture.as_deref()) {
         Ok(parsed) => parsed,
         Err(e) => {
             eprintln!("{e}");
+            if e.contains(runner::USAGE) {
+                eprintln!("       --list-displays or --display N (full screen only)");
+                eprintln!("       freefall-windows --list-apps        list local names for --private");
+                eprintln!("       freefall-windows --check-capture    check support locally without taking a frame");
+                eprintln!("       freefall-windows --version          print the installed client version");
+            }
             return 2;
         }
     };
@@ -176,20 +227,78 @@ pub fn main() -> i32 {
     let result = if a.fake {
         // --fake never starts a brain: it is the Start menu entry's check
         // for one that already answers.
+        if display.is_some_and(|id| id != 1) {
+            eprintln!("--fake has only display 1");
+            return 2;
+        }
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &session_args(&a), backends, RunHooks::fake(), print).map_err(explain)
     } else {
-        run_real(&a, mode, print)
+        run_real(&a, mode, display, print)
     };
     runner::exit_code(result)
 }
 
+#[cfg(windows)]
+fn list_displays() -> Result<(), String> {
+    win::init()?;
+    win::capture::list_displays()
+}
+
+#[cfg(not(windows))]
+fn list_displays() -> Result<(), String> {
+    Err("--list-displays requires Windows".into())
+}
+
+#[cfg(windows)]
+fn list_apps() -> Result<(), String> {
+    use std::io::Write;
+
+    win::init()?;
+    let names = winlist::private_app_names(&win::probe::windows(), &win::probe::image_path);
+    if names.is_empty() {
+        eprintln!("No apps found for --private. Open or restore an app window and try again.");
+    }
+    let mut out = std::io::stdout().lock();
+    for name in names {
+        writeln!(out, "{name}").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn list_apps() -> Result<(), String> {
+    Err("--list-apps requires Windows".into())
+}
+
+#[cfg(windows)]
+fn check_capture() -> Result<(), String> {
+    win::init()?;
+    win::capture::check_support()?;
+    println!("Windows.Graphics.Capture reports support in this session. No frame was captured.");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn check_capture() -> Result<(), String> {
+    Err("--check-capture requires Windows".into())
+}
+
 /// A real run, with the bundled brain started first when none listens
 /// (public #1213), before anything is shared.
-fn run_real(a: &Args, mode: CaptureMode, print: impl FnMut(String)) -> Result<(), String> {
+fn run_real(a: &Args, mode: CaptureMode, display: Option<u32>, print: impl FnMut(String)) -> Result<(), String> {
     // A --private app that is not there, or is refused, is said before a
-    // brain starts or the disclosure says it is shared.
+    // brain starts or the disclosure says it is shared. Same for an
+    // unavailable --display number (#1308).
     let target = private_target(a)?;
+    #[cfg(windows)]
+    let selected = if let Some(number) = display {
+        Some((number, win::capture::select_display(number)?))
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let selected = display;
     let exe = std::env::current_exe().unwrap_or_default();
     let mut ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
     if let Some(b) = &ensured.started {
@@ -199,8 +308,8 @@ fn run_real(a: &Args, mode: CaptureMode, print: impl FnMut(String)) -> Result<()
     }
     let mut run_args = a.clone();
     run_args.brain = ensured.url;
-    eprintln!("{}", disclosure_for(&run_args, mode));
-    let result = real(&run_args, target, mode, ensured.owner_token, print);
+    eprintln!("{}", disclosure_on(&run_args, mode, display));
+    let result = real(&run_args, target, mode, selected, ensured.owner_token, print);
     match &mut ensured.started {
         // The brain this run started: if it died, its own output says why.
         Some(b) => result.map_err(|e| match b.exited() {
@@ -237,6 +346,7 @@ fn real(
     a: &Args,
     target: Option<TargetBinding>,
     mode: CaptureMode,
+    selected: Option<(u32, win::capture::DisplayHandle)>,
     owner_token: Option<String>,
     output: impl FnMut(String),
 ) -> Result<(), String> {
@@ -249,8 +359,13 @@ fn real(
     {
         eprintln!("{note}");
     }
-    let backends =
-        win::backends_with_capture(target, a.mode == freefall_client_core::protocol::Mode::Background, mode)?;
+    let handle = selected.map(|(_, h)| h);
+    let backends = win::backends_with_capture_on_display(
+        target,
+        a.mode == freefall_client_core::protocol::Mode::Background,
+        mode,
+        handle,
+    )?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -267,6 +382,7 @@ fn real(
     _: &Args,
     _: Option<TargetBinding>,
     _: CaptureMode,
+    _: Option<u32>,
     owner_token: Option<String>,
     _: impl FnMut(String),
 ) -> Result<(), String> {
@@ -285,6 +401,7 @@ mod tests {
     #[test]
     fn the_disclosure_names_what_is_shared() {
         let full = runner::parse_args(&["--fake".to_string()]).unwrap();
+        assert!(disclosure_on(&full, CaptureMode::Wgc, Some(2)).contains("full screen (display 2)"));
         assert!(disclosure(&full).contains("full screen"));
         assert!(disclosure(&full).contains("Esc twice"));
         assert!(disclosure(&full).contains("Windows draws a yellow border"));
@@ -396,9 +513,16 @@ mod tests {
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), None, CaptureMode::Wgc, None, |_| {})
-                .unwrap_err()
-                .contains("Windows only")
+            real(
+                &runner::parse_args(&[]).unwrap(),
+                None,
+                CaptureMode::Wgc,
+                None,
+                None,
+                |_| {}
+            )
+            .unwrap_err()
+            .contains("Windows only")
         );
     }
 }

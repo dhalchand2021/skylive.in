@@ -25,7 +25,7 @@ from typing import Any
 from PIL import Image, ImageChops
 
 from .. import draw
-from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
+from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line, quote
 from ..decide.base import Question
 from ..platforms import resolve_platform
 from ..types import Frame, ToolSpec
@@ -41,12 +41,15 @@ _SPOKEN_TURN = (
 )
 
 
+_EXAMPLE_PATH = r"C:\new\test.txt"
+
+
 def live_prompt(platform: str | None = None) -> str:
     """Build the live session prompt for the client's OS."""
     plat = resolve_platform(platform)
     device = {"windows": "Windows PC", "linux": "Linux computer"}.get(plat, "Mac")
     modifier = "cmd" if plat == "macos" else "ctrl"
-    return f"""You are Freefall, a voice and screen assistant on the user's {device}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+    return rf"""You are Freefall, a voice and screen assistant on the user's {device}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 {_DEFAULT_TURN}
 
@@ -55,6 +58,9 @@ Tools:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
     type "text"        press enter         press {modifier}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
+  In a quoted type command, use \\ for a literal backslash, \n for a newline and \t for a tab.
+  To type {_EXAMPLE_PATH}, pass these JSON arguments to act:
+    {json.dumps({"lines": ["type " + quote(_EXAMPLE_PATH)]})}
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.

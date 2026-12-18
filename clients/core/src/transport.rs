@@ -50,6 +50,10 @@ pub fn loopback_addr(url: &str) -> Result<SocketAddr, String> {
     if !addrs.iter().all(|a| a.ip().is_loopback()) {
         return Err("the brain must be on this machine (loopback)".into());
     }
+    // Binding to port 0 asks the OS to pick a port. A client needs the one it picked (#1793).
+    if addr.port() == 0 {
+        return Err("cannot connect to port 0: use the brain's listening port (1-65535) in --brain".into());
+    }
     Ok(addr)
 }
 
@@ -340,6 +344,18 @@ mod tests {
         assert!(loopback_addr("ws://127.0.0.1:8765/other").is_err());
         let with_credentials = format!("ws://user{}127.0.0.1:8765/v1/session", '@');
         assert!(loopback_addr(&with_credentials).is_err());
+    }
+
+    #[test]
+    fn the_brain_url_needs_a_destination_port() {
+        for authority in ["127.0.0.1:0", "[::1]:0", "127.0.0.1:0000"] {
+            let error = loopback_addr(&format!("ws://{authority}/v1/session")).unwrap_err();
+            assert!(error.contains("port 0") && error.contains("1-65535"), "{error}");
+        }
+        for port in [1, 65535] {
+            let addr = loopback_addr(&format!("ws://127.0.0.1:{port}/v1/session")).unwrap();
+            assert_eq!(addr.port(), port);
+        }
     }
 
     /// A pipe whose reader thread is replaced by `feed`: what it sends is what

@@ -24,7 +24,7 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{HMODULE, LPARAM, RECT};
+use windows::Win32::Foundation::{E_ACCESSDENIED, HMODULE, LPARAM, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
@@ -53,6 +53,7 @@ use windows::core::{BOOL, Interface, w};
 
 use super::jpeg::Jpeg;
 use super::probe;
+use crate::display;
 use crate::frame::{self, Bgra, CaptureBackend, CaptureMode, Layer};
 use crate::reuse::FrameCache;
 use crate::staging::StagingKey;
@@ -89,20 +90,47 @@ fn pin_capture_dll() -> Result<(), String> {
         .clone()
 }
 
+fn support_error(e: windows::core::Error) -> String {
+    let mut message = format!("{} ({:#010x})", e.message(), e.code().0);
+    if e.code() == E_ACCESSDENIED {
+        message.push_str(
+            ". Windows denied the support check. Run from a signed-in desktop session; a successful --fake run \
+             does not test capture access. Use --check-capture to retry without sharing a frame",
+        );
+    }
+    message
+}
+
 /// Check `GraphicsCaptureSession::IsSupported()` without touching `windows-rs`'s
 /// process-wide `FactoryCache`, preserving the exact WinRT error + hex HRESULT.
 /// Safe to call from both STA (UI thread) and MTA (worker threads).
 pub fn is_supported() -> Result<bool, String> {
     pin_capture_dll()?;
     let statics: IGraphicsCaptureSessionStatics =
-        windows::core::factory::<GraphicsCaptureSession, IGraphicsCaptureSessionStatics>()
-            .map_err(|e| format!("{} ({:#010x})", e.message(), e.code().0))?;
+        windows::core::factory::<GraphicsCaptureSession, IGraphicsCaptureSessionStatics>().map_err(support_error)?;
     let mut supported = false;
     // SAFETY: valid statics interface pointer and out pointer to a local bool.
     unsafe { (Interface::vtable(&statics).IsSupported)(Interface::as_raw(&statics), &mut supported) }
         .ok()
-        .map_err(|e| format!("{} ({:#010x})", e.message(), e.code().0))?;
+        .map_err(support_error)?;
     Ok(supported)
+}
+
+/// The same local probe for a real run and `--check-capture` (#1790). No
+/// capture item, graphics device or stream is created here.
+pub(crate) fn check_support() -> Result<(), String> {
+    let mut session = 0u32;
+    // SAFETY: a plain out-parameter call on this process's own id.
+    let session = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }
+        .ok()
+        .map(|_| session);
+    let consent = super::consent_status("graphicsCaptureProgrammatic");
+    let supported = if frame::should_probe_wgc(CaptureMode::Wgc, session, consent.is_ok()) {
+        is_supported()
+    } else {
+        Ok(false)
+    };
+    frame::select_capture_backend_with_consent(CaptureMode::Wgc, session, consent, supported, false).map(|_| ())
 }
 
 fn create_free_threaded(
@@ -385,12 +413,8 @@ impl Drop for Stream {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Monitor {
-    handle: HMONITOR,
-    /// `[left, top, right, bottom]`, physical pixels.
-    rect: [i32; 4],
-}
+pub(crate) type DisplayHandle = HMONITOR;
+type Monitor = display::Monitor<HMONITOR>;
 
 unsafe extern "system" fn collect_monitor(m: HMONITOR, _: HDC, _: *mut RECT, lparam: LPARAM) -> BOOL {
     // SAFETY: lparam is the &mut Vec<(HMONITOR, bool, RECT)> passed below.
@@ -400,9 +424,12 @@ unsafe extern "system" fn collect_monitor(m: HMONITOR, _: HDC, _: *mut RECT, lpa
         ..Default::default()
     };
     // SAFETY: valid monitor handle from the enumeration and a sized struct.
-    if unsafe { GetMonitorInfoW(m, &mut info) }.as_bool() {
-        out.push((m, info.dwFlags & MONITORINFOF_PRIMARY != 0, info.rcMonitor));
+    if !unsafe { GetMonitorInfoW(m, &mut info) }.as_bool() {
+        // A partial list could give another monitor the requested number (#1308).
+        out.clear();
+        return BOOL(0);
     }
+    out.push((m, info.dwFlags & MONITORINFOF_PRIMARY != 0, info.rcMonitor));
     BOOL(1)
 }
 
@@ -410,7 +437,10 @@ unsafe extern "system" fn collect_monitor(m: HMONITOR, _: HDC, _: *mut RECT, lpa
 fn monitors() -> Vec<Monitor> {
     let mut found: Vec<(HMONITOR, bool, RECT)> = Vec::new();
     // SAFETY: the callback only pushes into `found`, which outlives the call.
-    let _ = unsafe { EnumDisplayMonitors(None, None, Some(collect_monitor), LPARAM(&mut found as *mut _ as isize)) };
+    let ok = unsafe { EnumDisplayMonitors(None, None, Some(collect_monitor), LPARAM(&mut found as *mut _ as isize)) };
+    if !ok.as_bool() {
+        return Vec::new();
+    }
     found.sort_by_key(|(_, primary, r)| (!primary, r.left, r.top));
     found
         .into_iter()
@@ -419,6 +449,21 @@ fn monitors() -> Vec<Monitor> {
             rect: [r.left, r.top, r.right, r.bottom],
         })
         .collect()
+}
+
+pub(crate) fn list_displays() -> Result<(), String> {
+    let layout = monitors();
+    if layout.is_empty() {
+        return Err("cannot read the monitor layout".into());
+    }
+    for (i, m) in layout.iter().enumerate() {
+        println!("{}", display::describe(i, m.rect));
+    }
+    Ok(())
+}
+
+pub(crate) fn select_display(number: u32) -> Result<DisplayHandle, String> {
+    display::select(&monitors(), number)
 }
 
 /// Full-screen fallback stream backed by DXGI Desktop Duplication
@@ -735,6 +780,8 @@ pub struct WinCapture {
     grabber: Grabber,
     jpeg: Jpeg,
     monitors: Vec<Monitor>,
+    /// Explicit full-screen selection (`--display N`, #1308).
+    selected: Option<DisplayHandle>,
     /// Private display ids are tied to these handles, even after a layout change (#1289).
     private_handles: Option<Vec<isize>>,
     /// Private mode: the bound app instance. None: full screen only.
@@ -752,6 +799,17 @@ impl WinCapture {
     }
 
     pub fn new_with_mode(target: Option<TargetBinding>, mode: CaptureMode) -> Result<WinCapture, String> {
+        Self::new_with_mode_on_display(target, mode, None)
+    }
+
+    pub(crate) fn new_with_mode_on_display(
+        target: Option<TargetBinding>,
+        mode: CaptureMode,
+        selected: Option<DisplayHandle>,
+    ) -> Result<WinCapture, String> {
+        if selected.is_some() && target.is_some() {
+            return Err("a Private session selects its own monitor".into());
+        }
         let mut session = 0u32;
         // SAFETY: plain out-parameter call on this process's own id.
         let session = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }
@@ -772,9 +830,10 @@ impl WinCapture {
             Err(e) => Some(e.clone()),
         };
         let backend = frame::select_capture_backend_with_consent(mode, session, consent, supported, private)?;
-        let monitors = monitors();
+        let mut monitors = monitors();
+        display::restrict(&mut monitors, selected);
         if monitors.is_empty() {
-            return Err("capture: no monitor".into());
+            return Err("capture: no matching monitor".into());
         }
         let allow_fallback = mode == CaptureMode::Fallback && !private;
         let grabber = match backend {
@@ -823,6 +882,7 @@ impl WinCapture {
             jpeg: Jpeg::new()?,
             private_handles: target.map(|_| monitors.iter().map(|m| m.handle.0 as isize).collect()),
             monitors,
+            selected,
             target,
             last: FrameCache::new(),
             windows_cache: RefCell::new(None),
@@ -841,9 +901,10 @@ impl WinCapture {
     fn refresh_layout(&mut self) {
         // The cycle starts here: the next window read must be fresh.
         self.windows_cache.borrow_mut().take();
-        let fresh = monitors();
-        // Only full screen can reuse the last layout if enumeration fails (#1289).
-        if fresh.is_empty() && self.target.is_none() {
+        let mut fresh = monitors();
+        display::restrict(&mut fresh, self.selected);
+        // Only full screen without an explicit --display can reuse the last layout if enumeration fails (#1289, #1308).
+        if fresh.is_empty() && self.target.is_none() && self.selected.is_none() {
             return;
         }
         let old_pairs: Vec<(isize, [i32; 4])> = self.monitors.iter().map(|m| (m.handle.0 as isize, m.rect)).collect();
@@ -1245,5 +1306,26 @@ impl WinCapture {
         let frame = encode(jpeg, img, Some(target))?;
         last.remember(key, &frame);
         Ok(frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::E_FAIL;
+
+    #[test]
+    fn only_access_denied_explains_why_fake_can_still_work() {
+        let denied = windows::core::Error::from_hresult(E_ACCESSDENIED);
+        let original = denied.message();
+        let why = frame::capture_unavailable(Some(1), Err(support_error(denied))).unwrap();
+        assert!(why.contains(&original) && why.contains("0x80070005"), "{why}");
+        assert!(
+            why.contains("--fake") && why.contains("--check-capture") && why.contains("signed-in desktop"),
+            "{why}"
+        );
+
+        let other = support_error(windows::core::Error::from_hresult(E_FAIL));
+        assert!(other.contains("0x80004005") && !other.contains("--fake"), "{other}");
     }
 }

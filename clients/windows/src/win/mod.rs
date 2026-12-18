@@ -172,7 +172,18 @@ pub fn backends_with_capture(
     background: bool,
     capture_mode: CaptureMode,
 ) -> Result<Backends, String> {
-    let capture = capture::WinCapture::new_with_mode(target, capture_mode)?;
+    backends_with_capture_on_display(target, background, capture_mode, None)
+}
+
+/// Same as [`backends_with_capture`], optionally pinning full-screen capture to
+/// one monitor handle (`--display N`, #1308).
+pub(crate) fn backends_with_capture_on_display(
+    target: Option<TargetBinding>,
+    background: bool,
+    capture_mode: CaptureMode,
+    selected: Option<capture::DisplayHandle>,
+) -> Result<Backends, String> {
+    let capture = capture::WinCapture::new_with_mode_on_display(target, capture_mode, selected)?;
     // Only UI Automation waits for other programs, so it gets its own thread (#1782).
     let ax = OffThread::start(LIMIT, Box::new(monitor::signals), move |permit| {
         init()?;
