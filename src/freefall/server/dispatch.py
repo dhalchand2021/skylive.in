@@ -394,10 +394,23 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
+# The Linux background client refuses pointer and key lines and posts
+# nothing (#2113). Its error is a generic bad_command, so match the refusal
+# itself, not the code: other bad_command errors still stop the task.
+LINUX_BACKGROUND_REFUSAL = "bad_command: background mode on Linux acts on elements only"
+LINUX_BACKGROUND_RECOVERY = (
+    "background mode on Linux acts on elements only. Use press #N, type #N or focus #N from this "
+    "turn's element list; clicks, coordinates and key presses (including press return) are refused "
+    "here and need Drive mode. If the page needs a key no element can send, say so with say."
+)
+
+
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
         return None
+    if error.startswith(LINUX_BACKGROUND_REFUSAL):
+        return LINUX_BACKGROUND_RECOVERY
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
 
 
