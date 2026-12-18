@@ -644,3 +644,25 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+def test_local_provider_does_not_use_cloud_decider_even_with_openai_key(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-should-not-be-used")
+    cfg = Config(provider="ollama:qwen2.5vl")
+    seen_deciders = []
+
+    import freefall.server.session as session_mod
+
+    orig_get_decider = session_mod.get_decider
+
+    def spy_get_decider(spec, c):
+        seen_deciders.append(spec)
+        return orig_get_decider(spec, c)
+
+    monkeypatch.setattr(session_mod, "get_decider", spy_get_decider)
+    session = Session(cfg)
+    try:
+        session.brain()
+    finally:
+        asyncio.run(session.close())
+    assert seen_deciders == ["local"]

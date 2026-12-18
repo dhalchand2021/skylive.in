@@ -984,19 +984,25 @@ class Session:
     def brain(self, provider=None, decider=None, planning=False, model=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
+        from ..safety.egress import is_local as is_local_spec
+
         cfg = self.cfg
+        provider_spec = provider or cfg.provider
+        decider_spec = decider or (
+            "local" if is_local_spec("provider", provider_spec, cfg) and not is_local_spec("decider", cfg.decider, cfg) else cfg.decider
+        )
         if model is None:
-            decision = get_decider(decider or cfg.decider, cfg)
+            decision = get_decider(decider_spec, cfg)
         else:
             try:
-                decision = get_decider(decider or cfg.decider, cfg)
+                decision = get_decider(decider_spec, cfg)
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
-        sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
+        sink = WireSink(self, scripted=planning and scripted(provider_spec))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=model or get_provider(provider_spec, cfg),
             decider=decision,
             ring=self.ring,
             executor=sink,
