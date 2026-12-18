@@ -1118,7 +1118,7 @@ class AlreadyOpenTests(unittest.TestCase):
     def test_anything_else_still_opens(self):
         for name, win in (
             ("gnome-text-editor", {}),
-            ("Calculator", {"focus": False}),
+            ("Calculator", {"focus": False, "title": "Converter"}),
             ("/home/u/calculator", {}),
             ("https://calculator.net/calculator", {}),
         ):
@@ -1167,6 +1167,152 @@ class LastWaitTests(unittest.TestCase):
             ),
             2.9,
         )
+
+
+class AllDayTests(unittest.TestCase):
+    """Benchmark, 70 tasks on one desktop: 65 windows and 3.1 GB at the end; windows behind others could not be reached."""
+
+    def wins(self, n, **last):
+        out = [
+            {
+                "id": str(i),
+                "title": f"file{i}.txt (~/Documents) - Text Editor",
+                "app_name": "Text Editor",
+                "focus": False,
+                "wm_class": "org.gnome.TextEditor",
+                "user_time": i,
+                "minimized": False,
+            }
+            for i in range(1, n + 1)
+        ]
+        out[-1].update(focus=True, **last)
+        return out
+
+    def desk(self, wins, stays=()):
+        desk = FakeDesktop(windows=wins)
+        call = desk.call
+
+        def closing(method, *args):
+            if method == "Close" and args[0] not in stays:
+                desk.wins = [w for w in desk.wins if w["id"] != args[0]]
+            if method == "Activate":
+                for w in desk.wins:
+                    w["focus"] = w["id"] == args[0]
+            return call(method, *args)
+
+        desk.call = closing
+        return desk
+
+    def test_only_the_oldest_of_its_own_windows_are_closed(self):
+        desk = self.desk(self.wins(ff_agent.KEEP_WINDOWS + 4))
+        mine = {"1", "2", "3", "5", "6"}  # 4 is the user's
+        ff_agent.tidy(desk.call, mine, sleep=lambda s: None)
+        self.assertEqual(["1", "2", "3", "5"], [c[1] for c in desk.calls if c[0] == "Close"])
+        self.assertEqual({"6"}, mine)
+
+    def test_few_windows_are_left_alone_and_so_is_unsaved_work(self):
+        desk = self.desk(self.wins(ff_agent.KEEP_WINDOWS))
+        ff_agent.tidy(desk.call, {"1", "2"}, sleep=lambda s: None)
+        self.assertFalse([c for c in desk.calls if c[0] == "Close"])
+        wins = self.wins(ff_agent.KEEP_WINDOWS + 6)
+        for w, title in zip(
+            wins,
+            (
+                "*Unsaved file",
+                "\u2022 poem.txt - Text Editor",
+                "Untitled 1 \u2014 LibreOffice Calc",
+                "New Document (Draft) - Text Editor",
+            ),
+        ):
+            w["title"] = title
+        desk = self.desk(wins)
+        ff_agent.tidy(desk.call, {"1", "2", "3", "4", "5"}, sleep=lambda s: None)
+        self.assertEqual(["5"], [c[1] for c in desk.calls if c[0] == "Close"])
+
+    def test_a_window_that_asks_before_closing_is_kept(self):
+        desk = self.desk(self.wins(ff_agent.KEEP_WINDOWS + 1), stays={"1"})
+        mine = {"1"}
+        ff_agent.tidy(desk.call, mine, sleep=lambda s: None)
+        self.assertIn(("Keys", [0xFF1B]), desk.calls)  # its question is answered with escape: cancel
+        self.assertEqual(set(), mine)  # and it is not asked again
+
+    def test_a_run_remembers_what_it_opened_unless_the_user_was_in_there(self):
+        for busy, want in ((False, {"2"}), (True, set())):
+            desk, mine = FakeDesktop(windows=self.wins(1)), set()
+            holds = [True, False] if busy else []
+
+            def opened(_name, desk=desk):
+                desk.wins = self.wins(2)
+                return {"ok": True}
+
+            chat = scripted(
+                {"screen": "s", "actions": [{"action": "open", "app": "Clocks"}]},
+                {"screen": "s", "actions": [{"action": "done", "summary": "k"}]},
+            )
+            agent(
+                desk, chat, open_app=opened, mine=mine, hold=lambda holds=holds: holds.pop(0) if holds else False
+            ).run("t")
+            self.assertEqual(want, mine)
+
+    def test_open_goes_to_a_window_by_its_title(self):
+        for name in ("Text Editor: file2.txt (~/Documents) - Text Editor", "file2.txt (~/Documents) - Text Editor"):
+            desk, asked = self.desk(self.wins(4)), []
+            a = agent(desk, None, open_app=lambda n, asked=asked: asked.append(n) or {"ok": True})
+            said = a.act(a.grab(), {"action": "open", "app": name})
+            self.assertEqual(([], ("Activate", "2")), (asked, next(c for c in desk.calls if c[0] == "Activate")))
+            self.assertIn("in front", said)
+
+    def test_a_window_behind_is_known_by_the_name_of_the_app_that_was_started(self):
+        """gnome-control-center is the app "Settings": twice 12 s and an error."""
+        wins = self.wins(2)
+        wins[0].update(app_name="Settings", wm_class="org.gnome.Settings", title="Settings")
+        desk = self.desk(wins)
+        t = [0.0]
+
+        def clock():
+            t[0] += 0.3
+            return t[0]
+
+        a = ff_agent.Agent(
+            call=desk.call,
+            chat=None,
+            sleep=lambda s: None,
+            clock=clock,
+            refine=False,
+            open_wait=12.0,
+            open_app=lambda n: {"ok": True, "app": "Settings"},
+        )
+        self.assertIn("Settings", a.act(a.grab(), {"action": "open", "app": "gnome-control-center"}))
+
+    def test_the_address_bar_is_reached_by_its_shortcut(self):
+        bar = {"action": "click", "target": "Address bar", "x": 400, "y": 59}
+        desk = FakeDesktop(
+            windows=[
+                {"id": "1", "title": "Thank you", "app_name": "Firefox", "wm_class": "firefox_firefox", "focus": True}
+            ]
+        )
+        a = agent(desk, None)
+        a.act(a.grab(), bar)
+        self.assertEqual([("Keys", [0xFFE3, ord("l")])], [c for c in desk.calls if c[0] in ("Keys", "Click")])
+        desk = FakeDesktop()  # not a browser: a click
+        a = agent(desk, None)
+        a.act(a.grab(), bar)
+        self.assertTrue([c for c in desk.calls if c[0] == "Click"])
+
+    def test_the_next_window_of_an_app_has_a_shortcut(self):
+        self.assertEqual([[0xFFE9, 0x60]], ff_desktop.combo_keysyms("alt+`"))
+
+    def test_the_extension_brings_windows_that_ask_to_the_front_on_the_own_desktop_only(self):
+        share = Path(ff_agent.__file__).parent / "share/gnome-shell"
+        src = next(share.glob("freefall-windows*")).joinpath("extension.js").read_text()
+        own = src.index("if (GLib.getenv('FREEFALL_DESK')) {")
+        self.assertLess(own, src.index("'window-demands-attention'"))
+        self.assertLess(src.index("'window-demands-attention'"), src.index("this._dbus = "))
+        self.assertIn("this._attention?.forEach(id => global.display.disconnect(id))", src)
+
+    def test_gnome_shell_in_a_task_is_no_wish_for_a_terminal(self):
+        self.assertFalse(ff_agent.TERMINALS.search("turn on dark mode in GNOME Shell"))
+        self.assertTrue(ff_agent.TERMINALS.search("run it in a shell"))
 
 
 class SavedIsSavedTests(unittest.TestCase):

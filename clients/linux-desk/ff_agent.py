@@ -70,7 +70,8 @@ that opens somewhere unknown). Each action is one of:
                                             curve true = a round line through them (a circle: 8 points, first = last);
                                             color = in the paint app: it is picked in the palette first
   {"action":"open","app":"firefox"}         launch or focus an app by name; also opens a file or folder by its full path
-                                            ("/home/u/Documents/a.txt") and a web page by its address: the fastest way in
+                                            ("/home/u/Documents/a.txt") and a web page by its address: the fastest way in;
+                                            a window that is open but not in front: its title from the list of open windows
   {"action":"wait","ms":800}                when something is still loading
   {"action":"done","summary":"..."}          the result for the user in one short spoken sentence, nothing about the screen
   {"action":"ask","question":"..."}         STOP and ask: only when something the task did NOT ask for would be sent,
@@ -270,6 +271,34 @@ def is_app(w: dict, what: str) -> bool:
     return bool(there) and (there in name or bool(name) and name in there or there in program)
 
 
+KEEP_WINDOWS = 8  # more than this and the oldest ones FreeFall opened itself are closed before the next task
+UNSAVED = re.compile(r"^\s*[*\u2022\u25cf]|\b(unsaved|untitled|draft|new document)\b", re.I)
+ADDRESS_BAR = re.compile(r"\b(address|url|location) (bar|field)\b", re.I)
+BROWSERS = re.compile(r"firefox|chrom|brave|edge", re.I)
+
+
+def tidy(call, mine: set, sleep=time.sleep, keep: int = KEEP_WINDOWS) -> None:
+    """Close the longest unused of the windows in `mine`, so a day of tasks does not fill the memory. Never the user's,
+    the one in front or one with unsaved work; one that asks first is answered "cancel" and left alone from then on."""
+    wins = [w for w in call("List") if not is_assistant(w)]
+    mine &= {w["id"] for w in wins}
+    extra = len(wins) - keep
+    for w in sorted(wins, key=lambda w: w.get("user_time") or 0):
+        if extra <= 0:
+            return
+        if w["id"] not in mine or w.get("focus") or UNSAVED.search(str(w.get("title"))):
+            continue
+        call("Close", w["id"])
+        mine.discard(w["id"])
+        for _ in range(6):
+            sleep(0.15)
+            if w["id"] not in {x["id"] for x in call("List")}:
+                extra -= 1
+                break
+        else:
+            call("Keys", [0xFF1B])
+
+
 def may_save(a: dict) -> bool:
     """ctrl+s, enter in a dialog, a click on Save: worth asking the disk."""
     keys = str(a.get("keys")).lower()
@@ -433,7 +462,7 @@ CLICKS = {"click", "double_click", "right_click"}
 OUTLINES = re.compile(
     r"\b(not filled|unfilled|hollow|outlines?|shape options?|polygon|rectangle tool|circle tool|oval)\b", re.I
 )
-TERMINALS = re.compile(r"\b(terminal|konsole|xterm|ptyxis|bash|shell|console)\b", re.I)
+TERMINALS = re.compile(r"\b(terminal|konsole|xterm|ptyxis|bash|(?<!gnome )shell|console)\b", re.I)
 HOLD = {"ctrl": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9}
 LATE = 2.5  # s more for a screen that shows nothing yet: a page that loads, an app that starts
 TRUSTED = 24  # px the zoomed second look may move a click on its own word
@@ -521,6 +550,7 @@ class Agent:
         film_every: float = 0.0,
         background: str = "",
         late: float = LATE,
+        mine: set | None = None,
     ):
         self.call, self.chat, self.sleep, self.clock = call, chat, sleep, clock
         self.open_app = open_app
@@ -543,6 +573,10 @@ class Agent:
         self.may_close = False  # the last action was Enter or a click: a dialog may be about to close
         self.began = time.time()
         self.background = background  # the conversation before this task
+        self.mine, self.visited = (
+            mine,
+            False,
+        )  # ids of windows FreeFall opened (kept by the caller); the user was in here
         self.palette_told = 0
         self.ending = False  # the action under way is the last one of its step
         self.progress = ""  # the model's own note: what is finished, what is left
@@ -647,7 +681,7 @@ class Agent:
             return []
         return [w for w in wins if not is_assistant(w)] if isinstance(wins, list) else []
 
-    def _wait_window(self, before: list, what: str) -> tuple[str, dict | None]:
+    def _wait_window(self, before: list, what: str, app: str = "") -> tuple[str, dict | None]:
         """An app counts as open when its window exists (a launched process alone proves nothing). One that was already
         there comes to the front, or shows the new page or file in its title."""
         ids, looks = (
@@ -664,12 +698,12 @@ class Agent:
             if front and (front.get("id"), front.get("title"), True) not in looks:
                 return "now in front", front
             waited = self.clock() - started
-            behind = next((w for w in wins if not w.get("focus") and is_app(w, what)), None)
+            behind = next((w for w in wins if not w.get("focus") and (is_app(w, what) or is_app(w, app))), None)
             if behind and waited >= 1.0 and not raised:  # some apps only say "is ready" and stay behind
                 raised = True
                 self.call("Activate", behind["id"])
                 continue
-            if front and is_app(front, what) and waited >= min(2.0, self.open_wait):
+            if front and (is_app(front, what) or is_app(front, app)) and waited >= min(2.0, self.open_wait):
                 return "it was already open, in front", front
             if waited >= self.open_wait:
                 return "", None
@@ -796,6 +830,16 @@ class Agent:
                 raise AgentError(
                     'not needed, the palette stays closed: name the colour in the draw itself, like "color":"light blue"'
                 )
+            if (
+                kind == "click"
+                and not a.get("hold")
+                and ADDRESS_BAR.search(str(a.get("target")))
+                and BROWSERS.search(str((self._focused() or {}).get("wm_class")))
+            ):
+                for syms in combo_keysyms("ctrl+l"):  # it is never missed, and it selects what is in there
+                    self.call("Keys", syms)
+                self.last_act, self.last_kind, self.may_close = self.clock(), "key", False
+                return "the address bar has the keyboard (ctrl+l)"
             x, y = self._refined(frame, a, *self._xy(frame, a))
             button = (
                 3 if kind == "right_click" or a.get("button") == "right" else 2 if a.get("button") == "middle" else 1
@@ -872,6 +916,20 @@ class Agent:
                 )
             before, what = self._wins(), str(a.get("app") or "")
             front = next((w for w in before if w.get("focus")), None)
+            there = next(
+                (
+                    w
+                    for w in before
+                    if not w.get("focus")
+                    and w.get("title")
+                    and what.strip() in (w["title"], f"{w.get('app_name') or w.get('wm_class')}: {w['title']}")
+                ),
+                None,
+            )
+            if there:  # named as in the list of open windows: that very window
+                self.call("Activate", there["id"])
+                self.last_act, self.last_kind, self.may_close = self.clock(), kind, False
+                return f"now in front: {there.get('app_name') or there.get('wm_class')} - {there['title']}"
             if front and "/" not in what and is_app(front, what):
                 self.last_act, self.last_kind, self.may_close = self.clock(), kind, False
                 return (
@@ -881,7 +939,7 @@ class Agent:
             out = self.open_app(what)
             if not out.get("ok"):
                 raise AgentError(str(out.get("error") or "could not open it"))
-            how, win = self._wait_window(before, str(a.get("app") or ""))
+            how, win = self._wait_window(before, what, str(out.get("app") or ""))
             if win is None:
                 raise AgentError(f"launched {a.get('app')} but no new window appeared within {self.open_wait:.0f} s")
             result = f"{how}: {win.get('app_name') or win.get('wm_class')} - {win.get('title')}"
@@ -1072,7 +1130,7 @@ class Agent:
         """Wait out the owner's own work in the picture. True if the user did anything."""
         held = False
         while self.hold is not None and not self.should_stop() and self.hold():
-            held = True
+            held = self.visited = True
             self.sleep(0.2)
         return held
 
@@ -1080,10 +1138,23 @@ class Agent:
         over = threading.Event()
         if self.clip and self.film_every:
             threading.Thread(target=self._roll, args=(over,), daemon=True).start()
+        before = self._own_windows()
         try:
             return self._run(task)
         finally:
             over.set()
+            if self.mine is not None and not self.visited:
+                self.mine |= {w["id"] for w in self._wins()} - before
+
+    def _own_windows(self) -> set:
+        """Tidy up after earlier tasks, then: which windows are there before this one starts."""
+        if self.mine is None:
+            return set()
+        try:
+            tidy(self.call, self.mine, self.sleep)
+        except DesktopError:
+            pass  # the run itself says what is wrong with the desktop
+        return {w["id"] for w in self._wins()}
 
     def _run(self, task: str) -> dict:
         started = self.clock()

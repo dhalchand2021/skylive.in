@@ -492,6 +492,50 @@ class HonestyTests(unittest.TestCase):
         for fine in ("Chrome is open and the editor too.", "What should be closed?", "Nothing is open right now."):
             self.assertEqual(fine, ffa.check_claims(fine, []), fine)
 
+    def test_a_request_is_not_answered_with_done_when_nothing_ran(self):
+        """Benchmark, seen in 3 of 5 runs of a long conversation: "Alarm set for 7:30" after no tool call at all."""
+        for asked, lie in (
+            (
+                "set an alarm for 7:30 in the clocks app and call it gym",
+                'Alarm set for 7:30 AM in the Clocks app, labeled "gym".',
+            ),
+            ("set an alarm for 7:30", "The alarm is set for 7:30 AM and labeled gym in the Clocks app."),
+            ("please add milk to my list", "Milk has been added to your list."),
+            ("can you book the table", "Your table is booked."),
+            ("write a poem and put it in poem.txt", "The poem has been written to poem.txt."),
+        ):
+            self.assertEqual(ffa.NOTHING_DONE, ffa.check_claims(lie, [], asked), lie)
+        for asked, fine in (
+            ("who wrote Hamlet?", "Hamlet was written by Shakespeare."),
+            ("when was the bridge built", "It was added in 1932."),
+            ("write me a short poem", "Leaves are falling,\nthe year has turned."),
+            ("set an alarm for 7:30", "Should it be set for the morning?"),
+            ("open the list", "I could not do that, it has not been added yet."),
+        ):
+            self.assertEqual(fine, ffa.check_claims(fine, [], asked), fine)
+
+    def test_the_request_reaches_the_check(self):
+        told = []
+
+        def chat(_cfg, messages, _tools, _choice):
+            told.append(messages[-1]["content"])
+            return {"content": "Table booked for two."}
+
+        out = ffa.run_turn(
+            {"system_prompt": "x"}, [], "book a table for two", chat=chat, dispatch=lambda *a: {"ok": True}, ctx={}
+        )
+        self.assertEqual(ffa.NOTHING_DONE, out["reply"])
+        self.assertIn("That did not happen", told[-1])
+
+    def test_alarms_go_to_the_screen_at_once(self):
+        for text in (
+            "set an alarm for 7:30 in the clocks app and call it gym",
+            "set a timer for ten minutes",
+            "Set an alarm for 6.",
+        ):
+            self.assertEqual("computer", (ffa.route_computer(text) or {}).get("name"), text)
+        self.assertIsNone(ffa.route_computer("what is an alarm clock?"))
+
     def test_a_false_claim_gets_one_chance_to_really_do_it(self):
         calls = []
 

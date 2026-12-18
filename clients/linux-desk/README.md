@@ -134,10 +134,15 @@ The same from a shell: `freefall-agent do "make a folder named invoices"`.
   the window. No answer in 60 seconds is a no. A click the model does not name is
   refused, and if the gate is not installed, the client refuses to act. The one
   way around it is the optional `web_cmd` above, which is off.
+- With more than eight windows open on its own desktop, it closes the oldest ones
+  it opened itself before the next task, without asking. It leaves alone windows
+  that were there before, windows opened while you worked in the picture, and
+  titles that say "unsaved". If a window asks before closing, it answers with
+  Esc and keeps it.
 - Opening an app, an existing file or an http(s) address is not asked about: the
   gate checks input, and this is none. A page address can carry text, so a page
   that tricks the model could make it open one. While it works
-  the screen it opens a terminal only if your request mentions one, and it never
+  on the screen it opens a terminal only if your request mentions one, and it never
   types into it.
 - An agent connected over MCP has nobody at the window to ask, so whatever needs
   a yes is not done, and the agent is told so.

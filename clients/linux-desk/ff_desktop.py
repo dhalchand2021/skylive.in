@@ -66,6 +66,8 @@ KEYCODES: dict[str, int] = {
     "period": 52,
     "dot": 52,
     "slash": 53,
+    "grave": 41,
+    "`": 41,
     "f1": 59,
     "f2": 60,
     "f3": 61,
@@ -183,6 +185,7 @@ KEYSYMS = {
     "comma": 0x2C,
     "period": 0x2E,
     "slash": 0x2F,
+    "grave": 0x60,
     **{f"f{i}": 0xFFBD + i for i in range(1, 13)},
 }
 

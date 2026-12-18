@@ -690,6 +690,9 @@ def open_anything(what: str, ctx: dict) -> dict:
     return tool_open_app({"name": what}, ctx)
 
 
+_OPENED: set = set()  # windows FreeFall opened itself on its own desktop: the oldest are closed when there are many
+
+
 def tool_computer(args: dict, ctx: dict) -> dict:
     """The see, decide, act loop (ff_agent): any app, verified on screen. Needs extension v3 (one re-login)."""
     task = str(args.get("task", "")).strip()
@@ -729,7 +732,8 @@ def tool_computer(args: dict, ctx: dict) -> dict:
         hold=ctx.get("hold") or ((lambda: False) if _DESK["env"] is not None else None),
         should_stop=ctx.get("should_stop"),
         gate=gate_of(ctx),
-    )
+        mine=_OPENED if _DESK["env"] is not None else None,
+    )  # only on FreeFall's own desktop
     out = agent.run(task)
     out["log"] = list(out.get("log") or [])[-6:]
     if not out.get("ok") and not out.get("needs_confirmation"):
@@ -1293,7 +1297,7 @@ _GUI_ONLY = re.compile(
     r"\b(click|rename|fill (in|out)|save (it |this |the \w+ )?as|turn (on|off)|enable|disable|dark mode"
     r"|light mode|wallpaper|background|create (a |an )?(new )?(folder|file|document)|make (a |an )?(new )?"
     r"(folder|file)|log ?in|sign in|settings? (to|for)|change (the |my )?\w+ (setting|to)|change the wallpaper"
-    r"|put (the |that )?(answer|result))\b",
+    r"|put (the |that )?(answer|result)|set (a |an |the |my )?(\w+ )?(alarm|timer|reminder))\b",
     re.I,
 )
 _DRAW = re.compile(r"\b(draw|paint|sketch|doodle)\s+((me|us)\s+)?(an?|some|my|the|two|three|four|five|another)\b", re.I)
@@ -1352,8 +1356,28 @@ _CLAIMS = {
 NOTHING_DONE = "I have not done anything yet. Tell me what you want done and I will do it."
 
 
-def check_claims(reply: str, tools_run: list) -> str:
-    """Never let the reply claim an action no successful tool performed."""
+_QUESTION = re.compile(
+    r"^\W*(who|whose|what|when|where|why|how|which|is|are|am|was|were|do|does|did|has|have|should|tell me)\b", re.I
+)
+_DID = r"(set|added|booked|scheduled|written|sent|moved|copied|updated|changed|created|installed|downloaded|placed|saved|started|cancelled|done|finished)"
+_SAYS_DONE = re.compile(
+    rf"\b(is|are|was|were|been)\s+(now\s+|all\s+)?{_DID}\b|^\W*(done\W+)?(the |your |a |an )?(\w+\s+){{1,3}}{_DID}\s+(for|to|in|at|on|as)\b",
+    re.I,
+)
+
+
+def check_claims(reply: str, tools_run: list, asked: str = "") -> str:
+    """Never let the reply claim an action no successful tool performed. asked: what the user said; a request answered
+    with "it is set" although no tool ran at all is a false claim, however it is worded."""
+    if (
+        asked
+        and not tools_run
+        and not _QUESTION.match(asked)
+        and "?" not in (reply or "")
+        and _SAYS_DONE.search(reply or "")
+        and not FAILURE_WORDS.search(reply or "")
+    ):
+        return NOTHING_DONE
     ok_tools = {r["name"] for r in tools_run if r.get("ok")}
     for pattern, able in _CLAIMS.items():
         if (
@@ -1581,7 +1605,7 @@ def answer_one(cfg: dict, history: list, text: str, chat, dispatch, ctx: dict, o
         words = (message.get("content") or "").strip()
         calls = [] if over else message.get("tool_calls") or []
         if not calls:
-            reply = check_claims(honest_reply(words, tools_run), tools_run)
+            reply = check_claims(honest_reply(words, tools_run), tools_run, text)
             if reply == NOTHING_DONE and not nudged and not over:
                 nudged = True  # it claimed an action it never did: one chance to really do it
                 messages.append({"role": "assistant", "content": message.get("content")})

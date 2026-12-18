@@ -288,7 +288,7 @@ class Api {
     }
 
     Version() {
-        return 4;
+        return 5;
     }
 }
 
@@ -369,6 +369,9 @@ export default class FreeFallWindows extends Extension {
             const {width, height} = Main.layoutManager.primaryMonitor;
             dev([width / 2, height / 2]);
             this._desk = true;
+            // Nobody else works here: a window that only says "is ready" behind the others comes to the front
+            this._attention = ['window-demands-attention', 'window-marked-urgent'].map(
+                s => global.display.connect(s, (_d, w) => w.has_focus() || Main.activateWindow(w)));
         }
         this._dbus = Gio.DBusExportedObject.wrapJSObject(IFACE, new Api());
         this._dbus.export(Gio.DBus.session, OBJ_PATH);
@@ -377,6 +380,8 @@ export default class FreeFallWindows extends Extension {
     }
 
     disable() {
+        this._attention?.forEach(id => global.display.disconnect(id));
+        this._attention = null;
         devices = null;
         pinned.forEach((ids, w) => ids.forEach(id => w.disconnect(id)));
         pinned.clear();
