@@ -19,6 +19,7 @@ clients/
   brain/lines/             Rust brain, phase 2a: the command line grammar, key names and draw lines
   windows/                 Rust: Windows backends and the freefall-windows binary
   linux/                   Rust: Linux backends and the freefall-linux binary
+  linux-desk/              Python: GNOME window whose agent works on a desktop of its own
   scripts/fake_brain.py    the real brain with the scripted fake model, for client tests
   Cargo.toml, Cargo.lock   Rust workspace, every dependency pinned
 protocol/

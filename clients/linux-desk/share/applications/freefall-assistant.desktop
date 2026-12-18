@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=FreeFall Assistant
+GenericName=Voice assistant
+Comment=Ask by keyboard or microphone, and watch it work on its own desktop
+Exec=freefall-assistant
+Terminal=false
+Icon=freefall-assistant
+Categories=Utility;
+NoDisplay=false
+StartupNotify=true
+StartupWMClass=com.freefall.assistant
+Keywords=voice;microphone;assistant;freefall;

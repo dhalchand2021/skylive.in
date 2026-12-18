@@ -1,0 +1,221 @@
+#!/usr/bin/python3
+"""Speak text: Kokoro voices (bf_emma, ...) when installed, else eSpeak NG. Plays through PipeWire."""
+
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+
+
+DEFAULT_VOICE = "bf_emma"
+DEFAULT_SPEED = 170
+RATE = 16000
+VOICE_HOME = Path(os.environ.get("FREEFALL_VOICE_HOME") or Path.home() / ".local/share/freefall/voice")
+VOICE_PROGRAM = os.environ.get("FREEFALL_VOICE_PROGRAM", "/opt/freefall/app/ff_voice.py")
+
+
+def synth_command(voice, speed, text, out, home=VOICE_HOME):
+    """Kokoro names look like bf_emma (British female), am_adam (American male); everything else is an eSpeak voice."""
+    if re.fullmatch(r"[a-z][fm]_[a-z]+", voice):
+        if all((home / f).exists() for f in ("venv/bin/python", "kokoro-v1.0.onnx", "voices-v1.0.bin")):
+            return [str(home / "venv/bin/python"), VOICE_PROGRAM, "--home", str(home), "--voice", voice,
+                    "--speed", f"{speed / 170:.2f}", "-w", out, "--", text]
+        voice = "en-us" if voice.startswith("a") else "en-gb"
+    return ["espeak-ng", "-v", voice, "-s", str(speed), "-w", out, "--", text]
+
+
+def fail(message, code):
+    print(f"ffs-say: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def default_sink():
+    """Asked from WirePlumber directly: `wpctl status` lists a Bluetooth headset's default under Filters, not Sinks."""
+    result = subprocess.run(
+        ["wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=5,
+    )
+    match = re.match(r"\s*id (\d+)", result.stdout)
+    return match.group(1) if result.returncode == 0 and match else None
+
+
+def read_measurements(path):
+    with wave.open(str(path), "rb") as source:
+        if source.getnchannels() != 1 or source.getsampwidth() != 2:
+            fail("converted WAV is not 16-bit mono", 5)
+        frames = source.getnframes()
+        payload = source.readframes(frames)
+    if len(payload) != frames * 2:
+        fail("converted WAV payload is truncated", 5)
+    samples = []
+    for offset in range(0, len(payload), 2):
+        sample = int.from_bytes(payload[offset:offset + 2], "little", signed=True)
+        samples.append(sample)
+    rms = math.sqrt(sum(sample * sample for sample in samples) / max(frames, 1))
+    peak = max((abs(sample) for sample in samples), default=0)
+    return {
+        "bytes": os.path.getsize(path),
+        "ms": round(frames * 1000 / source.getframerate()),
+        "rms": round(rms / 32768.0, 6),
+        "peak": round(peak / 32768.0, 6),
+        "frames": frames,
+        "rate": source.getframerate(),
+    }
+
+
+def play(path, duration_ms):
+    timeout = max(5.0, duration_ms / 1000.0 + 5.0)
+    process = subprocess.Popen(
+        ["pw-play", str(path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    timed_out = False
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        process.kill()
+        stdout, stderr = process.communicate()
+    finally:
+        process.wait()
+    if timed_out:
+        fail(f"pw-play exceeded {timeout:.1f}s", 4)
+    if process.returncode != 0:
+        fail(f"pw-play exited {process.returncode}: {stderr.strip()}", 4)
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog="ffs-say",
+        usage="ffs-say [options] <text>",
+        add_help=False,
+    )
+    parser.add_argument("--voice", default=DEFAULT_VOICE, metavar="VOICE")
+    parser.add_argument("--speed", type=int, default=DEFAULT_SPEED, metavar="SPEED")
+    parser.add_argument("--wav")
+    parser.add_argument("--no-play", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("-h", "--help", action="help")
+    try:
+        options, remaining = parser.parse_known_args(argv)
+    except SystemExit as error:
+        if error.code != 0:
+            raise SystemExit(2) from error
+        raise
+    if len(remaining) != 1 or not remaining[0].strip():
+        parser.print_usage(sys.stderr)
+        raise SystemExit(2)
+    if not 50 <= options.speed <= 450:
+        parser.print_usage(sys.stderr)
+        raise SystemExit(2)
+    options.text = remaining[0]
+    return options
+
+
+def main():
+    options = parse_args(sys.argv[1:])
+    if shutil.which("espeak-ng") is None:
+        fail("espeak-ng is not installed", 5)
+    if shutil.which("pw-play") is None:
+        fail("pw-play is not installed", 4)
+    if not options.no_play and default_sink() is None:
+        fail("no default audio sink", 4)
+
+    keep_path = options.wav is not None
+    keep = Path(os.path.abspath(options.wav)).resolve() if keep_path else None
+    if keep is not None:
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        workdir = keep.parent
+    else:
+        keep = None
+        workdir = Path(tempfile.gettempdir())
+    handle, staged = tempfile.mkstemp(prefix="ffs-say-", suffix=".wav", dir=workdir)
+    os.close(handle)
+    raw_handle, raw_path = tempfile.mkstemp(prefix="ffs-say-raw-", suffix=".wav", dir=workdir)
+    os.close(raw_handle)
+    try:
+        command = synth_command(options.voice, options.speed, options.text, raw_path)
+        natural = command[0] != "espeak-ng"
+        synthesis = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        if synthesis.returncode != 0 or not Path(raw_path).is_file():
+            fail(f"speech exited {synthesis.returncode}: {synthesis.stdout.strip()}", 5)
+        conversion = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                raw_path,
+                "-ar",
+                str(24000 if natural else RATE),
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                staged,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        if conversion.returncode != 0:
+            fail(f"ffmpeg conversion exited {conversion.returncode}: {conversion.stdout.strip()}", 5)
+        if keep is None:
+            keep = Path(staged)
+        else:
+            Path(staged).replace(keep)
+        measurements = read_measurements(keep)
+        played = 0
+        if not options.no_play:
+            play(keep, measurements["ms"])
+            played = 1
+        result = {
+            "WAV": str(keep),
+            "BYTES": measurements["bytes"],
+            "MS": measurements["ms"],
+            "RMS": measurements["rms"],
+            "PEAK": measurements["peak"],
+            "PLAY": played,
+            "VOICE": options.voice,
+            "SPEED": options.speed,
+        }
+        if options.json:
+            print(json.dumps(result, separators=(",", ":"), sort_keys=True))
+        else:
+            print(
+                f"WAV={result['WAV']} BYTES={result['BYTES']} MS={result['MS']} "
+                f"RMS={result['RMS']:.6f} PLAY={result['PLAY']}"
+            )
+    finally:
+        Path(raw_path).unlink(missing_ok=True)
+        if Path(staged).exists() and (options.wav is None or Path(staged) != keep):
+            Path(staged).unlink(missing_ok=True)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except subprocess.TimeoutExpired:
+        fail("external command timed out", 4)
+    except OSError as error:
+        fail(str(error), 5)

@@ -1,0 +1,345 @@
+// FreeFall Windows: a tiny session-bus API over the window list (GNOME Wayland gives
+// ordinary clients no way to list, raise or close other apps' windows).
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+const BUS_NAME = 'org.freefall.Windows';
+const OBJ_PATH = '/org/freefall/Windows';
+const IFACE = `<node><interface name="org.freefall.Windows">
+  <method name="List"><arg type="s" direction="out" name="json"/></method>
+  <method name="Activate"><arg type="t" direction="in" name="id"/><arg type="b" direction="out" name="ok"/></method>
+  <method name="Close"><arg type="t" direction="in" name="id"/><arg type="b" direction="out" name="ok"/></method>
+  <method name="Minimize"><arg type="t" direction="in" name="id"/><arg type="b" direction="out" name="ok"/></method>
+  <method name="Version"><arg type="u" direction="out" name="v"/></method>
+  <method name="Pointer"><arg type="s" direction="out" name="json"/></method>
+  <method name="Geometry"><arg type="s" direction="out" name="json"/></method>
+  <method name="Screenshot"><arg type="s" direction="in" name="path"/><arg type="b" direction="out" name="ok"/></method>
+  <method name="Click"><arg type="d" direction="in" name="x"/><arg type="d" direction="in" name="y"/><arg type="u" direction="in" name="button"/><arg type="u" direction="in" name="count"/><arg type="b" direction="out" name="ok"/></method>
+  <method name="Move"><arg type="d" direction="in" name="x"/><arg type="d" direction="in" name="y"/><arg type="b" direction="out" name="ok"/></method>
+  <method name="Drag"><arg type="d" direction="in" name="x1"/><arg type="d" direction="in" name="y1"/><arg type="d" direction="in" name="x2"/><arg type="d" direction="in" name="y2"/><arg type="b" direction="out" name="ok"/></method>
+  <method name="Scroll"><arg type="d" direction="in" name="x"/><arg type="d" direction="in" name="y"/><arg type="i" direction="in" name="steps"/><arg type="b" direction="out" name="ok"/></method>
+  <method name="TypeText"><arg type="s" direction="in" name="text"/><arg type="b" direction="out" name="ok"/></method>
+  <method name="Keys"><arg type="au" direction="in" name="keyvals"/><arg type="b" direction="out" name="ok"/></method>
+  <method name="UserIdle"><arg type="t" direction="out" name="ms"/></method>
+</interface></node>`;
+
+function windows() {
+    return global.get_window_actors()
+        .map(a => a.meta_window)
+        .filter(w => w && w.get_window_type() === Meta.WindowType.NORMAL && !w.is_skip_taskbar());
+}
+
+function find(id) {
+    return windows().find(w => String(w.get_id()) === String(id)) ?? null;
+}
+
+Gio._promisify(Shell.Screenshot.prototype, 'screenshot');
+
+const now = () => GLib.get_monotonic_time();
+const sleep = ms => new Promise(r => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+    r();
+    return GLib.SOURCE_REMOVE;
+}));
+
+let devices = null;
+function dev() {
+    if (!devices) {
+        const seat = Clutter.get_default_backend().get_default_seat();
+        devices = {
+            ptr: seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE),
+            kbd: seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE),
+            made: now(),
+        };
+        // a new device loses part of its first event (measured first motion x=0, first key dropped)
+        const [x, y] = global.get_pointer();
+        devices.ptr.notify_absolute_motion(now(), x, y);
+        devices.ptr.notify_absolute_motion(now(), x, y);
+        devices.ptr.notify_button(now(), 8, Clutter.ButtonState.PRESSED); // side button: does nothing
+        devices.ptr.notify_button(now(), 8, Clutter.ButtonState.RELEASED);
+        devices.kbd.notify_keyval(now(), Clutter.KEY_Shift_L, Clutter.KeyState.PRESSED);
+        devices.kbd.notify_keyval(now(), Clutter.KEY_Shift_L, Clutter.KeyState.RELEASED);
+    }
+    return devices;
+}
+
+// A focused app drops the first keys of a keyboard it has only just been told about ("keep" became "ep").
+// Only typing waits: a pointer resting at 0,0 for that long is in the hot corner and opens the overview.
+const KEYBOARD_READY_US = 200000;
+async function keyboard() {
+    const {kbd, made} = dev();
+    const left = made + KEYBOARD_READY_US - now();
+    if (left > 0)
+        await sleep(Math.ceil(left / 1000));
+    return kbd;
+}
+
+// The agent never sees or clicks its own overlay: hide it while capturing or pointing under it.
+function overlayActors() {
+    return global.get_window_actors().filter(a => a.meta_window?.get_wm_class() === OVERLAY_CLASS && a.visible);
+}
+
+async function withOverlayHidden(fn) {
+    const hidden = overlayActors();
+    hidden.forEach(a => a.hide());
+    try {
+        return await fn();
+    } finally {
+        if (hidden.length)
+            await sleep(40);
+        hidden.forEach(a => a.show());
+    }
+}
+
+function asyncMethod(fn, sig) {
+    return (params, invocation) => {
+        fn(...params).then(v => invocation.return_value(new GLib.Variant(sig, [v])))
+            .catch(e => invocation.return_dbus_error('org.freefall.Windows.Error', String(e?.message ?? e)));
+    };
+}
+
+const BUTTONS = {1: Clutter.BUTTON_PRIMARY, 2: Clutter.BUTTON_MIDDLE, 3: Clutter.BUTTON_SECONDARY};
+
+class Api {
+    constructor() {
+        this.ScreenshotAsync = asyncMethod(async path => {
+            const file = Gio.File.new_for_path(path);
+            const stream = file.replace(null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+            try {
+                await withOverlayHidden(async () => {
+                    await sleep(20); // let the hide reach a painted frame
+                    await new Shell.Screenshot().screenshot(false, stream);
+                });
+            } finally {
+                stream.close(null);
+            }
+            return true;
+        }, '(b)');
+        this.ClickAsync = asyncMethod(async (x, y, button, count) => {
+            const {ptr} = dev();
+            const b = BUTTONS[button] ?? Clutter.BUTTON_PRIMARY;
+            await withOverlayHidden(async () => {
+                ptr.notify_absolute_motion(now(), x, y);
+                await sleep(30);
+                for (let i = 0; i < Math.max(1, Math.min(3, count)); i++) {
+                    ptr.notify_button(now(), b, Clutter.ButtonState.PRESSED);
+                    ptr.notify_button(now(), b, Clutter.ButtonState.RELEASED);
+                    await sleep(25);
+                }
+            });
+            return true;
+        }, '(b)');
+        this.DragAsync = asyncMethod(async (x1, y1, x2, y2) => {
+            const {ptr} = dev();
+            await withOverlayHidden(async () => {
+                ptr.notify_absolute_motion(now(), x1, y1);
+                await sleep(30);
+                ptr.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+                for (let i = 1; i <= 12; i++) {
+                    await sleep(16);
+                    ptr.notify_absolute_motion(now(), x1 + (x2 - x1) * i / 12, y1 + (y2 - y1) * i / 12);
+                }
+                await sleep(30);
+                ptr.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+            });
+            return true;
+        }, '(b)');
+        this.ScrollAsync = asyncMethod(async (x, y, steps) => {
+            const {ptr} = dev();
+            ptr.notify_absolute_motion(now(), x, y);
+            await sleep(20);
+            const dir = steps > 0 ? Clutter.ScrollDirection.DOWN : Clutter.ScrollDirection.UP;
+            for (let i = 0; i < Math.min(30, Math.abs(steps)); i++) {
+                ptr.notify_discrete_scroll(now(), dir, Clutter.ScrollSource.WHEEL);
+                await sleep(12);
+            }
+            return true;
+        }, '(b)');
+        this.TypeTextAsync = asyncMethod(async text => {
+            const kbd = await keyboard();
+            for (const ch of text) {
+                const cp = ch.codePointAt(0);
+                const keyval = ch === '\n' ? Clutter.KEY_Return : ch === '\t' ? Clutter.KEY_Tab : Clutter.unicode_to_keysym(cp);
+                kbd.notify_keyval(now(), keyval, Clutter.KeyState.PRESSED);
+                kbd.notify_keyval(now(), keyval, Clutter.KeyState.RELEASED);
+                await sleep(4);
+            }
+            return true;
+        }, '(b)');
+        this.KeysAsync = asyncMethod(async keyvals => {
+            const kbd = await keyboard();
+            for (const k of keyvals) {
+                kbd.notify_keyval(now(), k, Clutter.KeyState.PRESSED);
+                await sleep(8);
+            }
+            for (const k of [...keyvals].reverse()) {
+                kbd.notify_keyval(now(), k, Clutter.KeyState.RELEASED);
+                await sleep(8);
+            }
+            return true;
+        }, '(b)');
+    }
+
+    Pointer() {
+        const [x, y] = global.get_pointer();
+        return JSON.stringify([x, y]);
+    }
+
+    Geometry() {
+        const [w, h] = global.display.get_size();
+        return JSON.stringify({width: w, height: h,
+            display: GLib.getenv('DISPLAY') ?? '', xauthority: GLib.getenv('XAUTHORITY') ?? '', scale: global.display.get_monitor_scale(global.display.get_primary_monitor())});
+    }
+
+    Move(x, y) {
+        dev().ptr.notify_absolute_motion(now(), x, y);
+        return true;
+    }
+
+    UserIdle() {
+        // ms since the owner's last real input: the agent yields the moment the user touches mouse or keyboard
+        return global.backend.get_core_idle_monitor().get_idletime();
+    }
+
+    List() {
+        const tracker = Shell.WindowTracker.get_default();
+        return JSON.stringify(windows().map(w => {
+            const app = tracker.get_window_app(w);
+            return {
+                id: String(w.get_id()),
+                title: w.get_title() ?? '',
+                wm_class: w.get_wm_class() ?? '',
+                app_id: app ? app.get_id() : '',
+                app_name: app ? app.get_name() : '',
+                pid: w.get_pid(),
+                focus: w.has_focus(),
+                minimized: w.minimized,
+                user_time: w.get_user_time(),
+                above: w.is_above(),
+                maximized: w.is_maximized(),
+            };
+        }));
+    }
+
+    Activate(id) {
+        const w = find(id);
+        if (!w)
+            return false;
+        Main.activateWindow(w);
+        return true;
+    }
+
+    Close(id) {
+        const w = find(id);
+        if (!w)
+            return false;
+        w.delete(global.get_current_time());
+        return true;
+    }
+
+    Minimize(id) {
+        const w = find(id);
+        if (!w)
+            return false;
+        w.minimize();
+        return true;
+    }
+
+    Version() {
+        return 3;
+    }
+}
+
+// The assistant overlay : always above other windows, on every workspace, and parked
+// in the bottom-right corner when it first appears. Only the shell can do this on Wayland.
+const OVERLAY_CLASS = 'com.freefall.assistant';
+const MARGIN = 16;
+const pinned = new Map(); // window -> its signal handlers
+
+function pinOverlay(w) {
+    if (!w || w.get_wm_class() !== OVERLAY_CLASS)
+        return;
+    if (w.is_maximized())  // GNOME never keeps a maximized window above the others
+        w.unmaximize();
+    if (!w.is_above())
+        w.make_above();
+    if (!w.is_on_all_workspaces())
+        w.stick();
+}
+
+// Pin now, when a late window class says it is the overlay after all, and whenever anything un-pins it.
+function keepPinned(w) {
+    pinOverlay(w);
+    const later = () => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        if (w.get_compositor_private())
+            pinOverlay(w);
+        return GLib.SOURCE_REMOVE;
+    });
+    const ids = ['wm-class', 'above', 'on-all-workspaces', 'maximized-horizontally', 'maximized-vertically']
+        .map(p => w.connect(`notify::${p}`, later));
+    pinned.set(w, ids);
+    ids.push(w.connect('unmanaged', () => pinned.delete(w)));
+}
+
+function parkOverlay(w) {
+    if (!w || w.get_wm_class() !== OVERLAY_CLASS)
+        return;
+    const wa = w.get_work_area_current_monitor();
+    const r = w.get_frame_rect();
+    w.move_frame(true, wa.x + wa.width - r.width - MARGIN, wa.y + wa.height - r.height - MARGIN);
+}
+
+export default class FreeFallWindows extends Extension {
+    enable() {
+        this._created = global.display.connect('window-created', (_d, w) => {
+            const id = w.connect('shown', () => {
+                w.disconnect(id);
+                keepPinned(w);
+                // the first frame has its real size only after layout settles
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+                    parkOverlay(w);
+                    return GLib.SOURCE_REMOVE;
+                });
+            });
+        });
+        windows().forEach(keepPinned);
+        if (GLib.getenv('FREEFALL_DESK')) {
+            // FreeFall's own desktop is always streamed to its window: no "screen is shared" pill to mis-click
+            const pill = Main.panel.statusArea.screenSharing;
+            if (pill) {
+                pill.hide();
+                this._pill = [pill, pill.connect('show', () => pill.hide())];
+            }
+            if (Main.overview.visible)
+                Main.overview.hide();
+        }
+        this._dbus = Gio.DBusExportedObject.wrapJSObject(IFACE, new Api());
+        this._dbus.export(Gio.DBus.session, OBJ_PATH);
+        this._owner = Gio.bus_own_name_on_connection(Gio.DBus.session, BUS_NAME,
+            Gio.BusNameOwnerFlags.NONE, null, null);
+    }
+
+    disable() {
+        devices = null;
+        pinned.forEach((ids, w) => ids.forEach(id => w.disconnect(id)));
+        pinned.clear();
+        this._pill?.[0].disconnect(this._pill[1]);
+        this._pill = null;
+        if (this._created) {
+            global.display.disconnect(this._created);
+            this._created = 0;
+        }
+        if (this._owner) {
+            Gio.bus_unown_name(this._owner);
+            this._owner = 0;
+        }
+        if (this._dbus) {
+            this._dbus.unexport();
+            this._dbus = null;
+        }
+    }
+}
