@@ -8,6 +8,7 @@ WebSocket like the macOS app does.
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
                  [--mode dry-run|background|guide] [--private APP] [--seconds N]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
+freefall-windows --list-apps     # local executable names for --private
 ```
 
 Dry-run is the default. Full screen is the default capture scope; `--private
@@ -28,6 +29,20 @@ matches, the error lists the visible windows it considered (title, executable
 file name, and why each did not count); titles can name your files, so edit
 them before sharing that list.
 Esc twice stops everything.
+
+To find the executable name for an app such as Calculator, open its window
+and run `--list-apps` on its own. Use the name you see in the next command.
+
+```powershell
+freefall-windows --list-apps
+freefall-windows --private CalculatorApp.exe --mode guide --text "Where is the square root button?"
+```
+
+The list prints one name per line, once per app. It omits minimized windows,
+Windows Terminal and the shared Store app frame host. It stays local and
+starts no brain or capture. Window titles and full paths are never printed.
+The next run resolves the topmost instance again, so bring the window you
+want to the front first if several instances are open.
 
 Command results and replies go to stdout. The exit status is 0 when the task
 is done, when you stopped it with Esc twice, or when there was no `--text`

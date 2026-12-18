@@ -184,6 +184,34 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
 }
 
+/// Local suggestions for `--private`. Keep the spelling of the topmost
+/// instance and use the same ASCII case folding as `exe_matches`.
+pub fn private_app_names(windows: &[(isize, WindowInfo)], image: &dyn Fn(u32) -> Option<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut names = std::collections::BTreeMap::new();
+    for (_, window) in windows {
+        if !window.on_screen || !seen.insert(window.owner.pid) {
+            continue;
+        }
+        let Some(path) = image(window.owner.pid) else {
+            continue;
+        };
+        let name = path.rsplit(['\\', '/']).next().unwrap_or_default();
+        let key = name.to_ascii_lowercase();
+        // Do not suggest a shared host or print control characters to the terminal.
+        if !key.ends_with(".exe")
+            || key == ".exe"
+            || name.chars().any(char::is_control)
+            || is_frame_host_image(name)
+            || exe_matches(&key, TERMINAL)
+        {
+            continue;
+        }
+        names.entry(key).or_insert_with(|| name.to_string());
+    }
+    names.into_values().collect()
+}
+
 /// `--private NAME`: the executable's file stem, case-insensitive
 /// (`notepad`, `Notepad.exe` and a full path all match notepad.exe).
 pub fn exe_matches(image_path: &str, name: &str) -> bool {
@@ -421,6 +449,11 @@ mod tests {
             "not ApplicationFrameHost.exe: never re-attributed"
         );
         let list = window_infos(&[frame.clone()], &|pid| Some(pid as u64));
+        let names = private_app_names(&list, &|pid| match pid {
+            42 => Some(r"C:\Apps\CalculatorApp.exe".into()),
+            _ => Some(FRAME_HOST_IMAGE.into()),
+        });
+        assert_eq!(names, ["CalculatorApp.exe"]);
         assert_eq!(
             (list[0].0, list[0].1.owner.pid),
             (1, 42),
@@ -660,6 +693,48 @@ mod tests {
         );
         assert_eq!(first_window(&[0, 0, 9], 1), 9);
         assert_eq!(first_window(&[0, 0, 0], 1), 1, "the topmost window last");
+    }
+
+    #[test]
+    fn private_app_names_are_unique_visible_targets_without_paths() {
+        let mut hidden = raw(1, 1, [0, 0, 10, 10]);
+        hidden.iconic = true;
+        let list = window_infos(
+            &[
+                hidden,
+                raw(2, 2, [0, 0, 10, 10]),
+                raw(3, 2, [0, 0, 10, 10]),
+                raw(4, 3, [0, 0, 10, 10]),
+                raw(5, 4, [0, 0, 10, 10]),
+            ],
+            &|_| Some(1),
+        );
+        let image = |pid| match pid {
+            2 => Some(r"C:\Apps\笔记.exe".into()),
+            3 => Some(r"D:\Apps\My Editor.EXE".into()),
+            4 => Some("C:/Tools/my editor.exe".into()),
+            _ => panic!("queried a minimized window"),
+        };
+        let names = private_app_names(&list, &image);
+        assert_eq!(names, ["My Editor.EXE", "笔记.exe"]);
+        for name in names {
+            assert!(find_target(&list, &name, &image).is_ok());
+        }
+    }
+
+    #[test]
+    fn private_app_names_skip_shared_hosts_and_unreadable_images() {
+        let images = [
+            Some("WindowsTerminal.exe"),
+            Some(FRAME_HOST_IMAGE),
+            None,
+            Some("bad\nname.exe"),
+        ];
+        let raw_windows: Vec<_> = (0..images.len())
+            .map(|i| raw(i as isize, i as u32, [0, 0, 10, 10]))
+            .collect();
+        let windows = window_infos(&raw_windows, &|_| Some(1));
+        assert!(private_app_names(&windows, &|pid| images[pid as usize].map(String::from)).is_empty());
     }
 
     #[test]
