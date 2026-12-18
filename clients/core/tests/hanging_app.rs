@@ -293,3 +293,20 @@ fn a_panicking_worker_does_not_leave_running_stuck() {
     assert!(second.contains("ended"), "{second}");
     assert!(start.elapsed() < AT_ONCE, "stuck waiting on panicked job");
 }
+
+#[test]
+fn rapid_back_to_back_calls_do_not_stall_on_running_flag() {
+    let app = App::default();
+    let mut ax = app.ax(LONG);
+    let start = Instant::now();
+    for _ in 0..40 {
+        ax.tree(APP, [0.0; 4], [1, 1]).unwrap();
+    }
+    // Without dropping RunningGuard before tx.send, 40 sequential calls would
+    // frequently sleep 10 ms (LOOK_EVERY) each -> ~400 ms; with early drop, ~1 ms.
+    assert!(
+        start.elapsed() < Duration::from_millis(200),
+        "elapsed {:?}",
+        start.elapsed()
+    );
+}

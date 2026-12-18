@@ -123,8 +123,11 @@ def _windows_readers(folder: Path) -> list[str]:
             if not ace.value:
                 continue
             raw = ctypes.cast(ace, ctypes.POINTER(ctypes.c_uint8))
+            ace_size = ctypes.cast(ace.value + 2, ctypes.POINTER(ctypes.c_uint16))[0]
+            if raw[0] != 0 or ace_size < 12:  # ACCESS_ALLOWED_ACE_TYPE + header + mask + SID
+                continue
             mask = ctypes.cast(ace.value + 4, ctypes.POINTER(ctypes.c_uint32))[0]
-            if raw[0] != 0 or not mask & _READ_BITS:  # ACCESS_ALLOWED_ACE_TYPE only
+            if not mask & _READ_BITS:
                 continue
             text = wintypes.LPWSTR()
             if not advapi.ConvertSidToStringSidW(ace.value + 8, ctypes.byref(text)):

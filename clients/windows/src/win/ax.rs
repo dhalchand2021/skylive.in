@@ -438,6 +438,7 @@ impl Accessibility for WinAx {
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+        self.permit.wanted()?;
         let start = probe::memo_start_time();
         let found = uia::locate(&self.last, element, &start, target)
             .ok_or("stale_target")?
@@ -635,24 +636,27 @@ impl WinAx {
     /// bounds only, at most `SECURE_SCAN_LIMIT`, reused for `SECURE_SCAN_TTL_MS`
     /// when every window scanned cleanly. An unreadable or timed-out window
     /// blacks out its whole rect for this frame and skips caching.
-    fn scan_secure(&mut self, targets: Vec<(isize, Option<[f64; 4]>)>) -> Vec<[f64; 4]> {
+    fn scan_secure(&mut self, targets: Vec<(isize, Option<[f64; 4]>)>) -> Result<Vec<[f64; 4]>, String> {
+        self.permit.wanted()?;
         let roots: Vec<isize> = targets.iter().map(|(root, _)| *root).collect();
         if let Some((at, of, rects)) = &self.secure_scan
             && *of == roots
             && at.elapsed() < Duration::from_millis(uia::SECURE_SCAN_TTL_MS)
         {
-            return rects.clone();
+            return Ok(rects.clone());
         }
-        let scans: Vec<uia::WindowSecureScan> = targets
-            .into_iter()
-            .map(|(root, window_rect)| uia::WindowSecureScan {
-                window_rect,
-                fields: self.read_window_secure(root),
-            })
-            .collect();
+        let mut scans = Vec::with_capacity(targets.len());
+        for (root, window_rect) in targets {
+            self.permit.wanted()?;
+            let fields = self.read_window_secure(root);
+            // If the user cancelled mid-scan, propagate interruption instead of
+            // blacking out remaining windows or polluting the cache.
+            self.permit.wanted()?;
+            scans.push(uia::WindowSecureScan { window_rect, fields });
+        }
         let (rects, cacheable) = uia::collect_secure_rects(&scans);
         self.secure_scan = cacheable.then(|| (Instant::now(), roots, rects.clone()));
-        rects
+        Ok(rects)
     }
 
     /// See `Accessibility::secure_fields`.
@@ -689,7 +693,7 @@ impl WinAx {
                 }
             }
         };
-        rects.extend(self.scan_secure(targets));
+        rects.extend(self.scan_secure(targets)?);
         Ok(rects)
     }
 }

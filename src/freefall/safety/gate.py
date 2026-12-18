@@ -356,17 +356,21 @@ def _cmd_variable_text(text: str) -> str:
     return out
 
 
-# PowerShell's call operator runs a command built from quoted string pieces:
-# `& ('Remove'+'-Item') x`, `& ('re'+'g') delete HKLM\...`. The raw pattern
-# sees the first quote as a command separator, so it cannot match the joined
-# name together with its trailing arguments. Expand each `& (...)` in place,
-# keeping arguments intact and quoting joined paths that contain spaces.
+# PowerShell's call (`&`) and dot-sourcing (`.`) operators run commands built
+# from quoted string pieces, parenthesized strings, or quoted paths:
+# `& ('Remove'+'-Item') x`, `& ('reg') delete ...`, `. ('re'+'g') delete ...`,
+# `& (('re'+'g')) delete ...`, `. "C:\Program Files\System32\reg.exe" delete ...`.
+# Expand them in place, keeping trailing arguments intact and quoting joined
+# paths that contain whitespace.
 _PS_QUOTED_PIECE = r"""(?:'(?:[^']++|'')*+'|"(?:[^"`]++|`.)*+")"""
 _PS_CONCAT_CALL = re.compile(
-    rf"""&\s*+\(\s*+({_PS_QUOTED_PIECE}(?:\s*+\+\s*+{_PS_QUOTED_PIECE})++)\s*+\)""",
+    rf"""(?:&\s*+|(?P<lead>^|[;&|({{\r\n])\s*+\.\s++)(?P<opens>(?:\(\s*+)++)(?P<inner>{_PS_QUOTED_PIECE}(?:\s*+\+\s*+{_PS_QUOTED_PIECE})*+)(?P<closes>(?:\s*+\))++)""",
     re.S,
 )
 _PS_CONCAT_STRING = re.compile(_PS_QUOTED_PIECE, re.S)
+_PS_DOT_QUOTED = re.compile(
+    r"""(?P<lead>^|[;&|({\r\n])\s*+\.\s++(?P<quoted>"[^"\r\n\\/]*+[\\/][^"\r\n]*+"|'[^'\r\n\\/]*+[\\/][^'\r\n]*+')"""
+)
 
 
 def _ps_quoted_value(token: str) -> str:
@@ -378,28 +382,37 @@ def _ps_quoted_value(token: str) -> str:
 
 
 def _expand_ps_concat(text: str) -> str:
-    """Replace PowerShell `& ('a'+'b')` calls in place with `& ab` (keeping arguments)."""
-    if "&" not in text or "(" not in text or "+" not in text or ")" not in text:
-        return text
+    """Expand PowerShell `& (...)` / `. (...)` / `. "path"` calls in place (keeping arguments)."""
+    out = text
+    if "(" in out and ")" in out and ("&" in out or "." in out):
 
-    def repl(match: re.Match) -> str:
-        pieces = _PS_CONCAT_STRING.findall(match.group(1))
-        value = "".join(_ps_quoted_value(piece) for piece in pieces)
-        if not value:
-            return match.group(0)
-        if any(ch.isspace() for ch in value) and ("\\" in value or "/" in value):
-            if '"' not in value:
-                return f'& "{value}"'
-            if "'" not in value:
-                return f"& '{value}'"
-        return f"& {value}"
+        def repl(match: re.Match) -> str:
+            n_open = match.group("opens").count("(")
+            n_close = match.group("closes").count(")")
+            if n_close < n_open:
+                return match.group(0)
+            pieces = _PS_CONCAT_STRING.findall(match.group("inner"))
+            value = "".join(_ps_quoted_value(piece) for piece in pieces)
+            if not value:
+                return match.group(0)
+            lead = match.group("lead") or ""
+            tail = (" " + ")" * (n_close - n_open)) if n_close > n_open else ""
+            if any(ch.isspace() for ch in value) and ("\\" in value or "/" in value):
+                if '"' not in value:
+                    return f'{lead}& "{value}"{tail}'
+                if "'" not in value:
+                    return f"{lead}& '{value}'{tail}"
+            return f"{lead}& {value}{tail}"
 
-    return _PS_CONCAT_CALL.sub(repl, text)
+        out = _PS_CONCAT_CALL.sub(repl, out)
+    if "." in out and ("\\" in out or "/" in out) and ('"' in out or "'" in out):
+        out = _PS_DOT_QUOTED.sub(lambda m: f"{m.group('lead')}& {m.group('quoted')}", out)
+    return out
 
 
 def windows_deny(text: str) -> bool:
     """WINDOWS_DENY_TEXT on the raw text, expanded cmd.exe variables,
-    PowerShell concatenated call-operator commands (#1694), and again without
+    PowerShell call/dot-sourcing expressions (#1694), and again without
     cmd.exe ^, PowerShell backtick, continuation, and inline quote obfuscation (#607)."""
     expanded = _cmd_variable_text(text)
     candidates = [text] + ([expanded] if expanded != text else [])
@@ -410,17 +423,17 @@ def windows_deny(text: str) -> bool:
         if ps_expanded != t and WINDOWS_DENY_TEXT.search(ps_expanded):
             return True
         if any(ch in t for ch in ("^", "`", "'", '"')):
-            out = re.sub(r"[\^`]\r?\n", " ", ps_expanded)
-            out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
+            base = re.sub(r"[\^`]\r?\n", " ", t)
+            if "^" in base:
+                base = _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", base))
+            ps_norm = _expand_ps_concat(base)
+            if ps_norm != base and WINDOWS_DENY_TEXT.search(ps_norm):
+                return True
+            out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", ps_norm)
             out = _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", out))
             out = re.sub(r"`(?=[A-Za-z0-9_.-])", "", out)
             if WINDOWS_DENY_TEXT.search(out):
                 return True
-            if "^" in t:
-                caret_free = _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", t))
-                ps_caret = _expand_ps_concat(caret_free)
-                if ps_caret != caret_free and WINDOWS_DENY_TEXT.search(ps_caret):
-                    return True
     return False
 
 

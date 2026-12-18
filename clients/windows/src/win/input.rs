@@ -6,7 +6,7 @@
 //! on the target's window in Private mode; what the agent holds is tracked
 //! and released (`keys::drive`, `Input::release_all`).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::Input;
 use freefall_client_core::plan::{Held, PlannedEvent};
@@ -25,7 +25,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    IsHungAppWindow, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    WindowFromPoint,
 };
 use windows::core::Interface;
 
@@ -128,8 +129,32 @@ fn read_value_pattern(el: &IUIAutomationElement) -> Option<String> {
     }
 }
 
+/// Total wall-clock cap for Drive readback polling so slow COM replies cannot
+/// stack multiple 500 ms timeouts across polling iterations.
+const READBACK_WALL_CAP_MS: u64 = keys::READBACK_WAIT_MS + 500;
+
+/// True when the foreground window (or a Store app's hosted CoreWindow) is
+/// already reported as not responding by Windows, so readback skips COM.
+fn foreground_is_hung() -> bool {
+    // SAFETY: plain non-blocking Win32 window queries.
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.0.is_null() {
+            return false;
+        }
+        if IsHungAppWindow(front).as_bool() {
+            return true;
+        }
+        let (_, owner_hwnd) = probe::owner_of(front);
+        owner_hwnd != front.0 as isize && IsHungAppWindow(probe::hwnd(owner_hwnd)).as_bool()
+    }
+}
+
 impl Readback {
     fn read_after(&self, uia: &IUIAutomation, target: Option<TargetBinding>) -> Option<String> {
+        if foreground_is_hung() {
+            return None;
+        }
         // SAFETY: read-only UIA queries on the previously verified element.
         unsafe {
             let focused = uia.GetFocusedElement().ok()?;
@@ -387,6 +412,9 @@ impl WinInput {
     }
 
     fn begin_readback(&mut self, target: Option<TargetBinding>) -> Option<Readback> {
+        if foreground_is_hung() {
+            return None;
+        }
         let uia = self.uia()?;
         // SAFETY: read-only UIA queries; password fields and other processes
         // in Private mode are refused before reading any value.
@@ -492,10 +520,14 @@ impl WinInput {
         // Verify that the typed text actually landed in the focused field when
         // UI Automation can read it (#939 / #1072).
         if let (Some(expected), Some(rb), Some(uia)) = (expected.as_deref(), readback, self.uia.as_ref()) {
+            let deadline = Instant::now() + Duration::from_millis(READBACK_WALL_CAP_MS);
             keys::verify_typed(
                 &rb.before,
                 expected,
                 &mut || {
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
                     let count = user_input();
                     if count == u64::MAX || count != input_at_start {
                         return None;

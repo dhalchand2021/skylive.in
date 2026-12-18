@@ -23,8 +23,11 @@ use crate::hooks::{self, Pumped};
 /// rules, for while the session waits for another program (#1782).
 type Sink = Option<(Sender<UserEvent>, InputArbiter)>;
 static SINK: OnceLock<Mutex<Sink>> = OnceLock::new();
-/// Set when GetMessageW fails on the hook thread (the hooks are gone).
+/// Set when GetMessageW fails on the active hook thread (the hooks are gone).
 static LOST: AtomicBool = AtomicBool::new(false);
+/// Monotonic monitor generation so an exiting thread from a previous session
+/// cannot poison `LOST` on a freshly started session.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
 fn now() -> f64 {
@@ -109,12 +112,13 @@ impl Monitor {
         let (tx, rx) = channel();
         let sink = SINK.get_or_init(|| Mutex::new(None));
         *sink.lock().map_err(|_| "monitor: poisoned")? = Some((tx, InputArbiter::new()));
-        // Clear any hook-loss flag from a previous session in this process before
-        // installing fresh hooks.
+        // Advance generation and clear any hook-loss flag from a previous
+        // session in this process before installing fresh hooks.
+        let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         LOST.store(false, Ordering::SeqCst);
         now();
         let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("freefall-input-monitor".into())
             .spawn(move || {
                 // SAFETY: hooks are installed and removed on this thread, which
@@ -146,8 +150,11 @@ impl Monitor {
                             }
                             Pumped::Quit => break,
                             Pumped::Failed => {
-                                // Never spin on -1: end the loop and stop the session.
-                                LOST.store(true, Ordering::SeqCst);
+                                // Never spin on -1: end the loop and stop the session
+                                // (only if this thread still owns the active generation).
+                                if GENERATION.load(Ordering::SeqCst) == generation {
+                                    LOST.store(true, Ordering::SeqCst);
+                                }
                                 break;
                             }
                         }
@@ -155,11 +162,27 @@ impl Monitor {
                     let _ = UnhookWindowsHookEx(kb);
                     let _ = UnhookWindowsHookEx(ms);
                 }
-            })
-            .map_err(|e| format!("monitor: {e}"))?;
-        let thread = ready_rx
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "monitor: hook thread did not start")??;
+            });
+        let clear_sink = || {
+            if let Ok(mut g) = sink.lock() {
+                *g = None;
+            }
+        };
+        if let Err(e) = spawned {
+            clear_sink();
+            return Err(format!("monitor: {e}"));
+        }
+        let thread = match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(id)) => id,
+            Ok(Err(e)) => {
+                clear_sink();
+                return Err(e);
+            }
+            Err(_) => {
+                clear_sink();
+                return Err("monitor: hook thread did not start".into());
+            }
+        };
         Ok(Monitor { rx, thread })
     }
 

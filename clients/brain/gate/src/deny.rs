@@ -99,8 +99,18 @@ pub fn windows_search(text: &str) -> Result<bool, fancy_regex::Error> {
         }
         if t.contains(['^', '`', '\'', '"']) {
             let n = normalizer();
-            let out = n.win_continuation.replace_all(ps_expanded.as_ref(), " ");
-            let out = n.quoted.replace_all(&out, |c: &Captures| {
+            let cont = n.win_continuation.replace_all(t, " ");
+            let base: Cow<'_, str> = if cont.contains('^') {
+                let unquoted = n.cmd_quote_caret.replace_all(cont.as_ref(), "${1}");
+                Cow::Owned(drop_carets(&unquoted))
+            } else {
+                cont
+            };
+            let ps_norm = expand_ps_concat(base.as_ref());
+            if ps_norm.as_ref() != base.as_ref() && re.is_match(ps_norm.as_ref())? {
+                return Ok(true);
+            }
+            let out = n.quoted.replace_all(ps_norm.as_ref(), |c: &Captures| {
                 c.get(1).or_else(|| c.get(2)).map_or("", |m| m.as_str()).to_string()
             });
             let unquoted = n.cmd_quote_caret.replace_all(&out, "${1}");
@@ -108,14 +118,6 @@ pub fn windows_search(text: &str) -> Result<bool, fancy_regex::Error> {
             let out = n.ps_backtick.replace_all(&no_carets, "${1}");
             if re.is_match(out.as_ref())? {
                 return Ok(true);
-            }
-            if t.contains('^') {
-                let unquoted = n.cmd_quote_caret.replace_all(t, "${1}");
-                let caret_free = drop_carets(&unquoted);
-                let ps_caret = expand_ps_concat(&caret_free);
-                if ps_caret.as_ref() != caret_free.as_str() && re.is_match(ps_caret.as_ref())? {
-                    return Ok(true);
-                }
             }
         }
     }
@@ -126,9 +128,9 @@ fn ps_concat_call_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r#"(?s)&\s*\(\s*((?:'(?:[^']|'')*'|"(?:[^"`]|`.)*")(?:\s*\+\s*(?:'(?:[^']|'')*'|"(?:[^"`]|`.)*"))+)\s*\)"#,
+            r#"(?s)(?:&\s*|(?P<lead>^|[;&|({\r\n])\s*\.\s+)(?P<opens>(?:\(\s*)+)(?P<inner>(?:'(?:[^']|'')*'|"(?:[^"`]|`.)*")(?:\s*\+\s*(?:'(?:[^']|'')*'|"(?:[^"`]|`.)*"))*)(?P<closes>(?:\s*\))+)"#,
         )
-        .expect("PowerShell concatenated call pattern compiles")
+        .expect("PowerShell call-expression pattern compiles")
     })
 }
 
@@ -136,6 +138,16 @@ fn ps_concat_string_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(r#"(?s)'(?:[^']|'')*'|"(?:[^"`]|`.)*""#).expect("PowerShell quoted string pattern compiles")
+    })
+}
+
+fn ps_dot_quoted_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?P<lead>^|[;&|({\r\n])\s*\.\s+(?P<quoted>"[^"\r\n\\/]*[\\/][^"\r\n]*"|'[^'\r\n\\/]*[\\/][^'\r\n]*')"#,
+        )
+        .expect("PowerShell dot-sourced quoted path pattern compiles")
     })
 }
 
@@ -163,34 +175,59 @@ fn ps_quoted_value(token: &str) -> String {
     token.to_string()
 }
 
-/// Replace PowerShell `& ('a'+'b')` calls in place with `& ab`, preserving
-/// trailing arguments and quoting joined paths that contain whitespace.
+/// Expand PowerShell `& (...)` / `. (...)` / `. "path"` calls in place,
+/// preserving trailing arguments and quoting joined paths that contain whitespace.
 fn expand_ps_concat(text: &str) -> Cow<'_, str> {
-    if !text.contains('&') || !text.contains('(') || !text.contains('+') || !text.contains(')') {
-        return Cow::Borrowed(text);
+    let mut out = if text.contains('(') && text.contains(')') && (text.contains('&') || text.contains('.')) {
+        ps_concat_call_re().replace_all(text, |captures: &Captures| {
+            let full = captures.get(0).map_or("", |m| m.as_str());
+            let n_open = captures.name("opens").map_or(0, |m| m.as_str().matches('(').count());
+            let n_close = captures.name("closes").map_or(0, |m| m.as_str().matches(')').count());
+            if n_close < n_open {
+                return full.to_string();
+            }
+            let Some(inner) = captures.name("inner") else {
+                return full.to_string();
+            };
+            let mut value = String::new();
+            for quote in ps_concat_string_re().find_iter(inner.as_str()) {
+                value.push_str(&ps_quoted_value(quote.as_str()));
+            }
+            if value.is_empty() {
+                return full.to_string();
+            }
+            let lead = captures.name("lead").map_or("", |m| m.as_str());
+            let tail = if n_close > n_open {
+                format!(" {}", ")".repeat(n_close - n_open))
+            } else {
+                String::new()
+            };
+            if value.chars().any(is_space) && (value.contains('\\') || value.contains('/')) {
+                if !value.contains('"') {
+                    return format!("{lead}& \"{value}\"{tail}");
+                }
+                if !value.contains('\'') {
+                    return format!("{lead}& '{value}'{tail}");
+                }
+            }
+            format!("{lead}& {value}{tail}")
+        })
+    } else {
+        Cow::Borrowed(text)
+    };
+    if out.contains('.') && (out.contains('\\') || out.contains('/')) && (out.contains('"') || out.contains('\'')) {
+        let replaced = ps_dot_quoted_re()
+            .replace_all(out.as_ref(), |captures: &Captures| {
+                let lead = captures.name("lead").map_or("", |m| m.as_str());
+                let quoted = captures.name("quoted").map_or("", |m| m.as_str());
+                format!("{lead}& {quoted}")
+            })
+            .into_owned();
+        if replaced != out.as_ref() {
+            out = Cow::Owned(replaced);
+        }
     }
-    ps_concat_call_re().replace_all(text, |captures: &Captures| {
-        let full = captures.get(0).map_or("", |m| m.as_str());
-        let Some(inner) = captures.get(1) else {
-            return full.to_string();
-        };
-        let mut value = String::new();
-        for quote in ps_concat_string_re().find_iter(inner.as_str()) {
-            value.push_str(&ps_quoted_value(quote.as_str()));
-        }
-        if value.is_empty() {
-            return full.to_string();
-        }
-        if value.chars().any(is_space) && (value.contains('\\') || value.contains('/')) {
-            if !value.contains('"') {
-                return format!("& \"{value}\"");
-            }
-            if !value.contains('\'') {
-                return format!("& '{value}'");
-            }
-        }
-        format!("& {value}")
-    })
+    out
 }
 
 /// Expand simple cmd.exe `set` assignments and `%var%` / `!var!` uses in

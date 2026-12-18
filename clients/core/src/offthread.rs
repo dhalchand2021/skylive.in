@@ -143,8 +143,11 @@ impl OffThread {
                     self.0.store(false, SeqCst);
                 }
             }
-            let _guard = RunningGuard(running);
+            let guard = RunningGuard(running);
             let r = f(ax);
+            // Clear `running` BEFORE waking the caller so back-to-back calls
+            // never hit a spurious LOOK_EVERY sleep; on panic, Drop clears it.
+            drop(guard);
             let _ = tx.send(r);
         });
         if self.jobs.send(job).is_err() {
