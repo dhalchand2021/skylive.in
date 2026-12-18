@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import FreefallClient
@@ -31,7 +32,7 @@ struct CompanionRecoveryTests {
 
     /// A session that is wired like a real one but never started.
     func session(_ state: AppState) -> ClientSession {
-        let s = ClientSession(config: SessionConfig())
+        let s = ClientSession(config: SessionConfig(), overlay: state.overlay)
         state.session = s
         state.wire(s)
         return s
@@ -90,6 +91,23 @@ struct CompanionRecoveryTests {
         _ = session(state)  // replaced (a reconnect for a mode change)
         old.events.disconnected("closed (1000)")
         #expect(starts() == 0 && state.reconnectAttempt == 0 && state.status == .connected)
+    }
+
+    @Test func theCompanionOnlySaysListeningWhileTheMicrophoneIsOpen() throws {
+        let (state, _, _) = app()
+        let s = session(state)
+        state.overlay.model.set(state: .working)
+        var shown: [BuddyState] = []
+        let watch = state.overlay.model.$state.dropFirst().sink { shown.append($0) }
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Listening"]))
+        watch.cancel()
+        #expect(state.label == .listening)
+        #expect(shown == [.idle])  // no Listening in between
+
+        state.listening = true
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": "Thinking"]))
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 2, data: ["label": "Listening"]))
+        #expect(state.overlay.model.state == .listening)
     }
 
     @Test func aLongErrorFitsTheCompanionAndTheCardHasItAll() throws {

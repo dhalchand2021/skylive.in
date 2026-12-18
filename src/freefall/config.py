@@ -15,6 +15,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -30,6 +31,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openrouter": ["OPENROUTER_API_KEY"],
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
+    "nexus": ["NEXUS_API_KEY", "FIREWORKS_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     # Optional Bearer key for authenticated Ollama-compatible gateways (stock
     # local Ollama runs without one; public #1276, #1283). Only Ollama's own
@@ -50,6 +52,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "openrouter": "https://openrouter.ai/api/v1",
     "deepseek": "https://api.deepseek.com",
     "vercel": "https://ai-gateway.vercel.sh/v1",
+    "nexus": "https://api.fireworks.ai/inference/v1",
     "ollama": "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
@@ -125,6 +128,49 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "reasoning_effort",
     }
 )
+
+
+NEXUS_KEYCHAIN_SOURCE = "the Nexus Keychain"
+NEXUS_KEYCHAIN_SERVICE = "FireworksAI"
+NEXUS_KEYCHAIN_ACCOUNT = "fireworks-api-key"
+SECURITY_ITEM_NOT_FOUND = 44  # exit status of /usr/bin/security
+
+
+_nexus_key: str | None = None
+
+
+def nexus_keychain_key() -> str | None:
+    """The key the Nexus CLI stored at `nexus login`, cached after lookup."""
+    return _nexus_key or refresh_nexus_keychain_key()
+
+
+def refresh_nexus_keychain_key() -> str | None:
+    """Read the Keychain again; a failed read keeps the cached key."""
+    global _nexus_key
+    if sys.platform != "darwin":
+        return None
+    try:
+        result = subprocess.run(
+            [
+                "/usr/bin/security",
+                "find-generic-password",
+                "-s",
+                NEXUS_KEYCHAIN_SERVICE,
+                "-a",
+                NEXUS_KEYCHAIN_ACCOUNT,
+                "-w",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return _nexus_key
+    if result.returncode == 0:
+        _nexus_key = result.stdout.strip() or None
+    elif result.returncode == SECURITY_ITEM_NOT_FOUND:
+        _nexus_key = None
+    return _nexus_key
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -279,9 +325,9 @@ class Config:
     # answer with command lines fast. [ollama] think = true keeps it on for
     # every model; think = ["qwen3-vl:8b"] keeps it on for those models only.
     ollama: dict[str, Any] = field(default_factory=dict)
-    # OpenAI-compatible servers (openai-compatible, lmstudio, vllm, and
-    # ollama with thinking kept on): sent as `reasoning_effort` when set, e.g.
-    # "none" to turn thinking off on a server that thinks by default. "" =
+    # OpenAI-compatible servers (openai-compatible, nexus, lmstudio, vllm,
+    # and ollama with thinking kept on): sent as `reasoning_effort` when set,
+    # e.g. "none" to turn thinking off on a server that thinks by default. "" =
     # not sent. OpenRouter, DeepSeek and Vercel never send it.
     reasoning_effort: str = ""
 
@@ -313,6 +359,8 @@ class Config:
             value = os.environ.get(name)
             if value:
                 return value
+        if vendor == "nexus":
+            return nexus_keychain_key()
         return None
 
     def api_key_source(self, vendor: str) -> str | None:
@@ -320,6 +368,8 @@ class Config:
         for name in self.key_envs.get(vendor, []):
             if os.environ.get(name):
                 return name
+        if vendor == "nexus" and nexus_keychain_key():
+            return NEXUS_KEYCHAIN_SOURCE
         return None
 
     def base_url(self, vendor: str) -> str:

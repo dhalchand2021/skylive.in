@@ -16,8 +16,8 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import TextIO
 
-from . import __version__, app_status
-from .config import Config, ConfigError, load_config, split_spec
+from . import __version__, app_status, config
+from .config import NEXUS_KEYCHAIN_SOURCE, Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -25,6 +25,7 @@ DEFAULT_PING_MODELS = {
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
     "deepseek": "deepseek:deepseek-flash",
+    "nexus": "nexus:auto",
 }
 
 
@@ -384,6 +385,7 @@ KEY_ENV_FOR = {
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
+    "nexus": "FIREWORKS_API_KEY",
 }
 
 # Freefall.app: provider names in Settings -> brain vendor. Keys live in the
@@ -398,6 +400,7 @@ APP_PROVIDERS = {
     "deepseek": "deepseek",
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
+    "nexus": "nexus",
     "local": "ollama",
     "demo": "fake",
 }
@@ -424,16 +427,23 @@ def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
 
     Reads the app's settings and asks the Keychain whether an item exists
     (`security find-generic-password` without -g/-w: attributes only, the key
-    is never read or printed, and there is no prompt)."""
+    is never read or printed, and there is no prompt). Nexus has no app key;
+    its brain reads the one from `nexus login`."""
     r = run(["/usr/bin/defaults", "read", APP_ID, "provider"])
     if r is None or r.returncode != 0 or not r.stdout.strip():
         return None, None
     name = r.stdout.strip()
+    if APP_PROVIDERS.get(name.lower()) == "nexus":
+        return name, config.nexus_keychain_key() is not None
     account = KEY_ENV_FOR.get(APP_PROVIDERS.get(name.lower(), ""))
     if account is None:
         return name, None
     k = run(["/usr/bin/security", "find-generic-password", "-s", app_keychain_service(), "-a", account])
     return name, (None if k is None else k.returncode == 0)
+
+
+def _key_source_phrase(src: str) -> str:
+    return f"${src}" if src.isupper() else src
 
 
 def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bool | None) -> list[str]:
@@ -446,7 +456,7 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
         env = " or ".join(cfg.key_envs.get(key_vendor, [])) or f"a {key_vendor} key"
         src = cfg.api_key_source(key_vendor)
         lines.append(
-            f"Selected model: {cfg.provider}. Its key {env} is available here (from ${src})."
+            f"Selected model: {cfg.provider}. Its key {env} is available here (from {_key_source_phrase(src)})."
             if src
             else f"Selected model: {cfg.provider}. FAIL: its key {env} is NOT set in this terminal, so every "
             "request to a brain started here fails."
@@ -455,6 +465,12 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
         account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
         if account is None:
             lines.append(f"Freefall.app uses {app_provider}, which needs no key.")
+        elif APP_PROVIDERS[app_provider.lower()] == "nexus":
+            lines.append(
+                f"Freefall.app uses {app_provider}, with the key from nexus login."
+                if app_key_saved
+                else f"FAIL: Freefall.app uses {app_provider}, but no key from nexus login was found. Run: nexus login"
+            )
         elif app_key_saved:
             lines.append(
                 f"Freefall.app uses {app_provider}. Its key {account} is saved in the Keychain and goes "
@@ -612,7 +628,9 @@ def _model_fixes(
         )
     app_name, app_key_saved = app
     app_account = KEY_ENV_FOR.get(APP_PROVIDERS.get((app_name or "").lower(), ""))
-    if app_name and app_account and app_key_saved is False:
+    if app_name and APP_PROVIDERS.get(app_name.lower()) == "nexus" and app_key_saved is False:
+        fixes.append(f"Freefall.app uses {app_name}, but no key from nexus login was found. Run: nexus login")
+    elif app_name and app_account and app_key_saved is False:
         fixes.append(
             f"Freefall.app uses {app_name}, which needs {app_account}, but none is saved in the app, so "
             f"every request in the app fails. Paste the key in Freefall > Settings > Models, or pick "
@@ -797,12 +815,17 @@ def cmd_doctor(args) -> int:
         "openrouter",
         "deepseek",
         "vercel",
+        "nexus",
         "openai-compatible",
         "typesafe",
         "deepgram",
     ):
         src = cfg.api_key_source(vendor)
-        status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
+        status = (
+            f"found in {_key_source_phrase(src)}"
+            if src
+            else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
+        )
         print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
     print("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
@@ -1724,7 +1747,14 @@ def serve_notes(cfg: Config) -> list[str]:
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):
         env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")
-        if from_app is not None:
+        if key_vendor == "nexus":
+            or_env = (
+                ""
+                if from_app is not None
+                else f", or set {' or '.join(cfg.key_envs['nexus'])} before starting this brain"
+            )
+            notes.append(f"model {cfg.provider} has no key: tasks will fail until you run nexus login{or_env}")
+        elif from_app is not None:
             notes.append(
                 f"model {cfg.provider} needs {env}, which is not saved in Freefall.app: tasks will fail "
                 "until you paste it in Settings > Models or pick another model"
@@ -1746,8 +1776,11 @@ def serve_notes(cfg: Config) -> list[str]:
     elif key_vendor is not None:
         src = cfg.api_key_source(key_vendor)
         supplied = set(filter(None, (from_app or "").split(",")))
-        where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
-        notes.append(f"model {cfg.provider} uses {src}, {where}")
+        if src == NEXUS_KEYCHAIN_SOURCE:
+            notes.append(f"model {cfg.provider} uses the Nexus CLI keychain")
+        else:
+            where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
+            notes.append(f"model {cfg.provider} uses {src}, {where}")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
     if split_spec(cfg.stt)[0] == LOCAL_VENDOR:

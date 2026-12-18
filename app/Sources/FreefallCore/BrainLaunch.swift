@@ -51,6 +51,8 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        Provider(name: "Nexus", vendor: "nexus", keyAccount: nil,
+                 defaultModel: "auto", keyHint: "Uses the key from nexus login"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -213,6 +215,7 @@ public enum BrainLaunch {
         (#"\bxai-[A-Za-z0-9]{16,}"#, "[redacted]", false),
         (#"\bxox[abposr]-[A-Za-z0-9\-]{8,}"#, "[redacted]", false),
         (#"\bvck_[A-Za-z0-9_\-]{16,}"#, "[redacted]", false),
+        (#"\bfw_[A-Za-z0-9_\-]{16,}"#, "[redacted]", false),
         (#"\bAIza[0-9A-Za-z_\-]{30,}"#, "[redacted]", false),
         (#"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"#, "[redacted]", false),
     ]

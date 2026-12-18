@@ -222,6 +222,7 @@ VENDOR_NAMES = {
     "gemini": "Gemini",
     "deepseek": "DeepSeek",
     "vercel": "Vercel AI Gateway",
+    "nexus": "Fireworks Nexus",
     "typesafe": "Typesafe",
 }
 
@@ -236,7 +237,11 @@ class MissingKey(ValueError):
         """`platform`: the client's, from session.create (the Mac app sends none)."""
         self.vendor, self.env = vendor, env
         name = VENDOR_NAMES.get(vendor, vendor)
-        if os.environ.get("FREEFALL_APP_KEYS") is not None:
+        from_app = os.environ.get("FREEFALL_APP_KEYS") is not None
+        if vendor == "nexus":
+            or_env = "" if from_app else f", or set {env}"
+            super().__init__(f"No key for {name}. Run nexus login{or_env}.")
+        elif from_app:
             # Freefall.app started this brain (cli.APP_KEYS_ENV) and strips
             # inherited keys from it: a variable would never reach it.
             super().__init__(f"No key for {name}. Paste it in Settings > Models.")
