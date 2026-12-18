@@ -189,8 +189,20 @@ _REMOTE_SCRIPT = (
     rf"|{_FETCH}\s++[^|\s](?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_INTERP_TARGET}"
     rf"|{_INTERP_RUNS}"
 )
+# recursive and force as `rm` reads them, short or long: a single-dash
+# cluster that contains the letter (-r, -R, -rf, -fr) or the long spelling.
+# A long option that merely contains the letter is not one of them, so
+# `--preserve-root` is not recursive.
+_RM_RECURSIVE = r"(?:-[a-z]*r[a-z]*|--recursive)"
+_RM_FORCE = r"(?:-[a-z]*f[a-z]*|--force)"
+# Any other option that may sit between the two (`rm -r -i -f`), bounded so
+# a long run of options cannot try every split.
+_RM_OTHER = r"(?:-{1,2}[a-z][a-z-]*+\s++){0,6}"
 DENY_TEXT = re.compile(
-    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
+    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|"
+    rf"rm\s++{_RM_RECURSIVE}\s++{_RM_OTHER}{_RM_FORCE}\b|"
+    rf"rm\s++{_RM_FORCE}\s++{_RM_OTHER}{_RM_RECURSIVE}\b|"
+    r"\bsudo\b|\bmkfs\b|\bdd\s+(?:[a-z]+=\S*\s+)*if=|:\(\)\s*\{|"
     rf"{_REMOTE_SCRIPT}|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I | re.M,
 )
