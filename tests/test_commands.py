@@ -74,6 +74,73 @@ def test_rejections():
     assert isinstance(parse_line('type ""'), Rejected)
 
 
+def test_second_command_on_one_line_is_rejected():
+    lines = [
+        "move 100 200 click 300 400",
+        "double 1 2 click 3 4",
+        "drag 1 2 3 4 click 5 6",
+        "scroll 100 200 0 300 click 5 6",
+        'inspect 1 2 30 40 say "x"',
+        "copy 1 2 30 40 press enter",
+        "wait 500 click 10 20",
+        "press enter tab",
+        "press command shift t",
+        "press cmd+l tab",
+        "press cmd + l tab",
+        "press cmd+shift+t enter",
+        "hold shift click 10 20",
+        "release shift click 10 20",
+        "hold mouse left click 10 20",
+        "release mouse left click 10 20",
+        "release all click 10 20",
+        'type "hello" press enter',
+        "type 'hello' press enter",
+        'type "hello"; press enter',
+        'done "ok";',
+        "say 'hi' press enter",
+        'note "x" say "y"',
+        'open "Safari" click 1 2',
+        'point "Click Apply" click 1 2',
+        'point 10 20 "label" click 1 2',
+        'task add "buy milk" press enter',
+        "task activate 3 click 1 2",
+        'task done 3 say "x"',
+    ]
+    for line in lines:
+        p = parse_line(line)
+        assert isinstance(p, Rejected) and "one command per line" in p.reason, (line, p)
+    elements = {1: {"role": "AXTextField", "title": "Name"}}
+    for line in ('type #1 "hi" press enter', 'point #1 "hi" click 1 2'):
+        p = parse_line(line, elements=elements)
+        assert isinstance(p, Rejected) and "one command per line" in p.reason, (line, p)
+    # These already rejected the extra text before; they still do.
+    assert isinstance(parse_line("click 1 2 click 3 4"), Rejected)
+    assert isinstance(parse_line("press #1 click 1 2", elements=elements), Rejected)
+    assert isinstance(parse_line("focus #1 click 1 2", elements=elements), Rejected)
+    out = parse_all("move 1 2 click 3 4\n")
+    assert len(out) == 1 and isinstance(out[0], Rejected)
+
+
+def test_documented_forms_still_parse():
+    assert cmd("press cmd+shift+t").args == {"keys": ["cmd", "shift", "t"]}
+    assert cmd("press cmd + l").args == {"keys": ["cmd", "l"]}
+    assert cmd("press cmd + shift + t").args == {"keys": ["cmd", "shift", "t"]}
+    assert cmd("press cmd+,").args == {"keys": ["cmd", ","]}
+    assert cmd("click 10 20 right x2").args == {"x": 10, "y": 20, "button": "right", "count": 2}
+    assert cmd("hold mouse left").args == {"key": "mouse", "button": "left", "modifier": False}
+    assert cmd("hold mouse").args["button"] == "left"
+    assert cmd("release mouse").args["key"] == "mouse"
+    assert cmd("release all").args == {"key": "all"}
+    assert cmd('type "text"').args == {"text": "text"}
+    assert cmd("say 'it's fine'").args == {"text": "it's fine"}
+    assert cmd('say "it\'s fine"').args == {"text": "it's fine"}
+    assert cmd(r'type "say \"hi\""').args == {"text": 'say "hi"'}
+    assert cmd("task add 'it's fine'").args == {"op": "add", "text": "it's fine"}
+    assert cmd("point 10 20 'it's fine'").args["label"] == "it's fine"
+    elements = {1: {"role": "AXTextField", "title": "Name"}}
+    assert cmd('type #1 "hi"', elements=elements).args["text"] == "hi"
+
+
 def test_incremental_parser_emits_only_complete_lines():
     p = LineParser(width=1280, height=800)
     assert p.feed("click 1") == []

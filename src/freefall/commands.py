@@ -24,6 +24,9 @@ One command per line; a line is executed as soon as its newline arrives.
                                                      draw.py; an `ink ` prefix
                                                      is accepted)
 
+A second command after a complete one on the same line is rejected, not
+dropped or typed as text, so the model can redo it on its own line.
+
 Coordinates are screenshot pixels. Element lines are valid only when the
 parser has the element table the model was shown (`elements=`); the id must
 be in it. They carry no coordinates: the client acts on the element itself. The parser is lenient with what models
@@ -242,20 +245,39 @@ def _unquote(text: str) -> str:
     return s
 
 
-def _unterminated_quote(text: str) -> bool:
-    """True when `text` opens a quote that never closes (a cut-off line)."""
+def _trailing_reason(extra: str) -> str:
+    extra = " ".join(extra.split())
+    if len(extra) > 40:
+        extra = extra[:40] + "..."
+    return f"unexpected trailing text {extra!r}: one command per line, put the rest on its own line"
+
+
+def _quote_error(text: str) -> str | None:
+    """Why a quoted argument is not the whole rest of the line, or None.
+
+    A quote that closes before the end means a second command (or stray
+    punctuation) follows it; running the first part would silently drop or
+    mistype the rest. An apostrophe inside a word is not a closing quote,
+    so `say 'it's fine'` still works.
+    """
     s = text.strip()
     if not s or s[0] not in "\"'":
-        return False
+        return None
+    quote = s[0]
     i = 1
     while i < len(s):
         if s[i] == "\\":
             i += 2
             continue
-        if s[i] == s[0]:
-            return False
+        if s[i] == quote:
+            if quote == "'" and s[i - 1].isalnum() and i + 1 < len(s) and s[i + 1].isalnum():
+                i += 1
+                continue
+            if i != len(s) - 1:
+                return _trailing_reason(s[i + 1 :])
+            return None
         i += 1
-    return True
+    return "unterminated quoted string"
 
 
 def _clean(line: str) -> str:
@@ -289,7 +311,7 @@ def _label(tail: str) -> str | None:
         tail = tail[1:].strip()
     if not tail:
         return ""
-    if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
+    if _quote_error(tail) or not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
         return None
     text = " ".join(_unquote(tail).split())
     if len(text) > MAX_LABEL_CHARS or not text.isprintable():
@@ -312,6 +334,8 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     text = None
     label = None
     if verb == "point":
+        if error := _quote_error(tail.lstrip(":").strip()):
+            return bad(error)
         label = _label(tail)
         if label is None:
             return bad('point #N takes an optional quoted label: point #N "label"')
@@ -327,6 +351,8 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     else:
         if tail.startswith(":"):
             tail = tail[1:].strip()
+        if error := _quote_error(tail):
+            return bad(error)
         if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
             return bad('type #N needs quoted text: type #N "text"')
         text = _unquote(tail)
@@ -387,6 +413,11 @@ def parse_line(
             return x >= 0 and y >= 0
         return 0 <= x < width and 0 <= y < height
 
+    def trailing(tokens: list[str], used: int) -> Rejected | None:
+        if len(tokens) > used:
+            return bad(_trailing_reason(" ".join(tokens[used:])))
+        return None
+
     verb_word = m.group(1)
     if verb == "ink":
         sub = re.match(r"([A-Za-z_]+)\b(.*)$", rest)
@@ -406,6 +437,8 @@ def parse_line(
             return bad('point needs X Y: point X Y "label"')
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
+        if error := _quote_error(pm.group(3).lstrip().lstrip(":").strip()):
+            return bad(error)
         label = _label(pm.group(3))
         if label is None:
             return bad('point X Y takes an optional quoted label: point X Y "label"')
@@ -415,13 +448,12 @@ def parse_line(
         return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)
 
     if verb in STRING_VERBS:
-        quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
-        if not quoted and m.group(1)[0].isupper():
-            return None  # "Type the query into..." is prose, not a command
         if rest.startswith(":"):
             rest = rest[1:].strip()
-        if _unterminated_quote(rest):
-            return bad("unterminated quoted string")
+        if not rest.startswith(('"', "'")) and m.group(1)[0].isupper():
+            return None  # "Type the query into..." is prose, not a command
+        if error := _quote_error(rest):
+            return bad(error)
         text = _unquote(rest)
         if verb in {"type"} and not text:
             return bad("type needs text")
@@ -442,6 +474,8 @@ def parse_line(
         xy = _nums(tokens, 2)
         if xy is None:
             return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
+        if extra := trailing(tokens, 2):
+            return extra
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
         return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
@@ -470,6 +504,8 @@ def parse_line(
         v = _nums(tokens, 4)
         if v is None:
             return bad("drag needs X1 Y1 X2 Y2")
+        if extra := trailing(tokens, 4):
+            return extra
         if not (in_bounds(v[0], v[1]) and in_bounds(v[2], v[3])):
             return bad("drag point outside screenshot")
         return Command("drag", {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}, raw, index)
@@ -478,6 +514,8 @@ def parse_line(
         v = _nums(tokens, 4)
         if v is None:
             return bad("scroll needs X Y DX DY")
+        if extra := trailing(tokens, 4):
+            return extra
         if not in_bounds(v[0], v[1]):
             return bad("scroll point outside screenshot")
         return Command("scroll", {"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}, raw, index)
@@ -486,6 +524,8 @@ def parse_line(
         v = _nums(tokens, 4)
         if v is None:
             return bad("inspect needs X Y W H")
+        if extra := trailing(tokens, 4):
+            return extra
         if v[2] <= 0 or v[3] <= 0:
             return bad("inspect needs positive W H")
         return Command("inspect", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
@@ -494,6 +534,8 @@ def parse_line(
         v = _nums(tokens, 4)
         if v is None:
             return bad("copy needs X Y W H")
+        if extra := trailing(tokens, 4):
+            return extra
         if v[2] < MIN_COPY_PX or v[3] < MIN_COPY_PX:
             return bad(f"copy needs W and H of at least {MIN_COPY_PX}")
         if not in_bounds(v[0], v[1]):
@@ -503,7 +545,17 @@ def parse_line(
     if verb == "press":
         if not tokens:
             return bad("press needs KEY[+KEY]")
-        combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0])
+        if "+" in rest:
+            # Spaces around the + are fine (press cmd + l); any other space
+            # means a second key or command follows the combo.
+            compact = re.sub(r"\s*\+\s*", "+", rest)
+            if re.search(r"\s", compact):
+                return bad(_trailing_reason(compact.split(None, 1)[1]))
+            combo = parse_combo(compact)
+        elif len(tokens) > 1:
+            return bad(_trailing_reason(" ".join(tokens[1:])))
+        else:
+            combo = parse_combo(tokens[0])
         if combo is None:
             return bad(f"unknown key in {rest!r}")
         return Command("press", {"keys": combo}, raw, index)
@@ -517,18 +569,26 @@ def parse_line(
             button = tokens[1].lower() if len(tokens) > 1 else "left"
             if button not in {"left", "right", "middle"}:
                 return bad(f"unknown mouse button {tokens[1]!r}")
+            if extra := trailing(tokens, 2):
+                return extra
             return Command(verb, {"key": "mouse", "button": button, "modifier": False}, raw, index)
         key = normalize_key(tokens[0])
         if key is None:
             if verb == "release" and tokens[0].lower() == "all":
+                if extra := trailing(tokens, 1):
+                    return extra
                 return Command("release", {"key": "all"}, raw, index)
             return bad(f"unknown key {tokens[0]!r}")
+        if extra := trailing(tokens, 1):
+            return extra
         return Command(verb, {"key": key, "modifier": key in MODIFIERS}, raw, index)
 
     if verb == "wait":
         v = _nums(tokens, 1)
         if v is None:
             return bad("wait needs MS")
+        if extra := trailing(tokens, 1):
+            return extra
         if not 0 <= v[0] <= MAX_WAIT_MS:
             return bad(f"wait must be 0-{MAX_WAIT_MS} ms")
         return Command("wait", {"ms": v[0]}, raw, index)
@@ -537,8 +597,8 @@ def parse_line(
         sub, _, tail = rest.partition(" ")
         sub = sub.lower()
         if sub == "add":
-            if _unterminated_quote(tail):
-                return bad("unterminated quoted string")
+            if error := _quote_error(tail):
+                return bad(error)
             text = _unquote(tail)
             if not text:
                 return bad("task add needs text")
@@ -546,6 +606,8 @@ def parse_line(
         if sub in {"activate", "done"}:
             tid = tail.strip().strip('"')
             if not re.fullmatch(r"[0-9]{1,18}", tid):
+                if m2 := re.match(r'"?[0-9]{1,18}"?\s+(\S.*)$', tail.strip()):
+                    return bad(_trailing_reason(m2.group(1)))
                 return bad(f"task {sub} needs a numeric ID")
             return Command("task", {"op": sub, "id": int(tid)}, raw, index)
         return bad("task needs add|activate|done")
