@@ -755,7 +755,7 @@ impl WinCapture {
         let session = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }
             .ok()
             .map(|_| session);
-        let consent_allowed = super::consent_allows("graphicsCaptureProgrammatic");
+        let consent = super::consent_status("graphicsCaptureProgrammatic");
         let private = target.is_some();
         // Skip touching WinRT entirely when the user explicitly requests full-screen DXGI or GDI.
         let supported = if !private && matches!(mode, CaptureMode::Dxgi | CaptureMode::Gdi) {
@@ -763,7 +763,7 @@ impl WinCapture {
         } else {
             is_supported()
         };
-        let backend = frame::select_capture_backend(mode, session, consent_allowed, supported, private)?;
+        let backend = frame::select_capture_backend_with_consent(mode, session, consent, supported, private)?;
         let monitors = monitors();
         if monitors.is_empty() {
             return Err("capture: no monitor".into());

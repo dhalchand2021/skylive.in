@@ -281,6 +281,116 @@ pub enum CaptureBackend {
     Gdi,
 }
 
+/// Encode a Windows executable path the way `CapabilityAccessManager` names
+/// per-app subkeys under `ConsentStore\<capability>\NonPackaged\`: strip any
+/// `\\?\` extended-path prefix and replace path separators with `#`.
+pub fn encode_nonpackaged_exe_key(exe_path: &str) -> Option<String> {
+    let trimmed = exe_path.trim();
+    let stripped = trimmed
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"UNC\{rest}"))
+        .unwrap_or_else(|| trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed).to_string());
+    let cleaned = stripped.trim_matches(|c| c == '\\' || c == '/');
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(cleaned.replace(['\\', '/'], "#"))
+}
+
+/// Group Policy (`HKLM\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy`) DWORD
+/// value name corresponding to a Windows privacy capability (`2` = Force Deny).
+pub fn app_privacy_policy_value_name(capability: &str) -> Option<&'static str> {
+    match capability {
+        "graphicsCaptureProgrammatic" => Some("LetAppsAccessGraphicsCaptureProgrammatic"),
+        "graphicsCaptureWithoutBorder" => Some("LetAppsAccessGraphicsCaptureWithoutBorder"),
+        "microphone" => Some("LetAppsAccessMicrophone"),
+        _ => None,
+    }
+}
+
+/// Snapshot of Windows Privacy & Group Policy settings for a capability
+/// (e.g. `graphicsCaptureProgrammatic` or `microphone`), evaluated purely in
+/// OS-neutral code so every denial path is unit-tested on any OS.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ConsentSnapshot<'a> {
+    /// `HKLM\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy\<LetAppsAccess*>` (`REG_DWORD`: `2` = Force Deny).
+    pub group_policy: Option<u32>,
+    /// `HKLM\...\ConsentStore\<capability>\Value`.
+    pub hklm: Option<&'a str>,
+    /// `HKLM\...\ConsentStore\<capability>\NonPackaged\Value`.
+    pub hklm_nonpackaged: Option<&'a str>,
+    /// `HKCU\...\ConsentStore\<capability>\Value`.
+    pub hkcu: Option<&'a str>,
+    /// `HKCU\...\ConsentStore\<capability>\NonPackaged\Value`.
+    pub hkcu_nonpackaged: Option<&'a str>,
+    /// `HKCU\...\ConsentStore\<capability>\NonPackaged\<encoded-exe-path>\Value`.
+    pub hkcu_app: Option<&'a str>,
+}
+
+/// Which Windows Privacy / Group Policy layer explicitly denied a capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentDenial {
+    GroupPolicy,
+    MachineConsent,
+    UserConsent,
+    AppConsent,
+}
+
+impl ConsentDenial {
+    pub fn capture_message(self) -> &'static str {
+        match self {
+            ConsentDenial::GroupPolicy => {
+                "capture: Windows screen capture is disabled by Group Policy \
+                 (HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy\\LetAppsAccessGraphicsCaptureProgrammatic = 2); \
+                 contact your administrator or clear the policy before running Freefall"
+            }
+            ConsentDenial::MachineConsent => {
+                "capture: Windows screen capture permission is turned off for this PC \
+                 (HKLM CapabilityAccessManager ConsentStore graphicsCaptureProgrammatic is Deny); \
+                 enable it in Settings > Privacy & security (ms-settings:privacy-graphicscaptureprogrammatic) \
+                 before running Freefall"
+            }
+            ConsentDenial::UserConsent => {
+                "capture: Windows screen capture permission is turned off in Settings > Privacy & security \
+                 (graphicsCaptureProgrammatic is denied; open ms-settings:privacy-graphicscaptureprogrammatic \
+                 and allow desktop apps) before running Freefall"
+            }
+            ConsentDenial::AppConsent => {
+                "capture: Windows screen capture permission is turned off for this Freefall executable \
+                 (NonPackaged graphicsCaptureProgrammatic is Deny); enable it in Settings > Privacy & security \
+                 (ms-settings:privacy-graphicscaptureprogrammatic) before running Freefall"
+            }
+        }
+    }
+}
+
+/// Evaluate a [`ConsentSnapshot`] fail-closed across Group Policy, machine-wide,
+/// user-wide, and per-app NonPackaged ConsentStore values.
+pub fn evaluate_consent(snapshot: ConsentSnapshot<'_>) -> Result<(), ConsentDenial> {
+    let denied = |v: Option<&str>| v.is_some_and(|s| s.trim().eq_ignore_ascii_case("Deny"));
+    if snapshot.group_policy == Some(2) {
+        return Err(ConsentDenial::GroupPolicy);
+    }
+    if denied(snapshot.hklm) || denied(snapshot.hklm_nonpackaged) {
+        return Err(ConsentDenial::MachineConsent);
+    }
+    if denied(snapshot.hkcu) || denied(snapshot.hkcu_nonpackaged) {
+        return Err(ConsentDenial::UserConsent);
+    }
+    if denied(snapshot.hkcu_app) {
+        return Err(ConsentDenial::AppConsent);
+    }
+    Ok(())
+}
+
+fn is_access_denied_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("0x80070005")
+        || lower.contains("e_accessdenied")
+        || lower.contains("access is denied")
+        || lower.contains("appropriate capability")
+}
+
 /// Why Windows.Graphics.Capture cannot start, or None when it can.
 /// `session` is this process's Windows session id; `supported` is what
 /// `GraphicsCaptureSession::IsSupported` returned. Session 0 (an SSH or
@@ -302,6 +412,13 @@ pub fn capture_unavailable(session: Option<u32>, supported: Result<bool, String>
              for full-screen capture without the Windows yellow border, pass --capture=fallback"
                 .into(),
         ),
+        Err(e) if is_access_denied_error(&e) => Some(format!(
+            "capture: Windows denied Windows.Graphics.Capture ({e}). Check Settings > Privacy & security \
+             (ms-settings:privacy-graphicscaptureprogrammatic), AppPrivacy Group Policy, endpoint/antivirus \
+             screen-capture protection, or whether Freefall was launched from a restricted/RDP session; \
+             if not blocked by Windows privacy policy, pass --capture=fallback for full-screen capture \
+             without the Windows yellow border"
+        )),
         Err(e) => Some(format!(
             "capture: Windows.Graphics.Capture is unavailable: {e}; \
              for full-screen capture without the Windows yellow border, pass --capture=fallback"
@@ -314,8 +431,8 @@ pub fn capture_unavailable(session: Option<u32>, supported: Result<bool, String>
 ///
 /// Security invariants:
 /// - Session 0 (SSH/service) always fails closed, even with `--capture=fallback`.
-/// - Explicit OS privacy denial (`graphicsCaptureProgrammatic == Deny`) always
-///   fails closed so fallback capture never bypasses Windows Privacy settings.
+/// - Explicit OS privacy/policy denial (`AppPrivacy` Force Deny or `ConsentStore`
+///   `Deny`) always fails closed so fallback capture never bypasses Windows Privacy.
 /// - Private mode (`private == true`) requires WGC and NEVER falls back to
 ///   full-screen capture.
 pub fn select_capture_backend(
@@ -325,15 +442,28 @@ pub fn select_capture_backend(
     supported: Result<bool, String>,
     private: bool,
 ) -> Result<CaptureBackend, String> {
+    let consent = if consent_allowed {
+        Ok(())
+    } else {
+        Err(ConsentDenial::UserConsent)
+    };
+    select_capture_backend_with_consent(mode, session, consent, supported, private)
+}
+
+/// Same as [`select_capture_backend`], preserving the exact [`ConsentDenial`]
+/// layer in the fail-closed error message.
+pub fn select_capture_backend_with_consent(
+    mode: CaptureMode,
+    session: Option<u32>,
+    consent: Result<(), ConsentDenial>,
+    supported: Result<bool, String>,
+    private: bool,
+) -> Result<CaptureBackend, String> {
     if session == Some(0) {
         return Err(capture_unavailable(session, Ok(false)).unwrap());
     }
-    if !consent_allowed {
-        return Err(
-            "capture: Windows screen capture permission is turned off in Settings > Privacy & security \
-             (graphicsCaptureProgrammatic is denied); enable it before running Freefall"
-                .into(),
-        );
+    if let Err(denial) = consent {
+        return Err(denial.capture_message().into());
     }
     if private {
         if let Some(why) = capture_unavailable(session, supported) {
@@ -924,5 +1054,95 @@ mod tests {
             data: Vec::new(),
         };
         assert_eq!(unrotate_bgra(&malformed, 90), malformed);
+    }
+
+    #[test]
+    fn encode_nonpackaged_exe_key_matches_windows_consent_store_format() {
+        assert_eq!(
+            encode_nonpackaged_exe_key(r"C:\Program Files\Freefall\bin\freefall-windows.exe").as_deref(),
+            Some("C:#Program Files#Freefall#bin#freefall-windows.exe")
+        );
+        assert_eq!(
+            encode_nonpackaged_exe_key(r"\\?\C:\Users\alice\freefall.exe").as_deref(),
+            Some("C:#Users#alice#freefall.exe")
+        );
+        assert_eq!(
+            encode_nonpackaged_exe_key(r"\\?\UNC\server\share\freefall.exe").as_deref(),
+            Some("UNC#server#share#freefall.exe")
+        );
+        assert_eq!(encode_nonpackaged_exe_key(""), None);
+        assert_eq!(encode_nonpackaged_exe_key(r"\\?\"), None);
+    }
+
+    #[test]
+    fn evaluate_consent_blocks_group_policy_machine_user_and_per_app_denials() {
+        let allow = ConsentSnapshot {
+            group_policy: Some(0),
+            hklm: Some("Allow"),
+            hklm_nonpackaged: Some("Allow"),
+            hkcu: Some("Allow"),
+            hkcu_nonpackaged: Some("Allow"),
+            hkcu_app: Some("Allow"),
+        };
+        assert_eq!(evaluate_consent(allow), Ok(()));
+        assert_eq!(evaluate_consent(ConsentSnapshot::default()), Ok(()));
+
+        // AppPrivacy Force Deny (=2) overrides everything and blocks fallback modes too.
+        let gp = ConsentSnapshot {
+            group_policy: Some(2),
+            ..allow
+        };
+        assert_eq!(evaluate_consent(gp), Err(ConsentDenial::GroupPolicy));
+        for mode in [
+            CaptureMode::Wgc,
+            CaptureMode::Fallback,
+            CaptureMode::Dxgi,
+            CaptureMode::Gdi,
+        ] {
+            let e =
+                select_capture_backend_with_consent(mode, Some(1), evaluate_consent(gp), Ok(false), false).unwrap_err();
+            assert!(
+                e.contains("LetAppsAccessGraphicsCaptureProgrammatic = 2"),
+                "{mode:?}: {e}"
+            );
+        }
+
+        // HKLM NonPackaged Deny blocks capture even when HKCU says Allow.
+        assert_eq!(
+            evaluate_consent(ConsentSnapshot {
+                hklm_nonpackaged: Some("Deny"),
+                ..allow
+            }),
+            Err(ConsentDenial::MachineConsent)
+        );
+
+        // Per-app NonPackaged\<exe> Deny fails closed even when global NonPackaged says Allow.
+        let per_app = ConsentSnapshot {
+            hkcu_app: Some("deny"),
+            ..allow
+        };
+        assert_eq!(evaluate_consent(per_app), Err(ConsentDenial::AppConsent));
+        let e = select_capture_backend_with_consent(
+            CaptureMode::Fallback,
+            Some(1),
+            evaluate_consent(per_app),
+            Ok(false),
+            false,
+        )
+        .unwrap_err();
+        assert!(e.contains("NonPackaged") && e.contains("ms-settings:"), "{e}");
+    }
+
+    #[test]
+    fn capture_unavailable_explains_access_denied_capability_error() {
+        let why = capture_unavailable(
+            Some(1),
+            Err("Please check to see if the appropriate capability has been declared. (0x80070005)".into()),
+        )
+        .unwrap();
+        assert!(why.contains("0x80070005"), "{why}");
+        assert!(why.contains("ms-settings:privacy-graphicscaptureprogrammatic"), "{why}");
+        assert!(why.contains("AppPrivacy"), "{why}");
+        assert!(why.contains("--capture=fallback"), "{why}");
     }
 }
