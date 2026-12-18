@@ -43,6 +43,18 @@ const MOD_LINEAR: i64 = 0;
 /// `SPA_VIDEO_FLAG_MODIFIER`: the negotiated format carries a modifier.
 /// Spelled out: libspa's constant sits behind a version feature.
 const VIDEO_FLAG_MODIFIER: u32 = 1 << 2;
+/// COSMIC offers one fixed frame rate (60/1) rather than a range, so the
+/// range must reach it; 5/1 stays the preferred rate (public #1003, #1977).
+const MAX_FRAMERATE: u32 = 360;
+/// Blank frames (no colour in any pixel) under the linear DMA-BUF format
+/// before the stream renegotiates shared memory. COSMIC 1.12 on an NVIDIA
+/// hybrid laptop accepts the linear modifier but fills MemFd buffers with
+/// zeros, while its SHM format carries the real screen (public #1977).
+const BLANK_LINEAR_LIMIT: u32 = 3;
+/// Blank frames held back before the first frame with colour, so a capture
+/// never starts on the empty buffer of a renegotiation; past this a black
+/// screen is taken as it is.
+const BLANK_HOLD_LIMIT: u32 = 10;
 
 pub struct PipeWireFrames {
     latest: Latest,
@@ -166,7 +178,10 @@ fn format_pod(linear: bool) -> Result<Vec<u8>, String> {
             Fraction,
             spa::utils::Fraction { num: 5, denom: 1 },
             spa::utils::Fraction { num: 0, denom: 1 },
-            spa::utils::Fraction { num: 30, denom: 1 }
+            spa::utils::Fraction {
+                num: MAX_FRAMERATE,
+                denom: 1
+            }
         ),
     ];
     if linear {
@@ -193,6 +208,16 @@ fn format_pods() -> Result<[Vec<u8>; 2], String> {
     Ok([format_pod(false)?, format_pod(true)?])
 }
 
+/// Whether every pixel's colour bytes are zero. Every format `layout` takes
+/// keeps alpha or padding in the last byte, which is not looked at.
+fn is_blank(data: &[u8], stride: usize, w: u32, h: u32) -> bool {
+    (0..h as usize).all(|y| {
+        data[y * stride..y * stride + w as usize * 4]
+            .chunks_exact(4)
+            .all(|px| px[..3] == [0, 0, 0])
+    })
+}
+
 /// Whether a negotiated format names the linear modifier. A format with no
 /// modifier reads as modifier 0 too, so the flag is checked first.
 fn is_linear(info: spa::param::video::VideoInfoRaw) -> bool {
@@ -205,6 +230,12 @@ struct Negotiated {
     /// The format carries the linear modifier, so a DMA-BUF buffer is rows
     /// of pixels. A DMA-BUF under any other format is not read.
     linear: bool,
+    /// Blank frames before the first frame with colour.
+    blank_frames: u32,
+    /// A frame has carried colour, so blank ones are a black screen.
+    content: bool,
+    /// The linear format gave blank frames and SHM was asked for instead.
+    renegotiated: bool,
 }
 
 impl PipeWireFrames {
@@ -267,6 +298,14 @@ impl PipeWireFrames {
                     Ok(s) => s,
                     Err(e) => return fail(&ready_tx, e),
                 };
+                let pods = match format_pods() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                };
+                let plain_only = pods[0].clone();
                 let first_frame = ready_tx.clone();
                 let failed = ready_tx.clone();
                 let listener = stream
@@ -274,6 +313,9 @@ impl PipeWireFrames {
                         format: None,
                         size: [0, 0],
                         linear: false,
+                        blank_frames: 0,
+                        content: false,
+                        renegotiated: false,
                     })
                     .state_changed(move |_, _, _, new| {
                         // Format negotiation failing ("no more input formats",
@@ -295,6 +337,13 @@ impl PipeWireFrames {
                         }
                     })
                     .process(move |stream, n| {
+                        if n.linear && !n.renegotiated && n.blank_frames >= BLANK_LINEAR_LIMIT {
+                            n.renegotiated = true;
+                            if let Some(plain) = Pod::from_bytes(&plain_only) {
+                                let _ = stream.update_params(&mut [plain]);
+                            }
+                            return;
+                        }
                         let Some(format) = n.format else { return };
                         let Some(mut buffer) = stream.dequeue_buffer() else {
                             return;
@@ -326,6 +375,13 @@ impl PipeWireFrames {
                         } else {
                             return;
                         };
+                        if !n.content {
+                            if is_blank(&data, stride, w, h) && n.blank_frames < BLANK_HOLD_LIMIT {
+                                n.blank_frames += 1;
+                                return;
+                            }
+                            n.content = true;
+                        }
                         let frame = RawFrame {
                             width: w,
                             height: h,
@@ -339,13 +395,6 @@ impl PipeWireFrames {
                 let _listener = match listener {
                     Ok(l) => l,
                     Err(e) => return fail(&ready_tx, e),
-                };
-                let pods = match format_pods() {
-                    Ok(p) => p,
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(e));
-                        return;
-                    }
                 };
                 let (Some(plain), Some(linear)) = (Pod::from_bytes(&pods[0]), Pod::from_bytes(&pods[1])) else {
                     let _ = ready_tx.send(Err("pipewire: format pod".into()));
@@ -501,6 +550,18 @@ mod tests {
         info.parse(Pod::from_bytes(&bytes).unwrap()).unwrap();
         assert_eq!(info.size().width, 640);
         info
+    }
+
+    #[test]
+    fn a_frame_is_blank_only_when_no_pixel_has_colour() {
+        // Two 2x1 rows with 4 bytes of row padding each.
+        let mut frame = vec![0u8; 2 * 12];
+        assert!(is_blank(&frame, 12, 2, 2));
+        frame[3] = 0xff; // alpha
+        frame[8..12].fill(0xff); // row padding
+        assert!(is_blank(&frame, 12, 2, 2), "alpha and padding are not colour");
+        frame[12 + 4 + 1] = 1; // green of the second row's second pixel
+        assert!(!is_blank(&frame, 12, 2, 2));
     }
 
     #[test]
