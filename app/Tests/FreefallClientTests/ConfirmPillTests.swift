@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import Foundation
 import Testing
@@ -145,10 +146,21 @@ import FreefallCore
         _ = NSApplication.shared
         // SwiftUI builds its accessibility tree lazily only for an AX client;
         // turn it on for the in-process walk below, then put it back.
-        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        let previous = NSApp.accessibilityAttributeValue(enhanced)
-        NSApp.accessibilitySetValue(NSNumber(value: true), forAttribute: enhanced)
-        defer { NSApp.accessibilitySetValue(previous ?? NSNumber(value: false), forAttribute: enhanced) }
+        // Let the AX server see this process as an application before asking
+        // it for our own app element.
+        NSApp.finishLaunching()
+        let app = AXUIElementCreateApplication(getpid())
+        let enhanced = "AXEnhancedUserInterface" as CFString
+        var previous: CFTypeRef?
+        let hadPrevious = AXUIElementCopyAttributeValue(app, enhanced, &previous) == .success
+        _ = AXUIElementSetAttributeValue(app, enhanced, kCFBooleanTrue)
+        defer {
+            if hadPrevious, let previous {
+                _ = AXUIElementSetAttributeValue(app, enhanced, previous)
+            } else {
+                _ = AXUIElementSetAttributeValue(app, enhanced, kCFBooleanFalse)
+            }
+        }
 
         let shortHost = FirstClickHostingView(rootView: ConfirmPill(
             summary: "Press Send", remaining: 10, total: 10, onApprove: { _ in }, onCancel: {}
@@ -176,6 +188,7 @@ import FreefallCore
         win.contentView = longHost
         longHost.frame = CGRect(origin: .zero, size: longSize)
         win.orderFrontRegardless()
+        defer { win.orderOut(nil) }
         win.displayIfNeeded()
         longHost.layoutSubtreeIfNeeded()
         func collectButtons(_ el: AnyObject, into out: inout [(String, CGRect)]) {
@@ -190,7 +203,8 @@ import FreefallCore
             }
         }
         var buttons: [(String, CGRect)] = []
-        for _ in 0..<40 {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
             buttons.removeAll()
             collectButtons(longHost, into: &buttons)
             if buttons.contains(where: { $0.0 == "Cancel" }) && buttons.contains(where: { $0.0 == "Now" }) { break }
@@ -206,7 +220,6 @@ import FreefallCore
         #expect(cancel.minX >= pillFrame.minX && cancel.maxX <= pillFrame.maxX + 1)
         #expect(now.minX >= pillFrame.minX && now.maxX <= pillFrame.maxX + 1)
         #expect(cancel.maxX <= now.minX + 1)
-        win.orderOut(nil)
         await Task.yield()
 
         let unbroken = String(repeating: "x", count: 400)
@@ -249,6 +262,28 @@ import FreefallCore
         let bottom = OverlayLayout.pillCenter(around: CGPoint(x: 750, y: 950), pillSize: pill, maxWidth: maxW, screenSize: screen)
         #expect(bottom.y < 950)
         #expect(bottom.y + pill.height / 2 <= screen.height - OverlayLayout.edgeInset + 0.01)
+
+        let pointer = CGPoint(x: 750, y: 960)
+        let pointerCenter = CGPoint(
+            x: pointer.x + Theme.Buddy.restOffset.width + Theme.Buddy.tipToCenter.width,
+            y: pointer.y + Theme.Buddy.restOffset.height + Theme.Buddy.tipToCenter.height
+        )
+        let flipped = OverlayLayout.pillCenter(around: pointerCenter, pillSize: pill, maxWidth: maxW, screenSize: screen)
+        #expect(flipped.y + pill.height / 2 < pointer.y)
+    }
+
+    @Test func flippedPillClearsThePointerNearBottomEdge() {
+        let screen = CGSize(width: 1512, height: 982)
+        let pointer = CGPoint(x: 900, y: 960)
+        let center = CGPoint(
+            x: pointer.x + Theme.Buddy.restOffset.width + Theme.Buddy.tipToCenter.width,
+            y: pointer.y + Theme.Buddy.restOffset.height + Theme.Buddy.tipToCenter.height
+        )
+        let maxW = OverlayLayout.maxPillWidth(for: screen.width)
+        let pill = CGSize(width: maxW, height: 48)
+        let pos = OverlayLayout.pillCenter(around: center, pillSize: pill, maxWidth: maxW, screenSize: screen)
+        #expect(pos.y + pill.height / 2 < pointer.y)
+        #expect(pos.y + pill.height / 2 <= pointer.y - 12 + 0.01)
     }
 
     @Test func multiDisplayPillRectDoesNotClearActiveDisplay() {
@@ -261,6 +296,19 @@ import FreefallCore
         m.setPillRect(nil, for: 1)
         #expect(m.pillRect == r2)
         m.setPillRect(nil, for: 2)
+        #expect(m.pillRect == nil)
+    }
+
+    @Test func prunePillRectsDropsRemovedDisplays() {
+        let m = BuddyModel()
+        let r1 = CGRect(x: 100, y: 100, width: 300, height: 34)
+        let r2 = CGRect(x: 1700, y: 200, width: 420, height: 46)
+        m.setPillRect(r1, for: 1)
+        m.setPillRect(r2, for: 2)
+        #expect(m.pillRect != nil)
+        m.prunePillRects(keeping: [2])
+        #expect(m.pillRect == r2)
+        m.prunePillRects(keeping: [])
         #expect(m.pillRect == nil)
     }
 }

@@ -125,6 +125,17 @@ public final class BuddyModel: ObservableObject {
         }
     }
 
+    /// Drop pill frames for displays that are gone, so an unplugged screen's
+    /// stale rect can never keep taking clicks.
+    func prunePillRects(keeping activeIDs: Set<CGDirectDisplayID>) {
+        pillRects = pillRects.filter { activeIDs.contains($0.key) }
+        if let active = pillRects.first(where: { CGDisplayBounds($0.key).contains(pose.tip) })?.value {
+            pillRect = active
+        } else {
+            pillRect = pillRects.values.first
+        }
+    }
+
     var flight: Flight?
     var landing: [(Double, () -> Void)] = []
     var velocity = CGPoint.zero
