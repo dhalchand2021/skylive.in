@@ -11,41 +11,74 @@ const NAMED: &[(&str, u32)] = &[
     // The brain names keys the macOS way: "delete" is backspace.
     ("delete", 0xff08),
     ("backspace", 0xff08),
+    ("bksp", 0xff08),
     ("tab", 0xff09),
     ("return", 0xff0d),
     ("enter", 0xff0d),
+    ("ret", 0xff0d),
     ("escape", 0xff1b),
     ("esc", 0xff1b),
     ("forwarddelete", 0xffff),
+    ("del", 0xffff),
     ("home", 0xff50),
     ("left", 0xff51),
+    ("arrowleft", 0xff51),
     ("up", 0xff52),
+    ("arrowup", 0xff52),
     ("right", 0xff53),
+    ("arrowright", 0xff53),
     ("down", 0xff54),
+    ("arrowdown", 0xff54),
     ("pageup", 0xff55),
+    ("pgup", 0xff55),
+    ("page_up", 0xff55),
     ("pagedown", 0xff56),
+    ("pgdn", 0xff56),
+    ("page_down", 0xff56),
     ("end", 0xff57),
     ("insert", 0xff63),
     ("help", 0xff6a),
     ("space", 0x0020),
+    ("spacebar", 0x0020),
     ("capslock", 0xffe5),
     ("shift", 0xffe1),
     ("rightshift", 0xffe2),
     ("control", 0xffe3),
     ("ctrl", 0xffe3),
+    ("ctl", 0xffe3),
     ("rightcontrol", 0xffe4),
+    ("rightctrl", 0xffe4),
     ("option", 0xffe9),
     ("alt", 0xffe9),
+    ("opt", 0xffe9),
     ("rightoption", 0xffea),
+    ("rightalt", 0xffea),
     // cmd is the Super key, as on Windows. With `platform: "linux"` the brain
     // plans ctrl shortcuts instead.
     ("cmd", 0xffeb),
+    ("command", 0xffeb),
+    ("meta", 0xffeb),
     ("win", 0xffeb),
     ("super", 0xffeb),
     ("rightcmd", 0xffec),
+    ("rightwin", 0xffec),
     ("mute", 0x1008ff12),
     ("volumedown", 0x1008ff11),
     ("volumeup", 0x1008ff13),
+    // Punctuation aliases from the shared key grammar; the literal characters
+    // themselves map through `char_keysym`.
+    ("minus", 0x002d),
+    ("equal", 0x003d),
+    ("equals", 0x003d),
+    ("comma", 0x002c),
+    ("period", 0x002e),
+    ("slash", 0x002f),
+    ("backslash", 0x005c),
+    ("semicolon", 0x003b),
+    ("quote", 0x0027),
+    ("backtick", 0x0060),
+    ("grave", 0x0060),
+    ("plus", 0x002b),
 ];
 
 pub const ESCAPE: u32 = 0xff1b;
@@ -139,6 +172,11 @@ mod tests {
         assert_eq!(char_keysym('é'), Some(0xe9));
         assert_eq!(char_keysym('€'), Some(0x0100_20ac));
         assert_eq!(char_keysym('\u{7}'), None);
+        // Latin-1 and DEL/control boundaries; U+0100 starts the Unicode range.
+        assert_eq!(char_keysym('\u{a0}'), Some(0xa0));
+        assert_eq!(char_keysym('\u{ff}'), Some(0xff));
+        assert_eq!(char_keysym('\u{7f}'), None);
+        assert_eq!(char_keysym('\u{100}'), Some(0x0100_0100));
         // Lines, positive up and left; a click is a notch of three lines.
         assert_eq!(scroll_buttons(0, 9), vec![(4, 3)]);
         assert_eq!(scroll_buttons(-2, -1), vec![(5, 1), (7, 1)]);
@@ -147,5 +185,56 @@ mod tests {
         assert_eq!(x_button(Button::Right), 3);
         assert_eq!(evdev_button(Button::Left), 0x110);
         assert!(MODIFIERS.contains(&keysym("ctrl").unwrap()));
+    }
+
+    #[test]
+    fn shared_key_grammar_aliases_resolve() {
+        let aliases: &[(&str, &str)] = &[
+            ("command", "cmd"),
+            ("meta", "cmd"),
+            ("opt", "option"),
+            ("ctl", "control"),
+            ("rightctrl", "rightcontrol"),
+            ("rightalt", "rightoption"),
+            ("rightwin", "rightcmd"),
+            ("ret", "return"),
+            ("bksp", "backspace"),
+            ("del", "forwarddelete"),
+            ("pgup", "pageup"),
+            ("pgdn", "pagedown"),
+            ("page_up", "pageup"),
+            ("page_down", "pagedown"),
+            ("arrowleft", "left"),
+            ("arrowright", "right"),
+            ("arrowup", "up"),
+            ("arrowdown", "down"),
+            ("spacebar", "space"),
+            ("minus", "-"),
+            ("equal", "="),
+            ("equals", "="),
+            ("comma", ","),
+            ("period", "."),
+            ("slash", "/"),
+            ("backslash", "\\"),
+            ("semicolon", ";"),
+            ("quote", "'"),
+            ("backtick", "`"),
+            ("grave", "`"),
+            ("plus", "+"),
+        ];
+        for (alias, canonical) in aliases {
+            assert_eq!(
+                keysym(alias),
+                keysym(canonical),
+                "alias {alias:?} should match {canonical:?}"
+            );
+        }
+        // Aliases are case-insensitive like the canonical names.
+        assert_eq!(keysym("PgUp"), Ok(0xff55));
+        assert_eq!(keysym("Del"), Ok(0xffff));
+        // Modifier aliases still land in the modifier set used by XTest.
+        for key in ["rightctrl", "rightalt", "rightwin", "opt", "ctl", "command", "meta"] {
+            assert!(MODIFIERS.contains(&keysym(key).unwrap()), "{key}");
+        }
     }
 }
