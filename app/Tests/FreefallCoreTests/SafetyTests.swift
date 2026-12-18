@@ -149,6 +149,25 @@ import Testing
         #expect(!h.isStale(seq: nil, now: 9.0))
     }
 
+    @Test func staleCheckUsesChangedCellsNotTheirBoundingBox() {
+        // A spinner bottom-left and a clock top-right: the bounding box is the
+        // whole 1280x800 frame, but nothing changed at the button in between.
+        var cells = [Bool](repeating: false, count: 64 * 40)
+        cells[39 * 64 + 0] = true
+        cells[0 * 64 + 63] = true
+        let mask = ChangeMask(cols: 64, rows: 40, width: 1280, height: 800, cells: cells)
+        var h = FrameHistory(staleMs: 500)
+        h.record(seq: 1, ts: 0.0, changedRect: nil)
+        h.record(seq: 2, ts: 1.0, changedRect: [0, 0, 1280, 800], mask: mask)
+        #expect(!h.isStale(seq: 1, now: 2.0, point: (640, 400)))
+        #expect(h.isStale(seq: 1, now: 2.0, point: (30, 790)))
+        #expect(h.isStale(seq: 1, now: 2.0, point: (1250, 40)))
+        // Without a mask the bounding box still decides.
+        h.record(seq: 3, ts: 1.5, changedRect: [0, 0, 1280, 800])
+        #expect(h.isStale(seq: 1, now: 2.0, point: (640, 400)))
+        #expect(ChangeMask(cols: 64, rows: 40, width: 1280, height: 800, cells: []) == nil)
+    }
+
     @Test func heartbeatsNeverMakeACommandStale() {
         var h = FrameHistory(staleMs: 1500)
         h.record(seq: 1, ts: 0.0, changedRect: [0, 0, 872, 576])

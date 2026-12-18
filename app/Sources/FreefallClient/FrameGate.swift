@@ -14,6 +14,9 @@ public struct FrameGate {
     public static let cols = 256, rows = 160
     public var threshold: Int
     public private(set) var last: [UInt8]?
+    /// The cells the last reported change touched; nil for a first or
+    /// unchanged frame.
+    public private(set) var lastMask: [Bool]?
 
     public init(threshold: Int = 6) { self.threshold = threshold }
 
@@ -38,14 +41,18 @@ public struct FrameGate {
     public mutating func feed(_ grid: [UInt8], width: Int, height: Int) -> [Int]? {
         guard let prev = last, prev.count == grid.count else {
             last = grid
+            lastMask = nil
             return [0, 0, width, height]
         }
+        var mask = [Bool](repeating: false, count: grid.count)
         var minC = Int.max, minR = Int.max, maxC = -1, maxR = -1
         for i in 0..<grid.count where abs(Int(grid[i]) - Int(prev[i])) > threshold {
             let r = i / Self.cols, c = i % Self.cols
+            mask[i] = true
             minC = min(minC, c); maxC = max(maxC, c); minR = min(minR, r); maxR = max(maxR, r)
         }
-        guard maxC >= 0 else { return nil }
+        guard maxC >= 0 else { lastMask = nil; return nil }
+        lastMask = mask
         // Keep the baseline until a change is reported so successive small
         // updates can accumulate instead of disappearing into heartbeats.
         last = grid
@@ -54,5 +61,5 @@ public struct FrameGate {
         return [x, y, Int(Double(maxC + 1) * cw) - x, Int(Double(maxR + 1) * rh) - y]
     }
 
-    public mutating func reset() { last = nil }
+    public mutating func reset() { last = nil; lastMask = nil }
 }
