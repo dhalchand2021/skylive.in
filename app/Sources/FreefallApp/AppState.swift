@@ -444,6 +444,11 @@ final class AppState: ObservableObject {
     private var stopAudioWatch: (() -> Void)?
     private var audioGeneration = 0
     private var audioWarningShowing = false
+    /// The warning label as actually shown on the pill: its identity,
+    /// independent of the interface language selected since. Comparing
+    /// against the current translation breaks when the language changes
+    /// mid-warning (the shown text is in the old language).
+    private var audioWarningLabel: String?
     static var noAudioWarning: String { L10n.t("No microphone audio") }
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
@@ -1204,6 +1209,7 @@ final class AppState: ObservableObject {
     /// that run's generation, so a late callback from an earlier run is ignored.
     private func beginAudioCapture(requiresLive: Bool) {
         audioWarningShowing = false
+        audioWarningLabel = nil
         audioWatchLock.lock()
         audioGeneration &+= 1
         let gen = audioGeneration
@@ -1234,6 +1240,7 @@ final class AppState: ObservableObject {
         stopAudioWatch?()
         stopAudioWatch = nil
         audioWarningShowing = false
+        audioWarningLabel = nil
         audioWatchLock.lock()
         audioGeneration &+= 1
         audioWatch.stop()
@@ -1258,12 +1265,13 @@ final class AppState: ObservableObject {
     /// the agent's own Thinking or Working.
     private var pillShowsMicState: Bool {
         let m = overlay.model
-        return m.state == .idle || m.state == .listening || (m.state == .error && m.labelText == Self.noAudioWarning)
+        return m.state == .idle || m.state == .listening || (m.state == .error && m.labelText == audioWarningLabel)
     }
 
     private func clearAudioWarning() {
         guard audioWarningShowing else { return }
         audioWarningShowing = false
+        audioWarningLabel = nil
         if listening || live, pillShowsMicState {
             overlay.model.set(state: .listening)
         }
@@ -1302,6 +1310,7 @@ final class AppState: ObservableObject {
         // check shows it (audioWarningShowing is set either way).
         if stalled { audioWarningShowing = true }
         if audioWarningShowing, stalledFor != nil, pillShowsMicState, overlay.model.labelText != Self.noAudioWarning {
+            audioWarningLabel = Self.noAudioWarning
             overlay.model.showError(Self.noAudioWarning)
         }
     }
