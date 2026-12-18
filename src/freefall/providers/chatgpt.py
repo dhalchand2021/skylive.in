@@ -871,6 +871,12 @@ async def shared_client(
         except BaseException:
             await client.close()
             raise
+        if not client.account:
+            # A signed-out app-server is never kept: it read the login once at
+            # start, so after `codex login` the next request must start a new
+            # one to see it (public #1533).
+            await client.close()
+            raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
         _CLIENTS[key] = client
         return client
 

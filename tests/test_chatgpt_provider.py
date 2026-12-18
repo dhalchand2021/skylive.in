@@ -729,6 +729,26 @@ def test_signed_out_codex_fails_with_the_sign_in_hint(codex, monkeypatch):
         collect(provider_for(codex))
 
 
+def test_codex_login_takes_effect_without_restarting_the_brain(codex):
+    # Public #1533: a signed-out app-server must not remain cached in _CLIENTS.
+    p = provider_for(codex)
+
+    async def go():
+        try:
+            codex.mode("signed-out")
+            with pytest.raises(ProviderError, match="not signed in.*codex login"):
+                _ = [c async for c in p.stream([Message("user", "hi")])]
+            codex.mode("lines")
+            return "".join([c async for c in p.stream([Message("user", "hi")])])
+        finally:
+            await chatgpt.close_all()
+
+    text = asyncio.run(go())
+    assert text.strip()
+    starts = [e for e in codex.entries() if e.get("argv", [None])[0] == "app-server"]
+    assert len(starts) == 2
+
+
 def test_shell_attempt_from_stub_fails_closed(codex, monkeypatch):
     codex.mode("shell")
     with pytest.raises(ProviderError, match="commandExecution"):
