@@ -79,6 +79,20 @@ import Testing
         }
     }
 
+    /// A DeepSeek (or any non-Live) planner has no Live backend. The switch
+    /// comes back off with the brain's "no Gemini API key", and the label
+    /// has to say that instead of going idle.
+    @Test func liveDidNotStartNamesTheMissingLiveKey() {
+        let gemini = CompanionNotice.liveDidNotStart("ProviderError: no Gemini API key (set GEMINI_API_KEY)")
+        #expect(gemini.short == "Live needs a Gemini key")
+        #expect(gemini.short.count <= CompanionNotice.limit)
+        #expect(gemini.full.contains("GEMINI_API_KEY"))
+        #expect(gemini.full.contains("not the model picked in Settings"))
+        let openai = CompanionNotice.liveDidNotStart("ProviderError: no OpenAI API key (set OPENAI_API_KEY)")
+        #expect(openai.short == "Live needs an OpenAI key")
+        #expect(CompanionNotice.liveDidNotStart("the socket closed").short == "Live did not start")
+    }
+
     @Test func retriesBackOffThenStop() {
         let p = ReconnectPolicy()
         #expect((1...5).compactMap { p.delay(before: $0) } == [0.5, 1, 2, 4, 8])

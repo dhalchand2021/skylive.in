@@ -154,6 +154,28 @@ public struct CompanionNotice: Equatable, Sendable {
             full: "To use Live, start the brain with a cloud --stt, or set stt in ~/.config/freefall/config.toml. "
                 + "If you just changed Settings > Voice, try again in a moment.")
     }
+
+    /// Live was asked for and the brain turned it straight back off. The
+    /// planner in Settings (DeepSeek, OpenRouter, and the rest) does not run
+    /// Live: Live is Gemini Live or OpenAI Realtime, and a missing key for
+    /// that model is why the switch snaps back. The label names the key; the
+    /// card keeps the brain's reason and where to add it.
+    public static func liveDidNotStart(_ reason: String) -> CompanionNotice {
+        let msg = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = msg.lowercased()
+        let short: String
+        if lower.contains("gemini") && lower.contains("api key") {
+            short = "Live needs a Gemini key"
+        } else if lower.contains("openai") && lower.contains("api key") {
+            short = "Live needs an OpenAI key"
+        } else {
+            short = modelProblem(lower)?.short ?? "Live did not start"
+        }
+        let step = "Live uses Gemini Live or OpenAI Realtime, not the model picked in Settings. Add that key in Settings > Models."
+        let full = msg.isEmpty ? short : msg
+        if full.contains("Settings > Models") { return CompanionNotice(short: short, full: full) }
+        return CompanionNotice(short: short, full: full + (full.hasSuffix(".") ? " " : ". ") + step)
+    }
 }
 
 /// When to try the brain again after the connection drops: a few quick tries

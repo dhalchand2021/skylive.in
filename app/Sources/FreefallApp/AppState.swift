@@ -337,6 +337,10 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
+    /// Why the Live switch is off after a start that did not stick. `endLive`
+    /// clears `liveDetail`, and the row otherwise returns to the idle line,
+    /// so a missing Live key looks like the click did nothing (#119).
+    @Published var liveStartError: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
         didSet {
@@ -999,8 +1003,14 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
+            if !l.on && self.live {
+                let reason = l.error
+                self.endLive(notify: false)
+                self.noteLiveStopped(reason)
+                return
+            }
+            self.liveStartError = nil
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
-            if !l.on && self.live { self.endLive(notify: false) }
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
@@ -1300,7 +1310,8 @@ final class AppState: ObservableObject {
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
-        if !on { wantsLive = false; endLive(notify: true); return }
+        if !on { wantsLive = false; liveStartError = nil; endLive(notify: true); return }
+        liveStartError = nil
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
@@ -1339,6 +1350,18 @@ final class AppState: ObservableObject {
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
+    }
+
+    /// A Live stop that carries a reason. A clean stop has none, and a drop
+    /// says "live session closed", which the disconnect path already reports.
+    /// Anything else (no Gemini key, no OpenAI key) stays on the Live row and
+    /// in the answer card: `endLive` has already cleared `liveDetail`.
+    func noteLiveStopped(_ reason: String?) {
+        let msg = reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !msg.isEmpty, msg != "live session closed" else { return }
+        let n = CompanionNotice.liveDidNotStart(msg)
+        liveStartError = n.short
+        notify(n, state: .error)
     }
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
