@@ -27,8 +27,11 @@ public enum Keys {
 
     public static let aliases: [String: String] = [
         "command": "cmd", "meta": "cmd", "super": "cmd", "win": "cmd", "⌘": "cmd",
+        "rightwin": "rightcmd",
         "alt": "option", "opt": "option", "⌥": "option",
+        "rightalt": "rightoption",
         "ctrl": "control", "ctl": "control", "⌃": "control",
+        "rightctrl": "rightcontrol",
         "⇧": "shift",
         "enter": "return", "ret": "return", "↩": "return",
         "esc": "escape",
