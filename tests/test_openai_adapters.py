@@ -240,6 +240,26 @@ class AdapterTests(IsolatedAsyncioTestCase):
         self.assertTrue(connect.call_args.args[0].startswith("ws://127.0.0.1:8080/v1/realtime?"))
         self.assertIsNone(connect.call_args.kwargs.get("ssl"))
 
+    async def test_realtime_malformed_events_are_provider_errors(self):
+        frames = (
+            "not json",
+            "[]",
+            '{"delta":"missing type"}',
+            '{"type":"response.output_text.delta"}',
+            '{"type":"response.output_text.delta","delta":7}',
+            '{"type":"response.done"}',
+            '{"type":"response.done","response":{"status":7}}',
+            '{"type":"error"}',
+        )
+        for frame in frames:
+            ws = AsyncMock()
+            ws.recv.side_effect = [frame]
+            with patch("freefall.providers.openai_realtime.connect") as connect:
+                connect.return_value.__aenter__.return_value = ws
+                stream = OpenAIRealtime(api_key="test").stream([Message("user", "Hello")])
+                with self.assertRaises(ProviderError):
+                    await anext(stream)
+
     async def test_responses_http_error_matches_provider_contract(self):
         with mock_http(lambda _: httpx.Response(503, json={"error": "service unavailable"})):
             stream = OpenAIResponses(api_key="fake-test-key").stream([Message("user", "Hello")])
