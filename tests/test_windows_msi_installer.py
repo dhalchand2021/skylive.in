@@ -619,7 +619,13 @@ def test_freefall_cmd_reads_long_console_lines_without_splitting(tmp_path):
     inp_file.write_bytes(("\r\n".join(redirected) + "\r\n").encode("utf-8"))
     with inp_file.open("rb") as fh:
         res = subprocess.run(
-            ["cmd.exe", "/d", "/c", str(launcher)], stdin=fh, capture_output=True, text=True, env=env, timeout=15
+            ["cmd.exe", "/d", "/c", str(launcher)],
+            stdin=fh,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            env=env,
+            timeout=15,
         )
     assert res.returncode == 0 and res.stderr == "", (res.returncode, res.stderr)
     redir_rows = [json.loads(ln) for ln in out_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
@@ -667,6 +673,7 @@ def test_the_launcher_stops_when_something_else_holds_the_brain_port(tmp_path):
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=120,
         )
         probes = int((here / "bin/count.txt").read_text().strip())
