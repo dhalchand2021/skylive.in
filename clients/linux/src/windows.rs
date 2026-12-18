@@ -80,6 +80,13 @@ fn clip(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     (x2 > x1 && y2 > y1).then_some([x1, y1, x2 - x1, y2 - y1])
 }
 
+impl X11Window {
+    /// The part of this client that belongs to the selected display.
+    pub(crate) fn display_rect(&self, display: [f64; 4]) -> Option<[f64; 4]> {
+        clip(self.rect.map(f64::from), display)
+    }
+}
+
 /// The target's windows a Private-mode frame is built from, bottom to top.
 /// Every rect in `keep` must be one of them (clipped to the display), and
 /// only windows owned by `target` are ever returned. Anything else is an
@@ -90,25 +97,27 @@ pub fn private_sources(
     keep: &[[f64; 4]],
     display: [f64; 4],
 ) -> Result<Vec<X11Window>, String> {
-    let mine: Vec<&Owned> = owned
-        .iter()
-        .filter(|o| o.owner == target && o.win.viewable && !o.win.hidden)
-        .collect();
+    // Consume each planned rectangle once, in stacking order. Maximized
+    // windows often have identical bounds but different contents.
+    let mut remaining = keep.to_vec();
     let mut out: Vec<X11Window> = Vec::new();
-    for k in keep {
-        let found = mine
-            .iter()
-            .find(|o| clip(o.win.rect.map(|v| v as f64), display).is_some_and(|r| r == *k))
-            .ok_or("a planned window is no longer the target's")?;
-        if !out.iter().any(|w| w.id == found.win.id) {
-            out.push(found.win.clone());
+    for o in owned {
+        let w = &o.win;
+        if o.owner != target || !w.viewable || w.hidden || out.iter().any(|prev| prev.id == w.id) {
+            continue;
         }
+        let Some(rect) = w.display_rect(display) else { continue };
+        if let Some(i) = remaining.iter().position(|r| *r == rect) {
+            remaining.swap_remove(i);
+            out.push(w.clone());
+        }
+    }
+    if !remaining.is_empty() {
+        return Err("a planned window is no longer the target's".into());
     }
     if out.is_empty() {
         return Err("no target window".into());
     }
-    // Keep the stacking order of the listing (bottom first).
-    out.sort_by_key(|w| owned.iter().position(|o| o.win.id == w.id));
     Ok(out)
 }
 
@@ -386,5 +395,31 @@ mod tests {
         };
         assert!(private_sources(&owned, reused, &keep[..1], display).is_err());
         assert!(private_sources(&owned, target, &[], display).is_err());
+    }
+
+    #[test]
+    fn equally_sized_target_windows_keep_their_stacking_order() {
+        let probe = Probe(HashMap::from([(10, 100), (20, 200)]));
+        let rect = [0, 0, 1920, 1080];
+        let list = [win(3, Some(10), rect), win(2, Some(20), rect), win(1, Some(10), rect)];
+        let windows = owned(&list, &probe);
+        let target = windows[0].owner;
+        let display = rect.map(f64::from);
+        let sources = private_sources(&windows, target, &[display, display], display).unwrap();
+        assert_eq!(sources.iter().map(|w| w.id).collect::<Vec<_>>(), [3, 1]);
+        // If one of the two went away, don't use the other one twice.
+        assert!(private_sources(&windows[..2], target, &[display, display], display).is_err());
+    }
+
+    #[test]
+    fn a_larger_foreground_window_keeps_its_own_clip() {
+        let probe = Probe(HashMap::from([(10, 100)]));
+        let list = [win(1, Some(10), [5, 5, 10, 10]), win(2, Some(10), [-5, 0, 25, 20])];
+        let windows = owned(&list, &probe);
+        let display = [0.0, 0.0, 20.0, 20.0];
+        let keep = [[5.0, 5.0, 10.0, 10.0], display];
+        let sources = private_sources(&windows, windows[0].owner, &keep, display).unwrap();
+        assert_eq!(sources[0].display_rect(display), Some(keep[0]));
+        assert_eq!(sources[1].display_rect(display), Some(display));
     }
 }
