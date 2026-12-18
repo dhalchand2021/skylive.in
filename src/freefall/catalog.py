@@ -154,6 +154,12 @@ def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
         with c.stream("GET", url) as resp:
             if resp.status_code >= 400:
                 raise CatalogError(f"HTTP {resp.status_code} from {httpx.URL(url).host}")
+            # A declared length over the cap is refused before any of the body is
+            # read. The streaming cap below stays, because a header can be absent
+            # or can understate what the endpoint sends.
+            declared = resp.headers.get("content-length", "").strip()
+            if declared.isdigit() and int(declared) > MAX_BYTES:
+                raise CatalogError(f"catalog from {httpx.URL(url).host} is larger than {MAX_BYTES // 2**20} MB")
             # Read with the cap in place: checking the size of a body that is
             # already in memory means a broken or hostile endpoint can make the
             # app hold any amount of it before the check runs.

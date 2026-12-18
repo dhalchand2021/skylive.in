@@ -88,6 +88,26 @@ def test_a_body_over_the_cap_is_refused_while_it_arrives(tmp_path, monkeypatch):
     assert len(sent) == 2, f"read {len(sent)} chunks: the second one already passed the cap"
 
 
+def test_a_declared_length_over_the_cap_is_refused_before_the_body(tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog, "MAX_BYTES", 64)
+    read = []
+
+    class NeverRead(httpx.SyncByteStream):
+        """The header already says the body is too large, so reading any of it
+        would be the waste the check exists to avoid."""
+
+        def __iter__(self):
+            read.append(1)
+            raise AssertionError("the body was read although its declared length was over the cap")
+
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, headers={"content-length": "65"}, stream=NeverRead())
+    )
+    with pytest.raises(catalog.CatalogError, match="larger than"):
+        catalog.load("openrouter", cfg_for(tmp_path), now=lambda: 100, transport=transport)
+    assert not read, "the declared length was over the cap, so none of the body should have been read"
+
+
 def test_a_body_under_the_cap_still_parses(tmp_path):
     cfg = cfg_for(tmp_path)
     transport, _ = transport_answering(httpx.Response(200, json={"data": [MODEL]}))
