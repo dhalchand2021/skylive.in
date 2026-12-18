@@ -183,11 +183,32 @@ async def sse_json(
                 yield event
 
 
+def _parse_retry_after(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        secs = float(value.strip())
+    except ValueError:
+        return None
+    return secs if secs >= 0 else None
+
+
 async def post_json(
     url: str, *, headers: dict[str, str], payload: dict[str, Any], base_url: str = "", timeout: float | None = None
 ) -> dict[str, Any]:
     c = client(base_url or _origin(url))
     resp = await c.post(url, headers=headers, json=payload, timeout=timeout or DEFAULT_TIMEOUT)
     if resp.status_code >= 400:
-        raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}")
-    return resp.json()
+        raise ProviderError(
+            f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}",
+            status=resp.status_code,
+            retry_after=_parse_retry_after(resp.headers.get("retry-after")),
+        )
+    try:
+        return resp.json()
+    except (ValueError, UnicodeDecodeError):
+        kind = (resp.headers.get("content-type", "").split(";")[0].strip() or "no content type")[:80]
+        raise ProviderError(
+            f"HTTP {resp.status_code} from {httpx.URL(url).host}: reply was not valid JSON (reply type {kind})",
+            status=resp.status_code,
+        ) from None
