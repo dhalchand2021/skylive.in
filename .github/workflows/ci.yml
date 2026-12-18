@@ -312,3 +312,43 @@ jobs:
           python -I scripts/ci/check_msi.py tables $msi[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "the MSI is incomplete (see above)" }
           clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+
+  msi-arm64:
+    name: msi-arm64
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+          architecture: arm64
+      - name: Rust toolchain (pinned, ARM64 host)
+        shell: pwsh
+        run: |
+          # The ARM64-hosted toolchain, so cargo builds a native ARM64 client
+          # (the runner's default host may be the emulated x64 one).
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest -Uri "https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe" -OutFile "$env:RUNNER_TEMP\rustup-init.exe" -UseBasicParsing
+            & "$env:RUNNER_TEMP\rustup-init.exe" -y --profile minimal --default-toolchain none --no-modify-path
+            if ($LASTEXITCODE -ne 0) { throw "rustup-init failed" }
+            "$env:USERPROFILE\.cargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+          }
+          $tc = "$env:RUST_TOOLCHAIN-aarch64-pc-windows-msvc"
+          rustup toolchain install $tc --profile minimal --no-self-update
+          rustup default $tc
+      - name: Build the MSI
+        shell: pwsh
+        run: clients/windows/packaging/build-msi.ps1 -HostPython python -Arch arm64
+      - name: Install, check and remove the MSI
+        shell: pwsh
+        run: |
+          $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-arm64.msi")
+          if ($msi.Count -ne 1) { throw "expected one built MSI, found $($msi.Count)" }
+          # What the package ships: launchers, Start menu entry, PATH, setup pages.
+          python -I scripts/ci/check_msi.py tables $msi[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw "the MSI is incomplete (see above)" }
+          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName

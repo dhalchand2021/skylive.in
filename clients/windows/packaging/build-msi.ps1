@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Build the Freefall MSI for Windows x64: the client and the bundled brain.
+  Build the Freefall MSI for Windows x64 or ARM64: the client and the bundled brain.
 
 .DESCRIPTION
   1. cargo build --locked --release of freefall-windows.
@@ -15,7 +15,12 @@
      (--require-hashes --no-deps, wheels only, PyPI only, no pip config), then
      the brain built offline from this checkout, by a host Python of the same
      minor version (the embeddable one has no pip).
-  4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-x64.msi.
+  4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-<arch>.msi.
+
+  -Arch arm64 builds for Windows on ARM (Snapdragon and other ARM64 PCs). It
+  must run on an ARM64 Windows machine with an ARM64 host Python (CI: the
+  windows-11-arm runner), because pip installs the wheels of the host's
+  platform and the bundled python.exe is run to compile and check the brain.
 
   It builds a file. It does not sign, upload or publish anything. It prints
   the shipped executables, DLLs and .pyd files that are not signed (the
@@ -24,13 +29,18 @@
 
 .EXAMPLE
   pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
+.EXAMPLE
+  pwsh clients/windows/packaging/build-msi.ps1 -HostPython python -Arch arm64
 #>
 param(
   # python.org stopped Windows binaries for 3.13 after 3.13.17 (security-only
   # releases are source only). Bump both values together: the SHA-256 is the
   # one python.org lists for python-<version>-embed-amd64.zip.
   [ValidatePattern('^3\.\d+\.\d+$')] [string] $PythonVersion = "3.13.17",
+  # The x64 pin; with -Arch arm64 and no -PythonSha256, the ARM64 pin below.
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
+  # x64 (default) or arm64 (Windows on ARM).
+  [ValidateSet("x64", "arm64")] [string] $Arch = "x64",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
   [string] $Version = "0.3.0",
@@ -39,6 +49,17 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+# Per architecture: python.org's file name, the Rust target, and the SHA-256
+# python.org lists for python-3.13.17-embed-<name>.zip.
+$ArchInfo = @{
+  "x64"   = @{ Embed = "amd64"; RustTarget = "x86_64-pc-windows-msvc";  Sha = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38"; HostMachine = "AMD64" }
+  "arm64" = @{ Embed = "arm64"; RustTarget = "aarch64-pc-windows-msvc"; Sha = "7b58787a047b400edbfcb539aa3cdb4e2ed77bf0f22cae42b7c01cedd7dd6614"; HostMachine = "ARM64" }
+}[$Arch]
+if ($Arch -ne "x64" -and -not $PSBoundParameters.ContainsKey("PythonSha256")) {
+  if ($PythonVersion -ne "3.13.17") { throw "pass -PythonSha256 for Python $PythonVersion ($Arch)" }
+  $PythonSha256 = $ArchInfo.Sha
+}
 
 $Here = $PSScriptRoot
 $Root = (Resolve-Path -LiteralPath (Join-Path $Here "..\..\..")).Path
@@ -67,9 +88,16 @@ try {
 Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
 & $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\freefall-windows.exe")
 if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above)" }
+# cargo builds for the host toolchain: check the client is the -Arch machine
+# type (x64 0x8664, ARM64 0xAA64), so an emulated x64 Rust on an ARM64 PC
+# cannot ship an x64 client in the ARM64 MSI.
+$Exe = [IO.File]::ReadAllBytes((Join-Path $Stage "bin\freefall-windows.exe"))
+$PeMachine = [BitConverter]::ToUInt16($Exe, [BitConverter]::ToInt32($Exe, 0x3C) + 4)
+$WantMachine = @{ "x64" = 0x8664; "arm64" = 0xAA64 }[$Arch]
+if ($PeMachine -ne $WantMachine) { throw ("the client is machine type 0x{0:X4}, -Arch {1} needs 0x{2:X4}: install the {3} Rust toolchain" -f $PeMachine, $Arch, $WantMachine, $ArchInfo.RustTarget) }
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
-$PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
+$PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-$($ArchInfo.Embed).zip"
 $Archive = Join-Path $Out "python-embed.zip"
 Invoke-WebRequest -Uri $PythonUrl -OutFile $Archive -UseBasicParsing
 $Actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash
@@ -83,7 +111,7 @@ function Get-FullDir([string] $Path) {
 $PyDirFull = Get-FullDir $PyDir
 Expand-Archive -LiteralPath $Archive -DestinationPath $PyDir
 $Python = Join-Path $PyDir "python.exe"
-if (-not (Test-Path -LiteralPath $Python)) { throw "the archive has no python.exe (use the embed-amd64 zip)" }
+if (-not (Test-Path -LiteralPath $Python)) { throw "the archive has no python.exe (use the embed-$($ArchInfo.Embed) zip)" }
 # Every executable file python.org ships must carry a valid signature from an
 # exact, expected signer: that is what Smart App Control lets run. The two
 # Visual C++ runtime DLLs are Microsoft's; everything else is the Python
@@ -107,6 +135,7 @@ $PsfThumbprints = @(
 $MsSigners = @{
   "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded
   "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog
+  "21CA9DD6DA7C57C3A599880D17317D7BDA31899C" = "Microsoft Corporation"  # ARM64 vcruntime140_1.dll (windows-11-arm, Python 3.13.17)
 }
 $MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")
 $PeFilter = { $_.Extension -in @(".exe", ".dll", ".pyd") }
@@ -148,6 +177,10 @@ $Want = ($PythonVersion -split '\.')[0..1] -join '.'
 $HostMinor = (& $HostPython -c "import sys; print('%d.%d' % sys.version_info[:2])").Trim()
 if ($LASTEXITCODE -ne 0) { throw "cannot run the host Python '$HostPython'" }
 if ($HostMinor -ne $Want) { throw "the host Python is $HostMinor; it must be $Want, like the embeddable Python" }
+# pip installs the wheels of the host Python's platform, and the bundled
+# python.exe runs below: the host must be the target architecture.
+$HostMachine = (& $HostPython -c "import platform; print(platform.machine())").Trim()
+if ($HostMachine -ne $ArchInfo.HostMachine) { throw "the host Python is $HostMachine; -Arch $Arch needs a $($ArchInfo.HostMachine) Python on a $($ArchInfo.HostMachine) machine" }
 # As the macOS DMG build does (scripts/dmg_brain.py): every dependency is an
 # exact pin in pyproject.toml, installed from scripts/brain-lock-windows.txt
 # with --require-hashes --no-deps from PyPI only, with no pip config file and
@@ -292,7 +325,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
   if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
 }
 $Wix = Join-Path $Tools "wix.exe"
-$Msi = Join-Path $Out "Freefall-$Version-x64.msi"
+$Msi = Join-Path $Out "Freefall-$Version-$Arch.msi"
 # The UI extension (license, progress and last pages), pinned to the WiX
 # version, in a cache under out\ (wix reads .wix\extensions in the current
 # folder) so no extension from this machine's global cache is used.
@@ -301,7 +334,7 @@ Push-Location -LiteralPath $Out
 try {
   & $Wix extension add $UiExt
   if ($LASTEXITCODE -ne 0) { throw "cannot add $UiExt" }
-  & $Wix build (Join-Path $Here "Freefall.wxs") -arch x64 -ext $UiExt `
+  & $Wix build (Join-Path $Here "Freefall.wxs") -arch $Arch -ext $UiExt `
     -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -o $Msi
   if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 } finally {
