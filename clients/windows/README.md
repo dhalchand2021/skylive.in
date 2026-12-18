@@ -235,11 +235,18 @@ launcher one folder up: `freefall-brain.cmd` (arguments pass through, e.g.
 - **Install check.** The `msi` CI job and the release job run
   `packaging/check-msi.ps1` on the runner after the build. It installs the
   MSI silently and checks the Apps and features entry (name, version,
-  publisher, uninstall command), the two Start menu entries and their targets, the
-  installed files, that the installed brain imports, and, with the PATH a
-  new terminal gets, that `freefall-brain.cmd` and `freefall-windows` are
-  found by name and the brain starts by name. Then it uninstalls
-  and checks that the entry, the Start menu entries and the folder are gone.
+  publisher, uninstall command), the Start menu and Desktop entries and their
+  targets, the installed files, CRLF line endings on every `.cmd` launcher,
+  that the installed brain imports (including `pywin32` for MCP and
+  `local-stt` / `onnxruntime`), and, with the PATH a new terminal gets, that
+  `freefall-brain.cmd` and `freefall-windows.exe` resolve to the installed
+  binaries and `freefall-brain.cmd --help` succeeds. It then runs
+  `scripts/ci/check_installed_brain.py` so the installed client completes a
+  loopback `--fake` handshake against the installed brain in a fresh temporary
+  profile (no task or real capture, surfacing redacted output on failure). The
+  script attempts uninstall in a `finally` block even if a check fails and
+  verifies that the Apps entry, shortcuts, install folder and machine PATH
+  entry are all gone.
 
 - **Signed Python.** Windows Smart App Control, which runs only signed or
   reputable code, blocked the unsigned `_asyncio.pyd` and `_overlapped.pyd` of

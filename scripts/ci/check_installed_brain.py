@@ -22,12 +22,12 @@ from time import monotonic, sleep
 SESSION_LINE_RE = re.compile(r"^session\s+\S+\s+with\s+freefall(?:-brain)?/\S+", re.MULTILINE)
 SECRET_RE = re.compile(
     r"(?i)(?:"
-    r"authorization\s*:\s*\S+(?:\s+\S+)?"
+    r"authorization[\"']?\s*:\s*\S+(?:\s+\S+)?"
     r"|bearer\s+\S+"
     r"|sk-[a-z0-9_-]{8,}"
     r"|AIza[0-9A-Za-z_-]{20,}"
     r"|gh[pousr]_[A-Za-z0-9_]{16,}"
-    r"|(?:token|api[_-]?key|secret|password)\s*[=:]\s*\S+"
+    r"|(?:token|api[_-]?key|secret|password)[\"']?\s*[=:]\s*\S+"
     r"|\b[0-9a-f]{48,}\b"
     r")"
 )
@@ -145,26 +145,25 @@ def _cleanup_dir(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
+def _raise_if_brain_exited(brain: subprocess.Popen, log_path: Path) -> None:
+    if (code := brain.poll()) is None:
+        return
+    log_text = _read_log(log_path)
+    if _is_port_in_use(code, log_text):
+        raise _PortInUseError(log_text)
+    raise RuntimeError(_format_failure(f"installed brain exited before starting (exit {code})", brain_log=log_text))
+
+
 def wait_for_ready(brain: subprocess.Popen, control: Path, log_path: Path, listen_marker: str) -> None:
     deadline = monotonic() + BRAIN_START_TIMEOUT_S
     while monotonic() < deadline:
-        if (code := brain.poll()) is not None:
-            log_text = _read_log(log_path)
-            if _is_port_in_use(code, log_text):
-                raise _PortInUseError(log_text)
-            raise RuntimeError(
-                _format_failure(f"installed brain exited before starting (exit {code})", brain_log=log_text)
-            )
+        _raise_if_brain_exited(brain, log_path)
         # Wait for the control file or the post-bind listening banner; both are
         # written only after the WebSocket and control listeners are bound.
         if control.is_file() or listen_marker in _read_log(log_path):
             return
         sleep(0.1)
-    if (code := brain.poll()) is not None:
-        log_text = _read_log(log_path)
-        if _is_port_in_use(code, log_text):
-            raise _PortInUseError(log_text)
-        raise RuntimeError(_format_failure(f"installed brain exited before starting (exit {code})", brain_log=log_text))
+    _raise_if_brain_exited(brain, log_path)
     raise RuntimeError(_format_failure("installed brain did not start before deadline", brain_log=_read_log(log_path)))
 
 

@@ -154,6 +154,42 @@ def test_client_failure_surfaces_redacted_stderr_and_stops_brain(msi_env, monkey
 def test_redaction_preserves_normal_session_and_path_diagnostics():
     line = r"session s_4bb42b44bb92464f9bee94013b5a1c47 with freefall/0.2 at C:\Program Files\Freefall"
     assert smoke.redact_diagnostics(line) == line
+    json_payload = '{"authorization": "Bearer jwt-top-secret", "token": "my-secret-value", "password": "hunter2"}'
+    redacted = smoke.redact_diagnostics(json_payload)
+    for leaked in ("jwt-top-secret", "my-secret-value", "hunter2"):
+        assert leaked not in redacted, f"JSON secret leaked: {leaked}"
+    assert "<redacted>" in redacted
+
+
+def test_wait_for_ready_reports_exit_at_deadline_boundary(tmp_path, monkeypatch):
+    brain = FakeBrain(ready=False)
+    log_path = tmp_path / "brain.log"
+    log_path.write_text("ImportError: missing _overlapped.pyd\n", encoding="utf-8")
+    ticks = iter((0.0, 0.0, 21.0))
+    monkeypatch.setattr(smoke, "monotonic", lambda: next(ticks))
+
+    def mark_dead(_seconds: float) -> None:
+        brain.exit_code = 1
+
+    monkeypatch.setattr(smoke, "sleep", mark_dead)
+    with pytest.raises(RuntimeError, match=r"(?s)exited before starting \(exit 1\).*missing _overlapped\.pyd"):
+        smoke.wait_for_ready(brain, tmp_path / "missing.json", log_path, "brain listening")
+
+
+def test_main_exit_codes_for_usage_success_and_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(smoke.sys, "platform", "linux")
+    monkeypatch.setattr(smoke.sys, "argv", ["check_installed_brain.py", str(tmp_path)])
+    assert smoke.main() == 2
+
+    monkeypatch.setattr(smoke.sys, "platform", "win32")
+    monkeypatch.setattr(smoke, "check", lambda _p: None)
+    assert smoke.main() == 0
+
+    def boom(_p: Path) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(smoke, "check", boom)
+    assert smoke.main() == 1
 
 
 def test_brain_crash_during_handshake_is_reported_distinctly(msi_env, monkeypatch):
@@ -279,3 +315,4 @@ def test_msi_uninstall_is_in_finally_after_readiness():
     assert "-AllowAbsent:(-not $Installed)" in script
     assert "get-filehash -algorithm sha256" in script.lower()
     assert "machine PATH still has $BinDir after uninstall" in script
+    assert '@("freefall.cmd", "freefall-brain.cmd", "bin\\freefall-brain.cmd")' in script

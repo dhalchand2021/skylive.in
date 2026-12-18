@@ -101,10 +101,10 @@ try {
   if ((Get-MachinePathEntries) -notcontains $BinDir) { throw "machine PATH is missing $BinDir" }
   # cmd.exe and where.exe look in the current folder before PATH: run from one
   # with no launcher in it, so only the installed copy can answer (public #1131).
-  Push-Location -LiteralPath $env:TEMP
   $OldPath = $env:Path
-  $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+  Push-Location -LiteralPath $env:TEMP
   try {
+    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
     foreach ($Name in @("freefall-brain.cmd", "freefall-windows.exe")) {
       $Found = @(& where.exe $Name 2>$null)
       if ($LASTEXITCODE -ne 0 -or -not $Found) { throw "$Name is not on PATH after install" }
@@ -121,8 +121,10 @@ try {
     Pop-Location
   }
   # The launchers keep CRLF line ends (cmd can miss a goto label in LF-only files).
-  $Launcher = [IO.File]::ReadAllText((Join-Path $InstallDir "freefall.cmd"))
-  if ($Launcher -match "[^\r]`n") { throw "freefall.cmd was installed with LF-only line ends" }
+  foreach ($CmdName in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd")) {
+    $Launcher = [IO.File]::ReadAllText((Join-Path $InstallDir $CmdName))
+    if ($Launcher -match "(?:^|[^\r])`n") { throw "$CmdName was installed with LF-only line ends" }
+  }
 
   foreach ($Pair in @(@($Shortcut, "bin\freefall-app.exe"), @($ConsoleShortcut, "freefall.cmd"), @($DesktopShortcut, "bin\freefall-app.exe"))) {
     if (-not (Test-Path -LiteralPath $Pair[0])) { throw "no shortcut at $($Pair[0])" }
