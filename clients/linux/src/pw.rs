@@ -73,9 +73,11 @@ fn layout(f: VideoFormat) -> Option<PixelFormat> {
 /// Copies `len` bytes at `offset` out of a DMA-BUF, mapped read-only and
 /// bracketed by `DMA_BUF_IOCTL_SYNC` so the GPU's writes are visible.
 /// `PW_STREAM_FLAG_MAP_BUFFERS` maps no DMA-BUF, so `Data::data` is `None`
-/// for them. `max` is the buffer's size as PipeWire gives it (0: unknown).
+/// for them. The bound is the descriptor's own size (`lseek` to the end, which
+/// a DMA-BUF answers), not `spa_data.maxsize`: niri reports `maxsize` 1 for a
+/// full-screen DMA-BUF, which refused every frame (public #1495).
 /// From public #1496 by pdl-clay.
-fn read_dmabuf(fd: i32, offset: usize, len: usize, max: usize) -> Option<Vec<u8>> {
+fn read_dmabuf(fd: i32, offset: usize, len: usize) -> Option<Vec<u8>> {
     const PROT_READ: i32 = 1;
     const MAP_SHARED: i32 = 1;
     const MAP_FAILED: *mut std::ffi::c_void = !0usize as *mut std::ffi::c_void;
@@ -99,10 +101,19 @@ fn read_dmabuf(fd: i32, offset: usize, len: usize, max: usize) -> Option<Vec<u8>
         ) -> *mut std::ffi::c_void;
         fn munmap(addr: *mut std::ffi::c_void, length: usize) -> i32;
         fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
+        fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
     }
+    const SEEK_END: i32 = 2;
 
     let map_len = offset.checked_add(len)?;
-    if fd < 0 || len == 0 || (max > 0 && map_len > max) {
+    if fd < 0 || len == 0 {
+        return None;
+    }
+    // SAFETY: lseek only reads the descriptor's size and moves its offset,
+    // which nothing else uses; a descriptor that cannot seek answers -1 and is
+    // left to mmap, which refuses a mapping past the buffer.
+    let size = unsafe { lseek(fd, 0, SEEK_END) };
+    if size >= 0 && map_len as u64 > size as u64 {
         return None;
     }
     // SAFETY: fd is the buffer's descriptor, valid while process() runs.
@@ -318,8 +329,7 @@ impl PipeWireFrames {
                             }
                             bytes[offset..end].to_vec()
                         } else if n.linear && d.type_() == spa::buffer::DataType::DmaBuf {
-                            let max = d.as_raw().maxsize as usize;
-                            let Some(bytes) = read_dmabuf(d.fd(), offset, needed, max) else {
+                            let Some(bytes) = read_dmabuf(d.fd(), offset, needed) else {
                                 return;
                             };
                             bytes
@@ -525,13 +535,13 @@ mod tests {
         file.write_all(&bytes).unwrap();
         let file = std::fs::File::open(&path).unwrap();
         let fd = file.as_raw_fd();
-        assert_eq!(read_dmabuf(fd, 10, 20, 8192).unwrap(), bytes[10..30]);
-        assert_eq!(read_dmabuf(fd, 4096, 4096, 0).unwrap(), bytes[4096..]);
+        assert_eq!(read_dmabuf(fd, 10, 20).unwrap(), bytes[10..30]);
+        assert_eq!(read_dmabuf(fd, 4096, 4096).unwrap(), bytes[4096..]);
         // Past the buffer's size, empty, or no descriptor: nothing is mapped.
-        assert_eq!(read_dmabuf(fd, 4096, 4097, 8192), None);
-        assert_eq!(read_dmabuf(fd, 0, 0, 8192), None);
-        assert_eq!(read_dmabuf(-1, 0, 4, 8192), None);
-        assert_eq!(read_dmabuf(fd, usize::MAX, 2, 0), None);
+        assert_eq!(read_dmabuf(fd, 4096, 4097), None);
+        assert_eq!(read_dmabuf(fd, 0, 0), None);
+        assert_eq!(read_dmabuf(-1, 0, 4), None);
+        assert_eq!(read_dmabuf(fd, usize::MAX, 2), None);
         let _ = std::fs::remove_file(&path);
     }
 }
