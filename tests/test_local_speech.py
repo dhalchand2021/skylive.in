@@ -205,6 +205,39 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
     assert len({m.folder for m in local_speech.MODELS.values()}) == len(local_speech.MODELS)
 
 
+def test_every_model_downloads_from_the_copies_we_control():
+    """Upstream repos rewrite history; the pins must point at the loootai copies."""
+    assert {m.repo.split("/")[0] for m in local_speech.MODELS.values()} == {"loootai"}
+
+
+live_hub_only = pytest.mark.skipif(
+    not os.environ.get("FREEFALL_LIVE_HUB_TESTS"),
+    reason="talks to the real Hub; opt in with FREEFALL_LIVE_HUB_TESTS=1 so the default suite stays offline",
+)
+
+
+@live_hub_only
+def test_every_pinned_revision_still_exists_on_hugging_face():
+    """Each pinned revision must resolve, or installs fail for every user
+    (istupakov force-pushed and 0.3.0's pins vanished — issue #1720)."""
+    for spec, m in local_speech.MODELS.items():
+        url = f"https://huggingface.co/api/models/{m.repo}/revision/{m.revision}"
+        resp = httpx.get(url, timeout=30.0, follow_redirects=True)
+        assert resp.status_code == 200, f"{spec}: pinned revision of {m.repo} is gone ({resp.status_code}): {url}"
+
+
+@live_hub_only
+def test_every_pinned_file_exists_with_the_pinned_size():
+    """The LFS objects behind each pinned filename must still exist and match
+    the pinned byte size, so an install dies on the hash, never on a 404."""
+    for spec, m in local_speech.MODELS.items():
+        resp = httpx.get(f"https://huggingface.co/api/models/{m.repo}/tree/{m.revision}?recursive=true", timeout=30.0)
+        assert resp.status_code == 200, f"{spec}: cannot list {m.repo}@{m.revision} ({resp.status_code})"
+        sizes = {f["path"]: f.get("lfs", {}).get("size", f.get("size")) for f in resp.json()}
+        for _, (remote, size, _) in m.files.items():
+            assert sizes.get(remote) == size, f"{spec}: {remote} is {sizes.get(remote)} bytes on the hub, pinned as {size}"
+
+
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
