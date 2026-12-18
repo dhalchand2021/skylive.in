@@ -250,6 +250,7 @@ def apply_custom_words(text: str, custom_words: Sequence[str]) -> str:
                 target = " ".join(lowered)
                 best: tuple[int, str] | None = None
                 best_d = 99
+                tied = False
                 for word, tokens in entries:
                     if len(tokens) != n:
                         continue
@@ -257,7 +258,11 @@ def apply_custom_words(text: str, custom_words: Sequence[str]) -> str:
                     if _near_match(source, target):
                         d = _edit_distance(_fold_repeats(source), _fold_repeats(target))
                         if d < best_d:
-                            best, best_d = (n, word), d
+                            best, best_d, tied = (n, word), d, False
+                        elif d == best_d and best is not None and best[1] != word:
+                            tied = True
+                if tied:
+                    break
                 if best is not None:
                     found = best
                     break

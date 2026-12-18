@@ -439,6 +439,24 @@ def test_apply_custom_words_corrects_near_matches_and_keeps_punctuation():
     assert apply_custom_words("open visual studio kode", ["Visual Studio Code"]) == "open Visual Studio Code"
 
 
+@pytest.mark.parametrize("custom_words", [["Velora", "Veloro"], ["Veloro", "Velora"]])
+def test_apply_custom_words_fuzzy_tie_is_order_independent(custom_words):
+    from freefall.audio.stt import apply_custom_words
+
+    assert apply_custom_words("Open Velori.", custom_words) == "Open Velori."
+    assert apply_custom_words("Open veloro.", custom_words) == "Open Veloro."
+    assert apply_custom_words("Open Velorax.", custom_words) == "Open Velora."
+
+
+def test_apply_custom_words_phrase_fuzzy_tie_does_not_rewrite_shorter_word():
+    from freefall.audio.stt import apply_custom_words
+
+    assert (
+        apply_custom_words("open visual studoi", ["Visual Studio", "Visual Studox", "Visual Studoy", "Visuals"])
+        == "open visual studoi"
+    )
+
+
 def test_apply_custom_words_exact_case_insensitive_matches_adopt_spelling():
     from freefall.audio.stt import apply_custom_words
 
