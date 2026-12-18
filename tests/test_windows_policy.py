@@ -1,6 +1,7 @@
 """Exercise Windows command handling on every CI host without touching the desktop."""
 
 import asyncio
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -33,10 +34,19 @@ def test_permanent_delete_confirms_before_the_decider(combo):
     assert not decider.calls
 
 
-@pytest.mark.parametrize("combo", ["win+l", "win+r", "rightwin+r"])
-def test_lock_and_run_are_not_hard_confirms(combo):
-    # No rule asks; the risk check decides.
-    assert gate.SafetyGate().rule_check(parse_line(f"press {combo}")) is None
+@pytest.mark.parametrize("combo", ["win+l", "win+r", "rightwin+r", "win+shift+r", "ctrl+win+l"])
+def test_lock_and_run_always_confirm(combo):
+    # Win+R opens the Run box (it starts any command typed into it); Win+L
+    # locks the PC. Both ask whatever the risk score, like a send.
+    v = gate.SafetyGate().rule_check(parse_line(f"press {combo}"))
+    assert v.action == "confirm" and v.reason.startswith(gate.SYSTEM_REASON), v
+
+
+def test_lock_and_run_ask_when_typed_under_a_held_win_key():
+    g = gate.SafetyGate()
+    g.held.add("cmd")
+    assert g.rule_check(parse_line('type "r"')).action == "confirm"
+    assert g.rule_check(parse_line("press l")).action == "confirm"
 
 
 @pytest.mark.parametrize("combo", ["alt+f4", "rightalt+f4", "option+f4", "ctrl+f4", "ctrl+w", "ctrl+q"])
@@ -89,6 +99,16 @@ def test_windows_prompt_preserves_coordinate_space_and_pointer():
     assert "Windows" in text and "ctrl+l" in text and "alt+tab" in text
     assert "Spotlight" not in text and "cmd+" not in text and "macOS" not in text
     assert prompt.GRID_NOTE in text and prompt.POINT_PROMPT in text
+
+
+def test_windows_prompt_teaches_paths_that_type_as_written():
+    # From public #1537 (fiodorov9): a single backslash in type "C:\new\temp"
+    # is a new line and a tab, so the path would press return halfway. The
+    # prompt's own example parses back to the path.
+    text = prompt.system_prompt("norm1000")
+    example = re.search(r'type "C:[^"]*"', text)
+    assert example, "the Windows prompt shows how to type a path"
+    assert parse_line(example.group(0)).args["text"] == r"C:\Temp\new.txt"
 
 
 def test_windows_capture_never_silently_ignores_exclusions():

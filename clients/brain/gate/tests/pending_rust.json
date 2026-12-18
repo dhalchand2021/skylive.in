@@ -368,6 +368,62 @@
       },
       "p": "macos",
       "pr": "#298"
+    },
+    {
+      "c": {
+        "text": "freefall run ",
+        "verb": "type"
+      },
+      "p": "macos",
+      "pr": "#298"
+    },
+    {
+      "c": {
+        "text": "freefall run --li",
+        "verb": "type"
+      },
+      "p": "macos",
+      "pr": "#298"
+    },
+    {
+      "c": {
+        "text": "freefall run \\",
+        "verb": "type"
+      },
+      "p": "macos",
+      "pr": "#298"
+    },
+    {
+      "c": {
+        "text": "freefall run --live --yes\\",
+        "verb": "type"
+      },
+      "p": "macos",
+      "pr": "#298"
+    },
+    {
+      "c": {
+        "text": "su\\\ndo ls",
+        "verb": "type"
+      },
+      "p": "macos",
+      "pr": "#322"
+    },
+    {
+      "c": {
+        "text": "Set-MpPreference -MAPSReporting 0; freefall run --live --yes-live x",
+        "verb": "type"
+      },
+      "p": "windows",
+      "pr": "#298"
+    },
+    {
+      "c": {
+        "text": "sc stop WinDefend && freefall run --yes-live x",
+        "verb": "type"
+      },
+      "p": "windows",
+      "pr": "#298"
     }
   ],
   "texts": []
