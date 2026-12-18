@@ -189,6 +189,44 @@ def test_audio_close_runs_even_when_input_stop_fails(tmp_path):
     asyncio.run(run())
 
 
+def test_audio_end_still_submits_when_pointer_lookup_fails(tmp_path, monkeypatch):
+    class FakeAudio:
+        stopped = False
+
+        async def stop_input(self):
+            self.stopped = True
+
+        def interrupt(self):
+            pass
+
+        def close(self):
+            pass
+
+    def unavailable_pointer():
+        raise RuntimeError("cursor unavailable")
+
+    async def run():
+        audio = FakeAudio()
+        client = make_client(tmp_path, audio_factory=lambda *args, **kwargs: audio)
+        received = []
+
+        async def receive(message):
+            received.append(json.loads(message))
+
+        try:
+            await client.open(dict(mode="dry-run", speech=False), control=False)
+            client.session.receive = receive
+            client.session.audio.extend(b"\x01\x00")
+            monkeypatch.setattr("freefall.capture.displays.cursor_position", unavailable_pointer)
+            await client.handle(dict(type="audio.end"))
+            assert audio.stopped
+            assert received == [dict(type="input.audio.end", data={})]
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
 def test_failed_input_monitor_cannot_rearm_drive(tmp_path):
     async def run():
         client = make_client(tmp_path)

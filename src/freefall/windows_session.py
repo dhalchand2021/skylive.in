@@ -802,8 +802,13 @@ class WindowsSession:
             if self.session.audio:
                 from .capture.displays import cursor_position
 
-                pointer = await self.capture_lane.call(cursor_position)
-                data = {"pointer": {"x": pointer[0], "y": pointer[1]}} if pointer is not None else {}
+                data = {}
+                try:
+                    pointer = await self.capture_lane.call(cursor_position)
+                    if pointer is not None:
+                        data = {"pointer": {"x": pointer[0], "y": pointer[1]}}
+                except Exception:
+                    pass
                 await self.session.receive(json.dumps(dict(type="input.audio.end", data=data)))
         elif kind == "live.start":
             self.voice_vad = None
