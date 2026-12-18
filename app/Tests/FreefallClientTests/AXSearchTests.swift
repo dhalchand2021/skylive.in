@@ -15,6 +15,12 @@ import Testing
         #expect(AXSearch.windowRects(of: AXSearch.app(target: missing), mapping: m).isEmpty)
     }
 
+    @Test func aQueryNamingAnotherAppDoesNotWidenTheRead() {
+        #expect(ClientSession.axTarget(sessionTarget: nil, queryApp: "Mail") == nil)
+        #expect(ClientSession.axTarget(sessionTarget: "Notes", queryApp: "Mail") == "Notes")
+        #expect(ClientSession.axTarget(sessionTarget: "Notes", queryApp: nil) == "Notes")
+    }
+
     @Test func boundTargetThatExitedReadsNoApp() throws {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sleep")
