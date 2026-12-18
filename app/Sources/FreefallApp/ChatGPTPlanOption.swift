@@ -93,7 +93,9 @@ extension AppState {
         let nvm = (try? FileManager.default.contentsOfDirectory(atPath: home + "/.nvm/versions/node"))?
             .map { "\(home)/.nvm/versions/node/\($0)/bin" } ?? []
         guard let codex = ChatGPTPlan.find(path: env["PATH"], home: home, explicit: env["FREEFALL_CODEX_BIN"],
-                                           nvmBins: nvm, isTrusted: { ChatGPTPlan.trustedExecutable($0) }) else { return nil }
+                                           nvmBins: nvm, isTrusted: { ChatGPTPlan.trustedExecutable($0) },
+                                           runs: { AgentAccounts.codexRuns($0, env: env, home: home, nvmBins: nvm) })
+        else { return nil }
         return CodexLaunch(codex: codex, env: ChatGPTPlan.childEnvironment(env, codex: codex, home: home, nvmBins: nvm),
                            home: home)
     }

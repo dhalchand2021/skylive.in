@@ -233,19 +233,26 @@ public enum AgentAccounts {
     /// The first trusted executable for `cli`, as `ChatGPTPlan.find` does for Codex.
     public static func find(_ cli: AgentCLI, path: String?, home: String, explicit: String? = nil,
                             nvmBins: [String] = [], cwd: String? = FileManager.default.currentDirectoryPath,
-                            isTrusted: (String) -> Bool) -> String? {
+                            isTrusted: (String) -> Bool, runs: (String) -> Bool = { _ in true }) -> String? {
         if let explicit, !explicit.trimmingCharacters(in: .whitespaces).isEmpty {
             let p = (explicit as NSString).expandingTildeInPath
-            return p.hasPrefix("/") && isTrusted(p) ? p : nil
+            return p.hasPrefix("/") && isTrusted(p) && runs(p) ? p : nil
         }
         var seen = Set<String>()
         for dir in ChatGPTPlan.candidateDirectories(home: home, nvmBins: nvmBins)
             + ChatGPTPlan.pathDirectories(path, cwd: cwd)
         where dir.hasPrefix("/") && seen.insert(dir).inserted {
             let candidate = (dir as NSString).appendingPathComponent(cli.binary)
-            if isTrusted(candidate) { return candidate }
+            if isTrusted(candidate) && runs(candidate) { return candidate }
         }
         return nil
+    }
+
+    /// True when this Codex can start at all (`--version` exits 0), run with
+    /// the trimmed environment. A broken install is skipped, not signed out.
+    public static func codexRuns(_ exe: String, env: [String: String], home: String, nvmBins: [String]) -> Bool {
+        let child = ChatGPTPlan.childEnvironment(env, codex: exe, home: home, nvmBins: nvmBins)
+        return CLIProbe.run(exe, ["--version"], environment: child, directory: home, timeout: timeout)?.exitCode == 0
     }
 
     /// Environment variables a CLI keeps besides `ChatGPTPlan.childEnvironment`'s:
@@ -257,7 +264,9 @@ public enum AgentAccounts {
                              timeout: TimeInterval = timeout,
                              isTrusted: (String) -> Bool = { ChatGPTPlan.trustedExecutable($0) }) -> AgentAccount {
         let explicit = cli.explicitVariable.flatMap { env[$0] }
-        guard let exe = find(cli, path: env["PATH"], home: home, explicit: explicit, nvmBins: nvmBins, isTrusted: isTrusted)
+        guard let exe = find(cli, path: env["PATH"], home: home, explicit: explicit, nvmBins: nvmBins,
+                             isTrusted: isTrusted,
+                             runs: { cli != .codex || codexRuns($0, env: env, home: home, nvmBins: nvmBins) })
         else { return .missing }
         var child = ChatGPTPlan.childEnvironment(env, codex: exe, home: home, nvmBins: nvmBins)
         for k in configVariables { if let v = env[k] { child[k] = v } }

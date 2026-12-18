@@ -1,6 +1,6 @@
 """A stand-in for the Codex CLI, for tests only. No model, no network.
 
-Speaks the parts of the CLI Freefall uses: `features list`, `login status`,
+Speaks the parts of the CLI Freefall uses: `--version`, `features list`, `login status`,
 `mcp list --json`, and `app-server` (JSON-RPC over stdio, one JSON object per
 line). It refuses to run unless Freefall's lockdown is on the wire: shell
 disabled on the command line, MCP servers disabled, and every thread
@@ -81,6 +81,9 @@ def cli():
     args = sys.argv[1:]
     log({"argv": args, "cwd": os.getcwd(), "env": sorted(os.environ), "path": os.environ.get("PATH", "")})
     top_disabled, args = split_flags(args)
+    if args == ["--version"]:
+        print("codex-cli 0.0.0-stub")
+        return 0
     if args[:2] == ["features", "list"]:
         for f in FEATURES:
             if MODE == "no-shell-feature" and f == "shell_tool":

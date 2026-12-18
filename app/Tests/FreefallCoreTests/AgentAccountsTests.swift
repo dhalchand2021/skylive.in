@@ -20,7 +20,8 @@ import Testing
     /// machine, which must not count against the deadlines under test.
     func fake(_ name: String, _ script: String) throws {
         let path = bin + "/" + name
-        try ("#!/bin/sh\n[ \"$1\" = --ff-warm ] && exit 0\n" + script + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        // Codex discovery probes --version first; every fake answers it.
+        try ("#!/bin/sh\n[ \"$1\" = --ff-warm ] && exit 0\n[ \"$1\" = --version ] && exit 0\n" + script + "\n").write(toFile: path, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
         _ = CLIProbe.run(path, ["--ff-warm"], environment: [:], directory: root, timeout: 30)
     }

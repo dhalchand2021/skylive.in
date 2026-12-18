@@ -33,6 +33,21 @@ import Testing
                                  isTrusted: { $0 == "/opt/x/codex" }) == nil)
     }
 
+    @Test func aBrokenCodexIsSkippedForTheNextCandidate() {
+        // An npm wrapper with its native binary missing exits 1 for
+        // everything; it used to be picked first and read as signed out.
+        let nvm = ["/h/.nvm/versions/node/v22/bin"]
+        let present: Set<String> = ["/h/.nvm/versions/node/v22/bin/codex",
+                                    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"]
+        #expect(ChatGPTPlan.find(path: nil, home: "/h", nvmBins: nvm, cwd: "/w",
+                                 isTrusted: present.contains,
+                                 runs: { !$0.contains(".nvm") }) ==
+                "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+        // An explicit broken choice is refused rather than offered for sign-in.
+        #expect(ChatGPTPlan.find(path: nil, home: "/h", explicit: "/h/.nvm/versions/node/v22/bin/codex",
+                                 cwd: "/w", isTrusted: present.contains, runs: { _ in false }) == nil)
+    }
+
     @Test func relativeEmptyAndCurrentFolderPathEntriesNeverRun() {
         var asked: [String] = []
         let yes: (String) -> Bool = { asked.append($0); return !$0.hasPrefix("/h/") }
