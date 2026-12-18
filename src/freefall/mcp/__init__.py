@@ -209,9 +209,14 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 def run(http):
     if not http:
         return build().run()
-    host, port = http.rsplit(":", 1)
+    host, _, port = http.rpartition(":")
+    # rsplit on a value with no colon returns one item, and the unpack then
+    # raised "not enough values to unpack (expected 2, got 1)", which does not
+    # tell anyone who typed --http 8766 what to type instead.
     if host != "127.0.0.1":
-        raise ValueError("MCP HTTP requires 127.0.0.1")
+        raise ValueError(f"MCP HTTP requires 127.0.0.1:<port>, got {http!r}")
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError(f"MCP HTTP requires 127.0.0.1:<port> with a port of 1 to 65535, got {http!r}")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
