@@ -23,6 +23,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..config import _is_loopback
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
@@ -285,7 +286,24 @@ def ws_logger() -> logging.Logger:
     return log
 
 
+def validate_bind_host(host: str) -> None:
+    """Keep the unauthenticated manual brain on the local machine.
+
+    A brain started by ``freefall serve`` has no owner token, so any client
+    that can reach its WebSocket listener may create a session.  Requiring a
+    loopback address prevents an accidental ``--host 0.0.0.0`` exposure;
+    remote users can use an authenticated SSH or VPN tunnel to the loopback
+    port instead.
+    """
+    if not _is_loopback(host):
+        raise ValueError(
+            "freefall serve only listens on a loopback host (127.0.0.1, ::1, or localhost); "
+            "use an authenticated SSH/VPN tunnel for remote access"
+        )
+
+
 async def serve(host, port, cfg):
+    validate_bind_host(host)
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):

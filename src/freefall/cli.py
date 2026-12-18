@@ -1545,8 +1545,12 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("--out-dir", help="logs and results.json (default: a temp dir)")
     lb.add_argument("--json", help="also copy results.json here")
     b.set_defaults(func=cmd_bench)
-    serve = sub.add_parser("serve", help="listen for v1 app sessions")
-    serve.add_argument("--host", default="127.0.0.1")
+    serve = sub.add_parser("serve", help="listen for v1 app sessions on loopback")
+    serve.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="loopback host only (default: 127.0.0.1; use an SSH/VPN tunnel for remote access)",
+    )
     serve.add_argument("--port", type=int, default=8765)
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
@@ -1804,9 +1808,14 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
-    from .server import serve
+    from .server import serve, validate_bind_host
 
     cfg = _config_from_args(args)
+    try:
+        validate_bind_host(args.host)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     if getattr(args, "only_named_hosted", False):
