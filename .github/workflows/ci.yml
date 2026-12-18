@@ -1,7 +1,24 @@
-# The merge gate. Every pull request and every push to main runs the same
-# checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
-# a short, stable required check: lint, schema, python-*, rust-*, linux-e2e,
-# swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
+# The merge gate: the same checks as `make ci` (CONTRIBUTING.md), one job per
+# part, so each job name is a short, stable check.
+#
+# Two tiers. Pushes to main, manual runs and pull requests from the owner,
+# members and collaborators run every system. Pull requests from everyone else
+# run the Linux tier only: about 32 runner-minutes instead of 86, and none of
+# the 31 on Macs (main's last green run). Outside pull requests are ported,
+# not merged as they are (CONTRIBUTING.md), so the Linux tier only has to say
+# whether one is worth porting; the port, opened from a branch here, runs
+# every system before it merges. With hundreds of outside pull requests a day,
+# the full matrix on each would queue for days on the few Mac runners and hold
+# up main.
+#
+# Required checks: the jobs every pull request reports, plan, lint, schema,
+# python-ubuntu, rust-ubuntu, linux-e2e, swift, install, msi, gitleaks, audit,
+# workflows, leak-scan, dependency-review. swift, install and msi are skipped
+# for outside pull requests and a skipped job counts as passed, so plan must
+# be required too (if it failed, they would be skipped as well). Not
+# python-macos, python-windows, rust-macos, rust-windows: outside pull requests
+# never report them, so they would wait forever.
+#
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
 
@@ -24,6 +41,35 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  # Which tier this run gets (see the top). The other jobs read it.
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.tier.outputs.full }}
+      systems: ${{ steps.tier.outputs.systems }}
+    steps:
+      - name: Tier
+        id: tier
+        env:
+          EVENT: ${{ github.event_name }}
+          ASSOCIATION: ${{ github.event.pull_request.author_association }}
+        run: |
+          full=true
+          if [ "$EVENT" = pull_request ]; then
+            case "$ASSOCIATION" in OWNER|MEMBER|COLLABORATOR) ;; *) full=false ;; esac
+          fi
+          if [ "$full" = true ]; then
+            systems='[{"name":"macos","os":"macos-latest"},{"name":"ubuntu","os":"ubuntu-latest"},{"name":"windows","os":"windows-latest"}]'
+            echo "every system"
+          else
+            systems='[{"name":"ubuntu","os":"ubuntu-latest"}]'
+            echo "Linux tier: a pull request from outside ($ASSOCIATION)"
+          fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "systems=$systems" >> "$GITHUB_OUTPUT"
+
   lint:
     name: lint
     runs-on: ubuntu-latest
@@ -58,13 +104,11 @@ jobs:
     name: python-${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: macos, os: macos-latest }
-          - { name: ubuntu, os: ubuntu-latest }
-          - { name: windows, os: windows-latest }
+        include: ${{ fromJSON(needs.plan.outputs.systems) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -87,13 +131,11 @@ jobs:
     name: rust-${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: macos, os: macos-latest }
-          - { name: ubuntu, os: ubuntu-latest }
-          - { name: windows, os: windows-latest }
+        include: ${{ fromJSON(needs.plan.outputs.systems) }}
     defaults:
       run:
         shell: bash
@@ -175,6 +217,8 @@ jobs:
 
   swift:
     name: swift
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -192,6 +236,8 @@ jobs:
   # it writes the app's settings, so `make ci` never runs it on a dev machine.
   install:
     name: install
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -286,6 +332,8 @@ jobs:
   # menu entry, the installed brain) and removed (check-msi.ps1).
   msi:
     name: msi
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
