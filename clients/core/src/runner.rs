@@ -17,8 +17,8 @@ use crate::consent;
 use crate::disclosure;
 use crate::fakes;
 use crate::owner;
-use crate::privacy::{CaptureScope, TargetBinding, private_display};
-use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
+use crate::privacy::{CaptureScope, TargetBinding, WindowInfo, private_display};
+use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, DisplayInfo, Mode};
 use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
@@ -217,16 +217,13 @@ pub fn run_with_output(
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
-        let display = if cfg.platform.as_deref() == Some("windows") {
-            match backends.capture.displays().as_slice() {
-                [] => return Err("no display".into()),
-                [only] => only.id,
-                displays => private_display(hooks.target, displays, &backends.capture.windows())
-                    .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
-            }
-        } else {
-            1
-        };
+        let display = pick_private_display(
+            cfg.platform.as_deref(),
+            name,
+            hooks.target,
+            &backends.capture.displays(),
+            || backends.capture.windows(),
+        )?;
         cfg.scope = CaptureScope::Private {
             display,
             binding: hooks.target,
@@ -368,6 +365,24 @@ fn wait_for_task<T: Transport>(
         }
     }
     Err(TASK_TIMEOUT.into())
+}
+
+/// The Private-mode display: the only one, or the one showing the target.
+fn pick_private_display(
+    platform: Option<&str>,
+    name: &str,
+    target: TargetBinding,
+    displays: &[DisplayInfo],
+    windows: impl FnOnce() -> Vec<WindowInfo>,
+) -> Result<u32, String> {
+    match displays {
+        // Wayland portal: no bounds (and one display id) until its stream starts.
+        [] if platform == Some("linux") => Ok(1),
+        [] => Err("no display".into()),
+        [only] => Ok(only.id),
+        displays => private_display(target, displays, &windows())
+            .ok_or_else(|| format!("no visible window of {name:?} on any display")),
+    }
 }
 
 #[cfg(test)]
@@ -777,5 +792,40 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+    }
+    #[test]
+    fn private_display_picks_the_monitor_with_the_target_window() {
+        let d = |id, x: f64| DisplayInfo {
+            id,
+            width_pt: 1920.0,
+            height_pt: 1080.0,
+            scale: 1.0,
+            origin: [x, 0.0],
+        };
+        let displays = [d(1, 0.0), d(2, 1920.0)];
+        let target = TargetBinding { pid: 10, start_time: 1 };
+        let win = WindowInfo {
+            owner: target,
+            rect: [2000.0, 100.0, 400.0, 300.0],
+            on_screen: true,
+        };
+        // Linux X11: target on the second monitor, not the primary id 1.
+        assert_eq!(
+            pick_private_display(Some("linux"), "Editor", target, &displays, || vec![win.clone()]),
+            Ok(2)
+        );
+        // Windows uses the same selection.
+        assert_eq!(
+            pick_private_display(Some("windows"), "Editor", target, &displays, || vec![win.clone()]),
+            Ok(2)
+        );
+        // Wayland portal: no displays until the stream starts; old display id 1.
+        assert_eq!(
+            pick_private_display(Some("linux"), "Editor", target, &[], || Vec::new()),
+            Ok(1)
+        );
+        // No window of the target: refuse with the same clear message.
+        let err = pick_private_display(Some("linux"), "Editor", target, &displays, Vec::new).unwrap_err();
+        assert!(err.contains("no visible window"), "{err}");
     }
 }
