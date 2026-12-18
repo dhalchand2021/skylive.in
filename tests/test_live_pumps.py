@@ -3,6 +3,7 @@
 Otherwise Live stays "on" while nothing is heard or seen any more, and the
 exception is only gathered (and swallowed) when the session is closed.
 """
+
 import asyncio
 
 from freefall.config import Config
