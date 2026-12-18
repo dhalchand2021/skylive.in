@@ -786,8 +786,10 @@ public final class Executor {
             || didAXInsertFuzzy(text, before: before, after: after)
     }
 
+    /// AX setter writes (`axType`) verify verbatim/normalized delivery only;
+    /// keyboard autocorrect fuzzy matching stays scoped to `backgroundTypeFallback`.
     func waitForAXInsert(_ text: String, before: String, field: AXTextField, requireCountIncrease: Bool) -> String? {
-        waitForAXValue(field) { Self.didAXInsert(text, before: before, after: $0, requireCountIncrease: requireCountIncrease) }
+        waitForAXValue(field) { Self.didAXInsertVerbatim(text, before: before, after: $0, requireCountIncrease: requireCountIncrease) }
     }
 
     func waitForAXValue(_ field: AXTextField, timeout: TimeInterval? = nil, matching accept: (String) -> Bool) -> String? {

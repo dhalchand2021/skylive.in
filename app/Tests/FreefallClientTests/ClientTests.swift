@@ -1551,4 +1551,41 @@ import Testing
         #expect(out.observed["value"] == "Draft: the cat")
         #expect(reads == 4)  // before + three polls (two fuzzy changes, then stable)
     }
+
+    @Test func axTypeWaitsForVerbatimReadbackInsteadOfAcceptingFuzzyMismatch() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.05
+        ex.axTypeSleep = { _ in }
+
+        var reads = 0
+        let delayed = Executor.AXTextField(
+            readValue: {
+                defer { reads += 1 }
+                switch reads {
+                case 0: return "ab"
+                case 1: return "aYb"
+                default: return "aXb"
+                }
+            },
+            isSettable: { $0 == kAXSelectedTextAttribute },
+            set: { attr, _ in attr == kAXSelectedTextAttribute }
+        )
+        let out = ex.axType("X", field: delayed, planned: [OSEvent(.unicode, text: "X")])
+        #expect(out?.ok == true)
+        #expect(out?.via == "ax-insert")
+        #expect(out?.observed["value"] == "aXb")
+        #expect(reads == 3)  // before ("ab"), mismatch ("aYb"), then verbatim ("aXb")
+
+        // A persistent wrong character must not pass axType via fuzzy length matching.
+        var wrongReads = 0
+        let persistentMismatch = Executor.AXTextField(
+            readValue: {
+                defer { wrongReads += 1 }
+                return wrongReads == 0 ? "ab" : "aYb"
+            },
+            isSettable: { $0 == kAXSelectedTextAttribute },
+            set: { attr, _ in attr == kAXSelectedTextAttribute }
+        )
+        #expect(ex.axType("X", field: persistentMismatch, planned: [OSEvent(.unicode, text: "X")]) == nil)
+    }
 }
