@@ -16,7 +16,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import draw, instant
-from ..app_notes import AppNotes
+from ..app_notes import AppNotes, app_key
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -39,6 +39,8 @@ from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
+from ..tasks.written import WrittenError, WrittenStore
+from ..tasks.written import request as written_request
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
@@ -381,6 +383,7 @@ class Session:
         # here; it reaches only the planner prompt.
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
+        self.written_run = None  # the brain of the written routine whose mode is in use
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
@@ -440,6 +443,14 @@ class Session:
             raise ValueError("mode unavailable on this client")
         if mode == "drive" and not self.consent:
             raise ValueError("drive requires explicit app consent")
+
+    @property
+    def wire_mode(self):
+        """The mode named on commands sent to the client. A review routine runs
+        in Guide inside a session opened in another mode; clients refuse
+        commands for a mode they were not opened in, but always take dry-run,
+        which posts no input. The Guide rules are enforced here either way."""
+        return "dry-run" if self.mode == "guide" and "guide" not in self.modes else self.mode
 
     def scripted_ok(self, mode):
         """May a scripted model (fake:) send input in `mode`? Dry-run and
@@ -674,7 +685,7 @@ class Session:
                 await self.stop()
                 return
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                await self.start_request(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -811,7 +822,7 @@ class Session:
                     self.request_pointer = _point(d.get("pointer"))
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
-                    await self.start(d["text"], user=not replay)
+                    await self.start_request(d["text"], user=not replay)
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -884,7 +895,7 @@ class Session:
                     await self.stop()
                 if event["type"] == "task.activate":
                     # Re-activation keeps the task's origin: a model-added task stays "model".
-                    await self.start(self.tasks.get(key).title, key=key, user=key in self.user_tasks)
+                    await self.start_request(self.tasks.get(key).title, key=key, user=key in self.user_tasks)
                 else:
                     self.tasks.done(key)
                     self.asked.discard(key)  # the user closed it: no longer waiting
@@ -1005,7 +1016,8 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            # A dry-run command cannot point at #N (wire_mode): use coordinates.
+            elements=self.elements if self.target_app and not self.local and self.wire_mode == self.mode else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
@@ -1093,7 +1105,33 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start_request(self, text, key=None, user=False):
+        """A request from the app: typed, spoken, replayed from History or
+        re-activated. Only these can name a written routine; a problem with
+        one is told to the user and nothing starts."""
+        try:
+            return await self.start(text, key=key, user=user, written=True)
+        except WrittenError as exc:
+            self.last_error = str(exc)
+            await self.emit("error", code="routine", message=str(exc))
+
+    def written_routine(self, text):
+        """(mode, planner request) when `text` runs a written routine, else None."""
+        if not getattr(self.cfg, "data_dir", ""):
+            return None
+        found = written_request(WrittenStore.in_data_dir(self.cfg.data_dir), text)
+        if found is None:
+            return None
+        w, values = found
+        if w.app and self.private_capture and app_key(w.app) != app_key(self.target_app):
+            raise WrittenError(f"{w.name} is for {w.app}: share that app first")
+        if w.mode == "review":
+            return "guide", w.fill(values)
+        if self.mode == "guide":
+            raise WrittenError(f"{w.name} acts, and Guide mode never does: pick another mode first")
+        return self.mode, w.fill(values)
+
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, written=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
@@ -1108,10 +1146,14 @@ class Session:
                 not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
             ):
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
+        # A recorded routine with the same name wins.
+        prompt = None
+        if written and routine is None and (found := self.written_routine(text)):
+            mode, prompt = found
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
-        if routine is None and key is None and provider is None:
+        if routine is None and prompt is None and key is None and provider is None:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -1141,10 +1183,38 @@ class Session:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
-        if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
+        if (
+            not routine
+            and prompt is None
+            and user
+            and self.private_capture
+            and "routines" in self.capabilities
+            and not b.cfg.guide
+        ):
             b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+        if prompt is None:
+            self.job = asyncio.create_task(self.plan(b, t, routine))
+        else:
+            self.written_run = b
+            self.job = asyncio.create_task(self.plan_written(b, t, prompt, previous))
+            # A job cancelled before its first step never reaches its finally.
+            self.job.add_done_callback(lambda _: self.restore_mode(previous, b))
         return self.describe(t)
+
+    def restore_mode(self, previous, b):
+        """A written routine's mode lasts for its own run. Safe to call twice:
+        a mode the user changed since, or a newer task's, is left alone."""
+        if self.written_run is not b:
+            return
+        self.written_run = None
+        if self.mode == "guide" and previous != "guide":
+            self.mode = "dry-run" if previous == "drive" and not self.consent else previous
+
+    async def plan_written(self, b, t, prompt, previous):
+        try:
+            await self.plan(b, t, prompt=prompt)
+        finally:
+            self.restore_mode(previous, b)
 
     def note_frames_held(self, reason):
         """client.state's frames_held: a short reason while the client holds
@@ -1224,7 +1294,7 @@ class Session:
             await self.label("Listening")
             await self.publish_tasks()
 
-    async def plan(self, b, t, routine=None):
+    async def plan(self, b, t, routine=None, prompt=None):
         candidate = None
         try:
             await self.publish_tasks()
@@ -1234,7 +1304,7 @@ class Session:
                 self.planning = b
                 try:
                     if routine is None:
-                        result = await b.run(t.title)
+                        result = await b.run(prompt or t.title)
                     else:
                         result = await routines.replay(b, routine)
                         if result is None:

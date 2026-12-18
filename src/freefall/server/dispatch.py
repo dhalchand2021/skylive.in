@@ -287,7 +287,7 @@ class WireSink(Executor):
             if cmd.verb == "scroll" and res.error is None:
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
-        s.validate_mode(s.mode)
+        s.validate_mode(s.wire_mode)
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
@@ -297,7 +297,7 @@ class WireSink(Executor):
             line=cmd.raw,
             seq=frame.seq,
             frame_seq=frame.seq,
-            mode=s.mode,
+            mode=s.wire_mode,
         )
         if point := target(cmd, frame):
             item["target"] = point

@@ -234,6 +234,27 @@ freefall notes                                                         # list th
 freefall notes remove Mail                                             # or: freefall notes clear
 ```
 
+### Written routines
+
+Save a request in your own words once, then run it by name. Unlike a recorded routine, which replays steps, the model reads a written routine each time, so it can look at what is on screen and judge it:
+
+```bash
+freefall routines add "Check my draft" --app TextEdit \
+  --text "List missing dates, owners and next steps. Quote the line each belongs to."
+freefall routines add "follow up" --act --text "Draft a follow-up to {client} about {topic}. Do not send it."
+freefall routines list                                                 # also show, remove, import, export
+freefall routines run "Check my draft" --provider ollama:qwen3.8:27b
+freefall routines run "follow up" --set client=Acme --set topic=pricing
+```
+
+In the app, type or say "run check my draft". Type the blanks after a colon: `run follow up: client=Acme; topic=pricing`.
+
+- **Review only** is the default. It follows Guide mode's rules whatever mode you are in: Freefall answers and points, and never clicks or types. Your mode is back when the routine ends.
+- **Can act** (`--act`) runs in the mode you are in, with the same safety gate and confirmations as any request. A routine cannot turn confirmations off.
+- A recorded routine with the same name runs first. Other agents (MCP) and Live mode do not start written routines.
+- Each routine is a text file in `~/.freefall/written-routines/`, readable only by you. `import` shows the whole text and asks before it saves. Up to 32 routines, 4,000 characters each.
+- The instructions go to the model you picked, with the screen, like a typed request.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.

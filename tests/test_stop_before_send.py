@@ -475,7 +475,8 @@ class LabelSession:
     def __init__(self, brain_ref, on_label=None):
         self.brain_ref = brain_ref
         self.on_label = on_label
-        self.mode, self.local, self.cmd_id = "background", False, "c_000000000001"
+        self.mode = self.wire_mode = "background"
+        self.local, self.cmd_id = False, "c_000000000001"
         self.posted: list[dict] = []
         self.acted: list = []
         self.action_times: list = []

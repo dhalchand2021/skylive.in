@@ -912,6 +912,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .telemetry import Telemetry
 
     live = bool(args.live)
+    guide = bool(getattr(args, "guide", False))  # a review-only routine: answers, never acts
     clock = SessionClock()
     out = Printer(clock)
     tele = Telemetry(cfg.runs_dir, clock)
@@ -1012,6 +1013,7 @@ async def _run_async(args, cfg: Config) -> int:
             coordinate_space=cfg.coordinate_space,
             language=cfg.stt_language,
             dry_run=not live,
+            guide=guide,
             show_events=not args.quiet,
         ),
     )
@@ -1095,6 +1097,10 @@ async def _run_async(args, cfg: Config) -> int:
             voice_task.cancel()
         await aclose_all()
 
+    # The log line of an answer gives only its length. Guide's result repeats
+    # it unless the model ended with its own done line.
+    if guide and (said := "\n\n".join(brain.said)) and said not in (result.summary or ""):
+        print(f"\n{said}\n")
     if result.status == "unverified":
         out(
             f"result: unverified after {result.turns} turn(s), {result.commands} command(s); "
@@ -1466,13 +1472,33 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
 
+    def run_options(r):
+        """What `run` and `routines run` share: everything but the request."""
+        common(r)
+        r.add_argument("--provider", help="vendor:model, e.g. openrouter:anthropic/claude-haiku-5.5")
+        r.add_argument(
+            "--decider",
+            help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | jev | nemotron",
+        )
+        mode = r.add_mutually_exclusive_group()
+        mode.add_argument(
+            "--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)"
+        )
+        mode.add_argument("--live", action="store_true", help="inject real input")
+        r.add_argument("--yes-live", action="store_true", help="skip the interactive live-mode confirmation")
+        r.add_argument("--max-turns", type=int, help="turn limit (default: 10 with --live, 6 in dry-run)")
+        r.add_argument("--fps", type=float)
+        r.add_argument("--runs-dir")
+        r.add_argument("--no-tap", action="store_true", help="disable the input monitor (dry-run only on Windows)")
+        r.add_argument(
+            "--no-confirm",
+            action="store_true",
+            help="never ask before sending, deleting, paying or entering credentials",
+        )
+        r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
+
     r = sub.add_parser("run", help="run the agent loop")
-    common(r)
-    r.add_argument("--provider", help="vendor:model, e.g. openrouter:anthropic/claude-haiku-5.5")
-    r.add_argument(
-        "--decider",
-        help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | jev | nemotron",
-    )
+    run_options(r)
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
@@ -1482,19 +1508,11 @@ def build_parser() -> argparse.ArgumentParser:
         "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
-    mode = r.add_mutually_exclusive_group()
-    mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
-    mode.add_argument("--live", action="store_true", help="inject real input")
-    r.add_argument("--yes-live", action="store_true", help="skip the interactive live-mode confirmation")
-    r.add_argument("--max-turns", type=int, help="turn limit (default: 10 with --live, 6 in dry-run)")
-    r.add_argument("--fps", type=float)
-    r.add_argument("--runs-dir")
-    r.add_argument("--no-tap", action="store_true", help="disable the input monitor (dry-run only on Windows)")
-    r.add_argument(
-        "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
-    )
-    r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
+
+    from .routines_cli import add_parser as add_routines_parser
+
+    add_routines_parser(sub, run_options)
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")
     common(d)
