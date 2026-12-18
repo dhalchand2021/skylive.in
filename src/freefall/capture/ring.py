@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import threading
 from collections import deque
+from typing import Any
 
 from ..types import Frame
+
+
+# How long _settle waits for a frame's metadata (and its `captured`) after the JPEG.
+META_GRACE_S = 0.05
 
 
 class FrameRing:
@@ -19,12 +25,17 @@ class FrameRing:
         # Counts frames marked changed. Unlike last_changed_t it never ties
         # with a clock reading taken just before (coarse clocks on Windows).
         self.changes = 0
+        # True once any frame in this ring received `media.frame.meta`, meaning
+        # the client sends split JPEG + meta messages rather than JPEG-only.
+        self._saw_meta = False
 
     def push(self, frame: Frame, *, seq: int | None = None) -> Frame:
         with self._lock:
             self._seq = self._seq + 1 if seq is None else seq
             frame.seq = self._seq
             self._frames.append(frame)
+            if frame.meta.get("meta_received"):
+                self._saw_meta = True
             if frame.changed:
                 self.last_changed_t = frame.t
                 self.changes += 1
@@ -36,6 +47,8 @@ class FrameRing:
         """Wake readers after a kept frame changed in place (its metadata arrived
         after the pixels): a predicate may match it now without a new push."""
         with self._lock:
+            if not self._saw_meta and any(f.meta.get("meta_received") for f in self._frames):
+                self._saw_meta = True
             waiters = self._take_waiters()
         self._wake(waiters)
 
@@ -115,12 +128,64 @@ class FrameRing:
         frame whose meta carries `captured` (when its pixels were captured, same
         clock) is judged by that instead: such a frame can reach the brain
         before the acknowledgement does, and one captured before the input
-        never counts, however late it arrives."""
-        return await self.wait_for(lambda f: f.changed and shows_after(f, t, client_t), timeout)
+        never counts, however late it arrives.
+
+        Clients send a frame's JPEG before its `media.frame.meta`. With
+        `client_t`, a frame whose meta has not arrived yet is not judged by its
+        arrival time at once: it waits up to META_GRACE_S for `captured`, so a
+        late frame captured before the input is not taken in that gap. A client
+        that sends no metadata at all only costs that wait."""
+        loop = asyncio.get_running_loop()
+        seen: dict[int, float] = {}
+        timers: dict[int, asyncio.TimerHandle] = {}
+
+        def wake(key: int) -> None:
+            timers.pop(key, None)
+            self.notify()
+
+        def shows(f: Frame) -> bool:
+            if not (f.changed and shows_after(f, t, client_t)):
+                return False
+            if client_t is None or "captured" in f.meta or f.meta.get("meta_received"):
+                return True
+            if self._saw_meta:
+                # This client sends `media.frame.meta` separately after the
+                # JPEG: wait for this frame's metadata (bounded by `timeout`)
+                # rather than accepting it on arrival time before `captured`
+                # lands (public #2082).
+                return False
+            now = loop.time()
+            end = seen.setdefault(id(f), now) + META_GRACE_S
+            if now >= end:
+                return True
+            # wait_for wakes on a push only: wake it again when the grace ends,
+            # or a client that sends no metadata waits out the whole timeout.
+            if id(f) not in timers:
+                timers[id(f)] = loop.call_at(end, wake, id(f))
+            return False
+
+        try:
+            return await self.wait_for(shows, timeout)
+        finally:
+            for h in timers.values():
+                h.cancel()
+
+
+def _finite_time(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        return float(value)
+    return None
 
 
 def shows_after(f: Frame, t: float, client_t: float | None) -> bool:
-    captured = f.meta.get("captured")
-    if client_t is not None and isinstance(captured, (int, float)) and not isinstance(captured, bool):
-        return captured > client_t
+    if client_t is not None:
+        captured = _finite_time(f.meta.get("captured"))
+        if captured is not None:
+            return captured > client_t
+        # `captured` is always <= the frame envelope `client_ts`: a strictly
+        # earlier envelope cannot show input posted at `client_t`, even before
+        # metadata arrives (public #2082). Strict `<` preserves coarse-clock ties.
+        client_ts = _finite_time(f.meta.get("client_ts"))
+        if client_ts is not None and client_ts < client_t:
+            return False
     return f.t > t
