@@ -514,6 +514,8 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
 
+**Labels for private values in the accessibility text (off by default).** With `redact_screen = "on"` in your config file (or `FREEFALL_REDACT_SCREEN=on`), emails, phone numbers, card numbers, IBANs and key shapes in the accessibility text reach the models as labels such as `[EMAIL_1]`. When the model types `[EMAIL_1]`, Freefall puts the address back just before it types; card numbers, IBANs and keys are never typed this way. This reduces what is sent; it does not guarantee anything. Screen frames are unchanged, so the same values are still in the screenshot. Names, postal addresses and one-time codes are not detected, and neither is a key with no known prefix, such as an AWS secret key. A `freefall.toml` in the working folder can turn it on, not off.
+
 ## Safety
 
 Freefall acts for you and stays out of your way, and you can always stop it:

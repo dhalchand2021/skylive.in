@@ -45,6 +45,7 @@ from ..decide.base import Decider
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
+from ..screen_redact import make as make_redactor
 from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
@@ -177,6 +178,10 @@ class BrainConfig:
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    # "on": emails, phone numbers, card numbers, IBANs and keys in the
+    # element table reach models as labels (screen_redact.py). Frames are
+    # not covered.
+    redact_screen: str = "off"
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
     verify_done: bool = True
@@ -462,6 +467,7 @@ class Brain:
         self.note_task_id: int | None = None  # the CLI shares its database with other processes
         self.killswitch = killswitch or executor.killswitch
         self.cfg = config or BrainConfig()
+        self.redactor = make_redactor(self.cfg.redact_screen)
         self.print = printer or Printer(clock)
         self.cursor = cursor
         self.ax_chain = ax_chain
@@ -610,6 +616,25 @@ class Brain:
         )
         return answers
 
+    async def _execute(self, cmd: Command, frame: Frame | None) -> ExecResult:
+        """Run `cmd`. A label the planner typed (`type "[EMAIL_1]"`) becomes
+        its value here and nowhere else: the gate, the printed events and the
+        next turn's context keep the label."""
+        if self.redactor is None:
+            return await self.executor.execute(cmd, frame)
+        real, error = self.redactor.restore(cmd)
+        if error:
+            return ExecResult(cmd, error=error)
+        res = await self.executor.execute(real, frame)
+        if real is not cmd:
+            res.command = cmd
+            res.events = [replace(e, text="[private value]") if e.kind == "unicode" else e for e in res.events]
+        return res
+
+    def _labelled(self, text: str) -> str:
+        """Accessibility text as a model may read it."""
+        return self.redactor.text(text) if self.redactor else text
+
     # --------------------------------------------------------------- grounding
     async def ground_target(self, utterance: str, frame: Frame) -> None:
         """Resolve 'this/that' to an AX element near the cursor via `target`."""
@@ -622,7 +647,7 @@ class Brain:
             return
         labels, seen = [], set()
         for el in chain:
-            lbl = el.label()
+            lbl = self._labelled(el.label())
             if lbl not in seen:
                 seen.add(lbl)
                 labels.append((lbl, el))
@@ -1436,9 +1461,7 @@ class Brain:
         if refocus_error:
             res = ExecResult(cmd, error=refocus_error)
         else:
-            res = await self.executor.execute(
-                replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
-            )
+            res = await self._execute(replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame)
         if res.error == STOPPED_BEFORE_SEND:
             self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
             return
@@ -1469,7 +1492,7 @@ class Brain:
             elif refocus_error := await self._still_in_front(cmd):
                 res = ExecResult(cmd, error=refocus_error)
             else:
-                res = await self.executor.execute(cmd, frame)
+                res = await self._execute(cmd, frame)
                 if res.error == STOPPED_BEFORE_SEND:
                     self._skip_stopped(cmd, timing, held)
                     return
@@ -1667,7 +1690,9 @@ class Brain:
             except Exception:
                 chain = []
             if chain:
-                self.feedback.append(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
+                self.feedback.append(
+                    self._labelled(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
+                )
 
     # -------------------------------------------------------------- app watch
     async def _watch_app_response(self, timing: ActionTiming) -> None:
@@ -1736,6 +1761,9 @@ class Brain:
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
         table = self.table
+        # What models read of the table: private values as labels.
+        shown = self.redactor.table(table) if self.redactor and table else table
+        label_hint = self.redactor.hint() if self.redactor else None
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
@@ -1769,10 +1797,10 @@ class Brain:
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
-            hints=self.hints,
+            hints=self.hints + [label_hint] if label_hint else self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
+            elements=shown.lines(self.space) if shown else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
@@ -2232,6 +2260,8 @@ class Brain:
         # Never wait here (a decision is on the critical path) and never use a
         # table read before this frame: its values could contradict the image.
         table = self.elements.for_frame(frame.width, frame.height)
+        if table and self.redactor:
+            table = self.redactor.table(table)
         state = table.state_text() if table and table.frame_seq >= frame.seq else ""
         return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
 
