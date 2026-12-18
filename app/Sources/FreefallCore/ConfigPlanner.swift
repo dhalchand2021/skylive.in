@@ -170,7 +170,7 @@ extension BrainLaunch {
             baseURL: "", configuredBaseURL: configured, gatewayHost: nil, isLoopbackGateway: false))
     }
 
-    static let defaultProviderSpec = "openrouter:google/gemini-3.1-flash-lite"
+    static let defaultProviderSpec = "openrouter:anthropic/claude-haiku-5.5"
 
     static let defaultBaseURLs: [String: String] = [
         "openai": "https://api.openai.com/v1",

@@ -35,6 +35,17 @@ private func configState(_ configText: String?) throws -> (AppState, URL, UserDe
     #expect(planner.baseURL == "http://localhost:11434/v1")
 }
 
+@Test func configPlannerUsesTheBrainDefaultProviderWhenProviderIsOmitted() {
+    let plan = BrainLaunch.resolveConfigText("", path: "/tmp/config.toml")
+    guard case .ready(let planner) = plan else {
+        Issue.record("expected a ready default config plan")
+        return
+    }
+    #expect(planner.providerSpec == "openrouter:anthropic/claude-haiku-5.5")
+    #expect(planner.baseURL == "https://openrouter.ai/api/v1")
+    #expect(planner.recipient == "OpenRouter (Anthropic model)")
+}
+
 @Test func configPlannerRejectsBareAndMixedCRLineEndings() {
     for text in [
         "provider = 'ollama:demo-model'\r",
