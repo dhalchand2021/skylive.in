@@ -194,6 +194,8 @@ freefall run --dry-run --text "search for Jev in the browser" \
 
 When the dry run looks right, go live. Freefall asks you to confirm first. Press **Esc twice** within one second to stop everything; touching the mouse or keyboard pauses the agent.
 
+With `--voice`, answer a confirmation out loud: say yes or no (English or Arabic) instead of bringing the terminal forward, which on Windows closes the Start menu or popup the agent is working in. Typing y or n still works. Only a short, plain yes confirms; anything with a no in it, or no answer within 60 s, is a no, and other speech keeps the prompt waiting.
+
 ```bash
 freefall run --live --text "search for Jev in the browser" \
   --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna

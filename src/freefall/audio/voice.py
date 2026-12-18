@@ -36,7 +36,7 @@ INTENT_COMPLETE = dq.Question(
 
 @dataclass
 class VoiceEvent:
-    kind: str  # partial | intent | final | ignored | stt_error
+    kind: str  # partial | intent | final | ignored | stt_error | answer (taken by `claim`)
     text: str
     t: float  # seconds since pipeline start
     probability: float | None = None
@@ -87,6 +87,11 @@ class VoicePipeline:
     had_final_decision_failure: bool = field(default=False, init=False)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
+    # Offered every final transcript first, with the time.monotonic() its
+    # speech began; True takes it (an answer to an open confirmation,
+    # safety/spoken.py): it is neither judged nor emitted.
+    claim: Callable[[str, float], bool] | None = None
+    _utterance_t: float = field(default=float("-inf"), init=False, repr=False)
 
     async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
@@ -175,6 +180,7 @@ class VoicePipeline:
                 fed = False
                 for ev in vad.feed(pcm, emit_speech=partial_due):
                     if ev.kind == "start":
+                        self._utterance_t = time.monotonic()
                         if self.early:
                             # Starts from the floor the VAD has learned, so a
                             # fan heard before the request is not taken for voice.
@@ -228,6 +234,9 @@ class VoicePipeline:
             return
         stt_ms = (time.perf_counter() - t0) * 1000
         if not text:
+            return
+        if self.claim is not None and self.claim(text, self._utterance_t):
+            self.events.append(VoiceEvent("answer", text, time.monotonic() - start, None, stt_ms))
             return
         fired = self._fired
         p, dms = (1.0, 0.0) if fired else await self._addressed(text)
