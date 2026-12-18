@@ -15,7 +15,7 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Any, Callable, TextIO, Protocol
 
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
@@ -109,6 +109,18 @@ BACKGROUND_OPENED = (
     "may still show another app in front: that is expected. Keys and typing now go to it. Do not open it "
     "again to bring it forward; carry on with the task, or write done if opening it was the task."
 )
+
+# Told when an inspect asks for the box of the last inspect and the box still
+# shows the same picture. A local model sent the same inspect for ten turns
+# instead of clicking the link it had already found.
+INSPECT_REPEATED = (
+    "inspect {box} shows the same picture as your last inspect of this region: nothing changed there, and "
+    "another inspect of it will show nothing new. Do not inspect it again. Act now on what you already saw, "
+    "with coordinates from image 1 (for example click X Y), or write done."
+)
+# Mean grey-level difference (0-255, on a 32 x 32 thumbnail) under which two
+# zooms of one box count as the same picture.
+INSPECT_SAME_DIFF = 2.0
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -519,6 +531,10 @@ class Brain:
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
+        # Repeated-inspect guard: the last inspected box, a thumbnail of what
+        # it showed, and how many times in a row it came back unchanged.
+        self._last_inspect: tuple[tuple[int, int, int, int], bytes] | None = None
+        self._inspect_streak = 0
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
         # right after an action: a video, a ticker, an animated ad.
@@ -1648,6 +1664,16 @@ class Brain:
         try:
             img = Image.open(BytesIO(frame.jpeg))
             crop = img.crop(box)
+            if self._same_inspect(box, crop):
+                # A planner that cannot decide asks for the same zoom until the
+                # turn limit. Say that it shows nothing new; from the second
+                # repeat send no picture, so the turn stops looking the same.
+                self._inspect_streak += 1
+                self.feedback.append(INSPECT_REPEATED.format(box=box))
+                if self._inspect_streak >= 2:
+                    return
+            else:
+                self._inspect_streak = 0
             scale = min(4.0, 640 / max(crop.width, crop.height, 1))
             if scale > 1:
                 crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
@@ -1668,6 +1694,15 @@ class Brain:
                 chain = []
             if chain:
                 self.feedback.append(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
+
+    def _same_inspect(self, box: tuple[int, int, int, int], crop: Any) -> bool:
+        """Record this inspect; True when the last one asked for the same box
+        and the box still shows the same picture (JPEG noise aside)."""
+        thumb = crop.convert("L").resize((32, 32)).tobytes()
+        last, self._last_inspect = self._last_inspect, (box, thumb)
+        if last is None or last[0] != box:
+            return False
+        return sum(abs(a - b) for a, b in zip(last[1], thumb)) / len(thumb) < INSPECT_SAME_DIFF
 
     # -------------------------------------------------------------- app watch
     async def _watch_app_response(self, timing: ActionTiming) -> None:
