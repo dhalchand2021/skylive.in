@@ -51,7 +51,10 @@ def risk(score, name="risk"):
 
 
 def check(answers, line="click 500 300", task="Task: open the weather app"):
-    return asyncio.run(SafetyGate(_StubDecider(answers), platform="macos").check(parse_line(line), None, task))
+    # local_risk=False: these cases are about what the decider's own answer
+    # turns into; safety/triage.py's floor route is tested in test_gate_triage.py.
+    gate = SafetyGate(_StubDecider(answers), platform="macos", local_risk=False)
+    return asyncio.run(gate.check(parse_line(line), None, task))
 
 
 # ------------------------------------------------ public #245, adapted to holes 5, 6 and 8

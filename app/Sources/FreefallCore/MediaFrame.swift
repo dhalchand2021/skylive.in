@@ -9,6 +9,9 @@ public struct MediaFrame: Equatable, Sendable {
         case pcm16 = 0x02
         /// Brain -> client: the live agent's voice, PCM16 24 kHz mono.
         case voice = 0x03
+        /// Client -> brain: a JPEG screen frame with its FrameMeta in the same
+        /// message: `[4 bytes uint32 BE meta length][meta JSON UTF-8][JPEG]`.
+        case jpegMeta = 0x04
     }
 
     public static let headerSize = 13
@@ -23,6 +26,19 @@ public struct MediaFrame: Equatable, Sendable {
         self.ts = ts
         self.seq = seq
         self.payload = payload
+    }
+
+    /// One message carrying a screen frame and its metadata (kind 4), so the
+    /// brain has `captured`, `display`, `changed_rect` and the rest the
+    /// moment the pixels arrive — no second event, no wait for it.
+    public static func screen(ts: Double, seq: UInt32, jpeg: Data, meta: FrameMeta) -> MediaFrame? {
+        guard let metaData = try? JSONEncoder().encode(meta) else { return nil }
+        var payload = Data(capacity: 4 + metaData.count + jpeg.count)
+        var length = UInt32(metaData.count).bigEndian
+        withUnsafeBytes(of: &length) { payload.append(contentsOf: $0) }
+        payload.append(metaData)
+        payload.append(jpeg)
+        return MediaFrame(kind: .jpegMeta, ts: ts, seq: seq, payload: payload)
     }
 
     public func encoded() -> Data {

@@ -76,4 +76,22 @@ import Testing
         #expect(throws: MediaFrame.DecodeError.tooShort) { try MediaFrame.decode(Data([1, 2])) }
         #expect(throws: MediaFrame.DecodeError.unknownKind(9)) { try MediaFrame.decode(Data(repeating: 9, count: 13)) }
     }
+
+    @Test func bundledScreenFrameCarriesItsMeta() throws {
+        let meta = FrameMeta(seq: 258, width: 1280, height: 800, display: 1, scale: 2,
+                             changedRect: [0, 0, 10, 10], captured: 1350.4)
+        let jpeg = Data([0xFF, 0xD8, 0xFF])
+        let f = try #require(MediaFrame.screen(ts: 1350.478, seq: 258, jpeg: jpeg, meta: meta))
+        #expect(f.kind == .jpegMeta)
+        let data = f.encoded()
+        #expect(data[0] == 0x04)
+        let back = try MediaFrame.decode(data)
+        var length: UInt32 = 0
+        for i in 0..<4 { length = (length << 8) | UInt32(back.payload[i]) }
+        let metaData = back.payload.subdata(in: 4..<(4 + Int(length)))
+        let payload = back.payload.dropFirst(4 + Int(length))
+        let decoded = try JSONDecoder().decode(FrameMeta.self, from: metaData)
+        #expect(decoded == meta)
+        #expect(Data(payload) == jpeg)
+    }
 }

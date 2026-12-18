@@ -60,20 +60,52 @@ public enum BrainLaunch {
     ]
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
-    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
+    /// TYPESAFE_API_KEY is the Jev safety checker's key, not a planner provider.
+    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) + ["TYPESAFE_API_KEY"] }
+
+    /// Keychain accounts a decider spec needs, so a Jev/composite safety
+    /// checker works in the brain the app starts without the planner using
+    /// the same company. Direct `jev`/`typesafe` needs TYPESAFE_API_KEY;
+    /// `jev:openrouter:...` needs the OpenRouter key; composite specs add
+    /// every part's keys; `structured:<provider>` adds the provider's key.
+    public static func deciderKeyAccounts(_ spec: String?) -> [String] {
+        guard let raw = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return [] }
+        let parts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        let vendor = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+        let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+        if ["composite", "cascade"].contains(vendor) {
+            var out: [String] = []
+            for part in rest.split(separator: "|").map(String.init) {
+                for account in deciderKeyAccounts(part) where !out.contains(account) { out.append(account) }
+            }
+            return out
+        }
+        if vendor == "structured" { return deciderKeyAccounts(rest) }
+        if vendor == "jev" || vendor == "typesafe" {
+            return rest.lowercased().hasPrefix("openrouter:") ? ["OPENROUTER_API_KEY"] : ["TYPESAFE_API_KEY"]
+        }
+        if vendor == "gemini-decision" || vendor == "gemini" { return ["GEMINI_API_KEY"] }
+        let keyed: [String: String] = [
+            "openai": "OPENAI_API_KEY", "openai-decisions": "OPENAI_API_KEY", "decisions": "OPENAI_API_KEY",
+            "openrouter": "OPENROUTER_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "deepseek": "DEEPSEEK_API_KEY",
+            "vercel": "AI_GATEWAY_API_KEY",
+        ]
+        return keyed[vendor].map { [$0] } ?? []
+    }
 
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the
     /// brain uses for push-to-talk speech-to-text and the safety checker (it
     /// falls back to an offline checker without one). Other saved keys stay
     /// in the Keychain.
-    public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
+    public static func brainKeyAccounts(provider name: String, liveProvider: String, decider: String? = nil) -> [String] {
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY", "gemini-duplex": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
                        "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        for a in ([provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"] + deciderKeyAccounts(decider)).compactMap({ $0 })
+        where !out.contains(a) {
             out.append(a)
         }
         return out
@@ -266,7 +298,7 @@ public enum BrainLaunch {
     /// another provider than the one selected now.
     public static func everyKeyAccount(stored: [String]) -> [String] {
         var out: [String] = []
-        let known = providers.compactMap(\.keyAccount) + ["GEMINI_API_KEY", "OPENAI_API_KEY"]
+        let known = keyAccounts + ["GEMINI_API_KEY", "OPENAI_API_KEY"]
         for a in known + stored where !a.isEmpty && !out.contains(a) { out.append(a) }
         return out
     }

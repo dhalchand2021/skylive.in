@@ -435,8 +435,12 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
         async def frame(changed):
             nonlocal seq
             seq += 1
-            await ws.send(HEADER.pack(1, time.monotonic() - t0, seq) + fx.render())
-            await event("media.frame.meta", seq=seq, width=W, height=H, display=1, scale=2.0, changed_rect=changed)
+            meta = json.dumps(
+                {"seq": seq, "width": W, "height": H, "display": 1, "scale": 2.0, "changed_rect": changed},
+                separators=(",", ":"),
+            ).encode()
+            bundled = struct.pack(">I", len(meta)) + meta + fx.render()
+            await ws.send(HEADER.pack(4, time.monotonic() - t0, seq) + bundled)
             spawn(send_table(seq))
 
         background: set[asyncio.Task] = set()

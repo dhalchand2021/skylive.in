@@ -37,6 +37,13 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var landed: Bool { state == "done" }
 }
 
+/// A finished task's replayable plan, offered for review before saving.
+struct RoutineOffer: Identifiable, Equatable {
+    let id = UUID()
+    let title: String
+    let plan: RoutinePlan
+}
+
 /// A request waiting for the brain. A string literal is a typed request.
 struct PendingText: Equatable, ExpressibleByStringLiteral {
     var text: String
@@ -326,7 +333,17 @@ final class AppState: ObservableObject {
     private(set) var reconnectAttempt = 0
     private var reconnectWork: DispatchWorkItem?
     let memory: MemoryStore
+    let routines: RoutineStore
     let loginItem: LaunchAtLogin
+    /// The saved routines, mirrored for SwiftUI views.
+    @Published private(set) var savedRoutines: [NamedRoutine] = []
+    /// A finished task's plan, offered for review before it is saved.
+    @Published var routineOffer: RoutineOffer?
+    @Published var routineOfferName = ""
+    /// Plain-words feedback from saving or running a routine.
+    @Published var routineNote: String?
+    /// Whether the connected brain accepts `routines.set` (`session.created.routines`).
+    @Published var brainReportsRoutines: Bool?
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
@@ -443,9 +460,12 @@ final class AppState: ObservableObject {
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
-         mic: any MicrophoneStreaming = MicStreamer()) {
+         mic: any MicrophoneStreaming = MicStreamer(), routines: RoutineStore? = nil) {
         self.defaults = store
         self.memory = memory
+        let routineStore = routines ?? RoutineStore(directory: memory.directory)
+        self.routines = routineStore
+        savedRoutines = routineStore.contents.routines
         self.loginItem = loginItem
         self.microphones = microphones
         self.mic = mic
@@ -683,7 +703,9 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        let decider = Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        return BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider),
+                                            decider: decider)
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -746,6 +768,7 @@ final class AppState: ObservableObject {
         brainReportsVoiceLocal = nil  // the next brain says for itself
         brainReportsSpecs = []
         brainReportsDecider = nil
+        brainReportsRoutines = nil
         // Nothing is captured or sent before the user accepted the disclosure.
         // The first look is the one exception: it captures nothing, its brain
         // runs the Demo model with no keys on this Mac (OnboardingFlow.firstLookAllowed).
@@ -949,6 +972,7 @@ final class AppState: ObservableObject {
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
             self.brainReportsDecider = created.decider
+            self.brainReportsRoutines = created.routines == true
             // An older brain reports its planner and checker but not `stt`:
             // its speech-to-text is named as unknown unless the voice stays here.
             let reportsJobs = created.provider != nil || created.decider != nil
@@ -971,6 +995,7 @@ final class AppState: ObservableObject {
             }
             self.rememberedTaskIDs.removeAll()
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
+            self.sendRoutines()  // before any queued request, so "run <name>" finds it
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
@@ -1490,10 +1515,73 @@ final class AppState: ObservableObject {
         objectWillChange.send()
     }
 
+    // MARK: - Saved routines
+
+    /// Send this session's saved routines to the brain (`routines.set`).
+    func sendRoutines() {
+        guard status == .connected, brainReportsRoutines == true else { return }
+        session?.setRoutines(savedRoutines)
+    }
+
+    /// Offer a finished task's routine for review. A done status without a
+    /// `routine` candidate is never offered, and an already saved plan is not
+    /// offered again.
+    func offerRoutine(plan: RoutinePlan, title: String) {
+        guard !routines.contains(plan: plan) else { return }
+        routineOffer = RoutineOffer(title: title, plan: plan)
+        routineOfferName = routines.suggestedName(for: plan, title: title)
+        routineNote = nil
+    }
+
+    func dismissRoutineOffer() {
+        routineOffer = nil
+        routineOfferName = ""
+        routineNote = nil
+    }
+
+    func saveRoutineOffer() {
+        guard let offer = routineOffer else { return }
+        do {
+            let saved = try routines.add(name: routineOfferName, plan: offer.plan)
+            savedRoutines = routines.contents.routines
+            sendRoutines()
+            routineOffer = nil
+            routineOfferName = ""
+            routineNote = "Saved \u{201C}\(saved.name)\u{201D}. Say or type \u{201C}run \(saved.name)\u{201D} in the same app."
+        } catch {
+            routineNote = RoutineStoreError.message(for: error)
+        }
+    }
+
+    func deleteRoutine(_ routine: NamedRoutine) {
+        do {
+            try routines.remove(name: routine.name)
+            savedRoutines = routines.contents.routines
+            sendRoutines()
+            routineNote = "Removed \u{201C}\(routine.name)\u{201D}."
+        } catch {
+            routineNote = RoutineStoreError.message(for: error)
+        }
+    }
+
+    /// Run a saved routine explicitly: the brain rejects a missing name
+    /// instead of treating it as a new planner prompt.
+    func runRoutine(_ routine: NamedRoutine) {
+        guard status == .connected, let session else {
+            routineNote = "Connect to Freefall's brain before running a routine."
+            return
+        }
+        routineNote = nil
+        session.sendText("run \(routine.name)", routineOnly: true)
+    }
+
     // MARK: - Task bookkeeping
 
     func taskUpdated(_ t: TaskUpdated) {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
+        if t.state == "done", let plan = t.routine {
+            offerRoutine(plan: plan, title: t.title)
+        }
         // Task ids restart with each brain session; this set is cleared on connect.
         if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
            rememberedTaskIDs.insert(t.task_id).inserted {

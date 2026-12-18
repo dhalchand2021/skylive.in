@@ -1,12 +1,14 @@
 """
 
-Only `press #N` on, and `type #N` of one plain line into, a named, ordinary
-text field (text field or search field) skips the decider call. Pixel clicks
-and pixel typing never do. The deny and confirm rules (line breaks, control
+`press #N` on, and `type #N` of one plain line into, a named, ordinary text
+field (text field or search field) skips the decider call, and so does
+`press #N` on a named ordinary control (button, link, menu item, tab) whose
+name is not a generic label in any listed language. Pixel clicks and pixel
+typing never do. The deny and confirm rules (line breaks, control
 characters, send and delete chords under held keys), the name and dialog
-floors and the unknown-focus floor (#73) all still apply, and a field name
-must pass `fast_name_ok`, which fails closed. No model calls, no network, no
-OS input.
+floors and the unknown-focus floor (#73) all still apply, and a field or
+control name must pass `fast_name_ok` and `generic_label`, which fail closed.
+No model calls, no network, no OS input.
 """
 
 import asyncio
@@ -18,7 +20,7 @@ from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
 from freefall.elements import parse_table
 from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate, fast_name_ok, plain_line
+from freefall.safety.gate import SafetyGate, fast_name_ok, generic_label, plain_line
 
 from brain_host import as_brain_host
 from test_elements import FIELD, SEARCH, SEND, client, payload
@@ -68,12 +70,20 @@ def test_pixel_commands_never_take_the_fast_path(line):
     assert not v.fast and risk_calls(d) == 1
 
 
-def test_buttons_never_take_the_fast_path():
-    for line in ("press #2", "press #3"):
-        v, d = asyncio.run(assess(line, FIELD, SEARCH, SEND))
-        assert not v.fast and risk_calls(d) == 1
-    v, _ = asyncio.run(assess("press #3", FIELD, SEARCH, SEND))
-    assert v.action == "confirm"
+def test_risky_buttons_never_take_the_fast_path():
+    # A button named "Send" hits the name floor whatever role it has: only an
+    # ordinary, benignly named control skips the check. The floor confirms
+    # locally (safety/triage.py), with no decider call.
+    v, d = asyncio.run(assess("press #3", FIELD, SEARCH, SEND))
+    assert not v.fast and risk_calls(d) == 0
+    assert v.action == "confirm" and v.backend == "local triage"
+
+
+@pytest.mark.parametrize("role", ["AXButton", "AXLink", "AXMenuItem", "AXTab", "button", "link"])
+def test_benign_named_controls_take_the_fast_path(role):
+    v, d = asyncio.run(assess("press #3", el(3, role, "Search the web")))
+    assert v.action == "allow" and v.fast and risk_calls(d) == 0
+    assert v.backend == "fast path" and v.reason.startswith("fast path: presses ")
 
 
 @pytest.mark.parametrize(
@@ -91,16 +101,82 @@ def test_buttons_never_take_the_fast_path():
         el(3, "AXSecureTextField", "Notes"),
         el(3, "AXTextField", "", ancestor="Search"),  # unnamed
         el(3, "AXCheckBox", "Remember me"),
-        el(3, "AXButton", "Search"),
+        el(3, "AXButton", "OK"),  # a generic label: the screen decides
     ],
 )
-def test_anything_else_still_asks_the_decider(element):
+def test_anything_else_never_takes_the_fast_path(element):
     for line in ("press #3", 'type #3 "x"'):
         out = element_verdict(element, line)
         if out is None:
             continue
         v, calls = out
-        assert not v.fast and calls == 1, (element, line)
+        assert not v.fast, (element, line)
+        if v.backend == "local triage":  # a floor forced confirm
+            assert v.action == "confirm" and calls == 0, (element, line)
+        else:
+            assert calls == 1, (element, line)
+
+
+# Named ordinary controls: the role, name, state and surroundings decide.
+@pytest.mark.parametrize(
+    "element",
+    [
+        el(3, "AXCheckBox", "Remember me"),  # toggles a stored setting
+        el(3, "AXRadioButton", "Large"),  # picks an option
+        el(3, "AXPopUpButton", "Sort by"),  # picks an option
+        el(3, "AXMenuButton", "Preferences"),  # a role we do not take
+        el(3, "AXButton", "Search", enabled=False),  # disabled
+        el(3, "AXButton", "Search", dialog="Delete “Report 12”? This cannot be undone."),
+        el(3, "AXButton", "Search", layer="dialog"),
+        el(3, "AXButton", "Search", layer="sheet"),
+        el(3, "AXButton", "OK"),  # generic labels: the screen decides
+        el(3, "AXButton", "Continue"),
+        el(3, "AXButton", "Save changes"),
+        el(3, "AXButton", "Aceptar"),
+        el(3, "AXButton", "Continuer"),
+        el(3, "AXButton", "保存"),
+        el(3, "AXButton", "Send"),  # name floor (risky word)
+        el(3, "AXButton", "Password"),  # sensitive stem
+        el(3, "AXButton", "Submit order"),
+        el(3, "AXButton", "Open settings"),  # a generic word of the name
+        el(3, "AXButton", "Search", id="ok-button"),  # any name it goes by
+        el(3, "AXButton", ""),  # unnamed
+    ],
+)
+def test_controls_that_are_not_plain_benign_are_checked(element):
+    assert not SafetyGate(None, platform="macos").fast_control(element)
+    out = element_verdict(element, "press #3")
+    if out is not None:  # a disabled element never parses: the gate sees nothing
+        v, calls = out
+        assert not v.fast, element
+        if v.backend == "local triage":  # a floor forced confirm
+            assert v.action == "confirm" and calls == 0, element
+        else:
+            assert calls == 1, element
+
+
+@pytest.mark.parametrize("role", ["AXMenuItem", "AXTab", "AXLink", "AXButton"])
+def test_controls_take_the_fast_path_only_with_press(role):
+    element = el(3, role, "Search the web")
+    v, calls = element_verdict(element, "press #3")
+    assert v is not None and v.fast and v.action == "allow" and calls == 0
+    # `type #N` on a control is not a field: never the fast path.
+    v, calls = element_verdict(element, 'type #3 "x"')
+    assert v is not None and not v.fast and calls == 1
+
+
+def test_generic_label_reads_every_language():
+    for label in ("OK", "Continue", "Save", "Aceptar", "Continuer", "保存", "開く", "확인", "موافق", "सहेजें"):
+        assert generic_label(label), label
+    for label in ("Search the web", "Attach file", "New message", "Compose", "Search"):
+        assert not generic_label(label), label
+
+
+def test_fast_path_off_disables_control_fast_path():
+    d = FakeDecider({"risk": 0})
+    g = SafetyGate(d, fast_path=False, platform="macos")
+    v, _ = asyncio.run(assess("press #3", el(3, "AXButton", "Search"), gate=g, decider=d))
+    assert not v.fast and risk_calls(d) == 1
 
 
 # Every name the review found taking the fast path, then the same
@@ -245,7 +321,11 @@ def test_sensitive_names_in_every_language_take_the_normal_path(name):
         field = el(3, "AXTextField", "Notes" if key != "title" else name, **({key: name} if key != "title" else {}))
         for line in ("press #3", 'type #3 "x"'):
             v, calls = element_verdict(field, line)
-            assert not v.fast and calls == 1, (name, key, line)
+            assert not v.fast, (name, key, line)
+            if v.backend == "local triage":  # a risk word in one of the names: floor
+                assert v.action == "confirm" and calls == 0, (name, key, line)
+            else:
+                assert calls == 1, (name, key, line)
 
 
 @pytest.mark.parametrize(
@@ -398,7 +478,7 @@ def test_rules_run_before_the_fast_path():
     v, _ = asyncio.run(assess('type #1 "sudo rm -rf /"', FIELD))
     assert v.action == "deny"
     v, d = asyncio.run(assess("press return", targets=[FIELD]))  # Return is a key: never fast
-    assert not v.fast and risk_calls(d) == 1
+    assert not v.fast and v.action == "confirm" and risk_calls(d) == 0
 
 
 def test_fast_path_off_and_risk_check_off():
@@ -413,6 +493,7 @@ def test_config_default_and_untrusted_cwd_config():
     from freefall.config import CWD_CONFIG_UNTRUSTED, Config
 
     assert Config().risk_fast_path is True
+    assert Config().risk_local is True and Config().risk_cache is True
     assert "risk_fast_path" in CWD_CONFIG_UNTRUSTED
 
 
@@ -487,19 +568,21 @@ def test_a_fast_line_whose_recheck_asks_is_not_resent_when_declined(monkeypatch)
 
 def test_ordinary_fast_lines_carry_ax_only_and_other_lines_do_not(monkeypatch):
     sent = []
-    asyncio.run(run_task(monkeypatch, 'type #1 "Jev"\npress #2\ndone "searched"\n', sent=sent))
+    asyncio.run(run_task(monkeypatch, 'type #1 "Jev"\npress #2\nclick 44 18\ndone "searched"\n', sent=sent))
     flags = {c["line"]: c.get("ax_only") for c in sent}
-    assert flags['type #1 "Jev"'] is True and flags["press #2"] is None
+    assert flags['type #1 "Jev"'] is True and flags["press #2"] is True and flags["click 44 18"] is None
 
 
-def test_brain_skips_the_decider_only_for_element_typing(monkeypatch):
+def test_brain_skips_the_decider_for_named_field_and_named_control(monkeypatch):
     ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "Jev"\npress #2\ndone "searched"\n'))
     assert ran[:2] == ['type #1 "Jev"', "press #2"]
-    assert risk == ["Proposed action: press #2"]  # the button press still waits for the decider
+    assert risk == []  # both are benign element commands: no decider call
 
 
 def test_brain_pixel_lines_all_wait_for_the_decider(monkeypatch):
     # FIELD centre is (44, 18), SEARCH (105, 18) in the 128x96 test frame.
+    # A pixel click lands on a named button there and still asks: the hit test
+    # is not trusted for the fast path.
     ran, risk = asyncio.run(run_task(monkeypatch, 'click 44 18\ntype "Jev"\nclick 105 18\ndone "searched"\n'))
     assert ran[:3] == ["click 44 18", 'type "Jev"', "click 105 18"]
     assert len(risk) == 3
@@ -507,5 +590,5 @@ def test_brain_pixel_lines_all_wait_for_the_decider(monkeypatch):
 
 def test_brain_still_asks_before_send(monkeypatch):
     ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "hi"\npress #3\ndone "sent"\n'))
-    assert risk == ["Proposed action: press #3"]
+    assert risk == []  # the floor confirmed locally: no decider call
     assert "press #3" not in ran  # the floor asked and the test refused

@@ -120,6 +120,9 @@ def test_media_header_and_modes_match_the_brain():
     assert media["header_bytes"] == HEADER.size
     assert set(SPEC["x-modes"]) == MODES
     assert SPEC["x-default-mode"] == "dry-run"
+    assert media["kinds"]["4"]["name"] == "screen_frame_meta"
+    assert media["kinds"]["4"]["direction"] == "client-to-brain"
+    assert media["bundled_frame_meta"]["kind"] == 4
 
 
 # ------------------------------------------------------------------ Python brain (static)

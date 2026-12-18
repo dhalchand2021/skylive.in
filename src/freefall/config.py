@@ -94,7 +94,18 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_threshold",
         "risk_timeout_s",
         "risk_fast_path",
+        "risk_local",
+        "risk_cache",
         "confirmations",
+        # Each speculative next-turn request bills prompt tokens.
+        "speculate",
+        "speculate_max_calls",
+        # Semantic instant router adds one decider call to unmatched short text.
+        "instant_router",
+        "instant_router_timeout_s",
+        # Semantic routine matching adds one decider call when routines exist.
+        "routine_router",
+        "routine_router_timeout_s",
         "drive_allowed",
         "pointer",
         "dexter_url",
@@ -108,6 +119,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
+        "live_warm",
+        "live_warm_seconds",
         "grounder",
         # Session logs and run records: a cloned repo must not turn logging on
         # or point it into a folder it controls, where it could be committed.
@@ -207,6 +220,24 @@ class Config:
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    # Longest edge of the screenshots sent to the planner: captures larger than
+    # this are downscaled for the model (fewer vision tokens), and pixel
+    # commands/element centres are scaled back to the captured frame. 0: off.
+    planner_max_edge: int = 1024
+    # Speculative next-turn prefill: while the screen reacts to an action,
+    # start the next planner request on the newest frame; it is used only when
+    # the exact next prompt, frame and images match (otherwise closed unused).
+    # Each discarded request bills prompt tokens; max_calls caps them per run.
+    speculate: bool = True
+    speculate_max_calls: int = 2
+    # Semantic instant-command router: one fast decider call for short requests
+    # the instant grammar did not match. Opt-in because it adds a model call.
+    instant_router: bool = False
+    instant_router_timeout_s: float = 0.8
+    # Semantic routine matching: when this client registered routines, one
+    # fast decider call can map a natural request to a routine to replay.
+    routine_router: bool = True
+    routine_router_timeout_s: float = 0.8
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
@@ -214,11 +245,19 @@ class Config:
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
     risk_timeout_s: float = 2.5
     risk_check: str = "mutating"  # "mutating" | "off"
-    # First tier of the risk check: `press #N` on, or `type #N` of one plain
-    # line into, an ordinary named text field of the accessibility table
-    # skips the decider call; pixel lines never do (docs/safety.md layer 4).
-    # False: every mutating command waits for the decider.
+    # First tier of the risk check: `press #N` on an ordinary named text field
+    # or a benignly named control, and `type #N` of one plain line into an
+    # ordinary named text field, skip the decider call; pixel lines never do
+    # (docs/safety.md layer 4). False: every mutating command waits.
     risk_fast_path: bool = True
+    # Second tier: a floor-forced confirm (a risky target name, a risky
+    # dialog, Return with unknown focus, Tab mid-text) answers locally with
+    # no decider call; it never allows (safety/triage.py). False: every risk
+    # question waits for the decider.
+    risk_local: bool = True
+    # Per-session cache of risk answers, keyed by the question text and the
+    # frame bytes (a changed screenshot never hits). False: no cache.
+    risk_cache: bool = True
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: ask only before quit and close shortcuts; deny
     # rules still apply. Only the app
@@ -267,6 +306,11 @@ class Config:
     live_provider: str = "gemini-live:gemini-live-1"
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
+    # Open the live provider's session when a client that supports Live
+    # connects, so turning Live on starts the agent without a connection /
+    # setup handshake. An unused warm session closes after live_warm_seconds.
+    live_warm: bool = True
+    live_warm_seconds: float = 60.0
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual
@@ -501,6 +545,21 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
 ROUTING_VENDORS = frozenset({"openrouter", "vercel"})
 # Specs that wrap another spec: "structured:<provider spec>", "jev:openrouter:<model>".
 WRAPPING_VENDORS = {"structured": "structured", "jev": "jev", "typesafe": "jev"}
+# Composite deciders: "composite:<primary>|<fallback>[|...]".
+COMPOSITE_DECIDER_VENDORS = frozenset({"composite", "cascade"})
+
+
+def composite_parts(spec: str) -> list[str] | None:
+    """The primary and fallback decider specs of a composite spec, or None.
+
+    A composite needs at least two non-empty parts separated by `|`:
+    `composite:jev:openrouter:typesafe/jev-1.14|openai:gpt-6-luna`.
+    """
+    vendor, rest = split_spec(spec)
+    if vendor not in COMPOSITE_DECIDER_VENDORS:
+        return None
+    parts = [part.strip() for part in rest.split("|")]
+    return parts if len(parts) >= 2 and all(parts) else None
 
 
 def _service(spec: str) -> tuple[str, ...]:
@@ -604,6 +663,22 @@ def load_config(
             "max_turns must be 0 (the mode's default) or more "
             "(check --max-turns, FREEFALL_MAX_TURNS or the config file)"
         )
+    if not math.isfinite(cfg.live_warm_seconds) or cfg.live_warm_seconds < 0:
+        raise ConfigError("live_warm_seconds must be 0 (off) or more (check FREEFALL_LIVE_WARM_SECONDS)")
+    if not 0 <= cfg.speculate_max_calls <= 100:
+        raise ConfigError("speculate_max_calls must be between 0 and 100 (check FREEFALL_SPECULATE_MAX_CALLS)")
+    if not math.isfinite(cfg.instant_router_timeout_s) or not 0 < cfg.instant_router_timeout_s <= 10:
+        raise ConfigError(
+            "instant_router_timeout_s must be more than 0 and at most 10 "
+            "(check FREEFALL_INSTANT_ROUTER_TIMEOUT_S or the config file)"
+        )
+    if not math.isfinite(cfg.routine_router_timeout_s) or not 0 < cfg.routine_router_timeout_s <= 10:
+        raise ConfigError(
+            "routine_router_timeout_s must be more than 0 and at most 10 "
+            "(check FREEFALL_ROUTINE_ROUTER_TIMEOUT_S or the config file)"
+        )
+    if cfg.planner_max_edge < 0:
+        raise ConfigError("planner_max_edge must be 0 or more (0 = send frames as captured)")
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
     early = str(cfg.stt_early or "auto").strip().lower()

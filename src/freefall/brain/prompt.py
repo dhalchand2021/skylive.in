@@ -299,6 +299,41 @@ def system_prompt(
     return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
 
 
+def view_frame(frame: Frame, max_edge: int) -> Frame:
+    """A smaller copy of the frame for the planner's vision input, or the frame
+    itself when it fits (or cannot be decoded: a fake/odd client JPEG). The new
+    dimensions are the pixel space the model sees, so element centres and
+    parsed commands are scaled between the two by the caller."""
+    long_edge = max(frame.width, frame.height)
+    if max_edge <= 0 or long_edge <= max_edge:
+        return frame
+    from io import BytesIO
+
+    from PIL import Image
+
+    scale = max_edge / long_edge
+    w, h = max(1, round(frame.width * scale)), max(1, round(frame.height * scale))
+    try:
+        with Image.open(BytesIO(frame.jpeg)) as im:
+            img = im.convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
+            buf = BytesIO()
+            img.save(buf, "JPEG", quality=80)
+    except Exception:
+        return frame
+    return Frame(
+        jpeg=buf.getvalue(),
+        width=w,
+        height=h,
+        t=frame.t,
+        seq=frame.seq,
+        display=frame.display,
+        changed=frame.changed,
+        diff=frame.diff,
+        label=frame.label,
+        meta=frame.meta,
+    )
+
+
 def build_context(
     *,
     task: str,

@@ -217,7 +217,10 @@ def test_risk_question_marks_element_text_as_untrusted():
 
     async def run():
         d = FakeDecider()
-        await SafetyGate(d, platform="macos").check(parse_line("press #3", elements=t), None, "Task: tidy")
+        # local_risk=False: this checks the decider's prompt text; the floor
+        # route that answers `press #3` on "Send" locally is in test_gate_triage.py.
+        gate = SafetyGate(d, platform="macos", local_risk=False)
+        await gate.check(parse_line("press #3", elements=t), None, "Task: tidy")
         text = d.calls[0]["text"]
         lines = text.split("\n")
         assert lines[0] == "Proposed action: press #3"  # the line itself, nothing from the app
@@ -226,7 +229,7 @@ def test_risk_question_marks_element_text_as_untrusted():
         assert len(name) == 80 + 2  # capped at 80 characters, plus quotes
         assert lines[2] == "Task: tidy"
         d.calls.clear()
-        await SafetyGate(d, platform="macos").check(parse_line("click 5 5"), None, "Task: tidy")
+        await gate.check(parse_line("click 5 5"), None, "Task: tidy")
         assert "untrusted" not in d.calls[0]["text"]  # pixel lines unchanged
 
     asyncio.run(run())

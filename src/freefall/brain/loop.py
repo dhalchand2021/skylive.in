@@ -37,6 +37,7 @@ from ..commands import (
     coordinate_space,
     element_name,
     element_describe,
+    scale_from_view,
     parse_line,
     quote,
 )
@@ -60,7 +61,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import build_context, system_prompt, view_frame
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -171,6 +172,16 @@ class BrainConfig:
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    # Longest edge of the planner's screenshots; captures larger than this are
+    # downscaled for the model (vision tokens) and coordinates are scaled back.
+    # 0 sends every frame as captured.
+    planner_max_edge: int = 1024
+    # Speculative next-turn prefill: while the screen reacts to an action,
+    # start the next planner request on the newest frame. It is used only when
+    # the next turn's exact prompt, frame and images match; otherwise the
+    # request is closed unused (its prompt tokens are still billed).
+    speculate: bool = True
+    speculate_max_calls: int = 2
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
     verify_done: bool = True
@@ -218,6 +229,74 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+
+
+@dataclass
+class _PlannerRequest:
+    """One planner request's prompt and images, as sent to the provider."""
+
+    context: str
+    logged: str
+    images: list[Frame]
+    prompt: str
+    messages: list[Message]
+    signature: tuple
+
+
+class _PrefetchError:
+    def __init__(self, exc: BaseException):
+        self.exc = exc
+
+
+class _Prefetch:
+    """A provider stream started ahead of the next turn. Chunks are pumped
+    into a queue while the screen settles; the turn that adopts it reads from
+    the same queue, otherwise aclose() closes the provider stream unused."""
+
+    def __init__(self, signature: tuple, stream):
+        self.signature = signature
+        self._stream = stream
+        self._queue: asyncio.Queue = asyncio.Queue()
+        self._closed = False
+        self._task = asyncio.create_task(self._pump())
+
+    async def _pump(self) -> None:
+        try:
+            async for chunk in self._stream:
+                self._queue.put_nowait(chunk)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:  # the adopting turn sees it as its stream's error
+            self._queue.put_nowait(_PrefetchError(exc))
+        finally:
+            self._queue.put_nowait(None)
+            await self._close_stream()
+
+    async def _close_stream(self) -> None:
+        aclose = getattr(self._stream, "aclose", None)
+        if aclose is not None:
+            try:
+                await aclose()
+            except Exception:
+                pass
+
+    async def __anext__(self):
+        item = await self._queue.get()
+        if item is None:
+            raise StopAsyncIteration
+        if isinstance(item, _PrefetchError):
+            raise item.exc
+        return item
+
+    def __aiter__(self):
+        return self
+
+    async def aclose(self) -> None:
+        self._closed = True
+        if not self._task.done():
+            self._task.cancel()
+        await asyncio.gather(self._task, return_exceptions=True)
+        await self._close_stream()
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -485,6 +564,8 @@ class Brain:
         self._last_mutating_cmd: Command | None = None
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
+        self._prefetch: _Prefetch | None = None  # speculative next-turn stream
+        self._speculate_calls = 0  # speculative requests started in this run
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
@@ -691,6 +772,7 @@ class Brain:
             assessment.cancel()
         timing.dispatched_t = self.clock.now()
         timing.extra["verdict"] = "deny"
+        timing.extra["verdict_reason"] = "not allowed in this mode"
         if not self.cfg.guide:
             # Background: never a `done` from a turn whose plan could not run.
             if self._refused_turn:
@@ -699,6 +781,7 @@ class Brain:
                 self._refused_turn = True
                 if (why := self._type_too_long(cmd)) is not None:
                     n = len(cmd.args.get("text", ""))
+                    timing.extra["verdict_reason"] = "too long for one type line"
                     self.confirmed.append(f"type ({n} characters) (refused: too long for one type line)")
                     self.feedback.append(f"{why} The rest of that turn was skipped.")
                     self.print(f"  REFUSED type of {n} characters: too long for one type line")
@@ -706,6 +789,7 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 if self.cfg.private_drive:
+                    timing.extra["verdict_reason"] = "not allowed in Private mode"
                     self.confirmed.append(f"{cmd.as_written} (refused: private mode)")
                     if resolve_platform(self.cfg.platform) == "macos":
                         why = (
@@ -722,6 +806,7 @@ class Brain:
                     self._log("private_refused", line=cmd.raw)
                     self._finish_timing(timing)
                     return
+                timing.extra["verdict_reason"] = "not allowed in Background mode"
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
                 can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
                 how = (
@@ -737,6 +822,7 @@ class Brain:
                 self._log("background_refused", line=cmd.raw)
             self._finish_timing(timing)
             return
+        timing.extra["verdict_reason"] = "Guide mode never acts"
         self.confirmed.append(f"{cmd.as_written} (refused: guide mode never acts)")
         self.feedback.append(
             f"{cmd.as_written} refused: Guide mode never acts. Show it with point, circle or arrow "
@@ -1372,7 +1458,7 @@ class Brain:
             self.print(f"answer: {len(cmd.args['text'])} chars")
             self.said.append(cmd.args["text"])
         elif cmd.verb == "inspect":
-            self._inspect(cmd, frame)
+            await self._inspect(cmd, frame)
         elif cmd.verb == "done":
             self._done_summary = cmd.args["text"] or "done"
 
@@ -1394,6 +1480,8 @@ class Brain:
         else:
             verdict = await self._finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
+        if verdict.action == "deny":
+            timing.extra["verdict_reason"] = verdict.reason
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
         if verdict.risk is not None:
@@ -1448,6 +1536,8 @@ class Brain:
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
             timing.extra["risk_backend"] = verdict.backend
+            if verdict.action == "deny":
+                timing.extra["verdict_reason"] = verdict.reason
             if verdict.risk is not None:
                 timing.extra["risk"] = round(verdict.risk, 3)
             if verdict.action == "deny":
@@ -1620,12 +1710,24 @@ class Brain:
             ok = self.tasks.done(cmd.args["id"])
             self.feedback.append(f"task #{cmd.args['id']} {'done' if ok else 'not found'}")
 
-    def _inspect(self, cmd: Command, frame: Frame) -> None:
-        """Crop the region from the newest frame for the next turn, plus AX info."""
+    @staticmethod
+    def _inspect_crop(frame: Frame, box: tuple[int, int, int, int]) -> Frame:
+        """The inspect zoom for `box` of `frame` (runs in a worker thread)."""
         from io import BytesIO
 
         from PIL import Image
 
+        with Image.open(BytesIO(frame.jpeg)) as img:
+            crop = img.crop(box)
+            scale = min(4.0, 640 / max(crop.width, crop.height, 1))
+            if scale > 1:
+                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
+            buf = BytesIO()
+            crop.convert("RGB").save(buf, "JPEG", quality=80)
+            return Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
+
+    async def _inspect(self, cmd: Command, frame: Frame) -> None:
+        """Crop the region from the newest frame for the next turn, plus AX info."""
         a = cmd.args
         left, top = max(0, a["x"]), max(0, a["y"])
         right, bottom = min(frame.width, a["x"] + a["w"]), min(frame.height, a["y"] + a["h"])
@@ -1634,16 +1736,9 @@ class Brain:
             return
         box = (left, top, right, bottom)
         try:
-            img = Image.open(BytesIO(frame.jpeg))
-            crop = img.crop(box)
-            scale = min(4.0, 640 / max(crop.width, crop.height, 1))
-            if scale > 1:
-                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
-            buf = BytesIO()
-            crop.convert("RGB").save(buf, "JPEG", quality=80)
-            self.extra_images.append(
-                Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
-            )
+            # Pillow decode/crop/encode on a worker thread: the event loop
+            # keeps serving frames and audio while the planner waits.
+            self.extra_images.append(await asyncio.to_thread(self._inspect_crop, frame, box))
         except Exception as exc:
             self.feedback.append(f"inspect failed: {exc}")
             return
@@ -1702,6 +1797,15 @@ class Brain:
         )
         return None if fresh is not None and not self.killswitch.stopped else reason
 
+    def _planner_frames(self, frames: list[Frame]) -> list[Frame]:
+        """The frames the planner sees: downscaled to planner_max_edge to cut
+        vision tokens (a worker thread does this; _turn awaits it). The scripted
+        fake provider writes in the frame's own pixels, so it sees them as sent."""
+        edge = self.cfg.planner_max_edge
+        if edge <= 0 or getattr(self.provider, "supports_planner_downscale", True) is False:
+            return list(frames)
+        return [view_frame(f, edge) for f in frames]
+
     def _frames_held_now(self) -> bool:
         frame = self.ring.newest()
         return bool(
@@ -1709,10 +1813,162 @@ class Brain:
             or (self.frame_ready and frame is not None and not self.frame_ready(frame))
         )
 
+    def _planner_request(
+        self,
+        *,
+        turn: int,
+        frames: list[Frame],
+        view_frames: list[Frame],
+        frame: Frame,
+        view: Frame,
+        table,
+        feedback: list[str],
+        extra_images: list[Frame],
+    ) -> _PlannerRequest:
+        """Build the unrepeatable planner prompt for one turn (no side effects)."""
+        scaled_view = (view.width, view.height) != (frame.width, frame.height)
+        feedback = list(feedback)
+        extra_images = list(extra_images)
+        if extra_images:
+            zooms = ". ".join(
+                f"Image {i} shows {crop.label}" for i, crop in enumerate(extra_images, len(view_frames) + 1)
+            )
+            feedback.append(
+                f"Use image {len(view_frames)} for screen coordinates. "
+                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
+            )
+        cursor_px = self._cursor_px(frame)
+        if cursor_px is not None and scaled_view:
+            cursor_px = (
+                round(cursor_px[0] * view.width / max(1, frame.width)),
+                round(cursor_px[1] * view.height / max(1, frame.height)),
+            )
+        element_scale = (
+            (view.width / max(1, table.width), view.height / max(1, table.height))
+            if table and scaled_view
+            else (1.0, 1.0)
+        )
+        a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        parts = dict(
+            task=self.task,
+            frame=view,
+            turn=turn,
+            max_turns=self.cfg.max_turns,
+            held=self.executor.held.describe(),
+            confirmed=self.confirmed,
+            feedback=feedback,
+            tasks_summary=self.tasks.summary(),
+            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],
+            transcript=self.transcript,
+            cursor_px=cursor_px,
+            hints=self.hints,
+            dry_run=self.cfg.dry_run,
+            space=self.space,
+            elements=table.lines(self.space, scale=element_scale) if table else None,
+            elements_truncated=bool(table and table.truncated),
+            guide=self.cfg.guide,
+            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+        )
+        context = build_context(**parts)
+        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+        logged = build_context(
+            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+        )
+        prompt = system_prompt(
+            self.space,
+            pointer=self.pointer is not None and not self.cfg.guide,
+            elements=bool(table),
+            guide=self.cfg.guide,
+            platform=self.cfg.platform,
+            language=self.cfg.language,
+            app_client=self.cfg.app_client,
+            draw=self.cfg.draw,
+            draw_visible=self.cfg.draw_visible,
+        )
+        images = list(view_frames) + extra_images
+        messages = [Message("system", prompt), Message("user", context)]
+        signature = (turn, tuple(id(f) for f in frames), tuple(id(f) for f in extra_images), prompt, context)
+        return _PlannerRequest(context, logged, images, prompt, messages, signature)
+
+    def _can_speculate(self, next_turn: int) -> bool:
+        """Whether to start a speculative next-turn request before this turn's
+        screen reaction settles. Only after a mutating action, within the
+        run's budget, and only with a provider that supports it."""
+        return (
+            self.cfg.speculate
+            and self._speculate_calls < self.cfg.speculate_max_calls
+            and next_turn <= self.cfg.max_turns
+            and not self.cfg.dry_run
+            and not self.cfg.guide
+            and getattr(self.provider, "supports_speculation", False) is True
+            and self._prefetch is None
+            and self._turn_mutated
+            and self._last_mutating_cmd is not None
+            and not self.killswitch.stopped
+            and not self.interrupted.is_set()
+            and not self._frames_held_now()
+            and self.ring.newest() is not None
+        )
+
+    async def _start_prefetch(self, next_turn: int) -> None:
+        """Start the next planner request on the current newest frame while
+        the current action's screen reaction is being awaited. It is adopted
+        by the next turn only when the exact prompt, frames and images match;
+        otherwise it is closed unused (its prompt tokens are still billed)."""
+        try:
+            if not self._can_speculate(next_turn):
+                return
+            frames = self.ring.latest(self.cfg.frames_per_turn)
+            if not frames:
+                return
+            frame = frames[-1]
+            view_frames = await asyncio.to_thread(self._planner_frames, frames)
+            view = view_frames[-1]
+            feedback, extra_images = list(self.feedback), list(self.extra_images)
+            table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
+            req = self._planner_request(
+                turn=next_turn,
+                frames=frames,
+                view_frames=view_frames,
+                frame=frame,
+                view=view,
+                table=table,
+                feedback=feedback,
+                extra_images=extra_images,
+            )
+            # If the screen already changed while the view was built, settle
+            # will return at once: the next turn will use a newer frame and
+            # this request would be discarded anyway. Do not start it.
+            if (
+                self.ring.newest() is not frame
+                or self.killswitch.stopped
+                or self.interrupted.is_set()
+                or self._prefetch is not None
+                or feedback != list(self.feedback)
+                or extra_images != list(self.extra_images)
+            ):
+                return
+            self._speculate_calls += 1
+            stream = self.provider.stream(req.messages, images=req.images, max_tokens=self.cfg.max_tokens)
+            self._prefetch = _Prefetch(req.signature, stream)
+            self._log("prefetch_start", turn=next_turn, frame_seq=frame.seq)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._log("prefetch_start", turn=next_turn, error=error_text(exc, limit=300))
+
+    async def _drop_prefetch(self) -> None:
+        prefetch, self._prefetch = self._prefetch, None
+        if prefetch is not None:
+            await prefetch.aclose()
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
+        view_frames = await asyncio.to_thread(self._planner_frames, frames)
+        view = view_frames[-1]
+        scaled_view = (view.width, view.height) != (frame.width, frame.height)
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
@@ -1734,60 +1990,24 @@ class Brain:
                 and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
             ):
                 t.feedback_t = request_t
-        if self.extra_images:
-            # The number of full screenshots is only known on this turn.
-            zooms = ". ".join(
-                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
-            )
-            self.feedback.append(
-                f"Use image {len(frames)} for screen coordinates. "
-                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
-            )
-        cursor_px = self._cursor_px(frame)
-        a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
-        parts = dict(
-            task=self.task,
-            frame=frame,
+        req = self._planner_request(
             turn=turn,
-            max_turns=self.cfg.max_turns,
-            held=self.executor.held.describe(),
-            confirmed=self.confirmed,
+            frames=frames,
+            view_frames=view_frames,
+            frame=frame,
+            view=view,
+            table=table,
             feedback=self.feedback,
-            tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
-            transcript=self.transcript,
-            cursor_px=cursor_px,
-            hints=self.hints,
-            dry_run=self.cfg.dry_run,
-            space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
-            guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            extra_images=self.extra_images,
         )
-        context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
-        logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
-        )
+        logged, images, messages = req.logged, req.images, req.messages
         self.feedback = []
-        images = list(frames) + self.extra_images
         self.extra_images = []
-        prompt = system_prompt(
-            self.space,
-            pointer=self.pointer is not None and not self.cfg.guide,
-            elements=bool(table),
-            guide=self.cfg.guide,
-            platform=self.cfg.platform,
-            language=self.cfg.language,
-            app_client=self.cfg.app_client,
-            draw=self.cfg.draw,
-            draw_visible=self.cfg.draw_visible,
-        )
-        messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
-            f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
+            f"{frame.width}x{frame.height}"
+            + (f" (sent {view.width}x{view.height})" if scaled_view else "")
+            + f", {len(view.jpeg) // 1024} KB -> {self.provider.name}"
         )
         self._log(
             "turn",
@@ -1799,7 +2019,11 @@ class Brain:
             elements=len(table) if table else 0,
         )
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        # Pixel coordinates are in the screenshots the model saw (the view);
+        # grid coordinates are invariant and convert straight to the frame.
+        parse_w, parse_h = (frame.width, frame.height) if self.space == NORM1000 else (view.width, view.height)
+        parser = LineParser(width=parse_w, height=parse_h, space=self.space, elements=table if table else None)
+        rescale = scaled_view and self.space != NORM1000
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
@@ -1828,7 +2052,17 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        prefetch, self._prefetch = self._prefetch, None
+        if prefetch is not None:
+            if prefetch.signature == req.signature:
+                stream = prefetch
+                self._log("prefetch", turn=turn, result="used")
+            else:
+                await prefetch.aclose()
+                self._log("prefetch", turn=turn, result="discarded")
+                stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        else:
+            stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -1847,6 +2081,8 @@ class Brain:
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
+                if rescale and isinstance(p, Command):
+                    p = scale_from_view(p, view.width, view.height, frame.width, frame.height)
                 if done_queued:
                     # `done` ends the turn: lines the model wrote after it never run.
                     self.print(f"ignored after done: {p.raw}")
@@ -2258,9 +2494,11 @@ class Brain:
             return None
         if self._app_check():
             return 0.0
+        recent = "; ".join(self.confirmed[-4:])
         answers = await self._decide(
             [dq.step_done()],
             text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
+            + (f"\nRecent actions: {recent}" if recent else "")
             + await self._app_state(frame),
             images=[frame],
         )
@@ -2284,9 +2522,12 @@ class Brain:
         frame = self.ring.newest()
         if frame is None:
             return None
+        recent = "; ".join(self.confirmed[-4:])
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
+            text=f"Task: {self.task}\nExpected effect: {summary}"
+            + (f"\nRecent actions: {recent}" if recent else "")
+            + await self._app_state(frame),
             images=[frame],
         )
         if not answers or answers[0].probability is None:
@@ -2312,6 +2553,8 @@ class Brain:
                 if released:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
                 raise
+            finally:
+                await self._drop_prefetch()
 
     def acting(self):
         """The acting lock when this brain posts real input (not Dry-run or
@@ -2321,6 +2564,7 @@ class Brain:
     async def _run(self, task: str) -> RunResult:
         self.task = task
         start = self.clock.now()
+        self._speculate_calls = 0
         if self.tasks.active() is None:
             if self.note_task_id is None:
                 self.tasks.add(task, activate=True)
@@ -2532,8 +2776,17 @@ class Brain:
                     break
                 result.status, result.summary = "done", summary
                 break
+            # Speculative next-turn prefill: while the screen reacts to this
+            # turn's action, start the next planner request on the newest
+            # frame. The next turn adopts it only when its exact prompt, frames
+            # and images match; otherwise it is discarded unused.
+            prefetch_task = None
+            if self._can_speculate(turn + 1):
+                prefetch_task = asyncio.create_task(self._start_prefetch(turn + 1))
             # Let the screen react before the next observation.
             await self._settle()
+            if prefetch_task is not None:
+                await prefetch_task
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn

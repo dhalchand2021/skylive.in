@@ -11,7 +11,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public var onClose: ((String) -> Void)?
     var task: URLSessionWebSocketTask?
     lazy var session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
-    public private(set) var isOpen = false
+    public internal(set) var isOpen = false
     public private(set) var sentFrames = 0
     public private(set) var sentEvents = 0
 

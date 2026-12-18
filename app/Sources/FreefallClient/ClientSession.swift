@@ -508,9 +508,18 @@ public final class ClientSession {
 
     /// `replay: true` (History's replay) asks the brain to start it as a
     /// model task: the title may be model text, so it is never remembered.
-    public func sendText(_ text: String, replay: Bool = false) {
+    /// `routineOnly`: an explicit Run button; the brain refuses a missing name
+    /// instead of treating it as a new request.
+    public func sendText(_ text: String, replay: Bool = false, routineOnly: Bool = false) {
         resumeInput()
-        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
+        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil,
+                                                         routineOnly: routineOnly ? true : nil))
+    }
+
+    /// Replace the brain session's saved routines (`routines.set`). The brain
+    /// accepts this only after `session.created.routines == true`.
+    public func setRoutines(_ routines: [NamedRoutine]) {
+        send(EventType.routinesSet, RoutinesSet(routines: routines))
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
@@ -705,23 +714,41 @@ public final class ClientSession {
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.
         if framesHeld != nil { heldFrames(nil, since: 0) }
-        connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
-        send(EventType.mediaFrameMeta, f.meta)
+        if let bundled = MediaFrame.screen(ts: f.ts, seq: f.seq, jpeg: f.jpeg, meta: f.meta) {
+            connection.send(media: bundled)
+        } else {
+            connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
+            send(EventType.mediaFrameMeta, f.meta)
+        }
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
         events.frame(f)
-        refreshElements(seq: f.seq, mapping: f.mapping)
+        if f.changedRect?.isEmpty == true {
+            // A heartbeat carries the same pixels: no AX read, just advance
+            // the table's frame number once a table exists for this size.
+            noteUnchangedElements(seq: f.seq, mapping: f.mapping)
+        } else {
+            pendingUnchangedElements = nil  // a read for a changed frame covers it
+            refreshElements(seq: f.seq, mapping: f.mapping)
+        }
     }
 
     // MARK: element tables (ax.elements)
 
     var tables = ElementTableStore<AXNode>()
     var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int])?
+    var lastTableSeq: UInt32 = 0  // newest frame the table or an unchanged note covers
     var readingElements = false
     var pendingElements: (seq: UInt32, mapping: Mapping)?
+    var pendingUnchangedElements: (seq: UInt32, mapping: Mapping)?
     public private(set) var elementReads: [Double] = []  // ms per table read, for logs and benches
+    /// Reads the target app's AX tree for one frame; a seam for tests.
+    var elementReader: (String, ProcessIdentity?, Mapping) -> ([ElementEntry<AXNode>], Bool) = { target, bound, mapping in
+        let app = AXSearch.app(target: target, bound: bound)
+        return ElementReader.table(of: app, mapping: mapping)
+    }
 
     /// After each frame, read the target app's element table for it and send
     /// it when it changed (else a short `unchanged` note, so the brain knows
@@ -730,7 +757,7 @@ public final class ClientSession {
     /// of the process instance the capture is bound to). One read at a time;
     /// the newest frame waiting goes next.
     func refreshElements(seq: UInt32, mapping: Mapping) {
-        guard config.targetApp != nil, !stopped else { return }
+        guard let target = config.targetApp, !stopped else { return }
         let bound = capturer?.bound
         if config.isPrivate && bound == nil { return }
         if readingElements {
@@ -738,11 +765,10 @@ public final class ClientSession {
             return
         }
         readingElements = true
-        let target = config.targetApp
+        let reader = elementReader
         axWork.async { [weak self] in
             let t0 = Date()
-            let app = AXSearch.app(target: target, bound: bound)
-            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
+            let (entries, truncated) = reader(target, bound, mapping)
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -753,21 +779,54 @@ public final class ClientSession {
                 if let next = self.pendingElements {
                     self.pendingElements = nil
                     self.refreshElements(seq: next.seq, mapping: next.mapping)
+                } else if let hb = self.pendingUnchangedElements {
+                    self.pendingUnchangedElements = nil
+                    self.noteUnchangedElements(seq: hb.seq, mapping: hb.mapping)
                 }
             }
         }
+    }
+
+    /// A frame with the same pixels (changed_rect []): send the unchanged note
+    /// for the table the client already holds instead of reading AX again. A
+    /// first frame, a new frame size or a read already in flight still needs
+    /// the read (or waits for it) so the table names the newest frame.
+    func noteUnchangedElements(seq: UInt32, mapping: Mapping) {
+        guard config.targetApp != nil, !stopped else { return }
+        let bound = capturer?.bound
+        if config.isPrivate && bound == nil { return }
+        guard let last = lastTable, last.size == [mapping.shotW, mapping.shotH], connection.isOpen else {
+            refreshElements(seq: seq, mapping: mapping)
+            return
+        }
+        if readingElements {
+            pendingUnchangedElements = (seq, mapping)
+            return
+        }
+        sendUnchangedTable(seq: seq, mapping: mapping, table: last.id)
+    }
+
+    func sendUnchangedTable(seq: UInt32, mapping: Mapping, table: String) {
+        guard connection.isOpen, seq > lastTableSeq else { return }
+        lastTableSeq = seq
+        let size = [mapping.shotW, mapping.shotH]
+        send(EventType.axElements, AXElements(table: table, frameSeq: seq, frame: size, elements: nil, unchanged: true))
     }
 
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
         guard connection.isOpen else { return }
         let size = [mapping.shotW, mapping.shotH]
         if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
-            send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
+            let outSeq = max(seq, lastTableSeq)
+            lastTableSeq = outSeq
+            send(EventType.axElements, AXElements(table: last.id, frameSeq: outSeq, frame: size, elements: nil, unchanged: true))
             return
         }
         let id = tables.add(entries)
         lastTable = (id, entries, size)
-        send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: entries.map(\.info),
+        let outSeq = max(seq, lastTableSeq)
+        lastTableSeq = outSeq
+        send(EventType.axElements, AXElements(table: id, frameSeq: outSeq, frame: size, elements: entries.map(\.info),
                                               truncated: truncated ? true : nil))
     }
 
@@ -1273,9 +1332,11 @@ public final class ClientSession {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
             o.model.fly(to: CGPoint(x: g.x, y: g.y))
         }
+        let bursts = backend.mode != .dryRun ? capturer : nil
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            bursts?.burst()  // the stream asks for frames at burstFPS for the reaction
             let out = backend.execute(command, mapping: mapping)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
@@ -1298,9 +1359,11 @@ public final class ClientSession {
         if let o = overlay, let c = entry.snapshot.center, config.flyToTargets, !command.isShow {
             o.model.fly(to: CGPoint(x: c.x, y: c.y))
         }
+        let bursts = backend.mode != .dryRun && !command.isShow ? capturer : nil
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            bursts?.burst()  // the stream asks for frames at burstFPS for the reaction
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true)
             DispatchQueue.main.async {

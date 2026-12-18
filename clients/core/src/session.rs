@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
-use crate::media::{self, MediaKind};
+use crate::media;
 use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
@@ -320,8 +320,6 @@ impl<T: Transport> Client<T> {
         self.seq += 1;
         let seq = self.seq;
         let size = [frame.width, frame.height];
-        self.t
-            .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
         let private = plan.keep.is_some();
         let meta = FrameMeta {
             seq,
@@ -334,7 +332,9 @@ impl<T: Transport> Client<T> {
             windows: plan.windows,
             captured: Some(captured),
         };
-        self.send(ev::FRAME_META, &meta)?;
+        let meta_json = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
+        self.t
+            .send_binary(media::encode_screen_frame(self.now(), seq, &meta_json, &frame.jpeg))?;
         self.frames.push_back((
             seq,
             Mapping {

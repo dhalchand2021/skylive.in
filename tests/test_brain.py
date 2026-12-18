@@ -139,6 +139,7 @@ def test_rejected_lines_feed_back_and_risky_commands_are_flagged():
     scripts = ["click 99999 1\n", 'type "pay now"\ndone "x"\n']
     decider = FakeDecider({"risk": 4})
     brain, provider, backend, _ = make(scripts, decider=decider)
+    brain.gate.local_risk = False  # this case checks the decider's score, not the floor route
     result = asyncio.run(brain.run("t"))
     ctx2 = provider.calls[1]["messages"][1].content
     assert "rejected 'click 99999 1'" in ctx2
@@ -184,6 +185,15 @@ def test_step_done_verification_and_timing_table():
     assert any("step_done" in c["questions"] for c in decider.calls)
     table = timing_table(result.timings)
     assert "obs" in table and "done" in table
+
+
+def test_step_done_context_names_recent_actions():
+    brain, provider, backend, decider = make(['scroll 10 10 0 1\ndone "finished"\n'])
+    result = asyncio.run(brain.run("scroll the page"))
+    assert result.status == "done"
+    step = next(c for c in decider.calls if "step_done" in c["questions"])
+    assert "Recent actions: scroll" in step["text"]
+    assert "done" in step["text"]
 
 
 def test_no_commands_produces_feedback():

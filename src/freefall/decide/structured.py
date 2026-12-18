@@ -4,7 +4,7 @@ import json
 from time import perf_counter
 
 from ..providers.base import Message, Provider
-from .base import Answer, Question
+from .base import Answer, MalformedDecision, Question
 
 
 def validate(questions):
@@ -131,7 +131,10 @@ class StructuredDecider:
         raw = "".join(chunks).strip()
         if raw.startswith("```") and raw.endswith("```"):
             raw = raw[3:-3].removeprefix("json").strip()
-        return answers(questions, _rows(raw), self.name, start)
+        try:
+            return answers(questions, _rows(raw), self.name, start)
+        except (ValueError, TypeError, RecursionError):
+            raise MalformedDecision("Structured decider sent no usable answers") from None
 
 
 def create(spec_rest, config):

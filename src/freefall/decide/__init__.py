@@ -13,6 +13,10 @@ Specs:
                                  e.g. jev:openrouter:typesafe/jev-1.14
   nemotron[:<model>]             NVIDIA Nemotron 3.5 Decision on your own
                                  vLLM or SGLang server (text only, no key)
+  composite:<primary>|<fallback>[|...]
+                                 confidence-gated cascade; only uncertain
+                                 questions go to the next backend, e.g.
+                                 composite:jev:openrouter:typesafe/jev-1.14|openai:gpt-6-luna
 """
 
 from __future__ import annotations
@@ -40,6 +44,8 @@ DECIDERS: dict[str, str] = {
     "jev": "jev",
     "typesafe": "jev",
     "nemotron": "nemotron",
+    "composite": "composite",
+    "cascade": "composite",
 }
 
 

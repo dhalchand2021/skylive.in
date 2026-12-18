@@ -132,9 +132,12 @@ class EarlyTranscriber:
             self._silent = 0
             if self._snap_len is not None and self._valid:
                 # They went on talking, maybe softly: the early transcript is
-                # incomplete.
+                # incomplete. Drop the run now: a cloud request still in
+                # flight is aborted instead of finishing (and being billed)
+                # for a transcript that will never be used.
                 self._valid = False
                 self.stats.discarded += 1
+                self._drop_run()
         if (
             self._heard
             and self._silent * 1000 >= self.pause_ms * self.rate
@@ -153,6 +156,18 @@ class EarlyTranscriber:
         self.stats.started += 1
         self._task = loop.create_task(self.stt.transcribe(pcm, self.rate))
 
+    def _drop_run(self) -> None:
+        task = self._task
+        self._task = None
+        if task is None:
+            return
+        if task.done():
+            if not task.cancelled():
+                task.exception()  # retrieved: no "never retrieved" warning
+        else:
+            task.cancel()
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+
     async def take(self) -> str | None:
         """The early transcript when it covers everything that was said, else None.
 
@@ -163,8 +178,9 @@ class EarlyTranscriber:
         if task is None:
             return None
         if not valid:
-            # Superseded. A local model cannot be interrupted mid-run (it holds
-            # one lock), so the full transcription simply queues behind it.
+            # Superseded (usually already dropped in feed()). A local model
+            # cannot be interrupted mid-run (it holds one lock), so the full
+            # transcription simply queues behind it.
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             return None

@@ -85,6 +85,7 @@ def _drop_thinking_for_retry(payload: dict, exc: ProviderError) -> bool:
 
 
 class GeminiProvider:
+    supports_speculation = True
     supports_images = True
     supports_audio_in = True  # via inline audio parts; the MVP streams text only
     # Gemini writes points on a 0-1000 grid whatever the prompt asks; the brain

@@ -1,8 +1,10 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
+import sys
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -17,6 +19,7 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
+from ..redact import redact
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
 
@@ -137,6 +140,8 @@ class WireGate(SafetyGate):
             confirmations=getattr(session, "confirmations", True),
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
+            local_risk=cfg.risk_local,
+            cache=getattr(session, "risk_cache", None) if cfg.risk_cache else None,
         )
 
         self.held = session.held
@@ -288,7 +293,7 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        if await asyncio.to_thread(stale, cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
@@ -304,7 +309,7 @@ class WireSink(Executor):
         if cmd.verb == "copy":
             # The picture is cut from the frame the model looked at, so it is
             # exactly what it asked for and nothing the client did not send.
-            image = crop_png(frame, cmd.args)
+            image = await asyncio.to_thread(crop_png, frame, cmd.args)
             if image is None:
                 return ExecResult(cmd, error="bad_command: nothing to copy in that region")
             item["image"] = image
@@ -366,6 +371,16 @@ class WireSink(Executor):
 # unknown still stops the task, and so does every refusal in Drive mode, where
 # the real pointer and keyboard are in play.
 RECOVERY_HINTS = {
+    "no_frame_mapping": "that frame was no longer current, so the line did not run. Look at the new screenshot "
+    "and act again from what it shows.",
+    "selection_unverified": "the select-all could not be confirmed, so nothing was replaced. Click the field and "
+    "select or retype the text in a simpler way.",
+    "replacement_unverified": "the new text could not be confirmed in the field. Check the screenshot and retype it "
+    "or click the field first.",
+    "bad_command": "that line could not be run as written. Rewrite it using the command grammar, with no extra "
+    "arguments or text.",
+    "ax_focus_failed": "the control refused keyboard focus, so nothing was typed or pressed. Click the field or use "
+    "press #N on a listed control instead.",
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
@@ -496,6 +511,16 @@ class SessionBrain(Brain):
             el["dialog"] = context
         return el
 
+    def _stop_reason(self, cmd, timing, error) -> str:
+        """Plain, redacted wording for why this line stopped the task."""
+        if error:
+            detail = " ".join(redact(str(error)).split())[:160]
+            return f"{cmd.verb} failed: {detail}" if detail else f"{cmd.verb} failed"
+        if timing.extra.get("verdict") == "deny":
+            detail = " ".join(redact(str(timing.extra.get("verdict_reason") or "refused")).split())[:160]
+            return f"{cmd.verb} denied: {detail}" if detail else f"{cmd.verb} denied"
+        return "command failed or denied"
+
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
@@ -563,8 +588,15 @@ class SessionBrain(Brain):
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+                print(
+                    f"task step refused, planner told: {self._stop_reason(cmd, timing, error)}",
+                    file=sys.stderr,
+                    flush=True,
+                )
             else:
-                self.killswitch.trigger("command failed or denied")
+                why = self._stop_reason(cmd, timing, error)
+                print(f"task stopped: {why}", file=sys.stderr, flush=True)
+                self.killswitch.trigger(why)
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:

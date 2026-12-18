@@ -626,6 +626,68 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
     return out
 
 
+def scale_from_view(cmd: Command, view_width: int, view_height: int, width: int, height: int) -> Command:
+    """Convert a command written in pixels of a scaled screenshot view (the
+    smaller image the planner saw) to the frame's own pixels. Points scale per
+    axis, box/inspect sizes per axis, circle radii by the mean; scroll amounts
+    stay as they are (they are amounts, not places). Element-id commands carry
+    no coordinates and pass through."""
+    if (view_width, view_height) == (width, height) or not (view_width > 0 and view_height > 0):
+        return cmd
+    sx, sy = width / view_width, height / view_height
+    mean = (sx + sy) / 2
+
+    def px(v: int, s: float, limit: int) -> int:
+        return min(limit - 1, max(0, round(v * s)))
+
+    def length(v: int, s: float) -> int:
+        return max(0, round(v * s))
+
+    if cmd.verb in draw.ALL_DRAW_VERBS:
+        if cmd.verb not in draw.DRAW_VERBS:
+            return cmd  # element shapes carry no coordinates
+        a = dict(cmd.args)
+        for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
+            if kx in a:
+                a[kx], a[ky] = px(a[kx], sx, width), px(a[ky], sy, height)
+        if "w" in a:
+            a["w"] = min(length(a["w"], sx), width - a["x"])
+            a["h"] = min(length(a["h"], sy), height - a["y"])
+        if "r" in a:
+            a["r"] = length(a["r"], mean)
+        if "pts" in a:
+            a["pts"] = [[px(x, sx, width), px(y, sy, height)] for x, y in a["pts"]]
+        if "moves" in a:
+            # Scale each endpoint before taking differences, so rounding does
+            # not make a long stroke drift from its intended path.
+            vx, vy = cmd.args["x"], cmd.args["y"]
+            x, y = a["x"], a["y"]
+            moves = []
+            for dx, dy in cmd.args["moves"]:
+                vx, vy = vx + dx, vy + dy
+                nx, ny = px(vx, sx, width), px(vy, sy, height)
+                moves.append([nx - x, ny - y])
+                x, y = nx, ny
+            a["moves"] = moves
+        out = Command(cmd.verb, a, cmd.raw, cmd.index, source=cmd.source or cmd.raw)
+        out.raw = draw.format_line(out)
+        return out
+    if cmd.verb not in COORD_VERBS:
+        return cmd
+    a = dict(cmd.args)
+    for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
+        if kx in a:
+            a[kx], a[ky] = px(a[kx], sx, width), px(a[ky], sy, height)
+    if cmd.verb in RECT_VERBS:
+        a["w"] = min(length(a["w"], sx), width - a["x"])
+        a["h"] = min(length(a["h"], sy), height - a["y"])
+    if cmd.verb == "circle":
+        a["r"] = length(a["r"], mean)
+    out = Command(cmd.verb, a, cmd.raw, cmd.index, source=cmd.source or cmd.raw)
+    out.raw = format_command(out)
+    return out
+
+
 @dataclass
 class LineParser:
     """Feed streamed text; get complete, validated commands back immediately.

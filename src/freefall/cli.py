@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__, app_status
-from .config import Config, ConfigError, load_config, split_spec
+from .config import Config, ConfigError, composite_parts, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -113,7 +113,24 @@ def _config_from_args(args) -> Config:
 
 
 def _key_vendor(spec: str) -> str | None:
-    """The vendor whose key a spec needs (None = no key needed)."""
+    """The vendor whose key a spec needs (None = no key needed).
+    For a composite decider this is its first keyed backend."""
+    vendors = _key_vendors(spec)
+    return vendors[0] if vendors else None
+
+
+def _key_vendors(spec: str) -> list[str]:
+    """Every vendor whose key `spec` needs, in order."""
+    if split_spec(spec)[0] in {"composite", "cascade"}:
+        parts = composite_parts(spec)
+        if parts is None:
+            return []
+        vendors: list[str] = []
+        for part in parts:
+            for vendor in _key_vendors(part):
+                if vendor not in vendors:
+                    vendors.append(vendor)
+        return vendors
     vendor, rest = split_spec(spec)
     if vendor in {
         "local",
@@ -133,12 +150,12 @@ def _key_vendor(spec: str) -> str | None:
         "canary",
         "whisper",
     }:
-        return None
+        return []
     if vendor == "structured":
-        return _key_vendor(rest)
+        return _key_vendors(rest)
     if vendor in {"jev", "typesafe"} and rest.startswith("openrouter:"):
-        return "openrouter"
-    return {
+        return ["openrouter"]
+    key_var = {
         "openai-decisions": "openai",
         "decisions": "openai",
         "jev": "typesafe",
@@ -154,11 +171,11 @@ def _key_vendor(spec: str) -> str | None:
         "qwen": "dashscope",
         "qwen-omni": "dashscope",
     }.get(vendor, vendor)
+    return [key_var] if key_var else []
 
 
 def _vendor_has_key(cfg: Config, spec: str) -> bool:
-    key_vendor = _key_vendor(spec)
-    return key_vendor is None or cfg.api_key(key_vendor) is not None
+    return all(cfg.api_key(vendor) is not None for vendor in _key_vendors(spec))
 
 
 # ---------------------------------------------------------------------- doctor
@@ -625,7 +642,8 @@ def doctor_notes(cfg: Config) -> list[str]:
     notes = []
     if not _vendor_has_key(cfg, cfg.decider):
         # The variable this checker reads (GEMINI_API_KEY for gemini-decision).
-        vendor = _key_vendor(cfg.decider) or "openai"
+        vendor = next((v for v in _key_vendors(cfg.decider) if cfg.api_key(v) is None), None)
+        vendor = vendor or _key_vendor(cfg.decider) or "openai"
         env = (cfg.key_envs.get(vendor) or [KEY_ENV_FOR.get(vendor, "OPENAI_API_KEY")])[0]
         notes.append(
             f"The safety checker {cfg.decider} has no key, so Freefall uses the offline 'local' checker. "
@@ -908,6 +926,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .providers import get_provider
     from .providers._http import aclose_all
     from .safety import KillSwitch, SafetyGate, terminal_confirm
+    from .safety.risk_cache import DecisionCache
     from .tasks import TaskStore
     from .telemetry import Telemetry
 
@@ -982,6 +1001,8 @@ async def _run_async(args, cfg: Config) -> int:
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
         fast_path=cfg.risk_fast_path,
+        local_risk=cfg.risk_local,
+        cache=DecisionCache() if cfg.risk_cache else None,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
@@ -1008,6 +1029,9 @@ async def _run_async(args, cfg: Config) -> int:
             max_seconds=cfg.max_seconds,
             max_tokens=cfg.max_tokens,
             frames_per_turn=cfg.frames_per_turn,
+            planner_max_edge=cfg.planner_max_edge,
+            speculate=cfg.speculate,
+            speculate_max_calls=cfg.speculate_max_calls,
             app_response_timeout_s=cfg.app_response_timeout_s,
             coordinate_space=cfg.coordinate_space,
             language=cfg.stt_language,
@@ -1471,7 +1495,10 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:anthropic/claude-haiku-5.5")
     r.add_argument(
         "--decider",
-        help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | jev | nemotron",
+        help=(
+            "local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | "
+            "jev | nemotron | composite:<primary>|<fallback>"
+        ),
     )
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")

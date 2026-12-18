@@ -11,7 +11,7 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                            "DEEPSEEK_API_KEY"])
+                                            "DEEPSEEK_API_KEY", "TYPESAFE_API_KEY"])
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
@@ -25,6 +25,24 @@ import Testing
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
     }
 
+    @Test func aJevDeciderGetsItsKeyWithoutBeingThePlanner() {
+        // Direct Jev: the brain needs TYPESAFE_API_KEY, not a planner key.
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x", decider: "jev")
+            == ["GEMINI_API_KEY", "OPENAI_API_KEY", "TYPESAFE_API_KEY"])
+        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x", decider: "jev:jev-1.14")
+            == ["OPENAI_API_KEY", "TYPESAFE_API_KEY"])
+        // Jev through OpenRouter uses the OpenRouter key.
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x",
+                                             decider: "jev:openrouter:typesafe/jev-1.14")
+            == ["GEMINI_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"])
+        // Composite and structured specs add every backend's key.
+        #expect(BrainLaunch.deciderKeyAccounts("composite:jev|openai:gpt-6-luna") == ["TYPESAFE_API_KEY", "OPENAI_API_KEY"])
+        #expect(BrainLaunch.deciderKeyAccounts("structured:anthropic:claude-haiku-5-5") == ["ANTHROPIC_API_KEY"])
+        // Unrelated deciders add nothing.
+        #expect(BrainLaunch.deciderKeyAccounts("local") == [] && BrainLaunch.deciderKeyAccounts(nil) == [])
+        #expect(BrainLaunch.deciderKeyAccounts("nemotron") == [])
+    }
+
     @Test func childEnvironmentCarriesKeychainKeysAndStripsInheritedOnes() {
         // public #1220 (with #1250): only keys saved in the app reach its brain.
         let base = ["PATH": "/usr/bin", "OPENAI_API_KEY": "inherited", "openai_api_key": "lower",
@@ -35,6 +53,9 @@ import Testing
         #expect(env["OPENROUTER_API_KEY"] == Self.fake)  // saved in the Keychain: still reaches the brain
         #expect(env["OPENAI_API_KEY"] == nil)  // inherited, and an empty Keychain value adds nothing
         #expect(env["openai_api_key"] == nil && env["ANTHROPIC_API_KEY"] == nil && env["TYPESAFE_API_KEY"] == nil)
+        // A saved Jev key in the Keychain reaches the brain like any other saved key.
+        let jev = BrainLaunch.childEnvironment(base: base, keys: ["TYPESAFE_API_KEY": "saved-t"])
+        #expect(jev["TYPESAFE_API_KEY"] == "saved-t" && jev["FREEFALL_APP_KEYS"] == "TYPESAFE_API_KEY")
         // Not a model key: the user's own pointer server and other settings stay.
         #expect(env["FREEFALL_DEXTER_KEY"] == "own-server" && env["FREEFALL_PROVIDER"] == "ollama:m")
         #expect(env["FREEFALL_APP_KEYS"] == "OPENROUTER_API_KEY")

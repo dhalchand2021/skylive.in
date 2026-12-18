@@ -36,6 +36,9 @@ struct PopoverView: View {
             if let offer = state.modelOffer {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
+            if let offer = state.routineOffer {
+                routineOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
+            }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
             if let note = state.talkMovedNote ?? state.shortcutNote {
@@ -106,6 +109,44 @@ struct PopoverView: View {
             if failed { Button("Retry") { state.connect() }.buttonStyle(LinkButton()) }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// A completed task in Private mode can be saved as a routine. The user
+    /// reviews the name and steps before it leaves the Mac on the next request.
+    func routineOffer(_ offer: RoutineOffer) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "repeat").font(.system(size: 11, weight: .semibold)).foregroundStyle(P.canopy)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Save this task as a routine?").font(T.label).foregroundStyle(P.ink)
+                    Text("\(offer.plan.request) in \(offer.plan.target)").font(T.caption).foregroundStyle(P.ink2).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+            ForEach(Array(offer.plan.stepsSummary.prefix(3).enumerated()), id: \.offset) { _, line in
+                Text("• " + line).font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+            }
+            if offer.plan.stepsSummary.count > 3 {
+                Text("and \(offer.plan.stepsSummary.count - 3) more").font(T.caption).foregroundStyle(P.ink3)
+            }
+            HStack(spacing: 8) {
+                TextField("Routine name", text: $state.routineOfferName)
+                    .textFieldStyle(.roundedBorder)
+                    .font(T.callout)
+                    .onSubmit { state.saveRoutineOffer() }
+                Button("Save") { state.saveRoutineOffer() }.buttonStyle(PrimaryButton())
+                Button("Not now") { state.dismissRoutineOffer() }.buttonStyle(LinkButton())
+            }
+            if let note = state.routineNote {
+                Text(note).font(T.caption).foregroundStyle(P.cutaway).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.canopy.opacity(0.35), lineWidth: 1))
+        .accessibilityElement(children: .contain)
     }
 
     /// The selected model cannot do real work (the Demo model, or no key):

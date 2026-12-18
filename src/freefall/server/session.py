@@ -15,11 +15,12 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import draw, instant, instant_router, routine_router
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
+from ..audio.streaming import supports_streaming
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
@@ -37,6 +38,7 @@ from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
+from ..safety.risk_cache import DecisionCache
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -45,6 +47,67 @@ from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, 
 from . import routines
 
 HEADER = struct.Struct(">BdI")
+# Kind 4: a screen frame whose FrameMeta travels inside the same binary
+# message: [4 bytes uint32 BE meta length][meta JSON UTF-8][JPEG bytes].
+# Kind 1 + the media.frame.meta event remain accepted for older clients.
+FRAME_META_KIND = 4
+META_LEN = struct.Struct(">I")
+META_KEYS = ("display", "scale", "changed_rect", "region", "windows")
+
+
+def frame_meta_fields(d: dict, client_ts) -> dict:
+    """The validated part of a client FrameMeta the brain keeps, plus
+    `meta_received`. Raises ValueError on malformed fields; a `display` that
+    is not an id, or `captured` later than the frame's own ts, is refused (the
+    capture time is ignored, as before)."""
+    if "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF):
+        raise ValueError("invalid frame metadata")
+    out = {k: d[k] for k in META_KEYS if k in d}
+    cap = d.get("captured")
+    if (
+        isinstance(cap, (int, float))
+        and not isinstance(cap, bool)
+        and math.isfinite(cap)
+        and isinstance(client_ts, (int, float))
+        and cap <= client_ts
+    ):
+        out["captured"] = float(cap)
+    out["meta_received"] = True
+    return out
+
+
+def bundled_frame(raw: bytes, seq: int, ts: float) -> tuple[dict, bytes]:
+    """Split a kind-4 frame payload into (validated FrameMeta fields, JPEG).
+    Raises ValueError on a malformed length, JSON or matching `seq`."""
+    if len(raw) < META_LEN.size:
+        raise ValueError("invalid frame metadata")
+    (n,) = META_LEN.unpack_from(raw)
+    if n > len(raw) - META_LEN.size:
+        raise ValueError("invalid frame metadata")
+    try:
+        d = json.loads(raw[META_LEN.size : META_LEN.size + n])
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError("invalid frame metadata") from None
+    if not isinstance(d, dict) or type(d.get("seq")) is not int or d["seq"] != seq:
+        raise ValueError("invalid frame metadata")
+    return frame_meta_fields(d, ts), raw[META_LEN.size + n :]
+
+
+def jpeg_size(payload: bytes) -> tuple[int, int]:
+    """Validate one JPEG frame and return its (width, height). A full decode,
+    so a corrupt frame is refused here; receive_media() runs it on a worker
+    thread. Raises like the synchronous path did."""
+    try:
+        image = Image.open(BytesIO(payload), formats=["JPEG"])
+    except Image.DecompressionBombError as exc:
+        raise ValueError("frame too large") from exc
+    with image as im:
+        if im.width * im.height > 16000000:
+            raise ValueError("frame too large")
+        im.load()
+        return im.size
+
+
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
@@ -301,6 +364,8 @@ class Session:
         self.focus_moved_t = 0.0
         self.focus_moved_serial = 0
         self.held = set()
+        # Decider risk answers for identical question + frame bytes (safety/risk_cache.py).
+        self.risk_cache = DecisionCache()
         # Text typed since the last Return, for the whole session: every task,
         # MCP act and Live act gets a fresh gate, and a command typed in one
         # and run by a Return in the next is still checked (gate.TypedLine).
@@ -315,6 +380,10 @@ class Session:
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
+        self.live_warm = None  # a connected live backend waiting for live.start (warm live)
+        self.live_warm_spec = None  # the candidate spec it connected as
+        self.live_warming = None  # the task connecting the warm live backend
+        self.live_warm_expiry = None  # closes an unused warm live backend
         self.display = 0
         self.live = None
         # Live start attempts so far: a late stop of an older Live reports its
@@ -507,6 +576,14 @@ class Session:
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
+        if (
+            self.live_warming is None
+            and "live" in self.capabilities
+            and getattr(self.cfg, "live_warm", True)
+            and self.cfg.live_warm_seconds > 0
+            and self.live is None
+        ):
+            self.live_warming = asyncio.create_task(self.warm_live())
 
     async def warm_provider(self):
         """Get the configured planner ready while the user is still speaking:
@@ -521,11 +598,17 @@ class Session:
         except Exception as exc:
             log(f"provider warm-up skipped: {type(exc).__name__}")
 
-    def media(self, msg):
+    def media(self, msg, dims: tuple[int, int] | None = None):
+        """Handle one binary frame or audio message. `dims`: the validated
+        size of a fresh JPEG already decoded on a worker thread by
+        receive_media(); direct (synchronous) callers leave it None."""
         kind, ts, seq = HEADER.unpack_from(msg)
         if not math.isfinite(ts) or ts < 0:
             raise ValueError("invalid timestamp")
         payload = msg[HEADER.size :]
+        bundled = None
+        if kind == FRAME_META_KIND:
+            bundled, payload = bundled_frame(payload, seq, ts)
         if kind == 2 and self.live is not None:
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
@@ -546,7 +629,7 @@ class Session:
             self.audio.extend(payload)
             self.feed_early(payload)
             return
-        if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
+        if kind not in (1, FRAME_META_KIND) or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
         # An exact heartbeat can share the last accepted JPEG and its decoded
         # dimensions. The privacy mask and observation time can still change.
@@ -554,16 +637,10 @@ class Session:
         previous = self._validated_jpeg
         if previous is not None and payload == previous[0]:
             payload, w, h = previous
+        elif dims is not None:
+            w, h = dims
         else:
-            try:
-                image = Image.open(BytesIO(payload), formats=["JPEG"])
-            except Image.DecompressionBombError as exc:
-                raise ValueError("frame too large") from exc
-            with image as im:
-                if im.width * im.height > 16000000:
-                    raise ValueError("frame too large")
-                im.load()
-                w, h = im.size
+            w, h = jpeg_size(payload)
         if self.frame_guard is not None and not self.frame_guard(payload):
             # Dropped before the ring, so no model ever sees it. A tripped
             # guard ends Live and any task at once; a frame of a new size
@@ -587,6 +664,8 @@ class Session:
         meta = {"client_ts": ts, "display": self.display}
         if self._frame_generation:
             meta["hold_generation"] = self._frame_generation if self.frames_held is None else -1
+        if bundled is not None:
+            meta.update(bundled)  # already here: no separate frame meta event to wait for
         self.ring.push(
             Frame(
                 payload,
@@ -612,9 +691,20 @@ class Session:
     def feed_early(self, payload):
         if self.early is None:
             try:
-                if not early_enabled(self.cfg):
+                if self.cfg.stt_early == "off":
                     return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                streaming = supports_streaming(self.cfg.stt)
+                if not (streaming or early_enabled(self.cfg)):
+                    return
+                stt = make_stt(self.cfg.stt, self.cfg)
+                factory = getattr(stt, "streaming_turn", None)
+                if callable(factory):
+                    # The streaming STT transcribes as the audio arrives, so at
+                    # release only the commit and the tail of the transcript
+                    # wait; no second cloud call when the speaker resumes.
+                    self.early = factory(24000)
+                else:
+                    self.early = EarlyTranscriber(stt, 24000)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
@@ -726,9 +816,31 @@ class Session:
         log(f"push to talk: {short} {redact(detail)}" if detail != short else f"push to talk: {short}")
         await self.emit("error", code="audio", message=short, **({"speech_fallback": True} if fallback else {}))
 
+    async def receive_media(self, msg: bytes) -> None:
+        """The binary path of receive(): audio chunks, invalid headers and
+        exact heartbeat repeats stay synchronous; a fresh JPEG's validation
+        decode runs on a worker thread so one frame never stalls the event
+        loop (audio, acks, other sessions)."""
+        kind, ts, seq = HEADER.unpack_from(msg)
+        payload = msg[HEADER.size :]
+        if kind == FRAME_META_KIND:
+            # Validate the whole message before handing anything to a worker;
+            # the JPEG that the thread will decode is the rest after the meta.
+            if not math.isfinite(ts) or ts < 0:
+                raise ValueError("invalid timestamp")
+            payload = bundled_frame(payload, seq, ts)[1]
+        previous = self._validated_jpeg
+        duplicate = previous is not None and payload == previous[0]
+        newest = self.ring.newest()
+        stale_seq = newest is not None and seq <= newest.seq
+        dims = None
+        if kind in (1, FRAME_META_KIND) and math.isfinite(ts) and ts >= 0 and not duplicate and not stale_seq:
+            dims = await asyncio.to_thread(jpeg_size, bytes(payload))
+        self.media(msg, dims=dims)
+
     async def receive(self, msg):
         if isinstance(msg, bytes):
-            self.media(msg)
+            await self.receive_media(msg)
             return
         event = json.loads(msg)
         d = event["data"]
@@ -736,31 +848,17 @@ class Session:
             raise ValueError("invalid event data")
         match event["type"]:
             case "media.frame.meta":
-                if type(d["seq"]) is not int or (
-                    "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
-                ):
+                # Legacy path: a client that sends its JPEG as kind 1 and this
+                # event separately. New clients bundle the meta in kind 4.
+                if type(d["seq"]) is not int:
                     raise ValueError("invalid frame metadata")
+                frame_meta_fields(d, None)  # validates display up front, as before
                 for f in self.ring.latest(self.cfg.ring_size):
                     if f.seq == d["seq"]:
-                        f.meta.update(
-                            {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
-                        )
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
                         # _settle trusts it to place the frame after an input.
-                        cap = d.get("captured")
-                        ts = f.meta.get("client_ts")
-                        if (
-                            isinstance(cap, (int, float))
-                            and not isinstance(cap, bool)
-                            and math.isfinite(cap)
-                            and isinstance(ts, (int, float))
-                            and cap <= ts
-                        ):
-                            f.meta["captured"] = float(cap)
-                        # The JPEG comes first: until this arrives, _settle
-                        # cannot tell whether the frame says when it was captured.
-                        f.meta["meta_received"] = True
+                        f.meta.update(frame_meta_fields(d, f.meta.get("client_ts")))
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
@@ -1016,6 +1114,9 @@ class Session:
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
+                planner_max_edge=cfg.planner_max_edge,
+                speculate=cfg.speculate,
+                speculate_max_calls=cfg.speculate_max_calls,
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
                 language=cfg.stt_language,
@@ -1086,12 +1187,12 @@ class Session:
 
     def require_key(self, spec):
         """Raise MissingKey when `spec` needs an API key that is not set."""
-        from ..cli import _key_vendor
+        from ..cli import _key_vendors
 
-        vendor = _key_vendor(spec)
-        if vendor is not None and self.cfg.api_key(vendor) is None:
-            envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
-            raise MissingKey(vendor, envs[0], self.platform)
+        for vendor in _key_vendors(spec):
+            if self.cfg.api_key(vendor) is None:
+                envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
+                raise MissingKey(vendor, envs[0], self.platform)
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,
@@ -1119,8 +1220,16 @@ class Session:
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
+            if intent is None and self.cfg.instant_router:
+                intent = await self.route_instant(text, app, decider)
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
+            if intent is None and user and self.routines and self.cfg.routine_router:
+                routine = await self.route_routine(text, decider)
+                if routine and (
+                    not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
+                ):
+                    raise ValueError("share the routine's target app in an acting mode or dry-run")
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1320,6 +1429,39 @@ class Session:
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
+    async def route_routine(self, text, decider=None):
+        """The semantic routine router: one fast choice decision maps a natural
+        request onto a registered routine, or None for the planner. Never
+        raises: any failure sends the request to the planner as before."""
+        try:
+            decision = get_decider(decider or self.cfg.decider, self.cfg)
+        except Exception:
+            return None
+        return await routine_router.route(
+            decision,
+            self.routines,
+            text,
+            timeout_s=self.cfg.routine_router_timeout_s,
+        )
+
+    async def route_instant(self, text, app=None, decider=None):
+        """The semantic instant router: one fast choice decision maps a short
+        natural-language command onto an Intent the grammar could plan, or
+        None for the planner. Never raises: any failure sends the request to
+        the planner as before."""
+        try:
+            decision = get_decider(decider or self.cfg.decider, self.cfg)
+        except Exception:
+            return None
+        return await instant_router.route(
+            decision,
+            text,
+            app=app,
+            platform=self.platform,
+            pointer_known=self.request_pointer is not None,
+            timeout_s=self.cfg.instant_router_timeout_s,
+        )
+
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
         self.mode = mode or self.mode
@@ -1425,6 +1567,91 @@ class Session:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
+    async def warm_live(self):
+        """Open the configured Live provider's session before the user turns
+        Live on: `live_start` adopts this connected backend, so toggling Live
+        skips the WebSocket connect and session setup handshake. Only the
+        static system prompt and tool definitions go to the provider; no audio
+        or screen frame is sent. An unused session is closed after
+        `live_warm_seconds`. Failures are left for live.start to report."""
+        from ..live import LIVE_PROMPT, TOOLS, fallbacks, make_backend
+
+        cfg = self.cfg
+        spec = cfg.live_provider
+        if self.live is not None or self.guard_tripped():
+            return
+        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+            return  # Live is off while voice stays on this Mac
+        for candidate in (spec, *fallbacks(spec)):
+            backend = None
+            try:
+                backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
+                await backend.connect(LIVE_PROMPT, TOOLS)
+            except asyncio.CancelledError:
+                if backend is not None:
+                    with suppress(Exception):
+                        await backend.close()
+                raise
+            except Exception as exc:
+                log(f"live warm-up skipped ({redact(candidate)}): {type(exc).__name__}")
+                if backend is not None:
+                    with suppress(Exception):
+                        await backend.close()
+                continue
+            if self.live is not None or self.live_warming is not asyncio.current_task():
+                await backend.close()
+                return
+            self.live_warm, self.live_warm_spec = backend, candidate
+            self.live_warm_expiry = asyncio.create_task(self._expire_warm_live(backend))
+            return
+
+    async def _expire_warm_live(self, backend):
+        try:
+            await asyncio.sleep(self.cfg.live_warm_seconds)
+        except asyncio.CancelledError:
+            raise
+        if self.live_warm is backend:
+            self.live_warm = None
+            self.live_warm_spec = None
+            with suppress(Exception):
+                await backend.close()
+
+    async def _drop_warm_live(self):
+        """Close and forget any warm live backend (not adopted)."""
+        task, self.live_warming = self.live_warming, None
+        expiry, self.live_warm_expiry = self.live_warm_expiry, None
+        backend, self.live_warm, self.live_warm_spec = self.live_warm, None, None
+        if expiry is not None and not expiry.done() and expiry is not asyncio.current_task():
+            expiry.cancel()
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+        if task is not None and task is not asyncio.current_task() and task.done() and not task.cancelled():
+            task.exception()
+        if backend is not None:
+            with suppress(Exception):
+                await backend.close()
+
+    async def _adopt_warm_live(self, candidate):
+        """The pre-connected backend for `candidate`, if one was warmed. Waits
+        for a warm connect already in flight so a quick Live toggle reuses it
+        instead of opening a second socket."""
+        task = self.live_warming
+        if task is not None and not task.done() and self.live_warm is None and self.live_warm_spec is None:
+            # A warm attempt is still connecting; wait for it (bounded) unless
+            # it is warming a different provider than the one asked for.
+            if self.cfg.live_provider == candidate:
+                with suppress(Exception):
+                    async with asyncio.timeout(15):
+                        await asyncio.shield(task)
+        if self.live_warm is not None and self.live_warm_spec == candidate:
+            backend, self.live_warm, self.live_warm_spec = self.live_warm, None, None
+            self.live_warming = None
+            expiry, self.live_warm_expiry = self.live_warm_expiry, None
+            if expiry is not None and not expiry.done() and expiry is not asyncio.current_task():
+                expiry.cancel()
+            return backend
+        return None
+
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
 
@@ -1468,11 +1695,19 @@ class Session:
                 except ValueError:
                     continue
             candidates.append(alt)
+        warmed = self.live_warm_spec
+        if (self.live_warming is not None or warmed is not None) and (warmed or cfg.live_provider) not in candidates:
+            await self._drop_warm_live()  # warming another provider: not for this start
         first_reason = ""
         for n, candidate in enumerate(candidates):
             backend = None
+            preconnected = False
             try:
-                backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
+                backend = await self._adopt_warm_live(candidate)
+                if backend is not None:
+                    preconnected = True
+                else:
+                    backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
                 grounder = None
                 if cfg.grounder:
                     try:
@@ -1484,7 +1719,7 @@ class Session:
                 elements = self.elements if self.target_app and not self.local else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
                 agent = LiveAgent(self, backend, resolver, decider, speak=speak)
-                await agent.start()
+                await agent.start(preconnected=preconnected)
                 break
             except Exception as exc:
                 # Say why (no key, a dead proxy) instead of a bare "cannot start".
@@ -1503,6 +1738,7 @@ class Session:
         if n:
             log(f"Live: {redact(spec)} did not connect; using {backend.name} (same company)")
         self.live = agent
+        await self._drop_warm_live()  # another provider connected cold: the warm one is not needed
         self.drop_audio()
         self.audio_overflow = False
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
@@ -1686,6 +1922,7 @@ class Session:
             cleanup.callback(self.tasks.close)
             if self.capture:
                 cleanup.callback(self.capture.stop)
+            cleanup.push_async_callback(self._drop_warm_live)
             cleanup.push_async_callback(self.live_stop, notify=False)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client

@@ -64,9 +64,25 @@ def test_anthropic_stream(mock, monkeypatch):
     assert "".join(collect(p)) == "click 1 2\n"
     body = json.loads(seen[0].content)
     assert seen[0].headers["x-api-key"] == "k"
-    assert body["system"] == "sys" and body["stream"] is True
+    assert body["system"] == [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]
+    assert body["stream"] is True
     assert body["messages"][0]["content"][0]["type"] == "image"
     assert p.timing.input_tokens == 12 and p.timing.first_token_at is not None
+
+
+def test_openrouter_claude_marks_the_system_prompt_for_caching():
+    from freefall.providers.openrouter import OpenRouterProvider
+
+    claude = OpenRouterProvider("anthropic/claude-haiku-5.5", "k", "https://openrouter.ai/api/v1")
+    body = claude.payload(MSGS, [], 50)
+    assert body["messages"][0] == {
+        "role": "system",
+        "content": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}],
+    }
+    # Other vendors on OpenRouter keep a plain system string (they cache
+    # automatically or not at all; unknown content-block fields could 400).
+    other = OpenRouterProvider("meta/llama-4-scout", "k", "https://openrouter.ai/api/v1")
+    assert other.payload(MSGS, [], 50)["messages"][0] == {"role": "system", "content": "sys"}
 
 
 def test_gemini_stream(mock, monkeypatch):

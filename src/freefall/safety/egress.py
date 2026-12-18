@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from ..config import Config, _is_loopback, split_spec
+from ..config import Config, _is_loopback, composite_parts, split_spec
 
 # Deciders that never call out: the offline keyword check and the test fake.
 OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
@@ -50,6 +50,9 @@ def is_local(kind: str, spec: str, cfg: Config) -> bool:
     """True when `spec` keeps everything on this computer."""
     vendor, rest = split_spec(spec)
     if kind == "decider":
+        parts = composite_parts(spec)
+        if parts is not None:
+            return all(is_local("decider", part, cfg) for part in parts)
         if vendor in OFFLINE_DECIDERS:
             return True
         if vendor == "structured":  # structured:<provider spec>
@@ -146,6 +149,9 @@ def check(kind: str, spec: object, cfg: Config) -> str:
     spec = spec.strip()
     allowed = [s for s in configured(kind, cfg) if isinstance(s, str) and s.strip()]
     if any(_same(spec, a) for a in allowed) or is_local(kind, spec, cfg):
+        return spec
+    parts = composite_parts(spec) if kind == "decider" else None
+    if parts and all(any(_same(part, a) for a in allowed) or is_local(kind, part, cfg) for part in parts):
         return spec
     setting = "allowed_deciders" if kind == "decider" else "allowed_providers"
     raise ValueError(

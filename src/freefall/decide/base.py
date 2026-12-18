@@ -3,7 +3,8 @@
 Backends: OpenAI Decisions API (`openai:<model>`), Google's Gemini Decisions
 API (`gemini-decision[:<model>]`), structured output on any
 provider (`structured:<provider spec>`), TypeSafe Jev (`jev:...`), Nemotron
-Decision on your own server (`nemotron[:<model>]`), and the
+Decision on your own server (`nemotron[:<model>]`), the confidence-gated
+cascade (`composite:<primary>|<fallback>` in `decide/composite.py`) and the
 offline `local` heuristic decider in `decide/local.py`.
 
 Adapter convention: each backend module exposes
