@@ -189,6 +189,32 @@ def test_proxy_passwords_in_use_are_scrubbed_anywhere(monkeypatch):
     assert tail not in out and out.count(MARK) == 2
 
 
+def test_short_proxy_password_and_extra_are_scrubbed_outside_urls(monkeypatch):
+    # Public #2074: proxy passwords shorter than _MIN_SECRET_LEN (8) and
+    # explicit `extra` values must still be scrubbed outside URL form, without
+    # corrupting existing "[redacted]" markers when a secret is a substring of MARK.
+    pw = "ab" + "c123"
+    monkeypatch.setenv("HTTPS_PROXY", f"http://user:{pw}@127.0.0.1:3128")
+    out = redact(f"proxy auth failed for password {pw} retry")
+    assert pw not in out
+    assert out == f"proxy auth failed for password {MARK} retry"
+
+    # Percent-encoded short password (decoded is 4 chars, encoded is 6 chars).
+    enc_pw = "p" + "%2F" + "12"
+    dec_pw = "p/12"
+    monkeypatch.setenv("HTTPS_PROXY", f"http://user:{enc_pw}@127.0.0.1:3128")
+    out2 = redact(f"url http://user:{enc_pw}@127.0.0.1:3128 body {dec_pw} {enc_pw}")
+    assert dec_pw not in out2 and enc_pw not in out2
+    assert out2 == f"url http://{MARK}@127.0.0.1:3128 body {MARK} {MARK}"
+
+    # Short explicit extra that is a substring of MARK must not double-redact MARK.
+    out3 = redact("fail red and http://u:red@127.0.0.1:3128", extra=("red",))
+    assert out3 == f"fail {MARK} and http://{MARK}@127.0.0.1:3128"
+
+    # Empty extra must be ignored and leave plain text untouched.
+    assert redact("plain message", extra=("",)) == "plain message"
+
+
 @pytest.mark.parametrize("unit", ["http://a/", "://", "a@", "http://u:p@h/"])
 def test_redact_stays_fast_on_long_text_without_spaces(unit):
     # A provider can return a huge error body; the URL scrub must stay linear.
