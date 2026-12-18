@@ -1874,6 +1874,12 @@ class SafetyGate:
         self.platform = resolve_platform(platform)
         self.decider = decider
         self.fallback = LocalDecider()
+        # A threshold that is not a number never asks: `score >= nan` is
+        # False for every score, and no score reaches inf (public #2071).
+        # The config loader is where the user gets told; this keeps a gate
+        # built any other way from running with its score check switched off.
+        if not math.isfinite(threshold):
+            raise ValueError(f"threshold must be a finite number, got {threshold!r}")
         self.threshold = threshold
         self.timeout_s = timeout_s
         self.mode = mode
