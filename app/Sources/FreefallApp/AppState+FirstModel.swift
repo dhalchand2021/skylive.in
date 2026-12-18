@@ -58,11 +58,14 @@ extension AppState {
         applyBrainSettings()  // before the consent this only stops a brain; never sends
     }
 
-    /// GET <base>/models on Ollama's OpenAI-compatible API, only when it runs
-    /// on this Mac, with no proxy and a 1 s limit. Any failure is "none pulled".
     static func pulledOllamaModels(baseURL: String?, done: @escaping ([String]) -> Void) {
-        let base = (baseURL ?? "http://127.0.0.1:11434/v1").trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let url = URL(string: base + "/models"), let host = url.host,
+        localModels(baseURL: baseURL ?? "http://127.0.0.1:11434/v1", parse: { ollamaModelNames($0) ?? [] }, done: done)
+    }
+
+    /// Probe only a loopback model list. Never follow it to a different host.
+    static func localModels(baseURL: String, parse: @escaping (Data) -> [String], done: @escaping ([String]) -> Void) {
+        let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url = URL(string: base + "/models"), ["http", "https"].contains(url.scheme), let host = url.host,
               ["127.0.0.1", "localhost", "::1"].contains(host.lowercased()) else {
             DispatchQueue.main.async { done([]) }
             return
@@ -71,9 +74,9 @@ extension AppState {
         config.connectionProxyDictionary = [:]
         config.timeoutIntervalForRequest = 1
         config.timeoutIntervalForResource = 1
-        let session = URLSession(configuration: config)
+        let session = URLSession(configuration: config, delegate: NoModelRedirect(), delegateQueue: nil)
         session.dataTask(with: url) { data, _, _ in
-            let names = data.flatMap { ollamaModelNames($0) } ?? []
+            let names = data.map(parse) ?? []
             session.finishTasksAndInvalidate()
             DispatchQueue.main.async { done(names) }
         }.resume()
@@ -109,6 +112,48 @@ struct ModelPicksNote: View {
             }
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+private final class NoModelRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+struct OMLXModels: View {
+    @ObservedObject var state: AppState
+    @ViewState private var models: [String] = []
+    @ViewState private var loading = false
+
+    var body: some View {
+        HStack {
+            if models.isEmpty {
+                Text(loading ? "Looking for vision models…" : BrainLaunch.provider(named: "oMLX").keyHint)
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Menu("Choose vision model") {
+                    ForEach(models, id: \.self) { id in
+                        Button(id) {
+                            state.model = id
+                            state.brainSettingsChanged()
+                        }
+                    }
+                }
+            }
+            Button("Refresh", action: refresh).disabled(loading)
+        }
+        .onAppear(perform: refresh)
+    }
+
+    private func refresh() {
+        loading = true
+        AppState.localModels(baseURL: state.localBaseURL ?? "http://127.0.0.1:8000/v1",
+                             parse: BrainLaunch.omlxVisionModels) { names in
+            models = names
+            loading = false
         }
     }
 }

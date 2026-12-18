@@ -388,7 +388,7 @@ final class AppState: ObservableObject {
     var readPermissions: () -> InputReadiness.Permissions = { PermissionsModel.current }
     /// Models Ollama has pulled on this Mac (loopback only, no proxy); replaced in tests.
     lazy var listOllamaModels: (@escaping ([String]) -> Void) -> Void = { [unowned self] done in
-        AppState.pulledOllamaModels(baseURL: self.localBaseURL, done: done)
+        AppState.pulledOllamaModels(baseURL: self.brainBaseURL(vendor: "ollama"), done: done)
     }
     /// `codex login status` into `chatgptSignIn`; replaced in tests (no process runs).
     lazy var checkCodexSignIn: (@escaping () -> Void) -> Void = { [unowned self] done in
@@ -587,8 +587,8 @@ final class AppState: ObservableObject {
                               baseURL: { self.brainBaseURL(vendor: $0) })
     }
 
-    /// Where the Local (Ollama) model runs, as the brain will read it.
-    var localBaseURL: String? { brainBaseURL(vendor: "ollama") }
+    /// Where the selected local planner runs, as the brain will read it.
+    var localBaseURL: String? { brainBaseURL(vendor: provider == "oMLX" ? "omlx" : "ollama") }
 
     /// What the connected brain says its safety checker is
     /// (`session.created.decider`); nil before it says so.

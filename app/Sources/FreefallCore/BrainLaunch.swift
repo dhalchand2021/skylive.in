@@ -53,6 +53,9 @@ public enum BrainLaunch {
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
+        Provider(name: "oMLX", vendor: "omlx", keyAccount: nil,
+                 defaultModel: "mlx-community/Qwen3-VL-4B-Instruct-4bit",
+                 keyHint: "Start oMLX and choose a vision model or enter its exact ID."),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
@@ -475,5 +478,19 @@ public enum BrainLaunch {
             return "The brain stopped: \(last.prefix(160))"
         }
         return "The brain did not start. See ~/Library/Logs/Freefall/brain.log"
+    }
+}
+
+extension BrainLaunch {
+    /// oMLX lists text and vision models together. Only offer declared vision
+    /// models for screenshots. Older servers still allow manual entry.
+    public static func omlxVisionModels(_ data: Data) -> [String] {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = obj["data"] as? [[String: Any]] else { return [] }
+        return rows.compactMap { row in
+            guard row["model_type"] as? String == "vlm", let id = row["id"] as? String,
+                  !id.isEmpty else { return nil }
+            return id
+        }
     }
 }
