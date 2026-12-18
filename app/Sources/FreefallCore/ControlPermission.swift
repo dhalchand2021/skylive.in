@@ -17,11 +17,21 @@ public enum ControlPermission {
         movesToOverride(v) ? overrideName : "Accessibility"
     }
 
-    /// One line under the permission row, nil where the old name still holds.
+    /// Lines under the permission row, nil where the old name still holds.
     public static func note(_ v: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String? {
         guard movesToOverride(v) else { return nil }
         return "On this macOS, Accessibility for apps like Freefall is called \(overrideName). "
             + "You can choose only the apps Freefall may control (Ask First or At Any Time) "
-            + "instead of Bypass System Protections."
+            + "instead of Bypass System Protections. "
+            + (missingNote(v) ?? "")
+    }
+
+    /// On 27.3+ the page does not let any app add itself: only apps Apple has
+    /// given an accessibility designation to are listed, so a copy of Freefall
+    /// without one cannot appear in it (public #1508).
+    public static func missingNote(_ v: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String? {
+        guard movesToOverride(v) else { return nil }
+        return "Freefall cannot add itself to this page. It lists only apps with Apple's accessibility "
+            + "designation, which Apple grants on request, so until Apple lists Freefall it will not appear here."
     }
 }

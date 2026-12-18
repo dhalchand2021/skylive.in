@@ -57,9 +57,19 @@ def instantiate(module: Any, suffix: str, rest: str, config: Config, **extra: An
 def get_provider(spec: str, config: Config | None = None) -> Provider:
     config = config or Config()
     vendor, model = split_spec(spec)
+    if vendor in config.providers and vendor not in VENDORS:
+        from .custom import create_custom
+
+        provider = create_custom(vendor, model, config)
+        if provider is not None:
+            return provider
     mod_name = VENDORS.get(vendor)
     if mod_name is None:
-        raise ConfigError(f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}")
+        custom = ", ".join(sorted(config.providers)) or "none configured"
+        raise ConfigError(
+            f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}; "
+            f"custom providers in your config: {custom}"
+        )
     if not model and vendor not in ("fake", "chatgpt", "codex"):  # chatgpt: = Codex's default model
         raise ConfigError(f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>")
     try:

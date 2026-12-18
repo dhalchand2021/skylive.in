@@ -22,6 +22,13 @@ struct SettingsView: View {
 
     @ObservedObject var state: AppState
     @ViewState var pane: Pane? = .general
+
+    /// `pane` is for screenshots (`--shot settings-models`); the app always
+    /// opens on General.
+    init(state: AppState, pane: Pane? = .general) {
+        self.state = state
+        _pane = ViewState(wrappedValue: pane)
+    }
     @StateObject var mic = MicrophonePermission()
     @StateObject var appNotes = AppNotesModel()
     @ViewState var reportNote: String?
@@ -178,14 +185,58 @@ struct SettingsView: View {
                         state.model = ModelChoice.preselectedModel(provider: name)
                         state.brainSettingsChanged()
                     })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
+                        // Built-in providers, then the `[providers.<name>]`
+                        // tables the brain's config file defines.
+                        ForEach(state.providerChoices, id: \.name) { Text($0.name).tag($0.name) }
+                    }.labelsHidden().frame(width: 140)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
                 }
             }
+            if let custom = state.customProviderNote {
+                Text(custom).font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
+            }
+            if let p = state.providerChoices.first(where: { $0.name.lowercased() == state.provider.lowercased() }),
+               p.custom, p.keyError != nil {
+                Button("Save pasted key as \(BrainLaunch.suggestedKeyName(for: p.name))") {
+                    state.fixPastedCustomProviderKey()
+                    state.refreshProviderAvailability()
+                }
+            }
             ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
+            providerAvailabilitySection
+        }
+    }
+
+    var providerAvailabilitySection: some View {
+        Section(header: FormHeader("Provider availability")) {
+            ForEach(state.providerChoices, id: \.name) { p in
+                LabeledContent(p.name) {
+                    HStack(spacing: 5) {
+                        Circle().fill(availabilityColor(state.providerAvailability[p.name])).frame(width: 6, height: 6)
+                        Text((state.providerAvailability[p.name] ?? .checking).summary)
+                            .font(T.caption).foregroundStyle(P.ink2)
+                    }
+                }
+            }
+            Button("Check again") { state.refreshProviderAvailability() }
+            Text("One free models-list request per provider with a saved key. Nothing is billed and no prompt is sent.")
+                .font(T.callout).foregroundStyle(P.ink2)
+        }
+        .onAppear { state.refreshProviderAvailability() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            state.refreshProviderAvailability()
+        }
+    }
+
+    func availabilityColor(_ status: ProviderAvailability.Status?) -> Color {
+        switch status {
+        case .ready: return P.landed
+        case .checking, .none: return P.hold
+        case .limited: return P.hold
+        case .failed: return P.cutaway
+        case .off: return P.ink3
         }
     }
 
@@ -207,12 +258,24 @@ struct SettingsView: View {
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyAccount = "OPENAI_API_KEY"
 
+    /// Every key env var Settings can store: the providers it lists, the
+    /// selected custom provider's own one, and the two the brain always knows.
+    var keyAccounts: [String] {
+        var out = BrainLaunch.keyAccounts
+        for extra in [state.selectedCustomKeyAccount, "GEMINI_API_KEY", "OPENAI_API_KEY"] {
+            if let extra, !extra.isEmpty, !out.contains(extra) { out.append(extra) }
+        }
+        return out
+    }
+
     var models: some View {
         Form {
             brainSection
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
-                    ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
+                    // The selected custom provider's own key env var is here
+                    // too, so it can be pasted without leaving Settings.
+                    ForEach(keyAccounts, id: \.self) { Text($0).font(T.mono) }
                 }
                 .onChange(of: keyAccount) { _, _ in
                     keyDraft = KeychainDraft()
@@ -227,6 +290,7 @@ struct SettingsView: View {
                         Button("Save") {
                             if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
                                 state.keySaved(account: keyAccount)
+                                state.refreshProviderAvailability()
                             }
                         }.disabled(!keyDraft.canSave)
                     }

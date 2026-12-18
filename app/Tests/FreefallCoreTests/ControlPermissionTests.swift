@@ -14,6 +14,7 @@ import Testing
         for version in [v(14, 0), v(26, 6), v(27, 0), v(27, 2)] {
             #expect(ControlPermission.name(version) == "Accessibility")
             #expect(ControlPermission.note(version) == nil)
+            #expect(ControlPermission.missingNote(version) == nil)
         }
     }
 
@@ -24,6 +25,24 @@ import Testing
             #expect(note.contains("System & App Protection Override"))
             #expect(note.contains("choose only the apps Freefall may control"))
             #expect(note.contains("instead of Bypass System Protections"))
+            // The page only lists apps Apple has designated, so a user staring
+            // at a missing entry is told why instead of hunting for an Add button.
+            let missing = ControlPermission.missingNote(version) ?? ""
+            #expect(missing.contains("accessibility designation"))
+            #expect(missing.contains("will not appear here"))
+            #expect(note.contains(missing))
         }
+    }
+
+    @Test func theAccessibilityProblemMatchesThePageOn27Point3() {
+        let old = InputReadiness.accessibility(controlName: "Accessibility", version: v(26, 6))
+        #expect(old.full.contains("turn on Freefall (not your terminal)"))
+        #expect(!old.full.contains("designated"))
+
+        let new = InputReadiness.accessibility(controlName: "System & App Protection Override", version: v(27, 3))
+        #expect(new.full.contains("System & App Protection Override"))
+        #expect(new.full.contains("Ask First or At Any Time"))
+        #expect(new.full.contains("If Freefall is not listed there"))
+        #expect(!new.full.contains("remove Freefall with -"))
     }
 }

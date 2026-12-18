@@ -46,9 +46,22 @@ public enum Disclosure {
     }
 
     /// The planner's recipient as people read it: "OpenAI", or for a router
-    /// that passes the request on, "OpenRouter (Google model)".
-    public static func plannerName(provider: String, model: String?) -> String? {
-        guard let company = company(vendor: BrainLaunch.provider(named: provider).vendor) else { return nil }
+    /// that passes the request on, "OpenRouter (Google model)". A custom
+    /// provider (`[providers.<name>]`) is named by its own address, "the
+    /// BANSOS-GRATIS server at bansos.gratis": this app cannot know whose
+    /// company is behind a URL the user typed. nil when that address is
+    /// loopback (nothing leaves the Mac).
+    public static func plannerName(provider name: String, model: String?) -> String? {
+        plannerName(provider: BrainLaunch.provider(named: name), model: model)
+    }
+
+    /// The same, for a provider already looked up (a test's own list).
+    public static func plannerName(provider p: BrainLaunch.Provider, model: String?) -> String? {
+        if p.custom {
+            guard let url = p.baseURL, !url.isEmpty else { return p.name }
+            return remoteServer(baseURL: url, label: p.name)
+        }
+        guard let company = company(vendor: p.vendor) else { return nil }
         guard let model, let routed = modelCompany(model), routed != company else { return company }
         return "\(company) (\(routed) model)"
     }
@@ -84,6 +97,10 @@ public enum Disclosure {
         if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL) }  // structured:<provider spec>
         if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
         if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
+        if let custom = BrainLaunch.providers.first(where: { $0.custom && $0.vendor == vendor }) {
+            // A name from the user's config, as the brain reports it back.
+            return remoteServer(baseURL: custom.baseURL, label: custom.name) ?? custom.name
+        }
         guard let company = company(vendor: vendor) else { return vendor }
         if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
         return company

@@ -12,6 +12,15 @@ public enum BrainLaunch {
         public let keyAccount: String?  // Keychain account = env var name
         public let defaultModel: String
         public let keyHint: String  // where to get a key, plain words
+        /// One the user named in `[providers.<name>]` in the brain's config
+        /// file: its URL, adapter and key env var live there, not in this app.
+        public var custom: Bool = false
+        /// The custom provider's own base URL, for the disclosure line that names
+        /// where the frames go. nil for a built-in provider.
+        public var baseURL: String? = nil
+        /// Its table's `key` is a pasted secret, not an env var name: the
+        /// brain sends no key for it until that is fixed. nil when fine.
+        public var keyError: String? = nil
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
     }
@@ -40,7 +49,248 @@ public enum BrainLaunch {
         return requested
     }
 
-    public static let providers: [Provider] = [
+    /// What the user wrote in `[providers.<name>]` in the brain's config file:
+    /// the URL, adapter and key env var the brain reads for that name. The
+    /// app shows such a provider in Settings > Models and passes `name:model`
+    /// as the spec; it never sends the URL or a key anywhere itself.
+    public struct CustomTable: Equatable, Sendable {
+        public var name: String  // as written: BANSOS-GRATIS
+        public var adapter: String
+        public var baseURL: String
+        public var key: String  // env var name; "" = needs none
+        public var model: String  // "" = the user types one
+        /// `key` held a secret instead of an env var name (the brain refuses
+        /// that table's key); nil when the table is fine.
+        public var keyError: String? = nil
+    }
+
+    /// Where the brain reads its user config (a custom provider lives there).
+    /// `FREEFALL_CONFIG_FILE` points tests at a fixture, as
+    /// `FREEFALL_KEYCHAIN_SERVICE` does for the Keychain.
+    public static var configFile: String {
+        if let given = ProcessInfo.processInfo.environment["FREEFALL_CONFIG_FILE"], !given.isEmpty { return given }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/freefall/config.toml").path
+    }
+
+    /// A `[providers.<name>]` value that is an environment variable name. A
+    /// pasted key value is not one: the brain refuses it, and the app must not
+    /// offer to store a secret under it either.
+    static func isEnvName(_ value: String) -> Bool {
+        let t = value.trimmingCharacters(in: .whitespaces)
+        guard let first = t.first, first.isLetter || first == "_" else { return false }
+        return t.allSatisfy { $0.isLetter && $0.isASCII || $0.isNumber && $0.isASCII || $0 == "_" }
+    }
+
+    /// The `[providers.<name>]` tables in `configText`, in file order. Only
+    /// the keys the brain accepts are read, and only top-level `[providers.X]`
+    /// sections: a `key = "..."` value under any other table is not a provider.
+    /// A `#` starts a comment (a URL holds none).
+    public static func customTables(configText: String?) -> [CustomTable] {
+        guard let text = configText else { return [] }
+        var out: [CustomTable] = []
+        var index: [String: Int] = [:]
+        var section = ""
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[") {
+                section = t.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+                if section.lowercased().hasPrefix("providers.") {
+                    let name = String(section.dropFirst("providers.".count))
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+                    if !name.isEmpty {
+                        index[name.lowercased()] = out.count
+                        out.append(CustomTable(name: name, adapter: "", baseURL: "", key: "", model: ""))
+                    }
+                }
+                continue
+            }
+            guard section.lowercased().hasPrefix("providers."), let eq = t.firstIndex(of: "=") else { continue }
+            let name = String(section.dropFirst("providers.".count))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+            guard let i = index[name.lowercased()] else { continue }
+            let key = t[..<eq].trimmingCharacters(in: .whitespaces)
+            let value = t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            switch key {
+            case "adapter": out[i].adapter = value
+            case "base_url": out[i].baseURL = value
+            case "key":
+                let named = isEnvName(value)
+                out[i].key = named ? value : ""
+                if !named && !value.isEmpty {
+                    // Same rule as the brain (config._checked_providers): a
+                    // pasted secret is not a variable name, and the brain
+                    // sends no key for that table until it is fixed.
+                    out[i].keyError = "key holds a key value where its table needs the NAME of an environment variable"
+                }
+            case "model": out[i].model = value
+            default: break  // the brain refuses an unknown key; nothing to show
+            }
+        }
+        return out
+    }
+
+    /// The env var name the app suggests for a custom provider's pasted key:
+    /// its table name in caps, letters and digits only (BANSOS-GRATIS ->
+    /// BANSOS_GRATIS_KEY).
+    public static func suggestedKeyName(for providerName: String) -> String {
+        let base = providerName.uppercased().map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "_" }
+            .joined()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        return (base.isEmpty ? "PROVIDER" : base) + "_KEY"
+    }
+
+    /// A table value without an inline comment: `"sk-..."   # pasted` -> `sk-...`.
+    static func tableValue(_ raw: String) -> String {
+        let t = raw.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("\"") || t.hasPrefix("'") {
+            let quote = t.first!
+            let rest = t.dropFirst()
+            if let end = rest.firstIndex(of: quote) { return String(rest[..<end]) }
+            return String(rest)
+        }
+        if let hash = t.firstIndex(of: "#") { return String(t[..<hash]).trimmingCharacters(in: .whitespaces) }
+        return t
+    }
+
+    /// The secret a table's `key` holds when it is a pasted value instead of
+    /// an env var name; nil when the table has none or is fine.
+    public static func pastedKey(in configText: String, provider name: String) -> String? {
+        let lines = configText.components(separatedBy: "\n")
+        var section = ""
+        for line in lines {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[") {
+                section = t.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+                continue
+            }
+            guard section.lowercased().hasPrefix("providers.") else { continue }
+            let table = String(section.dropFirst("providers.".count))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+            guard table.lowercased() == name.lowercased(), let eq = t.firstIndex(of: "=") else { continue }
+            let key = t[..<eq].trimmingCharacters(in: .whitespaces)
+            let value = tableValue(String(t[t.index(after: eq)...]))
+            guard key == "key", !value.isEmpty, !isEnvName(value) else { continue }
+            return value
+        }
+        return nil
+    }
+
+    /// Replace the pasted `key = "sk-..."` value of `providers.<name>` in
+    /// `configText` with `key = "<envName>"`, leaving every other line as it
+    /// was. Returns the text, or nil when the table or its pasted key is not
+    /// found. `key` is compared case-insensitively and the name by its own
+    /// spelling (anchor on the table header first).
+    public static func replacingPastedKey(in configText: String, provider name: String, with envName: String) -> String? {
+        let lines = configText.components(separatedBy: "\n")
+        var section = ""
+        var found = false
+        var out = lines
+        for (i, line) in lines.enumerated() {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[") {
+                section = t.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+                continue
+            }
+            guard section.lowercased().hasPrefix("providers.") else { continue }
+            let table = String(section.dropFirst("providers.".count))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+            guard table.lowercased() == name.lowercased(), let eq = t.firstIndex(of: "=") else { continue }
+            let key = t[..<eq].trimmingCharacters(in: .whitespaces)
+            let value = tableValue(String(t[t.index(after: eq)...]))
+            guard key == "key", !value.isEmpty, !isEnvName(value) else { continue
+            }
+            let indent = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
+            out[i] = "\(indent)key = \"\(envName)\""
+            found = true
+        }
+        return found ? out.joined(separator: "\n") : nil
+    }
+
+    /// The tables in the user's config file, re-read only when the file
+    /// changed (Settings and the popover ask on every redraw). `configText`
+    /// replaces the file for a test, which must not point the whole process at
+    /// a fixture with setenv (other suites read this list too).
+    public static func customTables() -> [CustomTable] {
+        if let given = configOverride { return customTables(configText: given) }
+        return customCache.tables()
+    }
+
+    /// The config text a test substitutes for the real file, nil in the app.
+    /// Set and reset by `withConfig`; a suite that uses it must be
+    /// `.serialized`, since the override is process-wide.
+    nonisolated(unsafe) public static var configOverride: String?
+
+    /// Run `body` with `configOverride` set, so a test's `[providers.<name>]`
+    /// tables are the only ones `BrainLaunch.providers` sees.
+    public static func withConfig<T>(_ text: String, _ body: () throws -> T) rethrows -> T {
+        let saved = configOverride
+        configOverride = text
+        defer { configOverride = saved }
+        return try body()
+    }
+
+    /// What a pasted-key fix writes to the config file: replaced text, or nil
+    /// when the table's pasted key is not there to replace. Read, replace and
+    /// write in one place so the cached tables see the change at once.
+    /// Never logs or echoes the secret: only the file path and the env name.
+    public static func fixPastedKey(provider name: String, envName: String) -> Bool {
+        let path = configFile
+        guard let text = try? String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8),
+              let fixed = replacingPastedKey(in: text, provider: name, with: envName) else { return false }
+        do {
+            try fixed.write(to: URL(fileURLWithPath: path), atomically: true, encoding: .utf8)
+        } catch { return false }
+        customCache.invalidate()
+        return true
+    }
+
+    private static let customCache = ConfigCache()
+
+    private final class ConfigCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stamp: (modified: Date, size: Int)?
+        private var rows: [CustomTable] = []
+
+        func invalidate() {
+            lock.lock()
+            stamp = nil
+            lock.unlock()
+        }
+
+        func tables() -> [CustomTable] {
+            let path = BrainLaunch.configFile
+            let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+            let modified = attrs?[.modificationDate] as? Date ?? .distantPast
+            let size = attrs?[.size] as? Int ?? -1
+            lock.lock()
+            defer { lock.unlock() }
+            if let stamp, stamp.modified == modified, stamp.size == size { return rows }
+            let text = try? String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8)
+            rows = BrainLaunch.customTables(configText: text)
+            stamp = (modified, size)
+            return rows
+        }
+    }
+
+    /// A custom provider as the app lists it: its name as written, its name
+    /// lowercased as the brain spec prefix, the key env var it names, and the
+    /// model the table suggests ("" when it names none).
+    public static func customProviders(configText: String? = nil) -> [Provider] {
+        let tables = configText.map(customTables(configText:)) ?? customTables()
+        // A name that shadows a built-in provider is refused by the brain
+        // (config.BUILTIN_VENDORS): listing it twice would only confuse.
+        let taken = Set(builtinProviders.map { $0.vendor })
+        return tables.filter { !$0.baseURL.isEmpty && !taken.contains($0.name.lowercased()) }.map { t in
+            Provider(name: t.name, vendor: t.name.lowercased(), keyAccount: t.key.isEmpty ? nil : t.key,
+                     defaultModel: t.model, keyHint: "Its URL, adapter and key name come from \(configFile)",
+                     custom: true, baseURL: t.baseURL, keyError: t.keyError)
+        }
+    }
+
+    /// The providers the app ships with (no config file read).
+    public static let builtinProviders: [Provider] = [
         Provider(name: "OpenRouter", vendor: "openrouter", keyAccount: "OPENROUTER_API_KEY",
                  defaultModel: "anthropic/claude-haiku-5.5", keyHint: "One key for many models: openrouter.ai/keys"),
         Provider(name: "OpenAI", vendor: "openai", keyAccount: "OPENAI_API_KEY",
@@ -58,6 +308,10 @@ public enum BrainLaunch {
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
+
+    /// Every provider the app offers: the built-in ones, then the custom ones
+    /// the user named in the brain's config file.
+    public static var providers: [Provider] { builtinProviders + customProviders() }
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
@@ -272,7 +526,23 @@ public enum BrainLaunch {
     }
 
     public static func provider(named name: String) -> Provider {
-        providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
+        provider(named: name, custom: customProviders())
+    }
+
+    /// The lookup against a given list, so a test can name a provider without
+    /// the machine's own config file.
+    public static func provider(named name: String, custom: [Provider]) -> Provider {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let hit = (builtinProviders + custom).first(where: { $0.name.lowercased() == trimmed.lowercased() }) {
+            return hit
+        }
+        // A name the config no longer defines (the user deleted its table while
+        // the app kept the choice): keep the name as the spec prefix, so the
+        // brain refuses it and says so. Never fall back to another company's
+        // provider: the user chose this one and the disclosure named it.
+        guard !trimmed.isEmpty else { return builtinProviders[0] }
+        return Provider(name: trimmed, vendor: trimmed.lowercased(), keyAccount: nil, defaultModel: "",
+                        keyHint: "Not in \(configFile) any more", custom: true)
     }
 
     /// What to run once before the Local model works: the exact `ollama pull`
@@ -289,7 +559,12 @@ public enum BrainLaunch {
 
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
     public static func spec(provider name: String, model: String) -> String {
-        let p = provider(named: name)
+        spec(provider: provider(named: name), model: model)
+    }
+
+    /// The same, for a provider already looked up (a test's own list, or a
+    /// caller that has it in hand).
+    public static func spec(provider p: Provider, model: String) -> String {
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         return "\(p.vendor):\(m.isEmpty ? p.defaultModel : m)"
     }

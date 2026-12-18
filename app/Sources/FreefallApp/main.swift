@@ -436,6 +436,12 @@ enum AppWindows {
             view = AnyView(SettingsView(state: state))
             title = "Settings"
             style.insert(.fullSizeContentView)
+        case "settings-models":
+            // `--shot settings-models`: the Models pane, which is where a
+            // custom provider shows up.
+            view = AnyView(SettingsView(state: state, pane: .models))
+            title = "Settings"
+            style.insert(.fullSizeContentView)
         case "history":
             view = AnyView(HistoryView(state: state))
             title = "History"

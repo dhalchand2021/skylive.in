@@ -84,8 +84,17 @@ public enum InputReadiness {
             + "add this copy with +, then quit and reopen Freefall."
     }
 
-    public static func accessibility(controlName: String = ControlPermission.name()) -> Problem {
-        Problem(id: "accessibility",
+    public static func accessibility(controlName: String = ControlPermission.name(),
+                                     version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Problem {
+        if ControlPermission.movesToOverride(version) {
+            return Problem(id: "accessibility",
+                short: controlName == "Accessibility" ? "Allow Accessibility for Freefall" : "Allow Freefall in Protection Override",
+                full: "Freefall cannot read or use other apps: \(controlName) is off for Freefall, so no screen is sent "
+                    + "and nothing is clicked or typed. Open \(settings) > \(controlName) and choose Ask First or "
+                    + "At Any Time for Freefall. If Freefall is not listed there, Apple has not designated it for "
+                    + "this page yet; Freefall cannot add itself.")
+        }
+        return Problem(id: "accessibility",
                 short: controlName == "Accessibility" ? "Allow Accessibility for Freefall" : "Allow Freefall in Protection Override",
                 full: "Freefall cannot read or use other apps: \(controlName) is off for Freefall, so no screen is sent "
                     + "and nothing is clicked or typed. Open \(settings) > \(controlName), turn on Freefall "

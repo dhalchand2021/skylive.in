@@ -351,6 +351,13 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
+    /// Whether each provider Settings > Models lists answers right now
+    /// (AppState+Availability.swift); filled when the pane opens.
+    @Published var availability: [String: ProviderAvailability.Status] = [:]
+    /// Supersedes an older check round still in flight.
+    var availabilityGeneration = 0
+    /// The availability check's network; replaced in tests (no network).
+    var availabilitySend: (URLRequest) async -> Int? = { await AppState.availabilityStatus($0) }
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
     @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
     /// The onboarding page a first run left off on (`OnboardingStep.key`), so a
@@ -380,6 +387,10 @@ final class AppState: ObservableObject {
     var brainKeys: ([String]) -> [String: String] = { KeychainStore.keys(for: $0) }
     /// The account names saved in the Keychain (no values); `--self-test` lists none.
     var savedKeyAccounts: () -> [String] = { KeychainStore.accounts() }
+    /// Save one key into the login Keychain; replaced in tests.
+    var saveKey: (String, String) -> Bool = { KeychainStore.save($0, account: $1) }
+    /// Rewrite a pasted key line in the config file; replaced in tests.
+    var rewritePastedKey: (String, String) -> Bool = { BrainLaunch.fixPastedKey(provider: $0, envName: $1) }
     /// Is a key saved for this account (existence only); `--shot` answers without the Keychain.
     var keyIsSaved: (String) -> Bool = { AppState.keyPresence.has($0) }
     /// Remembered for a few seconds: the popover's model card asks on every redraw.
@@ -602,8 +613,11 @@ final class AppState: ObservableObject {
     }
 
     var brainConfigText: String? {
-        let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/freefall/config.toml")
-        return try? String(contentsOf: config, encoding: .utf8)
+        if let given = BrainLaunch.configOverride { return given }
+        // The same file the app reads its custom providers from, so a
+        // `[providers.<name>]` table shows up in Settings and in the disclosure
+        // with one path (BrainLaunch.configFile; FREEFALL_CONFIG_FILE in tests).
+        return try? String(contentsOf: URL(fileURLWithPath: BrainLaunch.configFile), encoding: .utf8)
     }
 
     /// A vendor's custom base URL as the brain will read it (environment, then
@@ -611,6 +625,74 @@ final class AppState: ObservableObject {
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
         Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+    }
+
+    /// What Settings > Models lists: the app's own providers, then the
+    /// `[providers.<name>]` tables in the brain's config file (re-read when
+    /// the file changes, so a hand-edited table appears without a relaunch).
+    var providerChoices: [BrainLaunch.Provider] {
+        let rows = BrainLaunch.providers
+        // A name the config no longer defines stays selectable, so the menu
+        // shows the provider the app is actually using.
+        if rows.contains(where: { $0.name.lowercased() == provider.lowercased() }) { return rows }
+        return rows + [BrainLaunch.provider(named: provider)]
+    }
+
+    /// One plain line under the picker when the selected provider is a custom
+    /// one: where it sends, how it is set up, or what is missing. nil for a
+    /// built-in provider.
+    var customProviderNote: String? {
+        let p = BrainLaunch.provider(named: provider)
+        guard p.custom else { return nil }
+        guard let baseURL = p.baseURL else {
+            return "\(p.name) is no longer in \(BrainLaunch.configFile). Add its [providers.\(p.vendor)] table "
+                + "back, or pick another provider."
+        }
+        var line = "\(p.name) is your own provider, from \(BrainLaunch.configFile): it sends to \(baseURL)."
+        if let problem = p.keyError {
+            // A pasted key: the brain sends no key for this table. The fix
+            // below stores it in the Keychain and puts the variable's name in
+            // the table, so the brain reads it from there.
+            return "\(p.name) cannot use its key: \(problem). Its table in \(BrainLaunch.configFile) is "
+                + "otherwise fine. Click \u{201C}Save pasted key as \(BrainLaunch.suggestedKeyName(for: p.name))\u{201D} "
+                + "below: the key goes into your login Keychain under that name, and the table's key line names it."
+        }
+        if let account = p.keyAccount {
+            line += hasKey(account)
+                ? " Its key \(account) is saved in your login Keychain."
+                : " Its key \(account) is not saved yet: paste it in API keys below."
+        } else {
+            line += " Its table names no key, so the brain sends no key."
+        }
+        if p.defaultModel.isEmpty, model.isEmpty {
+            line += " Type the model name the server offers."
+        }
+        return line
+    }
+
+    /// Fix a custom provider whose table's `key` holds a pasted secret: store
+    /// that secret in the login Keychain under the suggested env var name and
+    /// rewrite the table's key line to name it. True when both landed.
+    func fixPastedCustomProviderKey() -> Bool {
+        let p = BrainLaunch.provider(named: provider)
+        guard p.custom, p.keyError != nil, let text = brainConfigText else { return false }
+        let envName = BrainLaunch.suggestedKeyName(for: p.name)
+        guard let secret = BrainLaunch.pastedKey(in: text, provider: p.name) else { return false }
+        guard saveKey(secret, envName) else { return false }
+        AppState.keyPresence.clear()
+        guard rewritePastedKey(p.name, envName) else { return false }
+        brainSettingsChanged()
+        return true
+    }
+
+    /// Is this account's key saved: the same answer Settings and the brain use.
+    func hasKey(_ account: String) -> Bool { keyIsSaved(account) }
+
+    /// The key env var the selected custom provider names; nil for a
+    /// built-in provider or a table with no `key`.
+    var selectedCustomKeyAccount: String? {
+        let p = BrainLaunch.provider(named: provider)
+        return p.custom ? p.keyAccount : nil
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
@@ -1615,7 +1697,7 @@ final class PermissionsModel: ObservableObject {
             if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
         case "Privacy_Accessibility":
             if !AXIsProcessTrusted() {
-                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                _ = AXPermission.check(prompt: true)
             }
         default: break
         }

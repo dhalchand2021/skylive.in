@@ -86,8 +86,16 @@ public enum ModelChoice {
         return names.first { n in visionHints.contains { n.lowercased().contains($0) } }
     }
 
-    /// Providers with a key, in the Settings order.
-    static var keyedProviders: [BrainLaunch.Provider] { BrainLaunch.providers.filter { $0.keyAccount != nil } }
+    /// Providers a pick may start on: those with a key, and only those whose
+    /// model is known. A custom provider with no `model` in its config table
+    /// would start as `name:` (the brain refuses a spec with no model), so it
+    /// is never picked automatically; the user types its model in Settings.
+    static var keyedProviders: [BrainLaunch.Provider] {
+        BrainLaunch.providers.filter { p in
+            guard p.keyAccount != nil else { return false }
+            return !preselectedModel(provider: p.name).isEmpty
+        }
+    }
 
     /// The model a new user starts on (same rule as first_model.pick):
     /// 1. Providers with a key whose benchmark best overall passed every

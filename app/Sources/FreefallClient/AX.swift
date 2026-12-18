@@ -191,6 +191,13 @@ public enum AXPermission {
     /// Shows the system prompt only when `prompt` is true.
     public static func check(prompt: Bool) -> Bool {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        if #available(macOS 27.3, *) {
+            // 27.3 asks per target. Without the target key the request is
+            // logged as display=noShow and the user is never asked.
+            let target = kAXTrustedCheckOptionTargetBundleIdentifier as String
+            let all = (kAXTrustedCheckTargetAllApplications as NSString) as String
+            return AXIsProcessTrustedWithOptions([target: all, key: prompt] as CFDictionary)
+        }
         return AXIsProcessTrustedWithOptions([key: prompt] as CFDictionary)
     }
 }

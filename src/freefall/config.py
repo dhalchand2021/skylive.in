@@ -15,6 +15,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -66,6 +67,10 @@ FREEFALL_ENVS = {
     "FREEFALL_DEXTER_ALLOW_CLEARTEXT": "dexter_allow_cleartext",
 }
 
+# The shape of an environment variable name: what [providers.NAME].key must
+# be. Uppercase letters, digits and underscores, starting with a letter.
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
 # A config file is a page of settings, not a data file: cap what is read so a
 # path that is a device or a runaway file cannot be pulled into memory.
 MAX_CONFIG_BYTES = 1024 * 1024
@@ -85,6 +90,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "base_urls",
         "keys",
         "key_envs",
+        "providers",
         "decider",
         # Which other providers and deciders an MCP caller or a client may
         # pick (safety/egress.py).
@@ -296,6 +302,11 @@ class Config:
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
+    # Named custom providers from [providers.NAME] in the user config
+    # (freefall.providers.custom): name -> {"adapter": ..., "base_url": ...,
+    # "key": ...}. Not from ./freefall.toml (CWD_CONFIG_UNTRUSTED): a cloned
+    # repo must not reroute frames and keys to its own server.
+    providers: dict[str, dict[str, str]] = field(default_factory=dict)
 
     # Set by load_config only (INTERNAL_FIELDS): never from a config file or
     # the environment. `named`: the settings the user chose (a config file,
@@ -399,6 +410,78 @@ def _checked(key: str, current: Any, value: Any) -> Any:
     return value
 
 
+def _checked_providers(value: Any) -> dict[str, dict[str, str]]:
+    """[providers.NAME] tables: adapter (required), base_url (required), key
+    (an environment variable name, optional: a local server may need none),
+    model (optional: the model the app preselects).
+
+    Stored under the lowercased name, because a provider spec is read
+    lowercased (split_spec): `[providers.MyGW]` and `mygw:model` are the same
+    provider. `name` keeps the spelling the user wrote, for the app's UI."""
+    if not isinstance(value, dict):
+        raise ValueError("config 'providers' must be a table of named provider settings")
+    out: dict[str, dict[str, str]] = {}
+    for name, settings in value.items():
+        # A name that is a built-in vendor or already reads a default key env
+        # var would shadow that vendor's spec, or take its key: refused.
+        reserved = BUILTIN_VENDORS | set(DEFAULT_KEY_ENVS)
+        if not isinstance(name, str) or not name.strip() or ":" in name or name.lower() in reserved:
+            raise ValueError(
+                f"config 'providers.{name}' is not a valid name: use a plain name that is not a built-in vendor"
+            )
+        if not isinstance(settings, dict):
+            raise ValueError(f"config 'providers.{name}' must be a table")
+        unknown = sorted(set(settings) - {"adapter", "base_url", "key", "model"})
+        if unknown:
+            raise ValueError(f"config 'providers.{name}' has unknown keys: {', '.join(unknown)}")
+        adapter = settings.get("adapter")
+        base_url = settings.get("base_url")
+        if not isinstance(adapter, str) or not adapter.strip():
+            raise ValueError(f"config 'providers.{name}.adapter' must be a string (e.g. \"openai-compatible\")")
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise ValueError(f"config 'providers.{name}.base_url' must be a string (e.g. \"http://127.0.0.1:8000/v1\")")
+        key = settings.get("key", "")
+        if not isinstance(key, str):
+            raise ValueError(f"config 'providers.{name}.key' must be a string (an environment variable name)")
+        key = key.strip()
+        key_error = ""
+        if key and not _ENV_NAME.fullmatch(key):
+            # A pasted key value is not an environment variable name: sending
+            # it would put a secret in doctor's output and in the app's error
+            # text. The provider stays listed (so the app shows it and the
+            # user sees what is wrong), with no key, and the warning never
+            # echoes the value.
+            print(
+                f"warning: [providers.{name}].key must be the NAME of an environment variable that holds "
+                f"the key (e.g. {name.upper().replace('-', '_')}_KEY), not the key itself: that provider "
+                "sends no key until it is fixed. Set the variable, or save the key in Freefall.app > "
+                "Settings > Models under that name.",
+                file=sys.stderr,
+                flush=True,
+            )
+            key = ""
+            key_error = (
+                f"provider {name!r} has a key value where its config needs the NAME of an environment variable "
+                f"(e.g. {name.upper().replace('-', '_')}_KEY): set that variable, or save the key in "
+                "Freefall.app > Settings > Models, and put the name in the config"
+            )
+        model = settings.get("model", "")
+        if not isinstance(model, str):
+            raise ValueError(f"config 'providers.{name}.model' must be a string")
+        row = {
+            "name": name.strip(),
+            "adapter": adapter.strip(),
+            "base_url": base_url.strip(),
+            "key": key,
+            "model": model.strip(),
+        }
+        if key_error:
+            row["key_error"] = key_error
+        check_base_url(f"provider {name!r}", row["base_url"])
+        out[name.lower()] = row
+    return out
+
+
 def _checked_ollama(value: Any) -> dict[str, Any]:
     """[ollama] table: think = true | false | ["model", ...]."""
     if not isinstance(value, dict):
@@ -421,7 +504,7 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
     applied = set()
     for key, value in data.items():
         key = key.replace("-", "_")
-        if key in names or key in ("keys", "ollama"):
+        if key in names or key in ("keys", "ollama", "providers"):
             applied.add(key)
         if key in ("keys", "base_urls"):
             if not isinstance(value, dict) or not all(isinstance(item, str) for item in value.values()):
@@ -433,6 +516,20 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
                 cfg.base_urls.update(value)
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
+        elif key == "providers":
+            from .redact import remember_env
+
+            cfg.providers = _checked_providers(value)
+            # The table's own `key` is the only variable its name may read:
+            # replace, never prepend, so a name that happens to match a keyed
+            # vendor not in BUILTIN_VENDORS (dashscope, deepgram) can never
+            # send that vendor's key to the custom URL.
+            for name, row in cfg.providers.items():
+                if row.get("key"):
+                    cfg.key_envs[name] = [row["key"]]
+                    remember_env(row["key"])
+                else:
+                    cfg.key_envs[name] = []
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
     return applied
@@ -494,6 +591,54 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
         out[key] = value
     return out
 
+
+# Every alias a custom provider name may not take (freefall.providers.VENDORS
+# plus the live and decider vendor names that resolve elsewhere): a custom
+# name must never shadow a built-in vendor's spec.
+BUILTIN_VENDORS = frozenset(
+    {
+        "openai",
+        "openai-responses",
+        "openai-realtime",
+        "realtime",
+        "anthropic",
+        "claude",
+        "gemini",
+        "google",
+        "gemini-live",
+        "gemini-duplex",
+        "gemini-computer-use",
+        "openrouter",
+        "deepseek",
+        "vercel",
+        "openai-compatible",
+        "ollama",
+        "lmstudio",
+        "vllm",
+        "chatgpt",
+        "codex",
+        "fake",
+        "fake-live",
+        "local",
+        "heuristic",
+        "none",
+        "off",
+        "nemotron",
+        "whisper-local",
+        "parakeet",
+        "canary",
+        "whisper",
+        "structured",
+        "jev",
+        "typesafe",
+        "openai-decisions",
+        "decisions",
+        "gemini-decision",
+        "qwen",
+        "qwen-omni",
+        "dexter",
+    }
+)
 
 # Vendors that route to another company's model: the company is the model's
 # prefix ("openrouter:google/..." goes to Google, "openrouter:anthropic/..."

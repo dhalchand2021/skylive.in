@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__, app_status
-from .config import Config, ConfigError, load_config, split_spec
+from .config import CONFIG_PATHS, Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -112,10 +112,10 @@ def _config_from_args(args) -> Config:
     return cfg
 
 
-def _key_vendor(spec: str) -> str | None:
-    """The vendor whose key a spec needs (None = no key needed)."""
-    vendor, rest = split_spec(spec)
-    if vendor in {
+# Vendors that need no key at all: local servers, the offline and scripted
+# deciders/providers, local speech models, the ChatGPT plan.
+_KEYLESS = frozenset(
+    {
         "local",
         "heuristic",
         "none",
@@ -132,10 +132,24 @@ def _key_vendor(spec: str) -> str | None:
         "parakeet",
         "canary",
         "whisper",
-    }:
+    }
+)
+
+
+def _key_vendor(spec: str, cfg: Config | None = None) -> str | None:
+    """The vendor whose key a spec needs (None = no key needed)."""
+    vendor, rest = split_spec(spec)
+    if cfg is not None:
+        # A custom provider reads the env var its [providers.NAME] table
+        # names (freefall.providers.custom): it is its own key vendor, and a
+        # table with no `key` needs none.
+        row = cfg.providers.get(vendor)
+        if row is not None and vendor not in _KEYLESS:
+            return None if not row.get("key") else vendor
+    if vendor in _KEYLESS:
         return None
     if vendor == "structured":
-        return _key_vendor(rest)
+        return _key_vendor(rest, cfg)
     if vendor in {"jev", "typesafe"} and rest.startswith("openrouter:"):
         return "openrouter"
     return {
@@ -157,7 +171,7 @@ def _key_vendor(spec: str) -> str | None:
 
 
 def _vendor_has_key(cfg: Config, spec: str) -> bool:
-    key_vendor = _key_vendor(spec)
+    key_vendor = _key_vendor(spec, cfg)
     return key_vendor is None or cfg.api_key(key_vendor) is not None
 
 
@@ -419,17 +433,34 @@ def _run_quiet(argv: list[str]):
         return None
 
 
+def app_choice_account(name: str, cfg: Config | None) -> tuple[str | None, bool]:
+    """(key env var the app's provider needs, whether that answer is known).
+
+    A custom provider (`[providers.<name>]`) names its own variable, and a
+    table with no `key` needs none: without the config, a custom name is not
+    one this function can answer for."""
+    vendor = split_spec(name)[0]  # the app passes `name:model`
+    row = cfg.providers.get(vendor) if cfg is not None else None
+    if row is not None:
+        return (row.get("key") or None), True
+    return KEY_ENV_FOR.get(APP_PROVIDERS.get(vendor, "")), vendor in APP_PROVIDERS
+
+
 def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
     """(provider picked in Freefall.app, is its key saved in the Keychain).
 
     Reads the app's settings and asks the Keychain whether an item exists
     (`security find-generic-password` without -g/-w: attributes only, the key
-    is never read or printed, and there is no prompt)."""
+    is never read or printed, and there is no prompt). A provider the model
+    list does not know (a custom one, which the app passes as `name:model`)
+    answers (name, None) here; `selected_key_report` resolves it against the
+    config, which is where its key variable is written."""
     r = run(["/usr/bin/defaults", "read", APP_ID, "provider"])
     if r is None or r.returncode != 0 or not r.stdout.strip():
         return None, None
     name = r.stdout.strip()
-    account = KEY_ENV_FOR.get(APP_PROVIDERS.get(name.lower(), ""))
+    vendor = split_spec(name)[0]
+    account = KEY_ENV_FOR.get(APP_PROVIDERS.get(vendor, ""))
     if account is None:
         return name, None
     k = run(["/usr/bin/security", "find-generic-password", "-s", app_keychain_service(), "-a", account])
@@ -439,7 +470,13 @@ def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
 def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bool | None) -> list[str]:
     """Plain words: the selected model, and whether its key is available. Never a key value."""
     lines = []
-    key_vendor = _key_vendor(cfg.provider)
+
+    def key_problem(spec: str) -> str | None:
+        """A [providers.<name>] table whose key is a pasted value, not a name."""
+        vendor, _ = split_spec(spec)
+        return (cfg.providers.get(vendor) or {}).get("key_error")
+
+    key_vendor = _key_vendor(cfg.provider, cfg)
     if key_vendor is None:
         lines.append(f"Selected model: {cfg.provider} (needs no key)")
     else:
@@ -451,9 +488,25 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
             else f"Selected model: {cfg.provider}. FAIL: its key {env} is NOT set in this terminal, so every "
             "request to a brain started here fails."
         )
+    # One provider's bad key is one problem, whichever of the two lines above
+    # it would have appeared under.
+    for spec in {cfg.provider, app_provider or ""}:
+        if problem := key_problem(spec):
+            lines.insert(0, f"FAIL: {problem}.")
+            break
     if app_provider:
-        account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
-        if account is None:
+        account, known = app_choice_account(app_provider, cfg)
+        if known and account is not None and app_key_saved is None:
+            # app_selection only probes the accounts in its own model list: a
+            # custom provider's variable is written in the config, so ask here.
+            k = _run_quiet(["/usr/bin/security", "find-generic-password", "-s", app_keychain_service(), "-a", account])
+            app_key_saved = None if k is None else k.returncode == 0
+        if not known:
+            lines.append(
+                f"Freefall.app uses {app_provider}, which this config does not define. Add a "
+                f"[providers.{app_provider}] table to {CONFIG_PATHS[0]}, or pick another model in the app."
+            )
+        elif account is None:
             lines.append(f"Freefall.app uses {app_provider}, which needs no key.")
         elif app_key_saved:
             lines.append(
@@ -586,8 +639,8 @@ def _model_fixes(
     elif not _vendor_has_key(cfg, cfg.provider):
         # The key's vendor, not the spec's: claude:... and openai-responses:...
         # need the Anthropic and OpenAI keys the app's providers use.
-        key_vendor = _key_vendor(cfg.provider) or vendor
-        env = KEY_ENV_FOR.get(key_vendor, f"the {key_vendor} key")
+        key_vendor = _key_vendor(cfg.provider, cfg) or vendor
+        env = (cfg.key_envs.get(key_vendor) or [KEY_ENV_FOR.get(key_vendor, f"the {key_vendor} key")])[0]
         alt = next((DEFAULT_PING_MODELS[v] for v in DEFAULT_PING_MODELS if v in key_vendors), None)
         hint = f", or use a model you have a key for: --provider {alt}" if alt else ""
         fix = f"The configured model {cfg.provider} needs {env}, which is not set. Set {env} in your environment{hint}."
@@ -625,7 +678,7 @@ def doctor_notes(cfg: Config) -> list[str]:
     notes = []
     if not _vendor_has_key(cfg, cfg.decider):
         # The variable this checker reads (GEMINI_API_KEY for gemini-decision).
-        vendor = _key_vendor(cfg.decider) or "openai"
+        vendor = _key_vendor(cfg.decider, cfg) or "openai"
         env = (cfg.key_envs.get(vendor) or [KEY_ENV_FOR.get(vendor, "OPENAI_API_KEY")])[0]
         notes.append(
             f"The safety checker {cfg.decider} has no key, so Freefall uses the offline 'local' checker. "
@@ -688,7 +741,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
     if vendor != LOCAL_VENDOR:
         where = "sent to " + (cfg.base_url(vendor) or vendor)
-        key = _key_vendor(cfg.stt)
+        key = _key_vendor(cfg.stt, cfg)
         missing = key is not None and cfg.api_key(key) is None
         line = f"{cfg.stt}, audio is {where}{lang}" + (" (key missing)" if missing else "")
         fix = None
@@ -804,6 +857,20 @@ def cmd_doctor(args) -> int:
         src = cfg.api_key_source(vendor)
         status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
         print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
+    if cfg.providers:
+        print("\nCustom providers ([providers.NAME] in your config):")
+        for name, row in sorted(cfg.providers.items()):
+            where = row.get("base_url", "")
+            key_env = row.get("key", "")
+            found = bool(key_env) and bool(os.environ.get(key_env))
+            key_note = (
+                f"key from ${key_env}" + ("" if found else " (not set in this terminal)")
+                if key_env
+                else "no key needed"
+            )
+            print_report(
+                f"{where}; adapter {row.get('adapter', '')}; {key_note}", first=f"  {name:<18} ", rest=" " * 20
+            )
     print("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
     for vendor, status in local:
@@ -1704,7 +1771,7 @@ def serve_notes(cfg: Config) -> list[str]:
         cfg.decider = "local"
     if (
         not _vendor_has_key(cfg, cfg.stt)
-        and _key_vendor(cfg.provider) == "deepseek"
+        and _key_vendor(cfg.provider, cfg) == "deepseek"
         and _vendor_has_key(cfg, cfg.provider)
     ):
         # Only when DeepSeek is the planner: it already gets the screen, so
@@ -1721,9 +1788,9 @@ def serve_notes(cfg: Config) -> list[str]:
         )
         cfg.stt = "off"
     from_app = os.environ.get(APP_KEYS_ENV)
-    key_vendor = _key_vendor(cfg.provider)
+    key_vendor = _key_vendor(cfg.provider, cfg)
     if not _vendor_has_key(cfg, cfg.provider):
-        env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")
+        env = (cfg.key_envs.get(key_vendor or "") or [KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")])[0]
         if from_app is not None:
             notes.append(
                 f"model {cfg.provider} needs {env}, which is not saved in Freefall.app: tasks will fail "

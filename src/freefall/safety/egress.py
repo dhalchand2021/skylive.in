@@ -57,6 +57,12 @@ def is_local(kind: str, spec: str, cfg: Config) -> bool:
         return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
     if vendor in OFFLINE_PROVIDERS:
         return True
+    row = cfg.providers.get(vendor)
+    if row is not None:
+        try:
+            return _is_loopback(urlsplit(row.get("base_url", "")).hostname)
+        except ValueError:
+            return False
     return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
 
 

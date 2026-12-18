@@ -1081,7 +1081,7 @@ class Session:
         """Raise MissingKey when `spec` needs an API key that is not set."""
         from ..cli import _key_vendor
 
-        vendor = _key_vendor(spec)
+        vendor = _key_vendor(spec, self.cfg)
         if vendor is not None and self.cfg.api_key(vendor) is None:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)

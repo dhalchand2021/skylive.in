@@ -388,7 +388,20 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
+| `<name>:<model>` | your own provider from `[providers.<name>]` in the config file (see below) |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
+
+To name your own provider, add a table to `~/.config/freefall/config.toml` and use it like any other vendor:
+
+```toml
+[providers.mygw]
+adapter = "openai-compatible"   # also: ollama, lmstudio, vllm
+base_url = "https://gateway.example.com/v1"
+key = "MY_GATEWAY_KEY"          # the NAME of the env var holding the key; omit for a server that needs none
+model = "any-model"             # optional: the model Settings > Models starts on
+```
+
+`freefall run --provider mygw:any-model` then sends every request to that URL with that key; the name is read in any case (`[providers.MyGW]` answers for `mygw:model`). Freefall.app lists every table with a `base_url` in Settings > Models and saves the key under the variable the table names, so no key is typed into the config. A `./freefall.toml` in a cloned repo cannot define one, a name may not shadow a built-in vendor, and a custom provider counts as local for the safety check only when `base_url` is loopback. `freefall doctor` lists each one, and says so when `key` holds a key value where it needs a variable name.
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
