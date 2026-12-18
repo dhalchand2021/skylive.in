@@ -1129,12 +1129,12 @@ mod tests {
             Some("C:#Program Files#Freefall#bin#freefall-windows.exe")
         );
         assert_eq!(
-            encode_nonpackaged_exe_key(r"\\?\C:\Users\alice\freefall.exe").as_deref(),
-            Some("C:#Users#alice#freefall.exe")
+            encode_nonpackaged_exe_key(r"\\?\C:\Apps\alice\freefall.exe").as_deref(),
+            Some("C:#Apps#alice#freefall.exe")
         );
         assert_eq!(
-            encode_nonpackaged_exe_key(r"\\?\C:\Users\中文用户\freefall.exe").as_deref(),
-            Some("C:#Users#中文用户#freefall.exe")
+            encode_nonpackaged_exe_key(r"\\?\C:\Apps\中文用户\freefall.exe").as_deref(),
+            Some("C:#Apps#中文用户#freefall.exe")
         );
         // Non-ASCII prefix shorter than 8 characters must never panic on UTF-8 boundaries.
         assert_eq!(
