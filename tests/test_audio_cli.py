@@ -361,15 +361,15 @@ def test_hosted_openai_stt_still_needs_a_key(monkeypatch):
 
 
 def test_mistral_stt_posts_to_voxtral(monkeypatch):
-    text, seen = _stt_capture(monkeypatch, "mistral:voxtral-mini-latest", {"MISTRAL_API_KEY": "test-key"})
+    text, seen = _stt_capture(monkeypatch, "mistral:voxtral-small-transcribe-3", {"MISTRAL_API_KEY": "test-key"})
     assert text == "open notes"
     assert seen["url"] == "https://api.mistral.ai/v1/audio/transcriptions"
     assert seen["auth"] == "Bearer test-key"
 
 
-def test_mistral_stt_takes_a_language_voxtral_refuses_through_chat(monkeypatch):
-    """Voxtral's transcription endpoint refuses `language=pl` (it takes 13);
-    voxtral-small then transcribes through chat, told the language."""
+def _voxtral(monkeypatch, spec: str, refuse: str):
+    """Transcribe twice with `language=pl`; the model named `refuse` answers
+    as Mistral does for a language it lacks. Returns texts, models asked, name."""
     from unittest.mock import patch
 
     import httpx
@@ -378,32 +378,53 @@ def test_mistral_stt_takes_a_language_voxtral_refuses_through_chat(monkeypatch):
     from freefall.config import Config
 
     monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
-    sent = []
+    models = []
 
     def handler(req: httpx.Request) -> httpx.Response:
-        sent.append(req.url.path)
-        if req.url.path.endswith("/audio/transcriptions"):
+        assert req.url.path == "/v1/audio/transcriptions"
+        form = req.content.decode("latin-1")
+        model = next(m for m in ("voxtral-mini-latest", "voxtral-small-transcribe-3") if f"\r\n\r\n{m}\r\n" in form)
+        assert "\r\n\r\npl\r\n" in form  # the language goes with every request
+        models.append(model)
+        if model == refuse:
             # Mistral's answer, verbatim
             detail = "Model 'voxtral-mini-transcribe-2602' does not support language 'pl', should be one of: ['en']"
             return httpx.Response(400, json={"detail": detail})
-        body = json.loads(req.content)
-        assert body["model"] == "voxtral-small-latest"
-        system, user = body["messages"]
-        assert system["role"] == "system" and "Never answer" in system["content"]  # it once answered a request
-        audio, prompt = user["content"]
-        assert audio["type"] == "input_audio" and audio["input_audio"]
-        assert prompt["text"].startswith("The speaker uses Polish. Transcribe the audio verbatim in Polish")
-        return httpx.Response(200, json={"choices": [{"message": {"content": " Otwórz notatki. "}}]})
+        return httpx.Response(200, json={"text": " Otwórz notatki. "})
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
             with patch.object(stt_mod, "client", return_value=c):
-                rec = stt_mod.make_stt("mistral:voxtral-mini-latest", Config(stt_language="pl"))
-                return [await rec.transcribe(tone(0.1), RATE) for _ in range(2)]
+                rec = stt_mod.make_stt(spec, Config(stt_language="pl"))
+                out = []
+                for _ in range(2):
+                    try:
+                        out.append(await rec.transcribe(tone(0.1), RATE))
+                    except RuntimeError as exc:
+                        out.append(str(exc))
+                return out, rec.name
 
-    assert asyncio.run(run()) == ["Otwórz notatki.", "Otwórz notatki."]
-    # refused once, then straight to chat
-    assert sent == ["/v1/audio/transcriptions", "/v1/chat/completions", "/v1/chat/completions"]
+    texts, name = asyncio.run(run())
+    return texts, models, name
+
+
+def test_mistral_stt_moves_to_voxtral_3_when_an_older_voxtral_refuses_the_language(monkeypatch):
+    """voxtral-mini-latest takes 13 languages; Voxtral Transcribe 3 takes
+    Polish. Chat, the old way round, answered short words instead."""
+    texts, models, name = _voxtral(monkeypatch, "mistral:voxtral-mini-latest", refuse="voxtral-mini-latest")
+    assert texts == ["Otwórz notatki.", "Otwórz notatki."]
+    # refused once, then straight to Voxtral 3
+    assert models == ["voxtral-mini-latest", "voxtral-small-transcribe-3", "voxtral-small-transcribe-3"]
+    assert name == "mistral:voxtral-small-transcribe-3"
+
+
+def test_mistral_stt_reports_a_language_voxtral_3_refuses(monkeypatch):
+    texts, models, name = _voxtral(
+        monkeypatch, "mistral:voxtral-small-transcribe-3", refuse="voxtral-small-transcribe-3"
+    )
+    assert all(t.startswith("STT HTTP 400") for t in texts)
+    assert models == ["voxtral-small-transcribe-3"] * 2  # no retry loop
+    assert name == "mistral:voxtral-small-transcribe-3"
 
 
 def test_deepseek_stt_mocked(monkeypatch):

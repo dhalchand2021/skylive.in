@@ -143,8 +143,8 @@ def test_serve_dictates_with_voxtral_only_when_mistral_is_the_planner(monkeypatc
     _clear_keys(monkeypatch)
     monkeypatch.setenv("MISTRAL_API_KEY", "x")
     cfg = Config(provider="mistral:mistral-small-latest", decider="local")
-    assert any("mistral:voxtral-mini-latest" in n for n in serve_notes(cfg))
-    assert cfg.stt == "mistral:voxtral-mini-latest"
+    assert any("mistral:voxtral-small-transcribe-3" in n for n in serve_notes(cfg))
+    assert cfg.stt == "mistral:voxtral-small-transcribe-3"
     other = Config(provider="fake:demo", decider="local")  # voice never goes to a vendor the app did not name
     serve_notes(other)
     assert other.stt == "off"  # no OpenAI key: off, not Mistral (public #1250)

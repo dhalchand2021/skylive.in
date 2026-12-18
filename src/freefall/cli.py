@@ -391,7 +391,7 @@ KEY_ENV_FOR = {
 
 # Push to talk with the planner's own key when the default speech-to-text has
 # none (serve_notes): planner vendor -> speech-to-text spec.
-PLANNER_STT = {"deepseek": "deepseek:asr", "mistral": "mistral:voxtral-mini-latest"}
+PLANNER_STT = {"deepseek": "deepseek:asr", "mistral": "mistral:voxtral-small-transcribe-3"}
 
 # Freefall.app: provider names in Settings -> brain vendor. Keys live in the
 # login Keychain (service ai.freefall.app, account = env var name) and reach
