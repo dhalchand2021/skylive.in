@@ -14,6 +14,10 @@ New-Item -ItemType Directory -Path $dist -Force | Out-Null
 $steps = New-Object 'System.Collections.Generic.List[object]'
 $success = $false
 $archive = Join-Path $dist 'Freefall-Windows-x64.zip'
+$checksumPath = $archive + '.sha256'
+# A failed rebuild must never leave an earlier successful package looking current.
+Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $checksumPath -Force -ErrorAction SilentlyContinue
 
 function Invoke-Python {
     param([string]$Name, [string[]]$Arguments, [string]$Log)
@@ -53,13 +57,16 @@ try {
     Invoke-Python 'Frozen native, hidden GUI and offline protocol smoke' @('scripts/windows-smoke.py', '--bundle', $bundle, '--report', (Join-Path $dist 'Windows-smoke.json')) (Join-Path $dist 'Windows-smoke.log')
     Compress-Archive -LiteralPath $bundle -DestinationPath $archive -Force
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-    $checksumPath = $archive + '.sha256'
     [IO.File]::WriteAllText($checksumPath, "$hash  $([IO.Path]::GetFileName($archive))" + [Environment]::NewLine, (New-Object Text.UTF8Encoding($false)))
     $success = $true
     Write-Host "Built $bundle\Freefall.exe"
     Write-Host "Portable package: $archive"
     Write-Host "SHA256: $hash"
 } finally {
+    if (-not $success) {
+        Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $checksumPath -Force -ErrorAction SilentlyContinue
+    }
     $result = [ordered]@{ ok = $success; tests_skipped = [bool]$SkipTests; archive = $archive; steps = $steps.ToArray() }
     if ($success) { $result['sha256'] = $hash }
     [IO.File]::WriteAllText((Join-Path $dist 'Windows-build.json'), ($result | ConvertTo-Json -Depth 10) + [Environment]::NewLine, (New-Object Text.UTF8Encoding($false)))

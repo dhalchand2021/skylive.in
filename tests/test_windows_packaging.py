@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
+import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -234,3 +237,46 @@ def test_smoke_worker_demo_cleans_up_after_pipe_and_reap_failures(monkeypatch, t
     assert "kill" in cleanup
     assert "wait" in cleanup
     assert "stdout.close" in cleanup and "stderr.close" in cleanup
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell packaging script is Windows-only")
+def test_build_script_removes_stale_archive_when_a_gate_fails(tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copyfile(ROOT / "scripts" / "build-windows.ps1", scripts / "build-windows.ps1")
+    fake_python = tmp_path / ".venv" / "Scripts" / "python.exe"
+    fake_python.parent.mkdir(parents=True)
+    shutil.copyfile(
+        Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "whoami.exe",
+        fake_python,
+    )
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    archive = dist / "Freefall-Windows-x64.zip"
+    checksum = dist / "Freefall-Windows-x64.zip.sha256"
+    archive.write_bytes(b"stale package")
+    checksum.write_text("stale checksum\n", encoding="utf-8")
+
+    completed = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(scripts / "build-windows.ps1"),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert completed.returncode != 0
+    assert not archive.exists()
+    assert not checksum.exists()
+    report = json.loads((dist / "Windows-build.json").read_text(encoding="utf-8"))
+    assert report["ok"] is False
+    assert report["steps"][0]["exit_code"] != 0
+    assert (dist / "Windows-interpreter.log").is_file()
