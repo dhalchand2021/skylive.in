@@ -19,6 +19,7 @@ import hashlib
 import importlib.metadata
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -273,21 +274,33 @@ def install(
                             f.write(chunk)
                             digest.update(chunk)
                             progress(min(1.0, (done + got) / total))
-                    if digest.hexdigest() != sha:
+                    if got != size or digest.hexdigest() != sha:
                         return False
                     part.replace(target)
                     return True
                 finally:
                     part.unlink(missing_ok=True)
 
-            def read(path: Path) -> Iterable[bytes]:
-                with path.open("rb") as f:
-                    while chunk := f.read(CHUNK):
-                        yield chunk
+            def read_copy(path: Path) -> Iterable[bytes]:
+                # An unreadable optional copy should fall back to a verified download.
+                # Any partial read fails the size/hash check in save().
+                try:
+                    with path.open("rb") as f:
+                        while chunk := f.read(CHUNK):
+                            yield chunk
+                except OSError:
+                    return
+
+            def usable_copy(path: Path, expected_size: int) -> bool:
+                try:
+                    info = path.stat()
+                    return stat.S_ISREG(info.st_mode) and info.st_size == expected_size
+                except OSError:
+                    return False
 
             sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
             try:
-                ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
+                ok = any(usable_copy(path, size) and save(read_copy(path)) for path in sources)
                 if not ok:
                     with client.stream(
                         "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{remote}"
