@@ -204,3 +204,28 @@ Edit [`~/.qwen/settings.json`](https://qwenlm.github.io/qwen-code-docs/en/users/
 ```
 
 Run `qwen mcp list` and look for **Connected**. A missing or wrong token showed **Disconnected** even though the command exited with code 0. To check discovery, run `/mcp` in a Qwen Code session, select **freefall**, then **View tools**. Both setups listed nine Freefall tools. No tool was called.
+
+## Kimi Code CLI 2.10.1
+
+Edit [`~/.kimi-code/mcp.json`](https://moonshotai.github.io/kimi-code/en/customization/mcp.html) or `$KIMI_CODE_HOME/mcp.json` if you set that directory. For HTTP, launch `kimi` from the shell where you exported `FREEFALL_MCP_TOKEN`. Put the variable name in `bearerTokenEnvVar` and keep the token itself out of the file.
+
+```json
+{
+  "mcpServers": {
+    "freefall": { "command": "/absolute/path/to/freefall", "args": ["mcp"] }
+  }
+}
+```
+
+```json
+{
+  "mcpServers": {
+    "freefall": {
+      "url": "http://127.0.0.1:8766/mcp",
+      "bearerTokenEnvVar": "FREEFALL_MCP_TOKEN"
+    }
+  }
+}
+```
+
+Run `/mcp` at the Kimi Code prompt. Look for **freefall**, **connected**, the chosen transport and **9 tools**. This check worked before signing in or starting a model session. An empty or missing variable produced a local error. A wrong token reached Freefall and returned HTTP 401. In all three cases the panel showed **failed** and **0 tools**.
