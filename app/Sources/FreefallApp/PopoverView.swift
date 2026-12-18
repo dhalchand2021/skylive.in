@@ -284,7 +284,17 @@ struct PopoverView: View {
     func now(_ t: TaskRecord) -> some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(text: "Now")
+                SectionHeader(text: "Now", trailing: AnyView(
+                    Group {
+                        if state.canStopAndEdit(t) {
+                            Button("Stop & edit") {
+                                if state.stopAndEdit(t) { askFocused = true }
+                            }
+                            .buttonStyle(LinkButton())
+                            .help("Stop the task and put your request back in the text field")
+                        }
+                    }
+                ))
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
                         Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1)

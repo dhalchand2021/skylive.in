@@ -107,3 +107,56 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     #expect(s.checkReadiness(for: .typed) == nil)
     #expect(recorded().count == 1)
 }
+
+@MainActor @Test func stopAndEditWaitsForAnExplicitResubmission() throws {
+    let (state, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
+    state.tasks = []
+    state.brainSession = "correction"
+    let request = TaskUpdated(taskID: "1", state: "active", title: "Open the blue folder", origin: "user")
+    TaskBook.update(request, session: state.brainSession, mode: "dry-run", in: &state.tasks)
+    let task = try #require(state.current)
+    #expect(state.stopAndEdit(task))
+    #expect(state.session?.stopped == true)
+    #expect(state.draft == request.title && state.pendingText.isEmpty)
+    state.draft = "Open the green folder"
+    state.ask(state.draft)
+    #expect(state.session?.stopped == true)
+    #expect(state.draft == "Open the green folder" && state.pendingText.isEmpty)
+    var stopped = request
+    stopped.state = "stopped"
+    TaskBook.update(stopped, session: state.brainSession, mode: "dry-run", in: &state.tasks)
+    #expect(state.session?.stopped == true)
+    state.ask(state.draft)
+    #expect(state.draft.isEmpty && state.session?.stopped == false)
+}
+
+@MainActor @Test func activePlannerRecordDoesNotBlockANewTypedRequest() {
+    let (state, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
+    state.tasks = []
+    state.brainSession = "idle"
+    let record = TaskUpdated(taskID: "2", state: "active", title: "Planner suggestion", origin: "model")
+    TaskBook.update(record, session: state.brainSession, mode: "dry-run", in: &state.tasks)
+    state.draft = "Open the green folder"
+    state.ask(state.draft)
+    #expect(state.draft.isEmpty && !state.answerIsProblem)
+}
+
+@MainActor @Test(arguments: ["model", "unknown", "old session", "superseded", "draft", "finished"])
+func stopAndEditRejectsStaleOrUntrustedRequestsAndKeepsDrafts(_ reason: String) throws {
+    let (state, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
+    state.tasks = []
+    state.brainSession = "current"
+    let origin = reason == "unknown" ? nil : (reason == "model" ? "model" : "user")
+    var request = TaskUpdated(taskID: "1", state: "active", title: "Open the blue folder", origin: origin)
+    TaskBook.update(request, session: state.brainSession, mode: "dry-run", in: &state.tasks)
+    let task = try #require(state.current)
+    if reason == "old session" { state.brainSession = "new" }
+    if reason == "superseded" { request.task_id = "2" }
+    if reason == "finished" { request.state = "done" }
+    if reason == "draft" { state.draft = "An unfinished request" }
+    TaskBook.update(request, session: "current", mode: "dry-run", in: &state.tasks)
+    let draft = state.draft
+    #expect(!state.stopAndEdit(task))
+    #expect(state.draft == draft && state.pendingText.isEmpty)
+    #expect(state.session?.stopped == false)
+}
