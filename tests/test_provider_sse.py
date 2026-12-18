@@ -59,3 +59,30 @@ def test_single_line_events_without_blank_separators(monkeypatch):
 def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
     body = 'data: not-json\ndata: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
     assert collect(monkeypatch, body) == ["ok"]
+
+
+def test_event_that_never_ends_is_refused_instead_of_buffered(monkeypatch):
+    """A server that opens one event and never closes it must not grow memory
+    without limit: the stream is refused once that event passes the cap."""
+
+    async def body():
+        yield b'data: {"choices": [\n'
+        for _ in range(1200):  # about 4.9 MB in one unterminated event
+            yield b"data: " + b"x" * 4096 + b"\n"
+
+    async def stream():
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, content=body()))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(_http, "client", lambda base_url: client)
+            provider = OpenAICompatibleProvider("test", None, "https://example.invalid")
+            with pytest.raises(ProviderError, match="one streamed event"):
+                [s async for s in provider.stream([Message("user", "hello")])]
+
+    asyncio.run(stream())
+
+
+def test_large_event_that_does_end_still_arrives(monkeypatch):
+    """The cap is on one unterminated event, not on the size of a real answer."""
+    text = "x" * (512 * 1024)
+    body = 'data: {"choices": [{"delta": {"content": "' + text + '"}}]}\n\n'
+    assert collect(monkeypatch, body) == [text]
