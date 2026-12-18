@@ -77,6 +77,7 @@ class Hub:
         # before it gets "unknown task", not a newer task (public #1039).
         self.task_ids = functools.partial(next, itertools.count(1))
         self._nonces = set()  # owner nonces already used: a proof is good once
+        self._control_tasks: set[asyncio.Task] = set()  # control requests in flight
 
     @property
     def owner_only(self) -> bool:
@@ -159,29 +160,46 @@ class Hub:
             await s.close()
 
     async def control(self, reader, writer, *, token=None):
+        # Tracked so a brain shutdown can cancel it (cancel_control).
+        task = asyncio.current_task()
+        self._control_tasks.add(task)
         try:
-            async with asyncio.timeout(5):
-                line = await reader.readline()
-            req = json.loads(line)
-            if token is not None:  # Windows loopback port: anyone local can connect
-                presented = req.pop("token", None) if isinstance(req, dict) else None
-                if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
-                    raise ValueError("unauthorized")
-            if not self.sessions:
-                result = {"offline": True}
-            elif len(self.sessions) > 1:
-                raise ValueError("connect only one app for MCP control")
-            else:
-                result = {"value": await next(iter(self.sessions)).call(**req)}
-        except ValueError as exc:
-            result = {"error": str(exc)}
-        except Exception:
-            result = {"error": "control request failed"}
-        try:
+            try:
+                async with asyncio.timeout(5):
+                    line = await reader.readline()
+                req = json.loads(line)
+                if token is not None:  # Windows loopback port: anyone local can connect
+                    presented = req.pop("token", None) if isinstance(req, dict) else None
+                    if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
+                        raise ValueError("unauthorized")
+                if not self.sessions:
+                    result = {"offline": True}
+                elif len(self.sessions) > 1:
+                    raise ValueError("connect only one app for MCP control")
+                else:
+                    result = {"value": await next(iter(self.sessions)).call(**req)}
+            except ValueError as exc:
+                result = {"error": str(exc)}
+            except Exception:
+                result = {"error": "control request failed"}
             writer.write(json.dumps(result).encode() + b"\n")
             await writer.drain()
         finally:
+            # Also on cancellation, which propagates: nothing is answered then.
+            self._control_tasks.discard(task)
             writer.close()
+
+    async def cancel_control(self) -> None:
+        """Brain shutdown: cancel the control requests still running and wait
+        for them to end. Without this, closing the control server waits for
+        each one (Python 3.12 waits for open connections), so a request that
+        waits on the app (observe before the first frame) held the shutdown
+        for seconds before the app sessions closed (public #974)."""
+        tasks = [t for t in self._control_tasks if t is not asyncio.current_task() and not t.done()]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _close_windows_control(server, path):
@@ -259,10 +277,14 @@ async def serve(host, port, cfg, on_ready=None):
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
-            # Both sockets are bound now. Only here may callers claim the
-            # brain is listening: printing that before bind raced a second
-            # brain into the same port, which then died "already in use"
-            # while its log claimed it was up.
-            if on_ready is not None:
-                on_ready()
-            await asyncio.Future()
+            try:
+                # Both sockets are bound now. Only here may callers claim the
+                # brain is listening: printing that before bind raced a second
+                # brain into the same port, which then died "already in use"
+                # while its log claimed it was up.
+                if on_ready is not None:
+                    on_ready()
+                await asyncio.Future()
+            finally:
+                # Before the control server closes: it would wait for them.
+                await hub.cancel_control()
