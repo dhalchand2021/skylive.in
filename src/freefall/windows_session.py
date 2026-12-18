@@ -332,34 +332,37 @@ class WindowsSession:
             control, self.control = self.control, None
             try:
                 await control.__aexit__(None, None, None)
-            except Exception:
+            except BaseException:
                 pass
         jobs = [task for task in (self.capture_task, self.dispatch_task, self.action_task)
                 if task is not None]
         for task in jobs:
             task.cancel()
         if jobs:
-            await asyncio.gather(*jobs, return_exceptions=True)
+            try:
+                await asyncio.gather(*jobs, return_exceptions=True)
+            except BaseException:
+                pass
         try:
             await self.session.close()
-        except Exception:
+        except BaseException:
             pass
         if self.monitor is not None:
             monitor = self.monitor
             try:
                 monitor.stop()
-            except Exception:
+            except BaseException:
                 pass
         if self.audio is not None:
             audio = self.audio
             try:
                 await audio.stop_input()
-            except Exception:
+            except BaseException:
                 pass
             finally:
                 try:
                     audio.close()
-                except Exception:
+                except BaseException:
                     pass
         capture = self.capture
         if capture is not None:

@@ -164,6 +164,51 @@ def test_monitor_start_exception_also_unwinds_resources(tmp_path):
     asyncio.run(run())
 
 
+def test_rollback_survives_cancelled_control_cleanup(tmp_path, monkeypatch):
+    captures, monitors = [], []
+
+    class CancellingControl:
+        path = tmp_path / "control.json"
+
+        async def __aexit__(self, *_args):
+            raise asyncio.CancelledError()
+
+    async def fake_start_control(_hub, _path):
+        return CancellingControl()
+
+    def capture_factory(**kwargs):
+        value = Capture(**kwargs)
+        captures.append(value)
+        return value
+
+    def monitor_factory(*args, **kwargs):
+        value = Monitor(*args, **kwargs)
+        monitors.append(value)
+        return value
+
+    monkeypatch.setattr("freefall.windows_session.socket_path", lambda _port: tmp_path / "control.json")
+    monkeypatch.setattr("freefall.windows_session._start_windows_control", fake_start_control)
+
+    async def run():
+        client = make_client(tmp_path, capture_factory=capture_factory, monitor_factory=monitor_factory)
+
+        async def fail_publish():
+            raise RuntimeError("publish failed")
+
+        client.session.publish_tasks = fail_publish
+        with pytest.raises(RuntimeError, match="publish failed"):
+            await client.open(dict(mode="dry-run", speech=False))
+        assert client.capture_lane.closed and client.ax_lane.closed
+        for _ in range(100):
+            if captures and captures[0].closed:
+                break
+            await asyncio.sleep(0.01)
+        assert captures and captures[0].closed
+        assert monitors and monitors[0].closed
+
+    asyncio.run(run())
+
+
 def test_audio_close_runs_even_when_input_stop_fails(tmp_path):
     class BrokenAudio:
         def __init__(self):
