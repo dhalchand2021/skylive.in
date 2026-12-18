@@ -645,11 +645,19 @@ public final class ClientSession {
         voice.flush()
     }
 
+    /// The app an ax.query answer may read. The session target decides alone.
+    /// A query naming another app does not widen the read. No session target
+    /// means nil here and AXSearch then falls back to the frontmost app.
+    static func axTarget(sessionTarget: String?, queryApp: String?) -> String? {
+        _ = queryApp
+        return sessionTarget
+    }
+
     func answerAX(_ q: AXQuery) {
         // A session with a target app answers about that target only (in
         // Private mode, the process the capture is bound to); the query's own
         // `app` is ignored.
-        let target = config.targetApp ?? q.app
+        let target = Self.axTarget(sessionTarget: config.targetApp, queryApp: q.app)
         let bound = config.isPrivate ? capturer?.bound : nil
         let mapping = latest
         let t0 = Date()
