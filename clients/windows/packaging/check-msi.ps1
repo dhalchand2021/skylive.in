@@ -55,7 +55,7 @@ function Get-AppsEntry {
 
 function Get-MachinePathEntries {
   @(([Environment]::GetEnvironmentVariable("Path", "Machine") + "") -split ";" |
-    Where-Object { $_ } | ForEach-Object { $_.TrimEnd("\") })
+    ForEach-Object { $_.Trim().Trim('"').TrimEnd("\") } | Where-Object { $_ })
 }
 
 function Invoke-Msiexec([string[]] $Arguments, [switch] $AllowAbsent) {
@@ -138,7 +138,9 @@ try {
   & $Python -I -B -c "import onnxruntime, onnx_asr, numpy; from freefall.audio import local_speech; assert local_speech.runtime_available(); print('installed local-stt ok', onnxruntime.__version__)"
   if ($LASTEXITCODE -ne 0) { throw "installed local-stt speech engine does not import" }
 
-  & $Python -I -B (Join-Path $Repo "scripts\ci\check_installed_brain.py") $InstallDir
+  $SmokeScript = Join-Path $Repo "scripts\ci\check_installed_brain.py"
+  if (-not (Test-Path -LiteralPath $SmokeScript)) { throw "missing MSI handshake script: $SmokeScript" }
+  & $Python -I -B $SmokeScript $InstallDir
   if ($LASTEXITCODE -ne 0) { throw "the installed brain/client readiness check failed" }
 } catch {
   $InstallFailure = $_

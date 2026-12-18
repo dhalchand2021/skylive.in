@@ -123,7 +123,11 @@ def test_installed_fake_handshake_uses_isolated_env_and_graceful_shutdown(msi_en
 )
 def test_client_failure_surfaces_redacted_stderr_and_stops_brain(msi_env, monkeypatch, stdout, stderr, code):
     root, brain, _ = msi_env
-    secret_stderr = f"{stderr} Bearer sk-secretvalue123456 token={'a' * 64}"
+    secret_stderr = (
+        f"{stderr} Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig "
+        f"Authorization: Basic dXNlcjpwYXNz "
+        f"sk-secretvalue123456 AIzaSyD1234567890abcdefghijk token={'a' * 64}"
+    )
     monkeypatch.setattr(
         smoke.subprocess,
         "run",
@@ -135,10 +139,72 @@ def test_client_failure_surfaces_redacted_stderr_and_stops_brain(msi_env, monkey
     assert "connection-only handshake" in msg
     assert "client stderr:" in msg
     assert "brain output:" in msg
-    assert "sk-secretvalue123456" not in msg
-    assert ("a" * 64) not in msg
+    for leaked in (
+        "eyJhbGciOiJIUzI1NiJ9",
+        "dXNlcjpwYXNz",
+        "sk-secretvalue123456",
+        "AIzaSyD1234567890abcdefghijk",
+        "a" * 64,
+    ):
+        assert leaked not in msg, f"secret leaked: {leaked}"
     assert "<redacted>" in msg
     assert brain.stdin.closed
+
+
+def test_redaction_preserves_normal_session_and_path_diagnostics():
+    line = r"session s_4bb42b44bb92464f9bee94013b5a1c47 with freefall/0.2 at C:\Program Files\Freefall"
+    assert smoke.redact_diagnostics(line) == line
+
+
+def test_brain_crash_during_handshake_is_reported_distinctly(msi_env, monkeypatch):
+    root, brain, _ = msi_env
+
+    def run(args, **_):
+        brain.exit_code = 9
+        return subprocess.CompletedProcess(args, 0, "session s_abc123 with freefall/0.2\n", "")
+
+    monkeypatch.setattr(smoke.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match=r"installed brain exited unexpectedly during handshake \(exit 9\)"):
+        smoke.check(root)
+
+
+def test_stop_brain_ignores_kill_oserror_and_never_masks_primary_error(msi_env, monkeypatch):
+    root, brain, _ = msi_env
+    brain.stall_graceful = True
+
+    def failing_kill() -> None:
+        raise PermissionError("WinError 5: process already exited")
+
+    brain.kill = failing_kill  # type: ignore[method-assign]
+    monkeypatch.setattr(
+        smoke.subprocess,
+        "run",
+        lambda args, **_: subprocess.CompletedProcess(args, 1, "", "primary client failure"),
+    )
+    with pytest.raises(RuntimeError, match="primary client failure"):
+        smoke.check(root)
+
+
+def test_port_collision_exhaustion_fails_cleanly_after_max_attempts(monkeypatch, tmp_path):
+    root = tmp_path / "Freefall"
+    (root / "brain/python").mkdir(parents=True)
+    (root / "bin").mkdir(parents=True)
+    (root / "brain/python/python.exe").touch()
+    (root / "bin/freefall-windows.exe").touch()
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    ports = iter([49152, 49153, 49154])
+    monkeypatch.setattr(smoke, "unused_port", lambda: next(ports))
+
+    def start(args, **kwargs):
+        b = FakeBrain(ready=False)
+        b.exit_code = 2
+        kwargs["stdout"].write("error: port is already in use\n")
+        kwargs["stdout"].flush()
+        return b
+
+    monkeypatch.setattr(smoke.subprocess, "Popen", start)
+    with pytest.raises(RuntimeError, match="3 consecutive attempts"):
+        smoke.check(root)
 
 
 def test_client_timeout_decodes_bytes_stderr_and_force_kills_stalled_brain(msi_env, monkeypatch):

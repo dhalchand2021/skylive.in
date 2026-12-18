@@ -21,7 +21,15 @@ from time import monotonic, sleep
 
 SESSION_LINE_RE = re.compile(r"^session\s+\S+\s+with\s+freefall(?:-brain)?/\S+", re.MULTILINE)
 SECRET_RE = re.compile(
-    r"(?i)(?:(?:bearer\s+|sk-[a-z0-9_-]{8,})|(?:(?:token|api[_-]?key|secret)\s*[=:]\s*\S+)|\b[0-9a-f]{48,}\b)"
+    r"(?i)(?:"
+    r"authorization\s*:\s*\S+(?:\s+\S+)?"
+    r"|bearer\s+\S+"
+    r"|sk-[a-z0-9_-]{8,}"
+    r"|AIza[0-9A-Za-z_-]{20,}"
+    r"|gh[pousr]_[A-Za-z0-9_]{16,}"
+    r"|(?:token|api[_-]?key|secret|password)\s*[=:]\s*\S+"
+    r"|\b[0-9a-f]{48,}\b"
+    r")"
 )
 MAX_BIND_ATTEMPTS = 3
 BRAIN_START_TIMEOUT_S = 20.0
@@ -41,7 +49,7 @@ def scratch_env(home: Path) -> dict[str, str]:
 
     Inherits no model keys, discovery overrides, owner tokens, or user profile.
     """
-    windows = Path(os.environ["SystemRoot"])
+    windows = Path(os.environ.get("SystemRoot") or os.environ["SYSTEMROOT"])
     env = {key: str(home) for key in ("USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP")}
     env.update(
         SystemRoot=str(windows),
@@ -112,8 +120,15 @@ def _stop_brain(brain: subprocess.Popen) -> None:
             return
         except subprocess.TimeoutExpired:
             pass
-        brain.kill()
-    brain.wait(timeout=5)
+        try:
+            brain.kill()
+        except OSError:
+            # Process may have exited between poll() and kill() (WinError 5 / ESRCH).
+            pass
+    try:
+        brain.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def _cleanup_dir(path: Path) -> None:
@@ -145,9 +160,12 @@ def wait_for_ready(brain: subprocess.Popen, control: Path, log_path: Path, liste
         if control.is_file() or listen_marker in _read_log(log_path):
             return
         sleep(0.1)
-    raise RuntimeError(
-        _format_failure("installed brain did not start before deadline", brain_log=_read_log(log_path))
-    )
+    if (code := brain.poll()) is not None:
+        log_text = _read_log(log_path)
+        if _is_port_in_use(code, log_text):
+            raise _PortInUseError(log_text)
+        raise RuntimeError(_format_failure(f"installed brain exited before starting (exit {code})", brain_log=log_text))
+    raise RuntimeError(_format_failure("installed brain did not start before deadline", brain_log=_read_log(log_path)))
 
 
 class _PortInUseError(RuntimeError):
@@ -217,10 +235,19 @@ def _run_once(python: Path, client: Path, home: Path) -> None:
                 ) from None
             stdout = probe.stdout or ""
             stderr = probe.stderr or ""
-            if probe.returncode or not SESSION_LINE_RE.search(stdout) or brain.poll() is not None:
+            if probe.returncode or not SESSION_LINE_RE.search(stdout):
                 raise RuntimeError(
                     _format_failure(
                         f"installed client did not complete a connection-only handshake (exit {probe.returncode})",
+                        brain_log=_read_log(log_path),
+                        client_out=stdout,
+                        client_err=stderr,
+                    )
+                )
+            if (brain_code := brain.poll()) is not None:
+                raise RuntimeError(
+                    _format_failure(
+                        f"installed brain exited unexpectedly during handshake (exit {brain_code})",
                         brain_log=_read_log(log_path),
                         client_out=stdout,
                         client_err=stderr,
