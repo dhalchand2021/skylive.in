@@ -763,6 +763,11 @@ impl WinCapture {
         } else {
             is_supported()
         };
+        let wgc_skip_reason = match &supported {
+            Ok(true) => None,
+            Ok(false) => Some("IsSupported returned false".to_string()),
+            Err(e) => Some(e.clone()),
+        };
         let backend = frame::select_capture_backend_with_consent(mode, session, consent, supported, private)?;
         let monitors = monitors();
         if monitors.is_empty() {
@@ -786,13 +791,20 @@ impl WinCapture {
                         allow_gdi_fallback: true,
                     }
                 }
-                Err(why) => return Err(why),
+                Err(why) => return Err(frame::annotate_wgc_runtime_error(why, private)),
             },
             CaptureBackend::Dxgi => {
                 let allow_gdi_fallback = mode == CaptureMode::Fallback;
-                eprintln!(
-                    "capture: using DXGI Desktop Duplication fallback (full screen only; no Windows yellow border)"
-                );
+                if allow_gdi_fallback && let Some(why) = wgc_skip_reason {
+                    eprintln!(
+                        "capture: Windows.Graphics.Capture unavailable ({why}); using DXGI Desktop Duplication \
+                         fallback (full screen only; no Windows yellow border)"
+                    );
+                } else {
+                    eprintln!(
+                        "capture: using DXGI Desktop Duplication fallback (full screen only; no Windows yellow border)"
+                    );
+                }
                 Grabber::Dxgi {
                     streams: HashMap::new(),
                     allow_gdi_fallback,
@@ -927,7 +939,7 @@ impl WinCapture {
                             return Ok(frame);
                         }
                         Err(why) if can_fallback => Transition::ToDxgi(why),
-                        Err(why) => return Err(why),
+                        Err(why) => return Err(frame::annotate_wgc_runtime_error(why, false)),
                     }
                 }
                 Grabber::Dxgi {
@@ -994,6 +1006,11 @@ impl WinCapture {
                 }
             };
             self.last.clear();
+            // Re-verify Windows privacy & Group Policy consent before falling back so a
+            // live mid-session privacy denial fails closed instead of switching to DXGI/GDI.
+            if let Err(denial) = super::consent_status("graphicsCaptureProgrammatic") {
+                return Err(denial.capture_message().into());
+            }
             match transition {
                 Transition::ToDxgi(why) => {
                     eprintln!(
@@ -1158,7 +1175,9 @@ impl WinCapture {
             let owned = match checked.get(&hwnd) {
                 Some(&owned) => owned,
                 None => {
-                    changed |= Self::window_stream(d3d, streams, hwnd)?.1;
+                    changed |= Self::window_stream(d3d, streams, hwnd)
+                        .map_err(|why| frame::annotate_wgc_runtime_error(why, true))?
+                        .1;
                     let (pid, _) = probe::owner_of(probe::hwnd(hwnd));
                     let owned = pid == target.pid && probe::start_time(pid) == Some(target.start_time);
                     if !owned {

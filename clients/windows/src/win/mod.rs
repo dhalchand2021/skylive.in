@@ -55,7 +55,7 @@ pub fn init_sta() -> Result<(), String> {
 
 fn read_reg_sz(root: HKEY, key: &str) -> Option<String> {
     let key: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut buf = [0u16; 32];
+    let mut buf = [0u16; 64];
     let mut len = (buf.len() * 2) as u32;
     // SAFETY: reads one REG_SZ value ("Value") into a stack buffer of `len` bytes.
     unsafe {
@@ -100,39 +100,43 @@ fn read_reg_dword(root: HKEY, key: &str, value_name: &str) -> Option<u32> {
 
 /// Evaluate Windows Privacy & Group Policy status for a capability
 /// (`graphicsCaptureProgrammatic`, `microphone`, etc.) across `AppPrivacy`
-/// Group Policy (`HKLM`, falling back to `HKCU`), machine/user `ConsentStore`,
-/// `NonPackaged`, and the current executable's per-app
-/// `NonPackaged\<encoded-exe>` key.
+/// Group Policy (`HKLM` and `HKCU`), machine/user `ConsentStore`, `NonPackaged`,
+/// and the current executable's per-app `NonPackaged\<encoded-exe>` key.
 pub fn consent_status(capability: &str) -> Result<(), ConsentDenial> {
     let base =
         format!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{capability}");
     let nonpackaged = format!("{base}\\NonPackaged");
-    let group_policy = frame::app_privacy_policy_value_name(capability).and_then(|name| {
+    let policy_name = frame::app_privacy_policy_value_name(capability);
+    let group_policy_hklm = policy_name.and_then(|name| {
         read_reg_dword(
             HKEY_LOCAL_MACHINE,
             r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy",
             name,
         )
-        .or_else(|| {
-            read_reg_dword(
-                HKEY_CURRENT_USER,
-                r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy",
-                name,
-            )
-        })
+    });
+    let group_policy_hkcu = policy_name.and_then(|name| {
+        read_reg_dword(
+            HKEY_CURRENT_USER,
+            r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy",
+            name,
+        )
     });
     let hklm = read_reg_sz(HKEY_LOCAL_MACHINE, &base);
     let hklm_nonpackaged = read_reg_sz(HKEY_LOCAL_MACHINE, &nonpackaged);
     let hkcu = read_reg_sz(HKEY_CURRENT_USER, &base);
     let hkcu_nonpackaged = read_reg_sz(HKEY_CURRENT_USER, &nonpackaged);
-    let hkcu_app = std::env::current_exe()
+    let app_key = std::env::current_exe()
         .ok()
         .and_then(|p| frame::encode_nonpackaged_exe_key(&p.to_string_lossy()))
-        .and_then(|encoded| read_reg_sz(HKEY_CURRENT_USER, &format!("{nonpackaged}\\{encoded}")));
+        .map(|encoded| format!("{nonpackaged}\\{encoded}"));
+    let hklm_app = app_key.as_deref().and_then(|k| read_reg_sz(HKEY_LOCAL_MACHINE, k));
+    let hkcu_app = app_key.as_deref().and_then(|k| read_reg_sz(HKEY_CURRENT_USER, k));
     frame::evaluate_consent(ConsentSnapshot {
-        group_policy,
+        group_policy_hklm,
+        group_policy_hkcu,
         hklm: hklm.as_deref(),
         hklm_nonpackaged: hklm_nonpackaged.as_deref(),
+        hklm_app: hklm_app.as_deref(),
         hkcu: hkcu.as_deref(),
         hkcu_nonpackaged: hkcu_nonpackaged.as_deref(),
         hkcu_app: hkcu_app.as_deref(),
