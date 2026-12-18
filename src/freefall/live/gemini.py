@@ -9,6 +9,8 @@ resumption (past the 10-minute socket cap and the 120 s idle close).
 from __future__ import annotations
 
 import base64
+import binascii
+from collections.abc import Mapping
 from typing import Any, AsyncIterator, Sequence
 
 from ..providers.gemini_live import (
@@ -16,6 +18,7 @@ from ..providers.gemini_live import (
     GeminiLiveSession,
     LiveSessionConfig,
     ProviderError,
+    _error_detail,
 )
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage
@@ -127,14 +130,17 @@ class GeminiLiveBackend:
                 yield LiveEvent("closed")
                 return
             if "error" in msg:
-                err = msg["error"]
-                yield LiveEvent("error", text=str(err.get("status") or err.get("code") or "error"))
+                yield LiveEvent("error", text=_error_detail(msg))
                 continue
             call = msg.get("toolCall")
             if isinstance(call, dict):
                 for fc in call.get("functionCalls") or []:
+                    if not isinstance(fc, Mapping):
+                        continue
+                    args = fc.get("args")
                     yield LiveEvent(
-                        "tool_call", call_id=str(fc.get("id", "")), name=fc.get("name", ""), args=fc.get("args") or {}
+                        "tool_call", call_id=str(fc.get("id", "")), name=fc.get("name", ""),
+                        args=dict(args) if isinstance(args, Mapping) else {}
                     )
             va = msg.get("voiceActivity")
             if isinstance(va, dict):
@@ -153,7 +159,12 @@ class GeminiLiveBackend:
                             continue
                         inline = part.get("inlineData")
                         if isinstance(inline, dict) and inline.get("data"):
-                            yield LiveEvent("audio_out", audio=base64.b64decode(inline["data"]))
+                            try:
+                                audio = base64.b64decode(inline["data"], validate=True)
+                            except (binascii.Error, TypeError, ValueError):
+                                yield LiveEvent("error", text="Gemini Live sent invalid audio data")
+                            else:
+                                yield LiveEvent("audio_out", audio=audio)
                         if part.get("text"):
                             yield LiveEvent("transcript_out", text=part["text"])
                 out = sc.get("outputTranscription")

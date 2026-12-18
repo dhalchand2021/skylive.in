@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import json
 import ssl
 import time
@@ -46,12 +47,28 @@ def build_ws_url(base_url: str = DEFAULT_BASE_URL) -> str:
 
 
 def _decode_ws_message(raw: str | bytes | bytearray) -> dict[str, Any]:
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8")
-    data = json.loads(raw)
+    try:
+        if isinstance(raw, (bytes, bytearray)):
+            raw = raw.decode("utf-8")
+        if not isinstance(raw, str):
+            raise TypeError("WebSocket frame is not text or bytes")
+        data = json.loads(raw)
+    except (UnicodeDecodeError, TypeError, ValueError) as exc:
+        raise ProviderError("Gemini Live sent invalid WebSocket JSON") from exc
     if not isinstance(data, dict):
         raise ProviderError("Gemini Live sent a non-object WebSocket payload")
     return data
+
+
+def _error_detail(msg: Mapping[str, Any]) -> str:
+    err = msg.get("error")
+    if isinstance(err, Mapping):
+        detail = err.get("status") or err.get("code") or "unknown"
+    elif isinstance(err, str):
+        detail = err or "unknown"
+    else:
+        detail = "unknown"
+    return str(detail)[:200]
 
 
 @dataclass
@@ -232,6 +249,7 @@ class GeminiLiveSession:
         self._last_frame_at: float | None = None
         self._cancel_event = asyncio.Event()
         self._closed = False
+        self._conn_id = 0
         self.last_send_at: float | None = None
 
     async def __aenter__(self) -> GeminiLiveSession:
@@ -243,44 +261,79 @@ class GeminiLiveSession:
 
     async def connect(self, timing: StreamTiming | None = None) -> None:
         """Open the WebSocket, send `setup`, and wait for `setupComplete`."""
+        self._conn_id += 1
+        conn_id = self._conn_id
         self._closed = False
+        await self._drop_socket()
+        if self._closed or self._conn_id != conn_id:
+            raise ProviderError("Gemini Live WebSocket was closed while connecting")
         url = build_ws_url(self.base_url)
         ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None
-        self._ws_cm = connect(
+        cm = connect(
             url,
             ssl=ssl_ctx,
             additional_headers={"x-goog-api-key": self._key},
         )
-        self._ws = await self._ws_cm.__aenter__()
-        if timing is not None:
-            timing.mark_headers()
+        published = False
+        try:
+            ws = await cm.__aenter__()
+            if self._closed or self._conn_id != conn_id:
+                raise ProviderError("Gemini Live WebSocket was closed while connecting")
+            self._ws_cm = cm
+            self._ws = ws
+            published = True
+            if timing is not None:
+                timing.mark_headers()
 
-        setup_msg = build_setup_message(
-            self.model,
-            self.config,
-            system_instruction=self.system_instruction,
-            tools=self.tools,
-            max_tokens=self.max_tokens,
-            resumption_handle=self.state.valid_handle(self._clock()),
-        )
-        await self._send_json(setup_msg)
-        await self._await_setup_complete()
+            setup_msg = build_setup_message(
+                self.model,
+                self.config,
+                system_instruction=self.system_instruction,
+                tools=self.tools,
+                max_tokens=self.max_tokens,
+                resumption_handle=self.state.valid_handle(self._clock()),
+            )
+            await self._send_json(setup_msg)
+            if self._closed or self._conn_id != conn_id:
+                raise ProviderError("Gemini Live WebSocket was closed while connecting")
+            await self._await_setup_complete()
+            if self._closed or self._conn_id != conn_id:
+                raise ProviderError("Gemini Live WebSocket was closed while connecting")
+        except BaseException:
+            if self._ws_cm is cm:
+                self._ws_cm = None
+                self._ws = None
+                should_exit = True
+            else:
+                should_exit = not published
+            if should_exit:
+                try:
+                    await cm.__aexit__(None, None, None)
+                except Exception:
+                    pass
+            raise
 
     async def _await_setup_complete(self) -> None:
         deadline = self._clock() + self.config.recv_timeout_s
         while True:
             remaining = max(0.1, deadline - self._clock())
-            raw = await asyncio.wait_for(self._ws.recv(), timeout=remaining)
+            ws = self._ws
+            if ws is None:
+                raise ProviderError("Gemini Live WebSocket is not connected")
+            raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
             if "error" in msg:
-                status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Live setup error: {status}")
+                raise ProviderError(f"Gemini Live setup error: {_error_detail(msg)}")
             if "setupComplete" in msg or "setup_complete" in msg:
                 return
 
     async def close(self) -> None:
         self._closed = True
+        self._conn_id += 1
+        await self._drop_socket()
+
+    async def _drop_socket(self) -> None:
         cm = self._ws_cm
         self._ws_cm = None
         self._ws = None
@@ -298,7 +351,11 @@ class GeminiLiveSession:
             return False
         if not self.state.valid_handle(self._clock()):
             return False
-        await self.close()
+        if self._closed:
+            return False
+        await self._drop_socket()
+        if self._closed:
+            return False
         self.state.reconnect_count += 1
         self.state.go_away_received = False
         await self.connect(timing=timing)
@@ -314,7 +371,10 @@ class GeminiLiveSession:
         if self._ws is None:
             raise ProviderError("Gemini Live WebSocket is not connected")
         async with self._send_lock:
-            await self._ws.send(json.dumps(payload))
+            ws = self._ws
+            if ws is None:
+                raise ProviderError("Gemini Live WebSocket is not connected")
+            await ws.send(json.dumps(payload))
         self.last_send_at = self._clock()
 
     async def send_tool_response(self, responses: Sequence[Mapping[str, Any]]) -> None:
@@ -346,14 +406,11 @@ class GeminiLiveSession:
 
     async def _rotate(self) -> bool:
         """Open a new socket with the resumption handle (no reconnect budget)."""
-        cm = self._ws_cm
-        self._ws_cm = None
-        self._ws = None
-        if cm is not None:
-            try:
-                await cm.__aexit__(None, None, None)
-            except Exception:
-                pass
+        if self._closed:
+            return False
+        await self._drop_socket()
+        if self._closed:
+            return False
         self.state.reconnect_count += 1
         self.state.go_away_received = False
         try:
@@ -485,7 +542,10 @@ class GeminiLiveSession:
                 return
 
             try:
-                recv_task = asyncio.create_task(self._ws.recv())
+                ws = self._ws
+                if ws is None:
+                    raise ProviderError("Gemini Live WebSocket is not connected")
+                recv_task = asyncio.create_task(ws.recv())
                 cancel_task = asyncio.create_task(self._cancel_event.wait())
                 done, pending = await asyncio.wait(
                     {recv_task, cancel_task},
@@ -512,8 +572,7 @@ class GeminiLiveSession:
             self._handle_control_fields(msg)
 
             if "error" in msg:
-                status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Live error: {status}")
+                raise ProviderError(f"Gemini Live error: {_error_detail(msg)}")
 
             usage = msg.get("usageMetadata") or msg.get("usage_metadata")
             if isinstance(usage, Mapping) and timing is not None:
@@ -552,7 +611,11 @@ class GeminiLiveSession:
                     if isinstance(inline, Mapping) and self.on_audio is not None:
                         b64 = inline.get("data")
                         if isinstance(b64, str) and b64:
-                            self.on_audio(base64.b64decode(b64))
+                            try:
+                                audio = base64.b64decode(b64, validate=True)
+                            except (binascii.Error, ValueError) as exc:
+                                raise ProviderError("Gemini Live sent invalid audio data") from exc
+                            self.on_audio(audio)
                     text = part.get("text")
                     if isinstance(text, str) and text:
                         if timing is not None:
