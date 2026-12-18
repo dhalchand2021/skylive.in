@@ -152,6 +152,14 @@ def proxy_passwords() -> list[str]:
     return sorted(out)
 
 
+def _standalone(value: str) -> re.Pattern[str]:
+    """`value` not inside a longer run of letters and digits. An end that is
+    punctuation needs no boundary: it cannot be part of a word."""
+    head = r"(?<![A-Za-z0-9])" if value[0].isalnum() else ""
+    tail = r"(?![A-Za-z0-9])" if value[-1].isalnum() else ""
+    return re.compile(head + re.escape(value) + tail)
+
+
 def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
     """`text` with configured key values, the passwords of the proxies in use,
     `extra` values, URL credentials and token shapes scrubbed."""
@@ -160,12 +168,23 @@ def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
     text = text[:MAX_SCAN]
     # Longest first across ALL sources: replacing a short prefix value first
     # would leave the tail of a longer secret it prefixes visible.
-    candidates = (*proxy_passwords(), *extra)
+    proxies = proxy_passwords()
+    # A proxy password is a known credential, not a guess, so the length floor
+    # for keys does not apply (public #2074). A short one is scrubbed where it
+    # stands alone, so "abc" does not eat the middle of every "abcdef".
+    short = {p for p in proxies if p and len(p) < _MIN_SECRET_LEN}
+    candidates = (*proxies, *extra)
     values = sorted(
-        {*configured_secrets(), *(v for v in candidates if v and len(v) >= _MIN_SECRET_LEN)}, key=len, reverse=True
+        {*configured_secrets(), *(v for v in candidates if v and len(v) >= _MIN_SECRET_LEN), *short},
+        key=len,
+        reverse=True,
     )
     for value in values:
-        if value in text:
+        if value not in text:
+            continue
+        if value in short:
+            text = _standalone(value).sub(MARK, text)
+        else:
             text = text.replace(value, MARK)
     if "://" in text:
         text = _TOKEN.sub(_scrub_url_credentials, text)
