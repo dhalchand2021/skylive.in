@@ -92,6 +92,12 @@ try {
   foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-app.exe", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "brain\python\python.exe", "LICENSE.txt")) {
     if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
   }
+  $InstalledAppBytes = [IO.File]::ReadAllBytes((Join-Path $InstallDir "bin\freefall-app.exe"))
+  $InstalledAppText = [Text.Encoding]::ASCII.GetString($InstalledAppBytes)
+  if ($InstalledAppText -notmatch 'requestedExecutionLevel' -or $InstalledAppText -notmatch 'requireAdministrator') {
+    throw "installed bin\freefall-app.exe is missing its embedded requireAdministrator UAC manifest"
+  }
+  Write-Host "UAC manifest: bin\freefall-app.exe requests requireAdministrator"
 
   # What a user types in a new CMD window finds both commands on PATH (public
   # #1105: freefall-brain.cmd was only in the install folder, not on PATH). A new

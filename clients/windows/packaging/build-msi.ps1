@@ -66,6 +66,41 @@ Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows
 $AppExe = Join-Path $Root "clients\target\release\freefall-app.exe"
 if (Test-Path -LiteralPath $AppExe) {
   Copy-Item -LiteralPath $AppExe -Destination (Join-Path $Stage "bin")
+  $StagedApp = Join-Path $Stage "bin\freefall-app.exe"
+  $AppManifest = Join-Path $Here "freefall-app.manifest"
+  if (-not (Test-Path -LiteralPath $AppManifest)) {
+    throw "missing GUI UAC manifest at $AppManifest"
+  }
+  $MtCmd = Get-Command mt.exe -ErrorAction SilentlyContinue
+  $Mt = if ($MtCmd) {
+    $MtCmd.Source
+  } else {
+    $KitRoot = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+    $FoundMt = @(Get-ChildItem -Path (Join-Path $KitRoot "*\x64\mt.exe") -ErrorAction SilentlyContinue |
+      Sort-Object {
+        try { [version]$_.Directory.Parent.Name } catch { [version]"0.0.0.0" }
+      } -Descending |
+      Select-Object -First 1)
+    if ($FoundMt.Count -gt 0) { $FoundMt[0].FullName } else { $null }
+  }
+  if (-not $Mt) {
+    throw "Windows SDK mt.exe not found; install Windows 10/11 SDK to embed the requireAdministrator manifest into freefall-app.exe"
+  }
+  & $Mt -nologo -manifest $AppManifest "-outputresource:$StagedApp;#1"
+  if ($LASTEXITCODE -ne 0) { throw "mt.exe failed to embed UAC manifest into freefall-app.exe" }
+  $VerifyManifest = Join-Path $Out "freefall-app.embedded.manifest"
+  if (Test-Path -LiteralPath $VerifyManifest) { Remove-Item -LiteralPath $VerifyManifest -Force }
+  try {
+    & $Mt -nologo "-inputresource:$StagedApp;#1" "-out:$VerifyManifest"
+    if ($LASTEXITCODE -ne 0) { throw "mt.exe failed to verify embedded manifest on freefall-app.exe" }
+    $EmbeddedXml = [IO.File]::ReadAllText($VerifyManifest)
+    if ($EmbeddedXml -notmatch 'level="requireAdministrator"') {
+      throw "embedded manifest in freefall-app.exe does not request requireAdministrator"
+    }
+  } finally {
+    if (Test-Path -LiteralPath $VerifyManifest) { Remove-Item -LiteralPath $VerifyManifest -Force }
+  }
+  Write-Host "embedded requireAdministrator UAC manifest into bin\freefall-app.exe"
 }
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
