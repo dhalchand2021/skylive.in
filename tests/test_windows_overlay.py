@@ -809,6 +809,37 @@ def test_closed_overlay_ignores_further_commands_and_errors_are_not_raised():
     assert overlay.errors == ()
 
 
+def test_render_tcl_error_closes_window_and_cancels_tick():
+    root, window, overlay = _make_overlay()
+
+    def fail_render(_now: float) -> None:
+        raise tk.TclError("application has been destroyed")
+
+    overlay._painter.render = fail_render
+    overlay.status("Working", "Render failure")
+
+    assert overlay.closed
+    assert window.destroyed
+    assert not window.alive
+    assert root.active_timers() == []
+    assert any("render: TclError:" in error for error in overlay.errors)
+
+
+def test_schedule_tcl_error_closes_window():
+    root, window, overlay = _make_overlay()
+
+    def fail_after(*_args: Any, **_kwargs: Any) -> int:
+        raise tk.TclError("after failed")
+
+    root.after = fail_after
+    root.advance(16)
+
+    assert overlay.closed
+    assert window.destroyed
+    assert not window.alive
+    assert any("after: after failed" in error for error in overlay.errors)
+
+
 def test_status_unknown_label_shows_neutral_idle_pill():
     _root, window, overlay = _make_overlay()
     overlay.status("Connecting", "Starting the local brain")
