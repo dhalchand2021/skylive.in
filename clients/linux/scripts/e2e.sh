@@ -2,10 +2,12 @@
 # Linux end-to-end test of the real backends: Xvfb, a private session bus,
 # at-spi2-core and two GTK fixture windows (the target, and another app
 # stacked over it). Runs on Linux only (CI: ubuntu-latest). Nothing on a
-# real screen is captured or touched: each run starts its own display.
+# real screen is captured or touched: each run starts its own display and
+# forces the X11 backend even when launched from a Wayland desktop.
 #
-# Ubuntu packages:
+# Ubuntu packages (the second line compiles the Wayland capture module too):
 #   sudo apt-get install -y xvfb at-spi2-core dbus dbus-x11 python3-gi gir1.2-gtk-3.0
+#   sudo apt-get install -y libpipewire-0.3-dev clang
 #
 # Set FREEFALL_PYTHON to a Python with the brain installed to also run the
 # whole client against the brain with the scripted fake model.
@@ -24,6 +26,10 @@ fi
 if [ -z "${FREEFALL_E2E_INNER:-}" ]; then
   exec env FREEFALL_E2E_INNER=1 dbus-run-session -- "$0" "$@"
 fi
+
+# Stay on Xvfb even when started from a Wayland desktop.
+unset WAYLAND_DISPLAY
+export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11
 
 mkdir -p "$ROOT/.scratch"
 SCRATCH=$(mktemp -d "$ROOT/.scratch/linux-e2e.XXXXXXXX")
@@ -92,4 +98,4 @@ sleep 0.5
 export FREEFALL_LINUX_E2E=1
 export FREEFALL_FIXTURE_STATUS="$SCRATCH/target.json"
 export FREEFALL_OTHER_STATUS="$SCRATCH/other.json"
-cargo test --locked --manifest-path "$ROOT/clients/Cargo.toml" -p freefall-linux --test xvfb_e2e -- --nocapture
+cargo test --locked --manifest-path "$ROOT/clients/Cargo.toml" -p freefall-linux --features pipewire --test xvfb_e2e -- --nocapture
