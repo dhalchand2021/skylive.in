@@ -331,6 +331,19 @@ final class GatedRecognizer: OnDeviceRecognizer, @unchecked Sendable {
         #expect(s.talkPCM.isEmpty)
     }
 
+    @Test func audioFallbackErrorWithEmptyPCMAfterStopDoesNotError() async throws {
+        let r = GatedRecognizer()
+        let (s, sent, errors) = session(r)
+        s.userStop()
+        #expect(s.talkPCM.isEmpty)
+        audioError(s, fallback: true)
+        try await drainTasks()
+        #expect(r.heard.isEmpty)
+        #expect(!sent().contains { $0.type == EventType.inputTextAppend })
+        #expect(s.stopped)
+        #expect(errors().isEmpty)
+    }
+
     @Test func newPushToTalkInvalidatesInFlightTranscript() async throws {
         let r = GatedRecognizer()
         let (s, sent, errors) = session(r)

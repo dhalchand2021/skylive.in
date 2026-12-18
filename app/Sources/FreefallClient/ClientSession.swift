@@ -985,8 +985,8 @@ public final class ClientSession {
             if let e = try? env.payload(ErrorEvent.self) {
                 if e.code == "audio", e.speech_fallback == true, config.onDeviceSpeech != nil {
                     let pcm = talk.take()
+                    if stopped { return }
                     if !pcm.isEmpty {
-                        if stopped { return }
                         let token = UUID()
                         speechGeneration = token
                         Task { [weak self] in await self?.transcribeOnDevice(pcm, after: e, token: token) }
