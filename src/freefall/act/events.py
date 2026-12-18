@@ -129,8 +129,28 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
     if v == "type":
         text = a["text"]
         evs = []
-        for i in range(0, len(text), TYPE_CHUNK):
-            evs.append(OSEvent("unicode", text=text[i : i + TYPE_CHUNK], flags=f))
+        start = 0  # chunk start index
+        units = 0  # UTF-16 code units accumulated in the chunk
+        i = 0
+        while i < len(text):
+            ch = text[i]
+            if ch == "\r" and i + 1 < len(text) and text[i + 1] == "\n":
+                if units + 2 > TYPE_CHUNK:
+                    evs.append(OSEvent("unicode", text=text[start:i], flags=f))
+                    start = i
+                    units = 0
+                units += 2
+                i += 2
+                continue  # Windows sends CRLF as one Return: never cut between CR and LF
+            width = 2 if ord(ch) > 0xFFFF else 1
+            if units + width > TYPE_CHUNK:
+                evs.append(OSEvent("unicode", text=text[start:i], flags=f))
+                start = i
+                units = 0
+            units += width
+            i += 1
+        if start < len(text):
+            evs.append(OSEvent("unicode", text=text[start:], flags=f))
         return evs
 
     if v == "press":
@@ -141,12 +161,16 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         evs = []
         acc = f
         for m in mods:
+            if m in held.keys:
+                continue  # already down from `hold`: it must not see our key_up
             acc |= flags_for([m])
             evs.append(OSEvent("key_down", keycode=KEY_CODES[m], key=m, flags=acc))
         for k in mains:
             evs.append(OSEvent("key_down", keycode=KEY_CODES[k], key=k, flags=flags))
             evs.append(OSEvent("key_up", keycode=KEY_CODES[k], key=k, flags=flags))
         for m in reversed(mods):
+            if m in held.keys:
+                continue
             acc &= ~flags_for([m]) | f
             evs.append(OSEvent("key_up", keycode=KEY_CODES[m], key=m, flags=acc))
         return evs

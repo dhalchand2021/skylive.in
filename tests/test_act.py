@@ -2,14 +2,14 @@ import asyncio
 
 import pytest
 
-from freefall.act.events import HeldState, plan_events, release_all
+from freefall.act.events import HeldState, TYPE_CHUNK, plan_events, release_all
 from freefall.act.executor import Executor
 from freefall.act.interrupt import ESC_KEYCODE, UserInputMonitor
 from freefall.act.keys import KEY_CODES, MODIFIER_FLAGS, parse_combo
 from freefall.act.mapping import Mapping
 from freefall.act.quartz import DryRunBackend
 from freefall.clock import SessionClock
-from freefall.commands import parse_line
+from freefall.commands import parse_line, quote
 from freefall.safety.killswitch import KillSwitch
 from freefall.types import DisplayGeometry, Frame
 from brain_host import as_brain_host
@@ -203,6 +203,41 @@ def test_type_chunks_and_scroll_direction():
     sc = plan("scroll 10 10 0 400")[1]
     assert sc.kind == "scroll" and sc.dy < 0  # positive DY = scroll down = negative wheel
     assert plan("scroll 10 10 0 -5")[1].dy == 1
+
+
+def test_type_chunks_respect_the_utf16_unit_cap():
+    # An astral emoji costs 2 UTF-16 units: chunks must stay within TYPE_CHUNK units.
+    evs = plan('type "' + "a" * 19 + "😀" + "b" + '"')
+    units = [len(e.text.encode("utf-16-le")) // 2 for e in evs]
+    assert all(u <= TYPE_CHUNK for u in units), units
+    assert sum(units) == len(("a" * 19 + "😀" + "b").encode("utf-16-le")) // 2
+
+
+def test_type_chunks_keep_crlf_together():
+    # Windows turns a lone CR or LF into Return: a CRLF split across chunks types two Returns.
+    evs = plan("type " + quote("a" * 19 + "\r\nb"))
+    assert [e.text for e in evs] == ["a" * 19, "\r\nb"]
+
+
+def test_press_skips_modifiers_already_held():
+    held = HeldState()
+    plan("hold shift", held)
+    evs = plan("press shift+a", held)
+    # Shift is already down: only `a` is pressed and released; Shift stays held.
+    assert [(e.kind, e.key) for e in evs] == [("key_down", "a"), ("key_up", "a")]
+    assert evs[0].flags == MODIFIER_FLAGS["shift"]
+    assert held.describe() == "shift"
+    assert [(e.kind, e.key) for e in plan("release shift", held)] == [("key_up", "shift")]
+
+
+def test_press_strokes_all_chorded_modifiers_when_not_held():
+    evs = plan("press shift+b")
+    assert [(e.kind, e.key) for e in evs] == [
+        ("key_down", "shift"),
+        ("key_down", "b"),
+        ("key_up", "b"),
+        ("key_up", "shift"),
+    ]
 
 
 def test_drag_has_down_moves_up():

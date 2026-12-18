@@ -283,15 +283,49 @@ pub fn plan_events(
         }
         "type" => {
             let text = a.get("text").and_then(Value::as_str).ok_or(PlanError::Invalid)?;
-            let chars: Vec<char> = text.chars().collect();
-            Ok(chars
-                .chunks(TYPE_CHUNK)
-                .map(|c| OsEvent {
-                    text: Some(c.iter().collect()),
+            let mut evs = vec![];
+            let mut start = 0usize; // chunk start (char index)
+            let mut units = 0usize; // UTF-16 code units accumulated in the chunk
+            let mut skip_lf = false;
+            for (i, ch) in text.char_indices() {
+                if skip_lf {
+                    skip_lf = false;
+                    continue; // the LF of a CRLF pair already counted as one unit
+                }
+                if ch == '\r' && text[i..].len() > 1 && text.as_bytes()[i + 1] == b'\n' {
+                    if units + 2 > TYPE_CHUNK {
+                        evs.push(OsEvent {
+                            text: Some(text[start..i].to_string()),
+                            flags: f,
+                            ..OsEvent::new("unicode")
+                        });
+                        start = i;
+                        units = 0;
+                    }
+                    units += 2;
+                    skip_lf = true;
+                    continue; // Windows sends CRLF as one Return: never cut between CR and LF
+                }
+                let width = if (ch as u32) > 0xFFFF { 2 } else { 1 };
+                if units + width > TYPE_CHUNK {
+                    evs.push(OsEvent {
+                        text: Some(text[start..i].to_string()),
+                        flags: f,
+                        ..OsEvent::new("unicode")
+                    });
+                    start = i;
+                    units = 0;
+                }
+                units += width;
+            }
+            if start < text.len() {
+                evs.push(OsEvent {
+                    text: Some(text[start..].to_string()),
                     flags: f,
                     ..OsEvent::new("unicode")
-                })
-                .collect())
+                });
+            }
+            Ok(evs)
         }
         "press" => {
             let keys: Vec<&str> = a
@@ -307,6 +341,9 @@ pub fn plan_events(
             let mut evs = vec![];
             let mut acc = f;
             for m in &mods {
+                if held.keys.iter().any(|h| h == m) {
+                    continue; // already down from `hold`: it must not see our key_up
+                }
                 acc |= flags_for([*m]);
                 evs.push(OsEvent::key("key_down", m, acc)?);
             }
@@ -315,6 +352,9 @@ pub fn plan_events(
                 evs.push(OsEvent::key("key_up", k, flags)?);
             }
             for m in mods.iter().rev() {
+                if held.keys.iter().any(|h| h == m) {
+                    continue;
+                }
                 acc &= !flags_for([*m]) | f;
                 evs.push(OsEvent::key("key_up", m, acc)?);
             }
