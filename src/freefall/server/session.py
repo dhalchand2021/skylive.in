@@ -307,7 +307,7 @@ class Session:
         # Unlike held, Paused and Listening keep it: the terminal keeps the line.
         self.typed_line = TypedLine()
         self.status = "Listening"
-        self.fresh_after = None
+        self._fresh_cutoff: tuple[float, int] | None = None
         self.capture = None
         self.transcription = None
         # Transcribes push to talk in the pause before the keys are released
@@ -1009,7 +1009,7 @@ class Session:
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
-            frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
+            frame_ready=lambda f: self._frame_ready(f, self._fresh_cutoff),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -1181,13 +1181,36 @@ class Session:
             return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
         return "held: waiting for a fresh frame after the app resumed sending the screen"
 
+    @property
+    def fresh_after(self) -> float | None:
+        """Keep the timestamp interface for Stop and direct Live interruptions."""
+        return self._fresh_cutoff[0] if self._fresh_cutoff is not None else None
+
+    @fresh_after.setter
+    def fresh_after(self, stamp: float | None) -> None:
+        if stamp is None:
+            self._fresh_cutoff = None
+            return
+        latest = self.ring.newest()
+        self._fresh_cutoff = (stamp, latest.seq if latest is not None else -1)
+
+    def _frame_ready(self, frame, after):
+        if self.frame_hold(frame) is not None:
+            return False
+        if after is None:
+            return True
+        # A heartbeat can share Stop's clock tick. Its sequence must still
+        # be newer than the last frame in the ring when Stop ran.
+        stamp, seq = after
+        return frame.t >= stamp and frame.seq > seq
+
     async def fresh(self, *, allow_held=False):
         while True:
             if self.frames_held is not None:
                 if allow_held:
                     return  # the planner waits for recovery within frames_held_max_s
                 raise ValueError(self.held_message())
-            after = self.fresh_after
+            after = self._fresh_cutoff
             if after is None and self.frame_hold() is None:
                 return
             # A hold and its clear can both land during the wait, back to
@@ -1195,9 +1218,7 @@ class Session:
             generation = self._frame_generation
             if not await self.ring.wait_for(
                 lambda f, after=after, generation=generation: (
-                    self.frames_held is not None
-                    or self._frame_generation != generation
-                    or (self.frame_hold(f) is None and (after is None or f.t > after))
+                    self.frames_held is not None or self._frame_generation != generation or self._frame_ready(f, after)
                 ),
                 5,
             ):
@@ -1207,7 +1228,7 @@ class Session:
                 # already cleared by now.
                 raise ValueError(self.held_message())
             # Another hold or Stop can land while this wait is pending.
-            if self.frames_held is not None or self._frame_generation != generation or self.fresh_after != after:
+            if self.frames_held is not None or self._frame_generation != generation or self._fresh_cutoff != after:
                 continue
             self.fresh_after = None
             return
