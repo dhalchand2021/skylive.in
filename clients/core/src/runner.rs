@@ -821,7 +821,7 @@ mod tests {
         );
         // Wayland portal: no displays until the stream starts; old display id 1.
         assert_eq!(
-            pick_private_display(Some("linux"), "Editor", target, &[], || Vec::new()),
+            pick_private_display(Some("linux"), "Editor", target, &[], Vec::new),
             Ok(1)
         );
         // No window of the target: refuse with the same clear message.
