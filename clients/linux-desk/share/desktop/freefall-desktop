@@ -71,6 +71,6 @@ dbus-update-activation-environment WAYLAND_DISPLAY=wayland-7 XDG_RUNTIME_DIR DCO
   mv -f "$XDG_RUNTIME_DIR/wayland-7" "${XDG_RUNTIME_DIR%/freefall-desk}/wayland-7" && \
     ln -s "${XDG_RUNTIME_DIR%/freefall-desk}/wayland-7" "$XDG_RUNTIME_DIR/wayland-7" ) &
 { echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"; echo "WAYLAND_DISPLAY=wayland-7"
-  for v in XDG_RUNTIME_DIR DCONF_PROFILE PIPEWIRE_RUNTIME_DIR PULSE_SERVER XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_DATA_DIRS FREEFALL_DESK; do echo "$v=${!v}"; done
+  for v in XDG_RUNTIME_DIR DCONF_PROFILE PIPEWIRE_RUNTIME_DIR PULSE_SERVER XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_DATA_DIRS FREEFALL_DESK MOZ_CRASHREPORTER_DISABLE; do echo "$v=${!v}"; done
 } > "$XDG_RUNTIME_DIR/env.new" && mv "$XDG_RUNTIME_DIR/env.new" "$XDG_RUNTIME_DIR/env"
 exec gnome-shell --headless --wayland --mode=ubuntu --wayland-display=wayland-7 --virtual-monitor "$SIZE"

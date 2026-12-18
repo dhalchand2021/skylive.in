@@ -85,6 +85,9 @@ class LauncherTests(unittest.TestCase):
 
     def test_no_crash_reporter_greets_after_a_restart(self):
         self.assertIn("MOZ_CRASHREPORTER_DISABLE=1", self.SRC)
+        # what the apps get is the env file, not the desktop's own environment: it was missing there
+        listed = next(l for l in self.SRC.splitlines() if l.strip().startswith("for v in XDG_RUNTIME_DIR"))
+        self.assertIn(" MOZ_CRASHREPORTER_DISABLE", listed)
 
     def test_both_chrome_launchers_are_replaced(self):
         self.assertIn("google-chrome.desktop com.google.Chrome.desktop", self.SRC)

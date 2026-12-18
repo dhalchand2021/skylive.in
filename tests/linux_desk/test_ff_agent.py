@@ -475,6 +475,32 @@ class ClosingDialogTests(unittest.TestCase):
         self.assertLess(self.look_after({"action": "type", "text": "abc"})[1], 0.6)
 
 
+class SecondLookTests(unittest.TestCase):
+    """the zoomed second look moved a click from the middle of "Your name" to beside "Email" (3 of 8 targets on
+    that form missed). On 49 targets with known places: 49 hit without it, 48 with it."""
+
+    def click(self, size, *answers):
+        desk, chat = FakeDesktop(frames=[png("white", size)]), scripted(*answers)
+        real = desk.call
+        call = lambda m, *a: {"width": size[0], "height": size[1], "scale": 1.0} if m == "Geometry" else real(m, *a)  # noqa: E731
+        a = agent(desk, chat, refine=True)
+        a.call = call
+        a.act(a.grab(), {"action": "click", "target": "Your name field", "x": 640, "y": 360})
+        return next(c for c in desk.calls if c[0] == "Click")[1:3], len(chat.seen)
+
+    def test_no_second_look_when_the_model_saw_every_pixel(self):
+        self.assertEqual(self.click((1280, 720), {"found": True, "x": 1000, "y": 500}), ((640.0, 360.0), 0))
+
+    def test_a_small_correction_on_a_big_screen_is_taken(self):
+        self.assertEqual(self.click((1920, 1080), {"found": True, "x": 660, "y": 360}), ((970.0, 540.0), 1))
+
+    def test_a_big_correction_needs_a_second_look_that_agrees(self):
+        far = {"found": True, "x": 840, "y": 560}  # +100, +100 px
+        self.assertEqual(self.click((1920, 1080), far, {"found": True, "x": 640, "y": 360}), ((1060.0, 640.0), 2))
+        self.assertEqual(self.click((1920, 1080), far, far), ((960.0, 540.0), 2))
+        self.assertEqual(self.click((1920, 1080), far, {"found": False, "x": 0, "y": 0}), ((960.0, 540.0), 2))
+
+
 class ShortWayTests(unittest.TestCase):
     """Steps a benchmark run wasted."""
 
@@ -507,6 +533,35 @@ class ShortWayTests(unittest.TestCase):
         self.assertIn(("Activate", "1"), desk.calls)
         self.assertLess(now[0], 3.0)
 
+    def test_open_knows_a_window_by_its_program_name_too(self):
+        """Benchmark: "nautilus" is the window "Files"; it stayed behind and the step ended in an error after 12 s."""
+        files = {"id": "7", "title": "Home", "app_name": "Files", "wm_class": "org.gnome.Nautilus", "focus": False}
+        desk, now = FakeDesktop(windows=[files, dict(self.FOX)]), [0.0]
+
+        def call(method, *args):
+            if method == "Activate":
+                for w in desk.wins:
+                    w["focus"] = w["id"] == args[0]
+            return desk.call(method, *args)
+
+        a = ff_agent.Agent(
+            call=call,
+            chat=None,
+            clock=lambda: now[0],
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+            open_app=lambda n: {"ok": True},
+            open_wait=12.0,
+        )
+        self.assertIn("Files", a.act(a.grab(), {"action": "open", "app": "nautilus"}))
+        self.assertIn(("Activate", "7"), desk.calls)
+
+    def test_the_last_check_compares_folders(self):
+        """Benchmark: a file of the same name in the home folder was renamed instead of the one in Documents."""
+        chat = scripted({"action": "done", "summary": "renamed"}, {"complete": True, "missing": ""})
+        agent(FakeDesktop(), chat, verify=True).run("rename notes-old.txt in my documents")
+        asked = json.dumps(chat.seen[1])
+        self.assertIn("in the folder the task names", asked)
+
     def test_a_dialog_in_front_brings_the_one_step_way_to_save(self):
         with mock.patch.dict(os.environ, {"HOME": "/srv/zed"}):
             self.assertIn('"/srv/zed/Documents/', self.text(FakeDesktop(windows=[dict(self.TXT)])))
@@ -528,7 +583,7 @@ class ShortWayTests(unittest.TestCase):
             a.act(a.grab(), {"action": "open", "app": "gnome-terminal"})
         self.assertEqual(opened, ["gnome-terminal"])
 
-    def test_the_paint_apps_shape_menu_is_refused_once(self):
+    def test_the_paint_apps_shape_menu_only_if_the_task_needs_it(self):
         desk = FakeDesktop(
             windows=[
                 {
@@ -544,7 +599,12 @@ class ShortWayTests(unittest.TestCase):
         menu = {"action": "click", "target": "Shape options dropdown", "x": 373, "y": 697}
         with self.assertRaisesRegex(ff_agent.AgentError, "already set"):
             a.act(a.grab(), menu)
-        a.act(a.grab(), menu)  # insisting is allowed: the task may really want another shape
+        with self.assertRaisesRegex(
+            ff_agent.AgentError, "already set"
+        ):  # insisting opened it, and it swallowed the next strokes
+            a.act(a.grab(), menu)
+        a.task = "draw a circle that is not filled"
+        a.act(a.grab(), menu)
         self.assertEqual(1, len([c for c in desk.calls if c[0] == "Click"]))
 
 
@@ -552,11 +612,38 @@ class HeldKeyTests(unittest.TestCase):
     def test_ctrl_and_shift_clicks(self):
         desk = FakeDesktop()
         a = agent(desk, None)
-        a.act(a.grab(), {"action": "click", "target": "b.pdf", "x": 640, "y": 360, "hold": "ctrl+shift"})
+        said = a.act(a.grab(), {"action": "click", "target": "b.pdf", "x": 640, "y": 360, "hold": "ctrl+shift"})
+        self.assertIn("with ctrl+shift held", str(said))
         self.assertIn(("ClickHolding", 960.0, 540.0, 1, 1, [0xFFE3, 0xFFE1]), desk.calls)
         for bad in ("super", "a", "ctrl+alt+delete"):
             with self.assertRaises(ff_agent.AgentError):
                 a.act(a.grab(), {"action": "click", "target": "b", "x": 1, "y": 1, "hold": bad})
+
+    def test_a_lone_shift_before_a_click_means_hold_it(self):
+        """In every tidy run: click, key shift, click selected one file; up to 13 of 20 steps went on it."""
+
+        def parsed(*acts):
+            return [(a["action"], a.get("hold")) for a in ff_agent.parse_actions(json.dumps({"actions": list(acts)}))]
+
+        click, key = {"action": "click", "x": 1, "y": 1}, lambda k: {"action": "key", "keys": k}
+        self.assertEqual(
+            [("click", None), ("click", "shift"), ("key", None)], parsed(click, key("shift"), click, key("ctrl+x"))
+        )
+        self.assertEqual(
+            [("click", None), ("click", "ctrl"), ("wait", None), ("click", "ctrl")],
+            parsed(click, key("Ctrl"), click, {"action": "wait", "ms": 300}, click),
+        )
+        self.assertEqual(
+            [("click", "ctrl")], parsed(key("shift"), {**click, "hold": "ctrl"})
+        )  # what it says itself wins
+        self.assertEqual(
+            [("click", "ctrl"), ("type", None), ("click", None)],
+            parsed(key("ctrl"), click, {"action": "type", "text": "a"}, click),
+        )
+        self.assertEqual(
+            [("key", None), ("type", None)], parsed(key("shift"), {"action": "type", "text": "a"})
+        )  # no click: a key
+        self.assertEqual([("key", None)], parsed(key("ctrl")))
 
 
 class CheckKnowsWhatWasDoneTests(unittest.TestCase):
@@ -638,7 +725,7 @@ class ActionShapeTests(unittest.TestCase):
             self.assertLessEqual(set(shape["required"]), set(shape["properties"]))
 
     def test_a_label_in_the_wrong_field_is_still_looked_up(self):
-        chat = scripted({"found": True, "x": 100, "y": 100})
+        chat = scripted({"found": True, "x": 300, "y": 300})  # the same place, seen at 2x
         a = agent(FakeDesktop(), chat, refine=True)
         a.act(a.grab(), {"action": "click", "x": 100, "y": 100, "summary": "Documents folder"})
         self.assertIn("Documents folder", chat.seen[0][0]["content"][0]["text"])
@@ -652,6 +739,7 @@ class GroundingTests(unittest.TestCase):
         chat = scripted(
             {"action": "click", "x": 500, "y": 616, "target": "Learn more link"},
             {"x": 420, "y": 260},
+            {"x": 640, "y": 360},  # the look from (640, 850): crop x0=320, y0=670, so its middle: confirmed
             {"action": "fail", "reason": "x"},
         )
         agent(desk, chat, refine=True).run("t")
@@ -719,7 +807,7 @@ class SchemaTests(unittest.TestCase):
         desk = FakeDesktop(frames=[png("white"), png("gray")])
         chat = scripted(
             {"actions": [{"action": "click", "x": 640, "y": 360, "target": "OK"}]},
-            {"x": 10, "y": 10},
+            {"x": 640, "y": 360},
             {"actions": [{"action": "done", "summary": "ok"}]},
             {"complete": True, "missing": ""},
         )
@@ -963,6 +1051,308 @@ class NoStepLimitTests(unittest.TestCase):
                 )
             )
         )
+
+    def test_a_tooltip_does_not_hide_the_circle(self):
+        """Benchmark: 86 steps of palette open, palette closed; a tooltip here and there made each screen "new"."""
+
+        def shot(colour, n):
+            from PIL import Image
+
+            im = Image.new("RGB", (320, 180), colour)
+            im.putpixel((n % 300, 5), (255, 0, 0))
+            buf = io.BytesIO()
+            im.save(buf, "PNG")
+            return buf.getvalue()
+
+        desk = FakeDesktop(frames=[shot(("white", "gray")[i % 2], i) for i in range(800)])
+        a, b = {"action": "click", "x": 100, "y": 100}, {"action": "key", "keys": "esc"}
+        out = agent(desk, scripted(*[{"screen": "s", "actions": [a if i % 2 == 0 else b]} for i in range(200)])).run(
+            "t"
+        )
+        self.assertEqual(out["status"], "stuck")
+        self.assertLess(out["steps"], 40)
+
+
+class RenameTests(unittest.TestCase):
+    """Benchmark: the new name wrapped in the file list, was read as .txt.txt, and renamed 8 times more."""
+
+    def test_the_disk_is_asked_after_a_rename(self):
+        self.assertTrue(ff_agent.may_save({"action": "click", "target": "Rename button", "x": 1, "y": 1}))
+        self.assertFalse(ff_agent.may_save({"action": "click", "target": "notes.txt", "x": 1, "y": 1}))
+
+    def test_the_whole_name_is_replaced_and_a_wrapped_name_is_known(self):
+        line = next(l for l in ff_agent.AGENT_PROMPT.split("\n- ") if l.startswith("Files:"))
+        for part in ("f2, ctrl+a, full new name, enter", "wraps over two lines"):
+            self.assertIn(part, line)
+
+
+class AlreadyOpenTests(unittest.TestCase):
+    """Benchmark: "open the calculator" with the calculator in front started a second, third, fourth and fifth."""
+
+    def opened(self, what, **win):
+        asked = []
+        desk = FakeDesktop(
+            windows=[
+                {
+                    "id": "1",
+                    "title": "Calculator",
+                    "app_name": "Calculator",
+                    "focus": True,
+                    "wm_class": "org.gnome.Calculator",
+                    **win,
+                }
+            ]
+        )
+        a = agent(desk, None, open_app=lambda n: asked.append(n) or {"ok": True})
+        try:
+            return asked, a.act(a.grab(), {"action": "open", "app": what})
+        except ff_agent.AgentError as exc:
+            return asked, str(exc)
+
+    def test_an_app_in_front_is_not_started_again(self):
+        for name in ("gnome-calculator", "Calculator", "org.gnome.Calculator"):
+            asked, said = self.opened(name)
+            self.assertEqual([], asked, name)
+            self.assertIn("already open and in front", said)
+
+    def test_anything_else_still_opens(self):
+        for name, win in (
+            ("gnome-text-editor", {}),
+            ("Calculator", {"focus": False}),
+            ("/home/u/calculator", {}),
+            ("https://calculator.net/calculator", {}),
+        ):
+            self.assertEqual([name], self.opened(name, **win)[0])
+
+    def test_a_crash_reporter_is_not_the_browser(self):
+        for win in (
+            {"title": "Firefox Crash Reporter", "app_name": "Firefox", "wm_class": "firefox_firefox"},
+            {"title": "", "app_name": "Firefox", "wm_class": "crashreporter"},
+        ):
+            self.assertEqual(["firefox"], self.opened("firefox", **win)[0])
+
+
+class LastWaitTests(unittest.TestCase):
+    """A message shown for 1.2 s was over before the model's 1.5 s wait was: it looked too late, four times in a row."""
+
+    def waited(self, acts, frames):
+        slept = []
+        desk = FakeDesktop(frames=[png(c, (320, 180)) for c in frames])
+        a = ff_agent.Agent(
+            call=desk.call,
+            chat=scripted(
+                {"screen": "s", "actions": acts}, {"screen": "s", "actions": [{"action": "done", "summary": "k"}]}
+            ),
+            sleep=slept.append,
+            verify=False,
+            refine=False,
+            settle_max=0.0,
+            late=0.0,
+        )
+        a.run("t")
+        return sum(slept)
+
+    def test_a_last_wait_ends_when_something_appeared_and_stands_still(self):
+        self.assertLess(
+            self.waited([{"action": "wait", "ms": 3000}], ["white", "white", "gray", "gray", "gray", "gray", "gray"]),
+            1.5,
+        )
+
+    def test_it_runs_its_full_time_when_nothing_happens_or_more_follows(self):
+        self.assertGreaterEqual(self.waited([{"action": "wait", "ms": 3000}], ["white"]), 2.9)
+        self.assertGreaterEqual(
+            self.waited(
+                [{"action": "wait", "ms": 3000}, {"action": "key", "keys": "tab"}],
+                ["white", "white", "gray", "gray", "gray", "gray"],
+            ),
+            2.9,
+        )
+
+
+class SavedIsSavedTests(unittest.TestCase):
+    """Benchmark: ctrl+s wrote the file, nothing moved on screen, the model saw an unsaved dot that was not
+    there, saved again and again and then said "that did not work"."""
+
+    def run_it(self, writes):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+            desk = FakeDesktop()
+            call = desk.call
+
+            def save(method, *args):
+                if method == "Keys" and writes:
+                    Path(home, "poem.txt").write_text("Golden Days")
+                return call(method, *args)
+
+            desk.call = save
+            chat = scripted(
+                *[{"screen": "s", "actions": [{"action": "key", "keys": "ctrl+s"}]}] * 7,
+                *[{"screen": "s", "actions": [{"action": "done", "summary": "ok"}]}] * 3,
+            )
+            out = agent(desk, chat).run("t")
+            return out, " ".join(p.get("text", "") for p in chat.seen[1][-1]["content"] if p["type"] == "text")
+
+    def test_a_file_written_by_the_step_is_said_and_counts_as_progress(self):
+        out, told = self.run_it(True)
+        self.assertIn("This step wrote ~/poem.txt to disk", told)
+        self.assertNotIn("changed nothing", told)
+        self.assertNotEqual("blocked", out["status"])
+
+    def test_nothing_is_claimed_when_nothing_was_written(self):
+        _out, told = self.run_it(False)
+        self.assertNotIn("to disk: ", told)
+        self.assertNotIn("This step wrote", told)
+
+
+class PaintFactsTests(unittest.TestCase):
+    """Benchmark: a light gray square was read as "still red" for 60 steps, and a sun was drawn 14 times on the tool list."""
+
+    def desk(self, colour="#deddda", **win):
+        from PIL import Image
+
+        im = Image.new("RGB", (1280, 720), "white")
+        im.paste(Image.new("RGB", (16, 16), colour), (84, 687))
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        desk = FakeDesktop(
+            frames=[buf.getvalue()],
+            windows=[
+                {
+                    "id": "1",
+                    "title": "Unsaved file",
+                    "app_name": "Drawing",
+                    "focus": True,
+                    "maximized": True,
+                    "wm_class": "com.github.maoschanz.drawing",
+                    **win,
+                }
+            ],
+        )
+        call = desk.call
+        desk.call = lambda m, *a: {"width": 1280, "height": 720, "scale": 1.0} if m == "Geometry" else call(m, *a)
+        return desk
+
+    def told(self, desk):
+        a = agent(desk, None)
+        return str(a._messages("t", a.grab(), [], "")[-1]["content"][0]["text"])
+
+    def test_it_is_told_the_colour_that_is_set_and_where_the_canvas_is(self):
+        for colour, name in {
+            "#deddda": "light gray",
+            "#cc0000": "red",
+            "#f9f06b": "yellow",
+            "#99c1f1": "light blue",
+            "#ffffff": "white",
+            "#000000": "black",
+            "#986a44": "brown",
+            "#33d17a": "green",
+        }.items():
+            self.assertIn(f"The colour set now is {name} ", self.told(self.desk(colour)))
+        self.assertIn("x 245 to 1240, y 85 to 665", self.told(self.desk()))
+
+    def test_no_guess_where_it_cannot_know(self):
+        for other in ({"wm_class": "org.gnome.Nautilus", "app_name": "Files"}, {"maximized": False}, {"focus": False}):
+            self.assertNotIn("colour set now", self.told(self.desk(**other)))
+        self.assertNotIn("colour set now", self.told(FakeDesktop()))
+
+    def test_a_stroke_beside_the_canvas_is_refused_with_the_right_place(self):
+        desk = self.desk()
+        a = agent(desk, None)
+        with self.assertRaisesRegex(ff_agent.AgentError, "x 245 to 1240"):
+            a.act(a.grab(), {"action": "draw", "points": [200, 150, 260, 150, 230, 220, 200, 150]})
+        self.assertFalse([c for c in desk.calls if c[0] == "Path"])
+        a.act(a.grab(), {"action": "draw", "points": [400, 150, 460, 150, 430, 220, 400, 150]})
+        self.assertTrue([c for c in desk.calls if c[0] == "Path"])
+
+
+class DrawColourTests(PaintFactsTests):
+    """Picking a colour cost the model 3 to 4 steps each time, and an open palette swallows the next stroke."""
+
+    def paint(self, colour="#e01b24", works=True):
+        """A paint app whose square takes the colour of the last swatch clicked."""
+        from PIL import Image
+
+        desk = self.desk(colour)
+        call, now = desk.call, [colour]
+
+        def paint(method, *args):
+            if method == "Click" and args[1] < 600 and works:
+                x, y = args[0], args[1]
+                now[0] = next(ff_agent.COLOURS[n] for n, at in ff_agent.SWATCHES.items() if at == (x, y))
+            if method == "Screenshot":
+                im = Image.new("RGB", (1280, 720), "white")
+                im.paste(Image.new("RGB", (16, 16), now[0]), (84, 687))
+                im.save(args[0], "PNG")
+                return True
+            return call(method, *args)
+
+        desk.call = paint
+        return desk
+
+    SHAPE = {"action": "draw", "points": [400, 150, 460, 150, 430, 220, 400, 150]}
+
+    def test_draw_picks_its_colour_in_the_palette_with_the_mouse(self):
+        desk = self.paint()
+        a = agent(desk, None)
+        said = a.act(a.grab(), {**self.SHAPE, "color": "yellow"})
+        did = [c for c in desk.calls if c[0] in ("Click", "Keys", "Path")]
+        kinds = [c[0] for c in did]
+        self.assertEqual(["Click", "Click", "Path"], [k for k in kinds if k != "Keys"])
+        self.assertEqual(
+            ("Keys", "Keys", "Path"), (kinds[0], kinds[-2], kinds[-1])
+        )  # nothing open before, nothing after
+        self.assertIn("in yellow", said)
+
+    def test_the_colour_already_set_is_not_picked_again(self):
+        desk = self.paint("#e01b24")
+        a = agent(desk, None)
+        a.act(a.grab(), {**self.SHAPE, "color": "red"})
+        self.assertFalse([c for c in desk.calls if c[0] == "Click"])
+
+    def test_every_colour_can_be_picked(self):
+        for name in ff_agent.COLOURS:
+            a = agent(self.paint("#000001" if name != "black" else "#ffffff"), None)
+            with mock.patch.object(ff_agent, "blank", return_value=False):  # on a wall, where white can be seen too
+                self.assertIn(f"in {name}", a.act(a.grab(), {**self.SHAPE, "color": name}))
+
+    def test_nothing_is_drawn_in_a_wrong_colour(self):
+        desk = self.paint(works=False)
+        a = agent(desk, None)
+        with self.assertRaisesRegex(ff_agent.AgentError, "by hand"):
+            a.act(a.grab(), {**self.SHAPE, "color": "yellow"})
+        with self.assertRaisesRegex(ff_agent.AgentError, "by hand"):  # not the paint app
+            b = agent(FakeDesktop(), None)
+            b.act(b.grab(), {**self.SHAPE, "color": "yellow"})
+        self.assertFalse([c for c in desk.calls if c[0] == "Path"])
+
+    def test_the_palette_is_not_opened_by_hand(self):
+        """House drawing x5: the one run that did it took 49 steps, the others 4 to 14."""
+        a = agent(desk := self.paint(), None)
+        square = {"action": "click", "target": "color square", "x": 93, "y": 697}
+        for _ in range(3):
+            with self.assertRaisesRegex(ff_agent.AgentError, '"color"'):
+                a.act(a.grab(), square)
+        a.act(a.grab(), square)  # it may have a reason: another tool, say
+        self.assertEqual(1, len([c for c in desk.calls if c[0] == "Click"]))
+        b = agent(FakeDesktop(), None)
+        b.act(b.grab(), square)  # any other app
+
+    def test_white_on_the_empty_canvas_is_refused_but_not_on_a_wall(self):
+        a = agent(desk := self.paint("#ffffff"), None)
+        with self.assertRaisesRegex(ff_agent.AgentError, "cannot be seen"):
+            a.act(a.grab(), {**self.SHAPE, "color": "white"})
+        self.assertFalse([c for c in desk.calls if c[0] == "Path"])
+        with mock.patch.object(ff_agent, "blank", return_value=False):
+            a.act(a.grab(), {**self.SHAPE, "color": "white"})
+        from PIL import Image
+
+        wall = Image.new("RGB", (1280, 720), "white")
+        box = [(400, 150), (460, 150), (430, 220), (400, 150)]
+        self.assertTrue(ff_agent.blank(wall, box))
+        wall.paste(Image.new("RGB", (100, 100), "#99c1f1"), (380, 140))
+        self.assertFalse(ff_agent.blank(wall, box))
+
+    def test_the_model_may_only_name_colours_that_exist(self):
+        self.assertIn(json.dumps(sorted(ff_agent.COLOURS))[1:-1], json.dumps(ff_agent.STEP_SCHEMA))
 
 
 class ClipTests(unittest.TestCase):

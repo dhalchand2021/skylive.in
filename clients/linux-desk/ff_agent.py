@@ -20,7 +20,6 @@ import re
 import tempfile
 import threading
 import time
-from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -67,8 +66,9 @@ that opens somewhere unknown). Each action is one of:
   {"action":"key","keys":"ctrl+s"}          shortcuts: ctrl+l, ctrl+t, enter, esc, tab, alt+left, ctrl+a ...
   {"action":"scroll","x":X,"y":Y,"amount":N} N>0 scrolls down, N<0 up, in wheel notches (3-10 typical)
   {"action":"drag","x1":X,"y1":Y,"x2":X,"y2":Y}
-  {"action":"draw","points":[X,Y,X,Y,...],"curve":true}  one stroke with the mouse held down through all points;
-                                            curve true = a round line through them (a circle: 8 points, first = last)
+  {"action":"draw","points":[X,Y,X,Y,...],"curve":true,"color":"red"}  one stroke with the mouse held down through all points;
+                                            curve true = a round line through them (a circle: 8 points, first = last);
+                                            color = in the paint app: it is picked in the palette first
   {"action":"open","app":"firefox"}         launch or focus an app by name; also opens a file or folder by its full path
                                             ("/home/u/Documents/a.txt") and a web page by its address: the fastest way in
   {"action":"wait","ms":800}                when something is still loading
@@ -100,6 +100,7 @@ GNOME know-how:
   type the FULL path, e.g. "/home/u/Documents/list.txt\\n" (the home folder is given below; saving a new document:
   ctrl+s, ctrl+a, the path in ONE batch). If asked to replace an existing file, confirm.
 - Files: type a file's name to select it, F2 renames the selection: one batch f2, ctrl+a, full new name, enter;
+  a long name wraps over two lines in there ("notes-2026.t" + "xt" is notes-2026.txt): the list of files on disk is right;
   ctrl+shift+n makes a new folder (type its name, enter), ctrl+l types a path. Several files at once: ctrl+s selects
   by pattern ("invoice*", enter), or click with hold ctrl. Move them: ctrl+x, open the other folder, ctrl+v.
 - Web forms: click only the FIRST field, then go on with tab, all in one batch: type, tab, type, tab ... Clicking from
@@ -110,14 +111,13 @@ GNOME know-how:
 - Icon without a label and not sure which it is? "move" onto it and look: a tooltip with its name appears.
 - Drawing (paint app): it starts ready, with the Shape tool set to "free shape, filled". NEVER open "Shape options".
   Stay with the Shape tool for roof, walls, sun, every solid part: one draw action around its outline (last point =
-  first point) gives a SOLID shape in the current colour, at once, no wait after it. Corners straight: no curve. Round
-  (sun, head, wheel): 8 points on the circle with curve true. The Pencil tool only draws thin lines: arms, rays, window
-  bars, as the last parts.
-  Colour: click the first colour square at the bottom left, click a colour in the palette, press key esc (a click beside
-  the palette does not close it well): one batch once you know where the palette is. Give parts that touch different
-  colours. Plan first, in "progress": every part with its colour, place and size, background and big
-  parts first, parts that belong together touching, the rest spread out with space between; fill the canvas. One batch
-  per colour: colour, then all its strokes. ctrl+z undoes a bad stroke.
+  first point) gives a SOLID shape, at once, no wait after it. Say its "color" in every draw: the palette is then done for
+  you, never open it. Corners straight: no curve (the app rounds them a little, that is fine). Round (sun, head,
+  wheel): 8 points on the circle with curve true. The Pencil tool only draws thin lines: arms, rays, window bars, as the
+  last parts. Plan first, in "progress": every part with its colour, place and size, background and big parts first,
+  parts that belong together touching and in different colours, the rest spread out with space between; fill the canvas.
+  Then draw ALL parts in one batch, look at the result, fix it, save. ctrl+z undoes a bad stroke. Nothing may be smaller
+  than 100 pixels across, a sun too; white on the white canvas cannot be seen, so give white walls another light colour.
 - Calculator: type the expression and press enter; the result shows at the top. Never click its number keys.
 - If the task describes a slow way (press this key, then that button) and typing or a shortcut gives the same
   result, use the fast way: the result counts, not the route."""
@@ -135,6 +135,43 @@ def _shape(kinds: str, need: dict, may: dict | None = None) -> dict:
         "additionalProperties": False,
     }
 
+
+# The paint app's palette on FreeFall's own 1280x720 desktop: colour -> (column, row); all clicked and looked at
+_PALETTE = {
+    "light blue": (0, 0, 153, 193, 241),
+    "blue": (0, 2, 53, 132, 228),
+    "dark blue": (0, 4, 26, 95, 180),
+    "light green": (1, 0, 143, 240, 164),
+    "green": (1, 2, 51, 209, 122),
+    "dark green": (1, 4, 38, 162, 105),
+    "yellow": (2, 0, 249, 240, 107),
+    "dark yellow": (2, 4, 229, 165, 10),
+    "light orange": (3, 0, 255, 190, 111),
+    "orange": (3, 2, 255, 120, 0),
+    "dark orange": (3, 4, 198, 70, 0),
+    "light red": (4, 0, 246, 97, 81),
+    "red": (4, 2, 224, 27, 36),
+    "dark red": (4, 4, 165, 29, 45),
+    "pink": (5, 0, 220, 138, 221),
+    "purple": (5, 2, 145, 65, 172),
+    "dark purple": (5, 4, 97, 53, 131),
+    "light brown": (6, 0, 205, 171, 143),
+    "brown": (6, 2, 152, 106, 68),
+    "dark brown": (6, 4, 99, 69, 44),
+    "white": (7, 0, 255, 255, 255),
+    "almost white": (7, 1, 246, 245, 244),
+    "light gray": (7, 2, 222, 221, 218),
+    "gray": (7, 4, 154, 153, 150),
+    "dark gray": (8, 1, 94, 92, 100),
+    "black": (8, 4, 0, 0, 0),
+}
+COLOURS = {name: tuple(p[2:]) for name, p in _PALETTE.items()}
+SWATCHES = {
+    name: ((115, 168, 219, 272, 323, 375, 428, 479, 532)[p[0]], (428, 461, 495, 529, 563)[p[1]])
+    for name, p in _PALETTE.items()
+}
+
+PAINT_SQUARE = (91, 695)  # opens that palette
 
 STEP_SCHEMA = {
     "type": "object",
@@ -162,7 +199,7 @@ STEP_SCHEMA = {
                     _shape(
                         "draw",
                         {"points": {"type": "array", "items": _NUM, "minItems": 4, "maxItems": 80}},
-                        {"curve": {"type": "boolean"}},
+                        {"curve": {"type": "boolean"}, "color": {"type": "string", "enum": sorted(COLOURS)}},
                     ),
                     _shape("wait", {"ms": _NUM}),
                     _shape("done", {"summary": _STR}),
@@ -215,6 +252,35 @@ def changed(a: bytes, b: bytes, level: int = 24, pixels: int = 6) -> bool:
 
     diff = ImageChops.difference(Image.frombytes("L", (len(a), 1), a), Image.frombytes("L", (len(b), 1), b))
     return sum(diff.histogram()[level + 1 :]) > pixels
+
+
+def blank(img, line: list) -> bool:
+    """Nothing but white where this shape goes."""
+    xs, ys = [x for x, _ in line], [y for _, y in line]
+    area = img.convert("L").crop((int(min(xs)), int(min(ys)), int(max(xs)) + 1, int(max(ys)) + 1))
+    return area.getextrema()[0] > 235
+
+
+def is_app(w: dict, what: str) -> bool:
+    """Is this a window of the app that was asked for by name ("gnome-calculator", "Calculator")?"""
+    if "crash" in f"{w.get('title')} {w.get('wm_class')}".lower() and "crash" not in what.lower():
+        return False  # "Firefox Crash Reporter" calls itself Firefox
+    there = re.sub(r"[^a-z]", "", what.lower())
+    name, program = (re.sub(r"[^a-z]", "", str(w.get(k) or "").lower()) for k in ("app_name", "wm_class"))
+    return bool(there) and (there in name or bool(name) and name in there or there in program)
+
+
+def may_save(a: dict) -> bool:
+    """ctrl+s, enter in a dialog, a click on Save: worth asking the disk."""
+    keys = str(a.get("keys")).lower()
+    return (
+        a["action"] == "key"
+        and (keys.endswith("+s") or keys in ("enter", "return"))
+        or a["action"] == "type"
+        and str(a.get("text")).endswith("\n")
+        or a["action"] in CLICKS
+        and bool(re.search(r"\b(save|replace|export|rename|create|move)\b", str(a.get("target")), re.I))
+    )
 
 
 def step_key(acts: list[dict]) -> str:
@@ -323,7 +389,23 @@ def parse_actions(text: str) -> list[dict]:
     for a in acts:
         if a.get("action") not in ACTIONS:
             raise ValueError(f"unknown action {a.get('action')!r}")
-    return acts
+    return held_clicks(acts)
+
+
+def held_clicks(acts: list[dict]) -> list[dict]:
+    """ "key shift, click" means a click with shift held: a key pressed and let go before the click selects nothing."""
+    out, held = [], None
+    for i, a in enumerate(acts):
+        key = str(a.get("keys") or "").strip().lower() if a["action"] == "key" else ""
+        if key in HOLD and next((b["action"] for b in acts[i + 1 :] if b["action"] != "wait"), "") == "click":
+            held = key
+            continue
+        if held and a["action"] == "click":
+            a = {**a, "hold": a.get("hold") or held}
+        elif a["action"] != "wait":
+            held = None
+        out.append(a)
+    return out
 
 
 def http_chat(cfg: dict, cancel=lambda: False):
@@ -348,11 +430,16 @@ def http_chat(cfg: dict, cancel=lambda: False):
 
 
 CLICKS = {"click", "double_click", "right_click"}
+OUTLINES = re.compile(
+    r"\b(not filled|unfilled|hollow|outlines?|shape options?|polygon|rectangle tool|circle tool|oval)\b", re.I
+)
 TERMINALS = re.compile(r"\b(terminal|konsole|xterm|ptyxis|bash|shell|console)\b", re.I)
 HOLD = {"ctrl": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9}
 LATE = 2.5  # s more for a screen that shows nothing yet: a page that loads, an app that starts
+TRUSTED = 24  # px the zoomed second look may move a click on its own word
 CLOSING = 0.7  # s from Enter or a click until a dialog it closes is gone (filmed: 0.52-0.55 in GTK 3 and 4)
 KEY_PAUSE = 0.3  # s between a click/shortcut and typing: it may have opened the window or field to type in
+CANVAS = (245, 85, 1240, 665)  # the paint app's white area on FreeFall's own 1280x720 desktop
 CIRCLES = 3  # the same step on the same screen this often: say so; twice this often: stop
 CLIP_FRAMES, CLIP_WIDTH = 8, 640  # what happened since the last look; a still frame alone misses what came and went
 DEAD_RADIUS = 25  # frame px: a "new" click this close to a dead one is the same click
@@ -453,10 +540,11 @@ class Agent:
         self.inbox, self.said, self.on_say = inbox or ff_llm.Inbox(), [], on_say  # what the user says meanwhile
         self.clip, self.film_every = clip, film_every
         self.late = late
-        self.shape_told = False
         self.may_close = False  # the last action was Enter or a click: a dialog may be about to close
         self.began = time.time()
         self.background = background  # the conversation before this task
+        self.palette_told = 0
+        self.ending = False  # the action under way is the last one of its step
         self.progress = ""  # the model's own note: what is finished, what is left
         self._film: list[tuple[bytes, str]] = []  # (thumbnail, small JPEG) of every change since the last decision
         self._camera_lock = threading.Lock()
@@ -566,13 +654,6 @@ class Agent:
             {w.get("id") for w in before},
             {(w.get("id"), w.get("title"), bool(w.get("focus"))) for w in before},
         )
-        there = re.sub(r"[^a-z]", "", what.lower())
-
-        def here(w):
-            return bool(there) and (
-                there in (n := re.sub(r"[^a-z]", "", str(w.get("app_name")).lower())) or bool(n) and n in there
-            )
-
         started, raised = self.clock(), False
         while True:
             wins = self._wins()
@@ -583,12 +664,12 @@ class Agent:
             if front and (front.get("id"), front.get("title"), True) not in looks:
                 return "now in front", front
             waited = self.clock() - started
-            behind = next((w for w in wins if not w.get("focus") and here(w)), None)
+            behind = next((w for w in wins if not w.get("focus") and is_app(w, what)), None)
             if behind and waited >= 1.0 and not raised:  # some apps only say "is ready" and stay behind
                 raised = True
                 self.call("Activate", behind["id"])
                 continue
-            if front and here(front) and waited >= min(2.0, self.open_wait):
+            if front and is_app(front, what) and waited >= min(2.0, self.open_wait):
                 return "it was already open, in front", front
             if waited >= self.open_wait:
                 return "", None
@@ -608,12 +689,23 @@ class Agent:
         return round(x * frame.scale_x, 1), round(y * frame.scale_y, 1)
 
     def _refined(self, frame: Frame, a: dict, x: float, y: float) -> tuple[float, float]:
-        """Zoomed second look: crop 640x360 full-res pixels around the point, show it 2x, ask for the target again.
-        Fixes the small misses (a link 140 px off) that cost whole steps. Keeps the point if not found."""
+        """Zoomed second look on a screen so big that the model saw it scaled down: small misses cost whole steps.
+        It misses too (3 of 8 fields of a form), so a big correction counts only if a look from there agrees."""
         target = str(a.get("target") or a.get("text") or a.get("summary") or a.get("reason") or "").strip()
         full = frame.full
-        if not (self.refine and target and full is not None):
+        if not (self.refine and target and full is not None) or full.size[0] <= frame.width:
             return x, y
+        there = self._zoom(full, target, x, y)
+        if there is None:
+            return x, y
+        if math.dist(there, (x, y)) > TRUSTED:
+            again = self._zoom(full, target, *there)
+            if again is None or math.dist(again, there) > TRUSTED:
+                return x, y
+        return there
+
+    def _zoom(self, full, target: str, x: float, y: float) -> tuple[float, float] | None:
+        """Crop 640x360 full-res pixels around the point, show them 2x, ask for the target again. None = not found."""
         fw, fh = full.size
         fx = x * fw / float(self.geo["width"])
         fy = y * fh / float(self.geo["height"])
@@ -650,12 +742,12 @@ class Agent:
             )
             got, _ = json.JSONDecoder().raw_decode(reply[reply.find("{") :])
             if got.get("found") is False:
-                return x, y
+                return None
             rx, ry = float(got["x"]), float(got["y"])
         except (ValueError, TypeError, KeyError, OSError, AttributeError):
-            return x, y
+            return None
         if not (0 <= rx < cw * 2 and 0 <= ry < ch * 2):
-            return x, y
+            return None
         sx, sy = float(self.geo["width"]) / fw, float(self.geo["height"]) / fh
         return round((x0 + rx / 2) * sx, 1), round((y0 + ry / 2) * sy, 1)
 
@@ -692,13 +784,17 @@ class Agent:
         if kind in ("click", "double_click", "right_click"):
             if (
                 "shape options" in str(a.get("target")).lower()
-                and not self.shape_told
+                and not OUTLINES.search(self.task)
                 and "drawing" in str((self._focused() or {}).get("wm_class")).lower()
             ):
-                self.shape_told = True
                 raise AgentError(
                     "not needed: a free, filled shape is already set. Use the draw action on the canvas now; other "
                     "settings there break it"
+                )
+            if math.dist(self._xy(frame, a), PAINT_SQUARE) < 14 and self.palette_told < 3 and self._paint_colour(frame):
+                self.palette_told += 1
+                raise AgentError(
+                    'not needed, the palette stays closed: name the colour in the draw itself, like "color":"light blue"'
                 )
             x, y = self._refined(frame, a, *self._xy(frame, a))
             button = (
@@ -712,7 +808,7 @@ class Agent:
                 self.call("ClickHolding", x, y, button, count, [HOLD[k] for k in held])
             else:
                 self.call("Click", x, y, button, count)
-            result = f"{kind} at ({a['x']},{a['y']})"
+            result = f"{kind} at ({a['x']},{a['y']})" + (f" with {'+'.join(held)} held" if held else "")
         elif kind == "move":
             x, y = self._xy(frame, a)
             self.call("Move", x, y)
@@ -746,8 +842,27 @@ class Agent:
             if not isinstance(flat, list) or len(flat) < 4 or len(flat) % 2:
                 raise AgentError("draw needs points [x1, y1, x2, y2, ...], at least two")
             line = [self._xy(frame, {"action": "draw", "x": x, "y": y}) for x, y in zip(flat[::2], flat[1::2])]
+            if any(
+                not (CANVAS[0] <= x <= CANVAS[2] and CANVAS[1] <= y <= CANVAS[3]) for x, y in line
+            ) and self._paint_colour(frame):
+                raise AgentError(
+                    f"nothing drawn: part of this is beside the canvas. The canvas is x {CANVAS[0]} to {CANVAS[2]}, "
+                    f"y {CANVAS[1]} to {CANVAS[3]}; left of it is the tool list. Same shape, inside it"
+                )
+            colour = str(a.get("color") or "")
+            if colour:
+                if (
+                    "white" in colour
+                    and (now := self.grab()).full is not None
+                    and self._paint_colour(now)
+                    and blank(now.full, line)
+                ):
+                    raise AgentError(
+                        f"nothing drawn: {colour} cannot be seen on the white canvas. Take light gray or light brown"
+                    )
+                self._pick_colour(colour)
             self.call("Path", smooth(line) if a.get("curve") else line)
-            result = f"drew a line through {len(line)} points"
+            result = f"drew a line through {len(line)} points" + (f" in {colour}" if colour else "")
         elif kind == "open":
             if not self.open_app:
                 raise AgentError("open is not available")
@@ -755,8 +870,15 @@ class Agent:
                 raise AgentError(
                     "I work without a terminal. A file: open it by its full path. Sums: the Calculator, or do them yourself"
                 )
-            before = self._wins()
-            out = self.open_app(str(a.get("app") or ""))
+            before, what = self._wins(), str(a.get("app") or "")
+            front = next((w for w in before if w.get("focus")), None)
+            if front and "/" not in what and is_app(front, what):
+                self.last_act, self.last_kind, self.may_close = self.clock(), kind, False
+                return (
+                    f"{front.get('app_name') or what} is already open and in front, so it was not started again "
+                    "(a new document: ctrl+n; to write a text file: open gnome-text-editor)"
+                )
+            out = self.open_app(what)
             if not out.get("ok"):
                 raise AgentError(str(out.get("error") or "could not open it"))
             how, win = self._wait_window(before, str(a.get("app") or ""))
@@ -764,7 +886,7 @@ class Agent:
                 raise AgentError(f"launched {a.get('app')} but no new window appeared within {self.open_wait:.0f} s")
             result = f"{how}: {win.get('app_name') or win.get('wm_class')} - {win.get('title')}"
         elif kind == "wait":
-            self.sleep(max(0, min(5000, int(a.get("ms") or 800))) / 1000)
+            self._wait(max(0, min(5000, int(a.get("ms") or 800))) / 1000)
             result = "waited"
         else:
             raise AgentError(f"cannot act on {kind}")
@@ -803,6 +925,69 @@ class Agent:
             f'path ending in \\n, like "{home}/Documents/name.txt\\n". No click into the Name field, on folders or on Save.\n'
         )
 
+    def _paint_colour(self, frame: Frame) -> str:
+        """The colour set in the paint app, read from its little square; "" if this is not that app where it always sits.
+        The model misreads that square (Benchmark: light gray was "still red" for 60 steps)."""
+        win = self._focused() or {}
+        if (
+            frame.full is None
+            or (self.geo["width"], self.geo["height"]) != (1280, 720)
+            or not win.get("maximized")
+            or "maoschanz.drawing" not in str(win.get("wm_class")).lower()
+        ):
+            return ""
+        spots = [frame.full.convert("RGB").getpixel((x, y)) for x in (88, 91, 94) for y in (692, 695, 698)]
+        mid = sorted(spots, key=sum)[4]
+        if max(math.dist(p, mid) for p in spots) > 40:
+            return ""
+        return min(COLOURS, key=lambda n: math.dist(COLOURS[n], mid))
+
+    def _wait(self, seconds: float) -> None:
+        """The last wait of a step ends early when something has appeared and stands still: it may be gone again soon."""
+        if not self.ending or seconds <= 0.5:
+            return self.sleep(seconds)
+        pause, end = 0.15, self.clock() + seconds
+        start = last = self.grab().digest
+        still = 0
+        for _ in range(round(seconds / pause)):
+            self.sleep(pause)
+            now = self.grab().digest
+            still = still + 1 if changed(start, now) and not changed(last, now) else 0
+            last = now
+            if still >= 3 or self.clock() >= end:
+                return None
+        return None
+
+    def _pick_colour(self, name: str) -> None:
+        """Set the paint app's colour with the mouse, in its own palette, and look whether it took."""
+        now = self._paint_colour(self.grab())
+        if not now or name not in SWATCHES:
+            raise AgentError(
+                "a draw can only pick its colour in the paint app, in a full-size window in front: set it by hand"
+            )
+        if now == name:
+            return
+        escape = combo_keysyms("esc")
+        for step in (escape, PAINT_SQUARE, SWATCHES[name], escape):  # an open palette or menu would swallow the click
+            if step is escape:
+                for syms in escape:
+                    self.call("Keys", syms)
+            else:
+                self.call("Click", *(float(v) for v in step), 1, 1)
+            self.sleep(0.15)
+        for _ in range(8):
+            if self._paint_colour(self.grab()) == name:
+                return
+            self.sleep(0.1)
+        raise AgentError(f"nothing drawn: the colour did not become {name}. Look at the palette and set it by hand")
+
+    def _paint_line(self, frame: Frame) -> str:
+        name = self._paint_colour(frame)
+        return name and (
+            f"Paint app, this is certain: The colour set now is {name} (the next shape gets it; do not trust your eyes "
+            f"on that small square). The canvas is x {CANVAS[0]} to {CANVAS[2]}, y {CANVAS[1]} to {CANVAS[3]}.\n"
+        )
+
     def _files_line(self) -> str:
         return ", ".join(changed_files(self.began)) or "none"
 
@@ -815,7 +1000,7 @@ class Agent:
             f'The home folder is {home}: a dialog or file list showing "{os.path.basename(home)}" IS the home folder.\n'
             f"Open windows (* = focused): {self._windows_line()}\n"
             f"Files saved, renamed or moved on disk since you began (this is certain): {self._files_line()}\n"
-            f"{self._dialog_line(home)}"
+            f"{self._dialog_line(home)}{self._paint_line(frame)}"
             f"Done so far:\n"
             + ("\n".join(history[-12:]) or "(nothing yet)")
             + (f"\nPROGRESS you noted: {self.progress}" if self.progress else "")
@@ -846,7 +1031,9 @@ class Agent:
             + f"\nOpen windows (* = focused): {self._windows_line()}\nFiles saved, renamed or moved on disk since it began "
             f"(this is certain): {self._files_line()}\nLook at this screenshot and these steps. Is every part "
             "of the task complete? Not complete: an unsaved marker in a title, a dialog still open, an error, a part nobody did. "
-            "What was done earlier and is not on screen any more counts as done. "
+            "What was done earlier and is not on screen any more counts as done. Compare the list of files on disk with the task: a "
+            "file that was to be saved, renamed or moved must be there with the right name AND in the folder the task names; "
+            "the same name in another folder is the wrong file. "
             'Reply only JSON {"complete": true|false, "missing": "what is not done yet"}.'
         )
         try:
@@ -912,7 +1099,7 @@ class Agent:
         last_sig = None
         steps = 0
         offline = 0
-        seen_before: Counter = Counter()  # (screen, step) pairs: the same pair again and again is a circle
+        seen_before: list = []  # [step, screen, times]: the same pair again and again is a circle
         try:
             frame = self.grab()
         except DesktopError as exc:
@@ -1024,11 +1211,12 @@ class Agent:
                     )
                 continue
             before = frame
-            results, refused = [], False
+            results, refused, acted = [], False, time.time()
             try:
                 for a in acts:
                     if a["action"] in TERMINAL_STATUS or self.inbox.pending() or self.should_stop():
                         break
+                    self.ending = a is acts[-1]
                     results.append(self.act(frame, a))
                 note_err = ""
             except ff_llm.Interrupted:
@@ -1041,9 +1229,11 @@ class Agent:
                 return self._finish("unavailable", str(exc), steps, started, history)
             self.sleep(0.15)
             frame = self.settle(self.grab())
-            late = self.clock() + self.late
+            late, wrote = self.clock() + self.late, []
+            saving = any(may_save(x) for x in acts[: len(results)])
             while (
                 not changed(before.digest, frame.digest)
+                and not (wrote := saving and changed_files(acted - 0.02, most=3))
                 and not note_err
                 and self.clock() < late
                 and any(x["action"] in CLICKS | {"key", "type", "open"} for x in acts)
@@ -1052,11 +1242,12 @@ class Agent:
                 self.sleep(0.25)
                 frame = self.grab()
             moved = changed(before.digest, frame.digest)
+            wrote = wrote or saving and changed_files(acted - 0.02, most=3)
             sig = json.dumps(acts, sort_keys=True)
             stuck = stuck + 1 if (not moved and sig == last_sig) or note_err and sig == last_sig else 0
             only_wait = all(x["action"] == "wait" for x in acts)
-            dead = 0 if moved or only_wait else dead + 1
-            if moved:
+            dead = 0 if moved or only_wait or wrote else dead + 1
+            if moved or wrote:
                 dead_acts = []
             elif not only_wait:
                 # what the gate refused never ran, so it may come again (with a name, say)
@@ -1068,17 +1259,25 @@ class Agent:
                 (note_err + "; " if note_err else "")
                 + summary
                 + ("; the screen changed" if moved else "; the screen did not change")
+                + (
+                    f". This step wrote {', '.join(wrote)} to disk, this is certain: it IS saved, whatever dot you think the title shows"
+                    if wrote
+                    else ""
+                )
             )
             if results or not refused:
                 note += (
                     ". That step already ran: continue from what the screenshot shows NOW "
                     "(repeat it only if the screenshot proves it is needed again)"
                 )
-            again = (hash(before.digest), step_key(acts))
-            seen_before[again] += 1
-            if seen_before[again] >= CIRCLES:
+            key = step_key(acts)
+            again = next((e for e in seen_before if e[0] == key and not changed(e[1], before.digest)), None)
+            if again is None:
+                seen_before.append(again := [key, before.digest, 0])
+            again[2] += 1
+            if again[2] >= CIRCLES:
                 note += (
-                    f". You are going in circles: this same step on this same screen ran {seen_before[again]} times. "
+                    f". You are going in circles: this same step on this same screen ran {again[2]} times. "
                     "Think about what keeps undoing it and take a really different way"
                 )
                 dead = max(dead, 2)  # think before the next step
@@ -1092,7 +1291,7 @@ class Agent:
                 self.on_step(
                     {"step": steps, "saw": seen, "actions": acts, "result": note[:160], "thought_s": round(thought, 2)}
                 )
-            if seen_before[again] >= 2 * CIRCLES:
+            if again[2] >= 2 * CIRCLES:
                 return self._finish("stuck", "I kept going in circles, so I stopped", steps, started, history)
             if stuck >= 3 or dead >= 5:
                 return self._finish(
