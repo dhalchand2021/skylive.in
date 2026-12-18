@@ -1,0 +1,741 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Freefall</title>
+<style>
+  :root {
+    --bg: #17181c;
+    --panel: #22242a;
+    --panel2: #2a2d34;
+    --line: #343842;
+    --text: #f1f2f4;
+    --muted: #9aa0ab;
+    --dim: #6f7580;
+    --accent: #ff6b47;
+    --accent2: #f2552f;
+    --green: #52c98a;
+    --amber: #f0b24a;
+    --red: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    font-size: 13px; -webkit-font-smoothing: antialiased; }
+  input, select, button { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .hidden { display: none !important; }
+  ::-webkit-scrollbar { width: 8px; }
+  ::-webkit-scrollbar-thumb { background: #3a3e48; border-radius: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  #app { height: 100vh; display: flex; flex-direction: column; }
+
+  /* ---- title bar ---- */
+  header {
+    height: 46px; flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 0 10px 0 14px; border-bottom: 1px solid var(--line);
+    background: #1b1c21; user-select: none;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: .01em; }
+  .brand img { width: 22px; height: 22px; }
+  .status { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; max-width: 170px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
+  .dot.green { background: var(--green); }
+  .dot.amber { background: var(--amber); }
+  .dot.orange { background: var(--accent); }
+  .dot.red { background: var(--red); }
+  .iconbtn { border: none; background: transparent; color: var(--muted); width: 28px; height: 28px; border-radius: 7px; font-size: 15px; line-height: 1; display: grid; place-items: center; }
+  .iconbtn:hover { background: #2a2d34; color: var(--text); }
+
+  main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 12px 14px 18px; }
+
+  /* ---- input card ---- */
+  .inputcard { display: flex; align-items: center; gap: 8px; background: #101114; border: 1px solid var(--line); border-radius: 14px; padding: 8px 10px; }
+  .inputcard:focus-within { border-color: #4a4f5c; }
+  .micbtn { width: 36px; height: 36px; border-radius: 50%; border: 1.5px solid var(--accent); background: rgba(255,107,71,.12); color: var(--accent); font-size: 16px; display: grid; place-items: center; flex: none; }
+  .micbtn:hover { background: rgba(255,107,71,.22); }
+  .micbtn.recording { background: var(--accent); color: #fff; box-shadow: 0 0 0 4px rgba(255,107,71,.22); }
+  #cmdInput { flex: 1; min-width: 0; background: transparent; border: none; outline: none; color: var(--text); font-size: 14px; padding: 6px 2px; }
+  #cmdInput::placeholder { color: var(--dim); }
+  .chip { flex: none; font-size: 11px; color: var(--muted); background: #202228; border: 1px solid var(--line); border-radius: 7px; padding: 4px 7px; white-space: nowrap; }
+  .sendbtn { flex: none; width: 32px; height: 32px; border-radius: 9px; border: none; background: var(--accent); color: #fff; font-size: 14px; display: grid; place-items: center; }
+  .sendbtn:hover { filter: brightness(1.08); }
+
+  .modes { display: flex; background: #101114; border: 1px solid var(--line); border-radius: 11px; padding: 3px; gap: 2px; margin-top: 10px; }
+  .modes button { flex: 1; border: none; background: transparent; color: var(--muted); padding: 7px 4px; border-radius: 8px; font-weight: 600; font-size: 12.5px; }
+  .modes button:hover { color: var(--text); }
+  .modes button.active { background: #2c3038; color: var(--text); }
+  .modes button:disabled { opacity: .35; }
+  .modedesc { color: var(--muted); font-size: 12px; margin: 8px 2px 0; line-height: 1.4; min-height: 17px; }
+
+  .targetrow { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+  .targetrow select { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 7px 8px; outline: none; color: var(--text); font-size: 12.5px; }
+  .targetrow select:focus { border-color: #4a4f5c; }
+  .minibtn { border: 1px solid var(--line); background: var(--panel); color: var(--muted); border-radius: 9px; padding: 7px 10px; font-size: 12px; font-weight: 600; }
+  .minibtn:hover { color: var(--text); background: var(--panel2); }
+  .minibtn.on { background: rgba(82,201,138,.16); border-color: rgba(82,201,138,.55); color: var(--green); }
+  .minibtn.stop { background: rgba(255,107,107,.14); border-color: rgba(255,107,107,.5); color: var(--red); }
+
+  .disclosure { margin-top: 9px; font-size: 11.5px; color: var(--muted); line-height: 1.45; padding: 0 2px; }
+  .verified { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 10px; background: rgba(82,201,138,.14); color: var(--green); }
+  .unverified { background: rgba(240,178,74,.16); color: var(--amber); }
+
+  .banner { margin-top: 10px; background: rgba(255,107,71,.12); border: 1px solid rgba(255,107,71,.45); border-radius: 11px; padding: 10px 12px; display: flex; align-items: center; gap: 10px; }
+  .banner .txt { flex: 1; line-height: 1.35; }
+  .banner .txt strong { display: block; margin-bottom: 2px; }
+  .btn { border: none; border-radius: 9px; padding: 8px 14px; font-weight: 600; font-size: 12.5px; }
+  .btn.primary { background: linear-gradient(180deg, #ff7d5c, var(--accent2)); color: #fff; }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.ghost { background: #2c2f36; color: var(--text); }
+  .btn.ghost:hover { background: #373b44; }
+  .btn.small { padding: 6px 11px; font-size: 12px; }
+
+  .taskcard { margin-top: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 13px; padding: 12px 13px; }
+  .taskhead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .tasktitle { font-size: 15px; font-weight: 700; flex: 1; line-height: 1.3; }
+  .badge { font-size: 10.5px; padding: 2px 7px; border-radius: 999px; background: #2c2f36; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .badge.active { background: rgba(255,107,71,.16); color: var(--accent); }
+  .badge.done { background: rgba(82,201,138,.15); color: var(--green); }
+  .badge.stopped { background: rgba(240,178,74,.15); color: var(--amber); }
+  .note { color: #c5c9d1; font-size: 12.5px; line-height: 1.45; padding: 3px 0 3px 18px; position: relative; }
+  .note::before { content: "✓"; position: absolute; left: 1px; top: 3px; color: var(--green); font-size: 11px; }
+  .steps { margin-top: 6px; border-top: 1px dashed #30333c; padding-top: 7px; display: flex; flex-direction: column; gap: 4px; }
+  .step { display: flex; gap: 8px; font-size: 12px; align-items: baseline; }
+  .step .mark { width: 14px; flex: none; text-align: center; color: var(--dim); }
+  .step.ok .mark { color: var(--green); }
+  .step.err .mark { color: var(--red); }
+  .step.pending .mark { color: var(--accent); }
+  .step .line { font-family: Consolas, "Cascadia Mono", monospace; color: #cfd3da; word-break: break-word; }
+  .step.err .line { color: #ffb3b3; }
+  .step .errtext { color: var(--red); font-size: 11px; margin-left: 4px; }
+  .say { margin-top: 10px; background: #2b2523; border: 1px solid rgba(255,107,71,.35); border-radius: 10px; padding: 9px 11px; line-height: 1.45; white-space: pre-wrap; }
+
+  #entries { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .entry { padding: 8px 11px; border-radius: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; font-size: 12.5px; }
+  .entry.user { background: #2b303b; align-self: flex-end; max-width: 88%; }
+  .entry.say { background: #23262d; border: 1px solid #30333c; }
+  .entry.error { background: rgba(255,107,107,.1); border: 1px solid rgba(255,107,107,.35); color: #ffc2c2; }
+  .entry.system { color: var(--muted); font-size: 11.5px; padding: 2px 4px; }
+  .entry.log { color: var(--dim); font-size: 11px; font-family: Consolas, monospace; padding: 1px 4px; }
+
+  #liveArea { margin-top: 10px; background: #1d2422; border: 1px solid rgba(82,201,138,.35); border-radius: 11px; padding: 9px 11px; }
+  .livehead { display: flex; align-items: center; gap: 7px; color: var(--green); font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 5px; }
+  .transcript { font-size: 12.5px; line-height: 1.45; margin-top: 3px; }
+  .transcript .who { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; margin-right: 5px; }
+  .transcript.user .text { color: #dfe3ea; }
+  .transcript.agent .text { color: #b9e6cf; }
+
+  #notes { margin-top: 12px; display: flex; flex-direction: column; gap: 4px; }
+  .bnote { font-size: 11.5px; color: var(--amber); line-height: 1.4; }
+  .berr { font-size: 11.5px; color: var(--red); line-height: 1.4; white-space: pre-wrap; }
+
+  /* ---- onboarding ---- */
+  #onboarding { height: 100%; margin: -12px -14px -18px; display: flex; flex-direction: column; }
+  .hero { height: 190px; flex: none; background: linear-gradient(160deg, #9db8ef 0%, #c9b6e6 38%, #f2b596 100%);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: #17181c; }
+  .hero img { width: 64px; height: 64px; filter: drop-shadow(0 4px 10px rgba(0,0,0,.18)); }
+  .hero .title { font-size: 24px; font-weight: 800; letter-spacing: .01em; }
+  .hero .sub { font-size: 12.5px; color: #2c3038; font-weight: 500; opacity: .85; }
+  .onbbody { flex: 1; overflow-y: auto; padding: 16px 20px 20px; }
+  .dots { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11.5px; margin-bottom: 12px; }
+  .dots .d { width: 14px; height: 3px; border-radius: 2px; background: #3a3e48; }
+  .dots .d.on { background: var(--accent); width: 22px; }
+  h2 { margin: 0 0 8px; font-size: 19px; letter-spacing: -.01em; }
+  p { margin: 0 0 10px; line-height: 1.5; color: #cfd3da; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .small { font-size: 11.5px; }
+  .ticks { margin: 6px 0 12px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+  .ticks li { position: relative; padding-left: 20px; color: #cfd3da; line-height: 1.4; font-size: 12.5px; }
+  .ticks li::before { content: "✓"; position: absolute; left: 1px; color: var(--accent); font-weight: 700; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  input[type=text], input[type=password], select { width: 100%; background: #101114; border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; outline: none; color: var(--text); }
+  input:focus, select:focus { border-color: #565c6b; }
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; margin: 4px 0 8px; }
+  .chipbtn { border: 1px solid var(--line); background: #202228; color: #cfd3da; border-radius: 999px; padding: 6px 12px; font-weight: 600; font-size: 12.5px; }
+  .chipbtn.active { border-color: var(--accent); background: rgba(255,107,71,.16); color: #ffb39f; }
+  .hint { font-size: 11.5px; color: var(--dim); margin-top: 4px; }
+  .savedTag { display: inline-block; margin-left: 6px; padding: 1px 6px; font-size: 10px; border-radius: 999px; background: rgba(82,201,138,.15); color: var(--green); }
+  .onbrow { display: flex; justify-content: space-between; gap: 10px; margin-top: 16px; }
+  .err { color: var(--red); font-size: 12px; margin-top: 8px; min-height: 15px; }
+  .consentbox { background: var(--panel); border: 1px solid var(--line); border-radius: 11px; padding: 11px 13px 4px; margin: 10px 0; }
+  .consentbox strong { font-size: 12.5px; }
+  .check { display: flex; align-items: flex-start; gap: 8px; color: #d6d9df; font-size: 12.5px; line-height: 1.4; margin-top: 10px; cursor: pointer; }
+  .check input { margin-top: 2px; accent-color: var(--accent); }
+
+  /* ---- modals ---- */
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.62); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+  .card { width: 100%; max-width: 372px; max-height: calc(100vh - 32px); overflow-y: auto; background: #1e2026; border: 1px solid var(--line); border-radius: 14px; padding: 16px 16px 14px; box-shadow: 0 18px 50px rgba(0,0,0,.5); }
+  .card h3 { margin: 0 0 4px; font-size: 16px; }
+  .card .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .card label { margin-top: 9px; }
+  .sec { margin-top: 14px; padding-top: 11px; border-top: 1px solid var(--line); }
+  .sec h4 { margin: 0 0 2px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; font-size: 12.5px; color: #d6d9df; cursor: pointer; margin: 0; }
+  .toggle input { accent-color: var(--accent); width: 15px; height: 15px; }
+  .linkbtn { border: none; background: transparent; color: var(--accent); padding: 0; font-size: 11.5px; text-decoration: underline; cursor: pointer; }
+  .recipients { margin: 8px 0 2px; padding-left: 18px; color: #ffd0c3; }
+  .recipients li { margin: 3px 0; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header id="bar">
+    <div class="brand"><img id="logo" alt=""><span>Freefall</span></div>
+    <div class="status"><span id="dot" class="dot"></span><span id="statusText">Starting…</span></div>
+    <button class="iconbtn" id="btnSettings" title="Settings">&#9881;</button>
+    <button class="iconbtn" id="btnClose" title="Close to tray">&#10005;</button>
+  </header>
+  <main id="main">
+    <!-- Onboarding -->
+    <section id="onboarding" class="hidden">
+      <div class="hero">
+        <img id="onbLogo" alt="">
+        <div class="title">Freefall</div>
+        <div class="sub">Talk, it clicks. Your screen agent for Windows.</div>
+      </div>
+      <div class="onbbody">
+        <div class="dots"><span class="d" id="d1"></span><span class="d" id="d2"></span><span class="d" id="d3"></span><span id="onbStepText">Step 1 of 3</span></div>
+
+        <div id="onbStep1">
+          <h2>See it work first</h2>
+          <p>Freefall streams your screen, understands what you ask, and acts in your apps: it clicks, types and scrolls. You can stop it at any time with Esc twice.</p>
+          <ul class="ticks">
+            <li>Background mode acts inside one app while your pointer stays put</li>
+            <li>Every action passes the safety gate on this computer</li>
+            <li>Nothing is captured or sent until you agree to the services it uses</li>
+          </ul>
+          <div class="onbrow"><span></span><button class="btn primary" id="onbNext1">Get started</button></div>
+        </div>
+
+        <div id="onbStep2" class="hidden">
+          <h2>Pick a model</h2>
+          <p class="muted">Any provider works. Your key goes to the Windows Credential Manager and is handed only to the brain on this PC.</p>
+          <div id="onbProviders" class="chips"></div>
+          <label>Model</label>
+          <input id="onbModel" type="text" autocomplete="off" spellcheck="false">
+          <div id="onbKeyWrap">
+            <label>API key <span id="onbKeySaved" class="savedTag hidden">saved</span></label>
+            <input id="onbKey" type="password" autocomplete="off" spellcheck="false">
+            <div id="onbHint" class="hint"></div>
+          </div>
+          <div class="err" id="onbErr"></div>
+          <div class="onbrow"><button class="btn ghost" id="onbBack2">Back</button><button class="btn primary" id="onbNext2">Continue</button></div>
+        </div>
+
+        <div id="onbStep3" class="hidden">
+          <h2>What leaves your computer</h2>
+          <p id="onbDisclosure" class="muted"></p>
+          <div class="consentbox">
+            <strong>While Freefall runs</strong>
+            <ul class="ticks">
+              <li>Screen frames (in Private mode only the chosen app's windows)</li>
+              <li>Voice while you hold the talk shortcut, or while Live is on</li>
+              <li>The text of the app you are acting on; password fields are never read</li>
+            </ul>
+            <p class="muted small">There is no telemetry. Pick Local (Ollama) or Demo to keep everything on this PC.</p>
+          </div>
+          <label class="check"><input type="checkbox" id="onbAgree"> I understand and agree to send this to the services I choose.</label>
+          <div class="err" id="onbErr3"></div>
+          <div class="onbrow"><button class="btn ghost" id="onbBack3">Back</button><button class="btn primary" id="onbFinish">Start Freefall</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Home -->
+    <section id="home" class="hidden">
+      <div class="inputcard">
+        <button class="micbtn" id="micBtn" title="Hold to talk">&nbsp;&#127908;</button>
+        <input id="cmdInput" placeholder="Ask Freefall to do something" autocomplete="off" spellcheck="false">
+        <span class="chip" id="hotkeyChip">Ctrl+Alt+Space</span>
+        <button class="sendbtn" id="sendBtn" title="Send">&#10148;</button>
+      </div>
+
+      <div class="modes" id="modes">
+        <button data-act="mode" data-mode="dry-run">Dry-run</button>
+        <button data-act="mode" data-mode="background">Background</button>
+        <button data-act="mode" data-mode="drive">Drive</button>
+        <button data-act="mode" data-mode="guide">Guide</button>
+      </div>
+      <div class="modedesc" id="modeDesc"></div>
+
+      <div class="targetrow">
+        <select id="appSelect" title="Target app (Private mode)"></select>
+        <button class="minibtn" id="refreshApps" title="Refresh the app list">&#8635;</button>
+        <button class="minibtn" id="liveBtn">Live</button>
+        <button class="minibtn stop hidden" id="stopBtn">&#9632; Stop</button>
+      </div>
+
+      <div class="disclosure" id="disclosure"></div>
+      <div id="liveArea" class="hidden"></div>
+      <div id="confirmBanner" class="banner hidden"></div>
+      <div id="taskCard"></div>
+      <div id="entries"></div>
+      <div id="notes"></div>
+    </section>
+  </main>
+</div>
+
+<!-- Settings modal (filled on open) -->
+<div id="modalSettings" class="modal hidden"></div>
+<!-- Consent for new hosted recipients -->
+<div id="modalConsent" class="modal hidden"></div>
+<!-- Drive consent -->
+<div id="modalDrive" class="modal hidden"></div>
+
+<script>
+'use strict';
+window.onerror = function (m, src, line, col) { try { window.ipc.postMessage(JSON.stringify({ cmd: 'jserror', message: String(m) + ' @' + src + ':' + line + ':' + col })); } catch (e) {} };
+const $ = (id) => document.getElementById(id);
+let S = null;
+let lastAppsSig = '';
+let onbInit = false;
+let onbStep = 1;
+let onbProvider = 'demo';
+let modalSettingsOpen = false;
+let modalDriveMode = null;
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function sendIpc(o) { window.ipc.postMessage(JSON.stringify(o)); }
+
+window.__ff = {
+  state(s) { S = s; render(); },
+};
+
+const MODE_DESC = {
+  'dry-run': 'Plans every step on your real screen and shows what it would do. Nothing is clicked or typed.',
+  'background': 'Works inside the target app. Your pointer stays put, so you can keep working.',
+  'drive': 'Uses your real mouse and keyboard.',
+  'guide': 'Explains, points and draws. Never acts.',
+};
+const STATE_LABEL = { active: 'working', queued: 'queued', done: 'done', stopped: 'stopped' };
+
+function headerStatus() {
+  if (!S) return { text: 'Starting…', cls: 'amber' };
+  if (S.brain.state === 'starting') return { text: 'Starting brain…', cls: 'amber' };
+  if (S.brain.state === 'error') return { text: 'Brain error', cls: 'red' };
+  if (S.ptt.recording) return { text: 'Listening…', cls: 'orange' };
+  if (S.live.on) return { text: 'Live', cls: 'green' };
+  if (S.session.phase === 'busy') return { text: 'Working…', cls: 'orange' };
+  if (S.session.phase === 'error') return { text: S.session.detail || 'Error', cls: 'red' };
+  return { text: 'Waiting for you', cls: 'green' };
+}
+
+function render() {
+  if (!S) return;
+  const st = headerStatus();
+  $('dot').className = 'dot ' + st.cls;
+  $('statusText').textContent = st.text;
+  $('logo').src = S.icon || '';
+  $('onbLogo').src = S.icon || '';
+  $('hotkeyChip').textContent = S.hotkey || 'Ctrl+Alt+Space';
+
+  const onboard = !S.settings.onboarded;
+  $('onboarding').classList.toggle('hidden', !onboard);
+  $('home').classList.toggle('hidden', onboard);
+  renderConsent();
+  if (onboard) { renderOnboarding(); return; }
+  renderHome();
+}
+
+function renderHome() {
+  const main = $('main');
+  const nearBottom = main.scrollHeight - main.scrollTop - main.clientHeight < 90;
+
+  // Modes
+  const mode = S.settings.mode || 'dry-run';
+  const scripted = S.settings.spec && S.settings.spec.startsWith('fake:');
+  document.querySelectorAll('#modes button').forEach((b) => {
+    const m = b.dataset.mode;
+    b.classList.toggle('active', m === mode);
+    const locked = scripted && m !== 'dry-run' && m !== 'guide';
+    b.disabled = locked;
+    b.title = locked ? 'The Demo model plans in dry-run only' : '';
+  });
+  $('modeDesc').textContent = MODE_DESC[mode] || '';
+
+  // Target app picker
+  const sig = JSON.stringify([S.apps.map((a) => [a.exe, a.title]), S.settings.private_app, S.apps_loaded]);
+  if (sig !== lastAppsSig) {
+    lastAppsSig = sig;
+    const sel = $('appSelect');
+    let opts = '<option value="">Full screen (all windows)</option>';
+    const cur = S.settings.private_app || '';
+    let found = cur === '';
+    for (const a of S.apps) {
+      if (a.exe.toLowerCase() === cur.toLowerCase()) found = true;
+      opts += `<option value="${esc(a.exe)}">${esc(a.exe)} — ${esc(a.title)}</option>`;
+    }
+    if (!found && cur) opts += `<option value="${esc(cur)}">${esc(cur)}</option>`;
+    sel.innerHTML = opts;
+    sel.value = cur;
+  }
+
+  // Live / Stop
+  $('liveBtn').classList.toggle('on', !!S.live.on);
+  $('liveBtn').disabled = !S.mic_available && !S.live.on;
+  $('liveBtn').title = S.mic_available ? 'Always-on live voice (uses the microphone)' : 'No microphone found';
+  const busy = S.session.phase === 'busy' || S.live.on || S.ptt.recording;
+  $('stopBtn').classList.toggle('hidden', !busy);
+  $('micBtn').classList.toggle('recording', !!S.ptt.recording);
+  $('micBtn').disabled = !S.mic_available;
+
+  // Disclosure
+  let disc = esc(S.disclosure || '');
+  if (S.session.detail) disc += (disc ? ' · ' : '') + esc(S.session.detail);
+  const verified = S.session.verified
+    ? '<span class="verified">brain verified</span>'
+    : (S.brain.state === 'ready' ? '<span class="verified unverified">brain not verified</span>' : '');
+  $('disclosure').innerHTML = disc + verified;
+
+  // Confirmation banner (in addition to the floating card)
+  const cb = $('confirmBanner');
+  if (S.confirm) {
+    cb.classList.remove('hidden');
+    cb.innerHTML = `<div class="txt"><strong>Confirmation needed</strong>${esc(S.confirm.summary)}</div>
+      <button class="btn ghost small" data-act="confirm" data-id="${esc(S.confirm.id)}" data-ok="0">Cancel</button>
+      <button class="btn primary small" data-act="confirm" data-id="${esc(S.confirm.id)}" data-ok="1">Approve</button>`;
+  } else {
+    cb.classList.add('hidden');
+    cb.innerHTML = '';
+  }
+
+  // Live transcripts
+  const la = $('liveArea');
+  if (S.live.on || S.transcripts.length > 0) {
+    la.classList.remove('hidden');
+    let h = `<div class="livehead"><span class="dot ${S.live.on ? 'green' : 'amber'}"></span>${S.live.on ? 'Live voice on' : 'Live voice'}</div>`;
+    for (const t of S.transcripts.slice(-8)) {
+      h += `<div class="transcript ${esc(t.role)}"><span class="who">${t.role === 'user' ? 'You' : 'Freefall'}</span><span class="text">${esc(t.text)}</span></div>`;
+    }
+    if (S.live.error) h += `<div class="transcript"><span class="text" style="color:var(--red)">${esc(S.live.error)}</span></div>`;
+    la.innerHTML = h;
+  } else { la.classList.add('hidden'); la.innerHTML = ''; }
+
+  // Task card
+  const tc = $('taskCard');
+  let task = null;
+  if (S.current_task) task = S.tasks.find((t) => String(t.id) === String(S.current_task));
+  if (!task && S.tasks.length && (S.steps.length || S.say)) task = S.tasks[S.tasks.length - 1];
+  let th = '';
+  if (task || S.steps.length || S.say) {
+    const title = task ? task.title : (S.entries.filter((e) => e.role === 'user').slice(-1)[0] || {}).text || '';
+    const state = task ? task.state : (S.session.phase === 'busy' ? 'active' : 'done');
+    th += `<div class="taskcard"><div class="taskhead"><div class="tasktitle">${esc(title)}</div><span class="badge ${esc(state)}">${esc(STATE_LABEL[state] || state)}</span></div>`;
+    const notes = task && Array.isArray(task.notes) ? task.notes : [];
+    for (const n of notes) th += `<div class="note">${esc(n)}</div>`;
+    if (S.steps.length) {
+      th += '<div class="steps">';
+      for (const s of S.steps) {
+        const cls = s.ok === true ? 'ok' : (s.ok === false ? 'err' : 'pending');
+        const mark = s.ok === true ? '✓' : (s.ok === false ? '✕' : '●');
+        th += `<div class="step ${cls}"><span class="mark">${mark}</span><span class="line">${esc(s.line)}${s.error ? `<span class="errtext">${esc(s.error)}</span>` : ''}</span></div>`;
+      }
+      th += '</div>';
+    }
+    if (S.say) th += `<div class="say">${esc(S.say)}</div>`;
+    th += '</div>';
+  }
+  tc.innerHTML = th;
+
+  // Conversation entries (skip say entries duplicated in the task card? keep all)
+  let eh = '';
+  for (const e of S.entries) {
+    eh += `<div class="entry ${esc(e.role)}">${esc(e.text)}</div>`;
+  }
+  $('entries').innerHTML = eh;
+
+  // Brain notes / errors
+  let nh = '';
+  if (S.brain.error) nh += `<div class="berr">${esc(S.brain.error)}</div>`;
+  for (const n of (S.brain.notes || [])) nh += `<div class="bnote">${esc(n)}</div>`;
+  $('notes').innerHTML = nh;
+
+  if (nearBottom) main.scrollTop = main.scrollHeight;
+}
+
+// ------------------------------------------------------------------ onboarding
+
+function renderOnboarding() {
+  if (!onbInit) {
+    onbInit = true;
+    onbProvider = S.settings.provider || 'demo';
+    const p = S.providers.find((x) => x.id === onbProvider) || S.providers[S.providers.length - 1];
+    $('onbModel').value = p.scripted ? 'demo' : (S.settings.model || p.default_model);
+    $('onbProviders').innerHTML = S.providers.map((x) =>
+      `<button class="chipbtn" data-onb-provider="${esc(x.id)}">${esc(x.name)}</button>`).join('');
+    updateOnbProviderUI();
+  }
+  for (const n of [1, 2, 3]) {
+    $('onbStep' + n).classList.toggle('hidden', onbStep !== n);
+    $('d' + n).classList.toggle('on', onbStep >= n);
+  }
+  $('onbStepText').textContent = `Step ${onbStep} of 3`;
+  if (onbStep === 3) {
+    const p = S.providers.find((x) => x.id === onbProvider) || {};
+    let text;
+    if (p.scripted) text = 'The Demo model is scripted and offline: nothing leaves your computer.';
+    else if (p.vendor === 'ollama') text = 'Local (Ollama) runs on this PC: your screen, text and voice stay on this computer.';
+    else {
+      const stt = onbProvider === 'openai' ? ' and speech-to-text audio' : '';
+      text = `Freefall sends your screen, the text you type and the text of the app you use to ${p.name}${stt} while it runs.`;
+    }
+    $('onbDisclosure').textContent = text;
+  }
+}
+
+function updateOnbProviderUI() {
+  const p = S.providers.find((x) => x.id === onbProvider);
+  if (!p) return;
+  document.querySelectorAll('#onbProviders .chipbtn').forEach((c) => c.classList.toggle('active', c.dataset.onbProvider === onbProvider));
+  $('onbKeyWrap').style.display = p.key_env ? '' : 'none';
+  $('onbKeySaved').classList.toggle('hidden', !(p.key_env && p.key_saved));
+  $('onbKey').placeholder = p.key_env ? (p.key_saved ? 'Saved — leave blank to keep' : p.key_env) : '';
+  $('onbHint').textContent = p.key_hint || '';
+}
+
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-act], [data-onb-provider]');
+  if (!t) return;
+  if (t.dataset.onbProvider) {
+    onbProvider = t.dataset.onbProvider;
+    const p = S.providers.find((x) => x.id === onbProvider);
+    $('onbModel').value = p.scripted ? 'demo' : p.default_model;
+    $('onbKey').value = '';
+    $('onbErr').textContent = '';
+    updateOnbProviderUI();
+    return;
+  }
+  const act = t.dataset.act;
+  if (act === 'mode') {
+    const mode = t.dataset.mode;
+    if (!S) return;
+    if (mode === 'drive' && !S.settings.drive_consent) { openDriveModal('drive'); return; }
+    if (mode === 'background' && !S.settings.private_app) { openDriveModal('background'); return; }
+    sendIpc({ cmd: 'set_mode', mode });
+  } else if (act === 'confirm') {
+    sendIpc({ cmd: 'confirm_answer', id: t.dataset.id, approved: t.dataset.ok === '1' });
+  } else if (act === 'consent-accept') {
+    sendIpc({ cmd: 'consent_accept' });
+  } else if (act === 'consent-decline') {
+    sendIpc({ cmd: 'consent_decline' });
+  } else if (act === 'drive-cancel') {
+    closeDriveModal();
+  } else if (act === 'drive-enable') {
+    const what = modalDriveMode;
+    closeDriveModal();
+    if (what === 'drive') {
+      sendIpc({ cmd: 'set_drive_consent', value: true });
+      sendIpc({ cmd: 'set_mode', mode: 'drive' });
+    } else if (what === 'background') {
+      sendIpc({ cmd: 'list_apps' });
+      const sel = $('appSelect');
+      sel.focus();
+    }
+  } else if (act === 'settings-clear-key') {
+    sendIpc({ cmd: 'clear_key', env: t.dataset.env });
+  }
+});
+
+// ------------------------------------------------------------------ modals
+
+function renderConsent() {
+  const m = $('modalConsent');
+  if (!S || !S.consent) { m.classList.add('hidden'); m.innerHTML = ''; return; }
+  const names = S.consent.length ? S.consent.map((n) => `<li>${esc(n)}</li>`).join('')
+    : '<li>the brain on this computer (no hosted service)</li>';
+  m.classList.remove('hidden');
+  m.innerHTML = `<div class="card">
+    <h3>Share with these services?</h3>
+    <p class="muted">Freefall sends your screen, the text you type and the text of the app you use to:</p>
+    <ul class="recipients">${names}</ul>
+    <p class="muted small" style="margin-top:8px">No screen is sent before you accept. Esc twice stops everything.</p>
+    <div class="row">
+      <button class="btn ghost" data-act="consent-decline">Cancel</button>
+      <button class="btn primary" data-act="consent-accept">Accept and continue</button>
+    </div>
+  </div>`;
+}
+
+function openDriveModal(what) {
+  modalDriveMode = what;
+  const m = $('modalDrive');
+  m.classList.remove('hidden');
+  if (what === 'drive') {
+    m.innerHTML = `<div class="card">
+      <h3>Enable Drive mode?</h3>
+      <p class="muted">Drive mode uses your <strong>real mouse and keyboard</strong>. Freefall can click, type and drag anywhere while a task runs.</p>
+      <p class="muted small">Esc twice stops everything and lets go of held keys. You can turn it off in Settings at any time.</p>
+      <div class="row">
+        <button class="btn ghost" data-act="drive-cancel">Cancel</button>
+        <button class="btn primary" data-act="drive-enable">Enable Drive</button>
+      </div></div>`;
+  } else {
+    m.innerHTML = `<div class="card">
+      <h3>Background mode works in one app</h3>
+      <p class="muted">Pick the target app in the <strong>Target app</strong> menu first (for example Notepad), then choose Background again. Your pointer stays put while Freefall acts inside that app's windows.</p>
+      <div class="row"><button class="btn primary" data-act="drive-cancel">OK</button></div></div>`;
+  }
+}
+function closeDriveModal() { modalDriveMode = null; $('modalDrive').classList.add('hidden'); $('modalDrive').innerHTML = ''; }
+
+const STT_LABELS = {
+  off: 'Off',
+  openai: 'OpenAI — gpt-4o-mini-transcribe',
+  deepgram: 'Deepgram — nova-3',
+  fake: 'Fake transcript (offline, testing)',
+};
+function sttKey(spec) {
+  if (!spec) return 'off';
+  if (spec.startsWith('openai')) return 'openai';
+  if (spec.startsWith('deepgram')) return 'deepgram';
+  if (spec.startsWith('fake')) return 'fake';
+  return 'off';
+}
+
+function openSettings() {
+  if (!S) return;
+  const s = S.settings;
+  const provOpts = S.providers.map((p) => `<option value="${esc(p.id)}"${p.id === s.provider ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
+  const curStt = sttKey(s.stt);
+  const sttOpts = Object.entries(STT_LABELS).map(([k, v]) => `<option value="${k}"${k === curStt ? ' selected' : ''}>${esc(v)}</option>`).join('');
+  const langSel = [['', 'Detect automatically'], ['en', 'English'], ['zh', 'Chinese'], ['ja', 'Japanese'], ['ko', 'Korean'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'], ['ru', 'Russian'], ['pt', 'Portuguese']]
+    .map(([k, v]) => `<option value="${k}"${k === (s.stt_language || '') ? ' selected' : ''}>${esc(v)}</option>`).join('');
+  const provider = S.providers.find((p) => p.id === s.provider) || {};
+  const keyPlaceholder = provider.key_saved ? 'Saved — leave blank to keep' : (provider.key_env || '');
+  let html = `<div class="card">
+    <h3>Settings</h3>
+    <div class="sec"><h4>Model</h4>
+      <label>Provider</label><select id="stProvider">${provOpts}</select>
+      <label>Model</label><input id="stModel" type="text" value="${esc(s.model)}" autocomplete="off" spellcheck="false">
+      <label>API key ${provider.key_env && provider.key_saved ? '<span class="savedTag">saved</span>' : ''}
+        ${provider.key_env && provider.key_saved ? `<button class="linkbtn" data-act="settings-clear-key" data-env="${esc(provider.key_env)}">remove</button>` : ''}</label>
+      <input id="stApiKey" type="password" placeholder="${esc(keyPlaceholder)}" autocomplete="off" spellcheck="false">
+      <div class="hint" id="stKeyHint">${esc(provider.key_hint || '')}</div>
+    </div>
+    <div class="sec"><h4>Voice (push to talk)</h4>
+      <label>Speech-to-text</label><select id="stStt">${sttOpts}</select>
+      <label>OpenAI key (for voice) ${s.openai_key_saved ? '<span class="savedTag">saved</span>' : ''}</label>
+      <input id="stOpenAiKey" type="password" placeholder="${s.openai_key_saved ? 'Saved — leave blank to keep' : 'sk-... (only needed for OpenAI speech)'}" autocomplete="off" spellcheck="false">
+      <label>Deepgram key ${s.deepgram_key_saved ? '<span class="savedTag">saved</span>' : ''}</label>
+      <input id="stDeepgramKey" type="password" placeholder="${s.deepgram_key_saved ? 'Saved — leave blank to keep' : 'only needed for Deepgram speech'}" autocomplete="off" spellcheck="false">
+      <label>Speech language</label><select id="stLang">${langSel}</select>
+    </div>
+    <div class="sec"><h4>Behavior</h4>
+      <label>Talk shortcut (hold to speak)</label><input id="stHotkey" type="text" value="${esc(s.hotkey)}" autocomplete="off" spellcheck="false">
+      <div class="hint">For example ctrl+alt+space, ctrl+shift+space or shift+f9.</div>
+      <label class="toggle">Start Freefall when I sign in <input id="stLogin" type="checkbox"${s.launch_at_login ? ' checked' : ''}></label>
+      <label class="toggle">Keep the window on top <input id="stAlways" type="checkbox"${s.always_on_top ? ' checked' : ''}></label>
+      <label class="toggle">Allow Drive mode (real mouse and keyboard) <input id="stDrive" type="checkbox"${s.drive_consent ? ' checked' : ''}></label>
+      <label class="toggle">Speak replies aloud <input id="stVoice" type="checkbox"${s.voice_replies ? ' checked' : ''}></label>
+      <label class="toggle">Live voice answers aloud <input id="stLiveSpeak" type="checkbox"${s.live_speak ? ' checked' : ''}></label>
+      <label class="toggle">Draw on screen in Guide mode <input id="stDraw" type="checkbox"${s.draw ? ' checked' : ''}></label>
+    </div>
+    <div class="row">
+      <button class="btn ghost" id="stClose">Close</button>
+      <button class="btn primary" id="stSave">Save</button>
+    </div>
+  </div>`;
+  const m = $('modalSettings');
+  m.innerHTML = html;
+  m.classList.remove('hidden');
+  modalSettingsOpen = true;
+  $('stProvider').addEventListener('change', () => {
+    const p = S.providers.find((x) => x.id === $('stProvider').value);
+    if (!p) return;
+    $('stModel').value = p.scripted ? 'demo' : p.default_model;
+    $('stKeyHint').textContent = p.key_hint || '';
+    $('stApiKey').value = '';
+    $('stApiKey').placeholder = p.key_saved ? 'Saved — leave blank to keep' : (p.key_env || '');
+  });
+  $('stClose').addEventListener('click', closeSettings);
+  $('stSave').addEventListener('click', () => {
+    sendIpc({
+      cmd: 'save_settings',
+      provider: $('stProvider').value,
+      model: $('stModel').value,
+      api_key: $('stApiKey').value,
+      openai_key: $('stOpenAiKey').value,
+      deepgram_key: $('stDeepgramKey').value,
+      stt: $('stStt').value,
+      stt_language: $('stLang').value,
+      hotkey: $('stHotkey').value,
+      always_on_top: $('stAlways').checked,
+      launch_at_login: $('stLogin').checked,
+      drive_consent: $('stDrive').checked,
+      voice_replies: $('stVoice').checked,
+      live_speak: $('stLiveSpeak').checked,
+      draw: $('stDraw').checked,
+    });
+    closeSettings();
+  });
+}
+function closeSettings() { modalSettingsOpen = false; $('modalSettings').classList.add('hidden'); $('modalSettings').innerHTML = ''; }
+
+// ------------------------------------------------------------------ static handlers
+
+$('btnSettings').addEventListener('click', () => { if (S) openSettings(); });
+$('btnClose').addEventListener('click', () => sendIpc({ cmd: 'hide' }));
+$('bar').addEventListener('mousedown', (e) => {
+  if (e.button === 0 && !e.target.closest('button')) sendIpc({ cmd: 'drag' });
+});
+
+$('sendBtn').addEventListener('click', sendCommand);
+$('cmdInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); sendCommand(); } });
+function sendCommand() {
+  if (!S) return;
+  if (!S.settings.onboarded) return;
+  const el = $('cmdInput');
+  const text = el.value.trim();
+  if (!text) return;
+  el.value = '';
+  sendIpc({ cmd: 'submit', text });
+}
+
+const micBtn = $('micBtn');
+micBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); sendIpc({ cmd: 'ptt_start' }); });
+['pointerup', 'pointerleave', 'pointercancel', 'blur'].forEach((ev) => micBtn.addEventListener(ev, () => sendIpc({ cmd: 'ptt_stop' })));
+
+$('stopBtn').addEventListener('click', () => sendIpc({ cmd: 'stop' }));
+$('liveBtn').addEventListener('click', () => { if (S) sendIpc({ cmd: 'live', on: !S.live.on }); });
+$('refreshApps').addEventListener('click', () => sendIpc({ cmd: 'list_apps' }));
+$('appSelect').addEventListener('change', () => sendIpc({ cmd: 'set_private', app: $('appSelect').value }));
+$('appSelect').addEventListener('focus', () => { if (S && !S.apps_loaded) sendIpc({ cmd: 'list_apps' }); });
+
+// Onboarding buttons
+$('onbNext1').addEventListener('click', () => { onbStep = 2; renderOnboarding(); });
+$('onbBack2').addEventListener('click', () => { onbStep = 1; renderOnboarding(); });
+$('onbNext2').addEventListener('click', () => {
+  const p = S.providers.find((x) => x.id === onbProvider);
+  const key = $('onbKey').value.trim();
+  if (p.key_env && !p.key_saved && !key) {
+    $('onbErr').textContent = 'Enter an API key, or pick Demo to try offline.';
+    return;
+  }
+  const model = $('onbModel').value.trim();
+  if (!model) { $('onbErr').textContent = 'Enter a model name.'; return; }
+  $('onbErr').textContent = '';
+  onbStep = 3;
+  renderOnboarding();
+});
+$('onbBack3').addEventListener('click', () => { onbStep = 2; renderOnboarding(); });
+$('onbFinish').addEventListener('click', () => {
+  if (!$('onbAgree').checked) { $('onbErr3').textContent = 'Please confirm that you agree before starting.'; return; }
+  const p = S.providers.find((x) => x.id === onbProvider);
+  sendIpc({
+    cmd: 'save_settings',
+    provider: onbProvider,
+    model: $('onbModel').value,
+    api_key: $('onbKey').value,
+    stt: onbProvider === 'openai' ? 'openai' : 'off',
+    finish_onboarding: true,
+  });
+});
+
+// Tell the host we are ready for the first state snapshot.
+sendIpc({ cmd: 'ready' });
+</script>
+</body>
+</html>

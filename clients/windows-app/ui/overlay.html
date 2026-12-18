@@ -1,0 +1,170 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+// The transparent, click-through overlay: companion pointer, circles,
+// arrows, highlights, labels and ink from the brain. Coordinates arrive in
+// frame pixels plus the capture mapping; they are turned into global screen
+// pixels and then into this window's CSS pixels.
+let items = [];
+let reportedEmpty = true;
+let raf = 0;
+let dpr = 1;
+const c = document.getElementById('c');
+const ctx = c.getContext('2d');
+const ACCENT = '#ff6b47';
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  c.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+  c.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+}
+window.addEventListener('resize', resize);
+resize();
+
+function toCss(cmd, x, y) {
+  const m = cmd.mapping || { region: [0, 0, 1920, 1080], frame: [1920, 1080] };
+  const r = m.region, f = m.frame;
+  const gx = r[0] + x * r[2] / (f[0] || 1);
+  const gy = r[1] + y * r[3] / (f[1] || 1);
+  const o = cmd.origin || [0, 0];
+  return [(gx - o[0]) / dpr, (gy - o[1]) / dpr];
+}
+function pxScale(cmd) {
+  const m = cmd.mapping || { region: [0, 0, 1920, 1080], frame: [1920, 1080] };
+  return (m.region[2] / (m.frame[0] || 1)) / dpr;
+}
+function alphaFor(it, t) {
+  const left = it.born + it.ttl - t;
+  return left < 500 ? Math.max(0, left / 500) : 1;
+}
+function labelBox(x, y, text, color) {
+  ctx.font = '600 12px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+  const padX = 8, padY = 5;
+  const w = ctx.measureText(text).width + padX * 2;
+  const h = 14 + padY * 2;
+  ctx.beginPath();
+  ctx.roundRect(x, y - h, w, h, 8);
+  ctx.fillStyle = 'rgba(22,23,28,0.94)';
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+  ctx.fillStyle = '#f2f3f5';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + padX, y - h / 2 + 0.5);
+}
+function arrowHead(x1, y1, x2, y2, color) {
+  const ang = Math.atan2(y2 - y1, x2 - x1);
+  const len = 12;
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - len * Math.cos(ang - 0.42), y2 - len * Math.sin(ang - 0.42));
+  ctx.lineTo(x2 - len * Math.cos(ang + 0.42), y2 - len * Math.sin(ang + 0.42));
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+function drawItem(it, t) {
+  const cmd = it.cmd, p = cmd.params || {}, col = cmd.color || ACCENT, shape = cmd.shape;
+  ctx.save();
+  ctx.globalAlpha = alphaFor(it, t);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (shape === 'point') {
+    const [x, y] = toCss(cmd, p.x || 0, p.y || 0);
+    const pulse = 1 + 0.22 * Math.sin((t / 300) * Math.PI * 2);
+    ctx.beginPath(); ctx.arc(x, y, 12 * pulse, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,107,71,0.25)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2);
+    ctx.fillStyle = col; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
+    if (p.label) labelBox(x + 16, y - 8, String(p.label), col);
+  } else if (shape === 'circle') {
+    ctx.lineWidth = 3; ctx.strokeStyle = col;
+    ctx.beginPath();
+    if (p.r != null) {
+      const [x, y] = toCss(cmd, p.x || 0, p.y || 0);
+      const r = Math.max(3, p.r * pxScale(cmd));
+      ctx.ellipse(x, y, r, r, 0, 0, Math.PI * 2);
+    } else {
+      const w = p.w != null ? p.w : 40, h = p.h != null ? p.h : w;
+      const [x1, y1] = toCss(cmd, p.x || 0, p.y || 0);
+      const [x2, y2] = toCss(cmd, (p.x || 0) + w, (p.y || 0) + h);
+      ctx.ellipse((x1 + x2) / 2, (y1 + y2) / 2, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2, 0, 0, Math.PI * 2);
+    }
+    ctx.stroke();
+  } else if (shape === 'arrow' || shape === 'line') {
+    let x1, y1, x2, y2;
+    if (p.x2 != null) {
+      [x1, y1] = toCss(cmd, p.x1 != null ? p.x1 : (p.x || 0), p.y1 != null ? p.y1 : (p.y || 0));
+      [x2, y2] = toCss(cmd, p.x2, p.y2);
+    } else {
+      const w = p.w != null ? p.w : 40, h = p.h != null ? p.h : w;
+      [x1, y1] = toCss(cmd, p.x || 0, p.y || 0);
+      [x2, y2] = toCss(cmd, (p.x || 0) + w, (p.y || 0) + h);
+    }
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+    ctx.lineWidth = 3; ctx.strokeStyle = col; ctx.stroke();
+    if (shape === 'arrow') arrowHead(x1, y1, x2, y2, col);
+    const label = p.label || p.text;
+    if (label) labelBox((x1 + x2) / 2 + 8, (y1 + y2) / 2 - 6, String(label), col);
+  } else if (shape === 'rect' || shape === 'highlight' || shape === 'box' || shape === 'step') {
+    const w = p.w != null ? p.w : (p.r != null ? p.r * 2 : 40);
+    const h = p.h != null ? p.h : w;
+    const [x1, y1] = toCss(cmd, p.x || 0, p.y || 0);
+    const [x2, y2] = toCss(cmd, (p.x || 0) + w, (p.y || 0) + h);
+    const rx = Math.min(x1, x2), ry = Math.min(y1, y2), rw = Math.abs(x2 - x1), rh = Math.abs(y2 - y1);
+    ctx.beginPath(); ctx.roundRect(rx, ry, rw, rh, shape === 'highlight' ? 4 : 8);
+    if (shape === 'highlight') { ctx.fillStyle = 'rgba(255,200,80,0.24)'; ctx.fill(); }
+    ctx.lineWidth = 3; ctx.strokeStyle = col; ctx.stroke();
+    const label = p.label || p.text;
+    if (label) labelBox(rx + 4, ry - 4, String(label), col);
+  } else if (shape === 'text') {
+    const [x, y] = toCss(cmd, p.x || 0, p.y || 0);
+    labelBox(x, y, String(p.text || ''), col);
+  }
+  ctx.restore();
+}
+function loop() {
+  raf = 0;
+  const t = performance.now();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  items = items.filter((it) => t < it.born + it.ttl);
+  for (const it of items) drawItem(it, t);
+  if (items.length) {
+    reportedEmpty = false;
+    raf = requestAnimationFrame(loop);
+  } else if (!reportedEmpty) {
+    reportedEmpty = true;
+    try { window.ipc.postMessage(JSON.stringify({ cmd: 'empty' })); } catch (e) {}
+  }
+}
+function kick() { if (!raf) raf = requestAnimationFrame(loop); }
+
+window.__overlay = {
+  add(cmd) {
+    if (!cmd) return;
+    if (cmd.shape === 'clear') { items = []; kick(); return; }
+    items.push({ cmd, born: performance.now(), ttl: Number(cmd.ttl_ms) > 0 ? Number(cmd.ttl_ms) : 5000 });
+    // Keep the overlay from growing without bound.
+    if (items.length > 48) items.splice(0, items.length - 48);
+    kick();
+  },
+  clear() { items = []; kick(); },
+};
+try { window.ipc.postMessage(JSON.stringify({ cmd: 'ready' })); } catch (e) {}
+</script>
+</body>
+</html>

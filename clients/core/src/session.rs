@@ -36,6 +36,9 @@ pub struct ClientConfig {
     /// the owner proof and fails unless the brain proves the same token, so
     /// nothing is captured for a program that only holds the port.
     pub owner_token: Option<String>,
+    /// Extra `capabilities` for `session.create` beyond `ax.query` and
+    /// `ax.elements` (for example `voice.out` and `live` from the desktop app).
+    pub extra_capabilities: Vec<String>,
 }
 
 impl ClientConfig {
@@ -48,6 +51,7 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
+            extra_capabilities: Vec::new(),
         }
     }
 }
@@ -149,6 +153,12 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    /// `confirm.request`s waiting for a UI answer (`ConfirmPolicy::Ask`).
+    pending_confirms: Vec<ConfirmRequest>,
+    /// PCM16 audio frames the brain sent for the agent's voice (`voice_out`).
+    voice_out: VecDeque<Vec<u8>>,
+    /// Sequence number of the next `AudioIn` media frame.
+    audio_seq: u32,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
 }
@@ -179,6 +189,9 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            pending_confirms: Vec::new(),
+            voice_out: VecDeque::new(),
+            audio_seq: 0,
             refusals: Vec::new(),
         }
     }
@@ -214,6 +227,11 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        for extra in &self.cfg.extra_capabilities {
+            if !capabilities.contains(extra) {
+                capabilities.push(extra.clone());
+            }
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -398,7 +416,16 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(bytes)) => {
+                // Agent voice (voice_out): hand the PCM16 24 kHz mono chunk to
+                // the app for playback.
+                if let Ok((MediaKind::VoiceOut, _ts, _seq, payload)) = media::decode(&bytes)
+                    && !payload.is_empty()
+                {
+                    self.voice_out.push_back(payload.to_vec());
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
@@ -426,17 +453,25 @@ impl<T: Transport> Client<T> {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
-            BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
-                self.send(
-                    ev::CONFIRM_REPLY,
-                    &ConfirmReply {
-                        confirm_id: r.confirm_id.clone(),
-                        approved,
-                    },
-                )?;
-            }
+            BrainEvent::ConfirmRequest(r) => match self.cfg.confirm {
+                ConfirmPolicy::Ask if !self.stopped => {
+                    // Surfaced to the UI; answered later with `answer_confirm`.
+                    // Never approved here: only the user's explicit answer is.
+                    self.log.push(format!("confirm asked: {}", r.summary));
+                    self.pending_confirms.push(r.clone());
+                }
+                policy => {
+                    let approved = policy == ConfirmPolicy::Approve && !self.stopped;
+                    self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+                    self.send(
+                        ev::CONFIRM_REPLY,
+                        &ConfirmReply {
+                            confirm_id: r.confirm_id.clone(),
+                            approved,
+                        },
+                    )?;
+                }
+            },
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
@@ -460,7 +495,12 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_)
+            | BrainEvent::LiveState(_)
+            | BrainEvent::LiveTranscript(_)
+            | BrainEvent::LiveActivity(_)
+            | BrainEvent::InkDraw(_)
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -771,6 +811,102 @@ impl<T: Transport> Client<T> {
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
         };
         self.send(ev::CLIENT_STATE, &state)
+    }
+
+    /// The capture mapping of the newest frame: its region in screen points
+    /// and the frame's pixel size. Overlay coordinates (frame pixels) become
+    /// screen points through it: `x = region[0] + fx * region[2] / frame[0]`.
+    pub fn latest_mapping(&self) -> Option<([f64; 4], [u32; 2])> {
+        self.frames.back().map(|(_, m)| (m.region, m.frame))
+    }
+
+    /// `confirm.request`s waiting for a UI answer (`ConfirmPolicy::Ask`).
+    pub fn pending_confirms(&self) -> &[ConfirmRequest] {
+        &self.pending_confirms
+    }
+
+    /// The user's explicit answer to a surfaced confirmation. Refused when
+    /// no such confirmation is waiting. Never approves a stopped session.
+    pub fn answer_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<(), String> {
+        let Some(pos) = self.pending_confirms.iter().position(|c| c.confirm_id == confirm_id) else {
+            return Err("no such pending confirmation".into());
+        };
+        self.pending_confirms.remove(pos);
+        let approved = approved && !self.stopped;
+        self.log.push(format!("confirm {:?}: {confirm_id}", approved));
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: confirm_id.to_string(),
+                approved,
+            },
+        )
+    }
+
+    /// Stream one PCM16 24 kHz mono microphone chunk (`AudioIn` media frame).
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if pcm.is_empty() || pcm.len() % 2 != 0 {
+            return Err("audio is PCM16: an even, non-zero length".into());
+        }
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        self.t.send_binary(frame)
+    }
+
+    /// End of a push to talk (or an empty recording). `pointer` is where the
+    /// user pointed when the talk keys were released (instant "click").
+    pub fn send_audio_end(&mut self, pointer: Option<(f64, f64)>) -> Result<(), String> {
+        let data = match pointer {
+            Some((x, y)) => json!({ "pointer": { "x": x, "y": y } }),
+            None => json!({}),
+        };
+        self.send(ev::INPUT_AUDIO_END, &data)
+    }
+
+    /// Start the always-on live voice session; audio then streams continuously.
+    pub fn send_live_start(&mut self, provider: Option<&str>, speak: bool) -> Result<(), String> {
+        let mut data = json!({ "speak": speak });
+        if let Some(p) = provider {
+            data["provider"] = json!(p);
+        }
+        self.send(ev::LIVE_START, &data)
+    }
+
+    pub fn send_live_stop(&mut self) -> Result<(), String> {
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// Chunks of the agent's voice (`voice_out`) received since the last call.
+    pub fn take_voice_out(&mut self) -> Vec<Vec<u8>> {
+        self.voice_out.drain(..).collect()
+    }
+
+    /// The user's Stop button (the same stop as Esc twice): cancels queued
+    /// commands, lets go of held input and tells the brain. The session is
+    /// stopped for good afterwards; open a new one for the next request.
+    pub fn user_stop(&mut self) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.stopped = true;
+        let released = self.release_input();
+        self.wake = None;
+        let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
+        let at = self.now();
+        self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
+            cmd_id: id.clone(),
+            ok: false,
+            at,
+            error: Some("bad_command: stopped by the user".into()),
+            observed: None,
+        }));
+        let nack = InputNack {
+            scope: NackScope::Escape,
+            cmd_ids,
+            released,
+        };
+        self.send(ev::INPUT_NACK, &nack)?;
+        self.send_results()
     }
 
     /// The CLI prints these once at exit, after releasing input.

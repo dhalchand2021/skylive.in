@@ -28,6 +28,11 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     exe.parent.mkdir(parents=True)
     client = pe(["KERNEL32.dll"])  # a client the import check passes
     exe.write_bytes(client)
+    (exe.parent / "freefall.exe").write_bytes(client)
+    (exe.parent / "WebView2Loader.dll").write_bytes(b"dll")
+    ico = root / "clients/windows-app/assets/freefall.ico"
+    ico.parent.mkdir(parents=True)
+    ico.write_bytes(b"ico")
     stage = script.parent / "out/stage"
     stage.mkdir(parents=True)
     stale = stage / "stale.txt"

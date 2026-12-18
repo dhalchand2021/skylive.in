@@ -1,0 +1,45 @@
+[package]
+name = "freefall-app"
+description = "Freefall desktop app for Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "freefall"
+path = "src/main.rs"
+
+[dependencies]
+freefall-client-core.workspace = true
+freefall-protocol.workspace = true
+freefall-windows = { path = "../windows" }
+serde.workspace = true
+serde_json.workspace = true
+# GUI shell: WebView2 (Edge) window + event loop. Exact pins like the rest of
+# the workspace; cargo-deny checks licenses (MIT / Apache-2.0).
+tao = "=0.38.0"
+wry = "=0.58.2"
+# Microphone capture and voice playback (WASAPI on Windows).
+cpal = "=0.18.2"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "=0.62.2"
+features = [
+    "Foundation",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Speech",
+    "Win32_Security_Credentials",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
