@@ -1201,6 +1201,8 @@ final class AppState: ObservableObject {
     /// Ends a first look that did not finish (Stop, a mode change).
     func cancelFirstLook(_ why: String) {
         guard firstLook else { return }
+        connectionAttempt = UUID()
+        brainNote = nil
         firstLookState = .failed(why)
         endFirstLook()
     }

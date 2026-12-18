@@ -289,3 +289,40 @@ private func connectFirstLook(_ state: AppState, created: SessionCreated) throws
     #expect(s.deciderSpec == configuredDecider, "Demo's local decider must not hide the configured decider")
     #expect(!s.disclosureText.contains("Your voice stays on this Mac"))
 }
+
+@MainActor @Test func stoppingFirstLookDuringBrainStartupClearsNoteAndIgnoresLateCompletion() {
+    let (s, _) = firstRunState()
+    s.stopOwnBrain = {}
+    var completions: [(BrainProcess.Outcome) -> Void] = []
+    s.ensureBrain = { _, done in completions.append(done) }
+
+    s.runFirstLook()
+    #expect(s.status == .connecting)
+    #expect(s.brainNote == "Starting the brain")
+    #expect(completions.count == 1)
+
+    s.stop()
+    #expect(!s.firstLook)
+    #expect(s.status == .off)
+    #expect(s.brainNote == nil, "canceling startup must not leave a stale Starting the brain note")
+    #expect(s.firstLookState == .failed("Stopped before it finished."))
+
+    // Late outcomes from the canceled launch are ignored.
+    completions[0](.failed("late failure"))
+    #expect(s.status == .off)
+    #expect(s.brainNote == nil)
+    #expect(s.firstLookState == .failed("Stopped before it finished."))
+
+    completions[0](.started)
+    #expect(s.status == .off && s.session == nil && s.brainNote == nil)
+
+    // A fresh retry still reports its own failure cleanly.
+    s.runFirstLook()
+    #expect(s.firstLook && s.status == .connecting && s.brainNote == "Starting the brain")
+    #expect(completions.count == 2)
+    completions[1](.failed("fresh failure"))
+    #expect(!s.firstLook)
+    #expect(s.firstLookState == .failed("fresh failure"))
+    #expect(s.brainNote == "fresh failure")
+    #expect(s.status == .off)
+}
