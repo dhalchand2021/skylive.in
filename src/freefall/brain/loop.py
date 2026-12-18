@@ -2145,7 +2145,10 @@ class Brain:
             return False
         if not rect:
             return True
-        if len(rect) != 4:
+        # Every element checked, as _already_changing does: media.frame.meta
+        # validates seq and display only, so the protocol's "array of integers"
+        # is what a client sends, not what the brain is handed.
+        if len(rect) != 4 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in rect):
             return False
         return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
 
