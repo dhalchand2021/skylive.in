@@ -148,7 +148,13 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
         s *= 0.8
     elif role not in INTERACTIVE:
         s *= 0.6
-    if c.get("w", 1) <= 0 or c.get("h", 1) <= 0:
+    # A row _found cannot place is no use, however well its text matches:
+    # it reads c["x"], c["y"], c["w"] and c["h"] with no default. The choice
+    # tier already drops these rows (`c.get("w", 0) > 0`); scoring them as a
+    # positive size here let a geometry-less duplicate beat the laid-out copy.
+    if any(not isinstance(c.get(k), (int, float)) or isinstance(c.get(k), bool) for k in ("x", "y", "w", "h")):
+        s = 0.0
+    elif c["w"] <= 0 or c["h"] <= 0:
         s = 0.0
     return min(s, 1.0)
 
