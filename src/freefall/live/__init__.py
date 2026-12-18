@@ -23,6 +23,7 @@ __all__ = [
     "Resolver",
     "match_ax",
     "make_backend",
+    "fallbacks",
     "DEFAULT_LIVE",
 ]
 
@@ -50,3 +51,25 @@ def make_backend(spec: str | None, config, *, speak: bool = False, **kw) -> Live
     if mod in ("openai", "qwen"):
         kw["speak"] = speak
     return module.create(model, config, **kw)
+
+
+# When the chosen Live model cannot connect (quota, model not served), the
+# brain tries the next one from the same company and protocol family. Never
+# another company: the app named this one to the user before Live started.
+FALLBACKS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("gemini", "gemini-live-1"): ("gemini-live:gemini-4-live",),
+    ("interactions", "gemini-live-duplex-1"): ("gemini-live:gemini-live-1", "gemini-live:gemini-4-live"),
+}
+_DEFAULT_MODELS: dict[str, str] = {
+    "gemini": "gemini-live-1",
+    "interactions": "gemini-live-duplex-1",
+}
+
+
+def fallbacks(spec: str | None) -> tuple[str, ...]:
+    """Specs to try, in order, after `spec` fails to connect."""
+    vendor, model = split_spec(spec or DEFAULT_LIVE)
+    mod = LIVE_VENDORS.get(vendor, "")
+    if mod in _DEFAULT_MODELS:
+        model = (model or _DEFAULT_MODELS[mod]).removeprefix("models/")
+    return FALLBACKS.get((mod, model), ())
