@@ -28,6 +28,7 @@ from typing import Any, Callable
 import httpx
 
 from .config import Config
+from .owner_only import private_dir
 
 CATALOG_VENDORS = ("openrouter", "vercel")
 TTL_S = 24 * 3600
@@ -206,7 +207,10 @@ def _replace_cache(src: str, path: Path) -> None:
 
 
 def _write_cache(path: Path, fetched_at: float, models: list[Model]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # data_dir/catalog: the data folder may not exist yet, and a plain
+    # mkdir -p would make it readable by others before `serve` runs.
+    private_dir(path.parent.parent)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
     rows = [{k: v for k, v in asdict(m).items() if k != "tested"} for m in models]
     # Concurrent refreshes need separate files. Close before replacing on Windows.
     tmp = tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False)

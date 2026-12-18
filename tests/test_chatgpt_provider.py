@@ -745,6 +745,11 @@ def test_stub_process_round_trip_is_locked_down_on_the_wire(codex):
     assert not list(Path(start["cwd"]).iterdir())
 
 
+def test_codex_makes_a_private_data_dir_on_a_fresh_home(codex):
+    collect(provider_for(codex))
+    assert oct((codex.home / "data").stat().st_mode & 0o777) == "0o700"
+
+
 def test_signed_out_codex_fails_with_the_sign_in_hint(codex, monkeypatch):
     codex.mode("signed-out")
     with pytest.raises(ProviderError, match="not signed in.*codex login"):

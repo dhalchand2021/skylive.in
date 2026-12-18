@@ -8,6 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..owner_only import private_dir, private_file
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -51,7 +53,10 @@ class TaskStore:
         in_memory = str(path) == ":memory:"
         if not in_memory:
             # Private like the brain's control socket, which shares this folder.
-            Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Task titles, notes and history are what the user typed. SQLite
+            # gives its journal the database's mode, so 0600 covers that too.
+            private_dir(Path(path).parent)
+            private_file(Path(path))
         self.db = sqlite3.connect(str(path))
         self.db.executescript(SCHEMA)
         self.session = session

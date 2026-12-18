@@ -24,6 +24,7 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_chatgpt_provider.py::test_a_hung_turn_times_out_and_is_interrupted": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_app_server_must_prove_no_mcp_server_is_on": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_codex_gets_a_trimmed_environment_and_no_api_keys": POSIX_UID,
+    "tests/test_chatgpt_provider.py::test_codex_makes_a_private_data_dir_on_a_fresh_home": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_codex_others_can_replace_is_refused": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_doctor_reports_presence_and_sign_in_without_tokens": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_find_codex_uses_trusted_folders_and_never_installs": POSIX_UID,
@@ -42,9 +43,14 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     # tests/test_config_errors.py
     "tests/test_config_errors.py::test_explicit_config_expands_home": "Path.home() on Windows ignores the HOME the test sets",
     # tests/test_data_dir.py
+    "tests/test_data_dir.py::test_a_data_dir_the_user_chose_keeps_its_mode": POSIX_MODES,
     "tests/test_data_dir.py::test_brain_still_refuses_a_dir_others_could_write": POSIX_MODES,
     "tests/test_data_dir.py::test_brain_tightens_a_dir_others_could_only_read": POSIX_MODES,
+    "tests/test_data_dir.py::test_catalog_cache_makes_a_private_data_dir": POSIX_MODES,
     "tests/test_data_dir.py::test_task_store_creates_a_private_data_dir": POSIX_MODES,
+    "tests/test_data_dir.py::test_task_store_database_is_owner_only": POSIX_MODES,
+    "tests/test_data_dir.py::test_task_store_leaves_a_dir_others_could_write": POSIX_MODES,
+    "tests/test_data_dir.py::test_task_store_tightens_an_existing_data_dir_and_database": POSIX_MODES,
     # tests/test_elements.py
     "tests/test_elements.py::test_denied_element_text_never_reaches_the_client": TMP_PATH,
     "tests/test_elements.py::test_element_command_cannot_bypass_confirmation": TMP_PATH,
