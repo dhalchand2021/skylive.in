@@ -179,3 +179,28 @@ For HTTP, start a fresh VS Code process from the shell where you exported `FREEF
 ```
 
 Run **MCP: List Servers** in the Command Palette, choose **freefall**, then **Start Server** if stopped. Open **Show Configuration** from the same server menu and look for **9 tools**. We saw **Running** even with a wrong token, while the server returned HTTP 401 and the tool count was absent. Both examples passed discovery without a tool call or a signed-in Copilot session.
+
+## Qwen Code 0.30.6
+
+Edit [`~/.qwen/settings.json`](https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/). For Streamable HTTP, use `httpUrl` and start Qwen Code from the shell where you exported `FREEFALL_MCP_TOKEN`. Leave the variable reference in the file.
+
+```json
+{
+  "mcpServers": {
+    "freefall": { "command": "/absolute/path/to/freefall", "args": ["mcp"] }
+  }
+}
+```
+
+```json
+{
+  "mcpServers": {
+    "freefall": {
+      "httpUrl": "http://127.0.0.1:8766/mcp",
+      "headers": { "Authorization": "Bearer ${FREEFALL_MCP_TOKEN}" }
+    }
+  }
+}
+```
+
+Run `qwen mcp list` and look for **Connected**. A missing or wrong token showed **Disconnected** even though the command exited with code 0. To check discovery, run `/mcp` in a Qwen Code session, select **freefall**, then **View tools**. Both setups listed nine Freefall tools. No tool was called.
