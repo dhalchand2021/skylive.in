@@ -810,15 +810,30 @@ class WindowsSession:
             except ValueError as exc:
                 self.events.log(str(exc))
 
+    @staticmethod
+    async def _cleanup(*actions):
+        failure = None
+        for action in actions:
+            if action is None:
+                continue
+            try:
+                await action()
+            except BaseException as exc:
+                if failure is None:
+                    failure = exc
+        if failure is not None:
+            raise failure
+
     async def handle(self, message):
         if not isinstance(message, dict) or not isinstance(message.get("type"), str):
             raise ValueError("Invalid desktop message")
         kind = message.get("type")
         if kind == "stop":
-            await self.session.live_stop()
-            if self.audio is not None:
-                await self.audio.stop_input()
-            await self.session.stop()
+            await self._cleanup(
+                self.session.live_stop,
+                self.audio.stop_input if self.audio is not None else None,
+                self.session.stop,
+            )
         elif kind == "confirm":
             await self.session.receive(json.dumps(dict(type="confirm.reply", data=dict(
                 confirm_id=message.get("id"), approved=message.get("approved") is True))))
@@ -836,19 +851,21 @@ class WindowsSession:
             if not await self._audio().start_input():
                 raise ValueError("Microphone is unavailable; check Windows microphone privacy and the selected device")
         elif kind == "audio.end":
-            await self._audio().stop_input()
-            await asyncio.sleep(0)
-            if self.session.audio:
-                from .capture.displays import cursor_position
+            async def submit_audio():
+                await asyncio.sleep(0)
+                if self.session.audio:
+                    from .capture.displays import cursor_position
 
-                data = {}
-                try:
-                    pointer = await self.capture_lane.call(cursor_position)
-                    if pointer is not None:
-                        data = {"pointer": {"x": pointer[0], "y": pointer[1]}}
-                except Exception:
-                    pass
-                await self.session.receive(json.dumps(dict(type="input.audio.end", data=data)))
+                    data = {}
+                    try:
+                        pointer = await self.capture_lane.call(cursor_position)
+                        if pointer is not None:
+                            data = {"pointer": {"x": pointer[0], "y": pointer[1]}}
+                    except Exception:
+                        pass
+                    await self.session.receive(json.dumps(dict(type="input.audio.end", data=data)))
+
+            await self._cleanup(self._audio().stop_input, submit_audio)
         elif kind == "live.start":
             self.voice_vad = None
             await self.session.live_start(message.get("provider"))
@@ -864,9 +881,10 @@ class WindowsSession:
             if not await self._audio().start_input():
                 raise ValueError("Microphone is unavailable")
         elif kind == "live.stop":
-            if self.audio is not None:
-                await self.audio.stop_input()
-            await self.session.live_stop()
+            await self._cleanup(
+                self.audio.stop_input if self.audio is not None else None,
+                self.session.live_stop,
+            )
         elif kind == "speech":
             if type(message.get("enabled")) is not bool:
                 raise ValueError("invalid speech setting")

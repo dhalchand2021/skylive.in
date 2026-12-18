@@ -272,6 +272,62 @@ def test_audio_end_still_submits_when_pointer_lookup_fails(tmp_path, monkeypatch
     asyncio.run(run())
 
 
+def test_audio_stop_failure_does_not_abort_session_cleanup(tmp_path, monkeypatch):
+    class BrokenAudio:
+        def __init__(self):
+            self.stop_calls = 0
+
+        async def stop_input(self):
+            self.stop_calls += 1
+            raise OSError("device disappeared")
+
+        def interrupt(self):
+            pass
+
+        def close(self):
+            pass
+
+    async def run():
+        client = make_client(tmp_path, audio_factory=lambda *args, **kwargs: BrokenAudio())
+        calls = []
+
+        async def live_stop():
+            calls.append("live_stop")
+
+        async def session_stop():
+            calls.append("session_stop")
+
+        async def receive(message):
+            calls.append(("receive", json.loads(message)))
+
+        monkeypatch.setattr("freefall.capture.displays.cursor_position", lambda: None)
+        try:
+            await client.open(dict(mode="dry-run", speech=False), control=False)
+            client._audio()
+            client.session.live_stop = live_stop
+            client.session.stop = session_stop
+            client.session.receive = receive
+
+            with pytest.raises(OSError, match="device disappeared"):
+                await client.handle(dict(type="stop"))
+            assert calls == ["live_stop", "session_stop"]
+
+            calls.clear()
+            with pytest.raises(OSError, match="device disappeared"):
+                await client.handle(dict(type="live.stop"))
+            assert calls == ["live_stop"]
+
+            calls.clear()
+            client.session.audio.extend(b"\x01\x00")
+            with pytest.raises(OSError, match="device disappeared"):
+                await client.handle(dict(type="audio.end"))
+            assert calls == [("receive", dict(type="input.audio.end", data={}))]
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
 def test_scheduled_interrupt_is_dropped_after_close_or_loop_shutdown(tmp_path):
     async def run():
         client = make_client(tmp_path)
