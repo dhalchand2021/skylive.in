@@ -695,6 +695,130 @@ def test_close_is_idempotent_releases_backend_and_frames_become_none():
         session.start()
 
 
+def test_close_during_start_fences_backend_and_reports_closed():
+    class BlockingDisplayApi(FakeApi):
+        def __init__(self):
+            super().__init__()
+            self.entering = threading.Event()
+            self.release = threading.Event()
+
+        def list_displays(self):
+            self.entering.set()
+            assert self.release.wait(5)
+            return super().list_displays()
+
+    api = BlockingDisplayApi()
+    session = CaptureSession(window_api=api)
+    errors = []
+
+    def start_session():
+        try:
+            session.start()
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=start_session)
+    worker.start()
+    try:
+        assert api.entering.wait(5)
+        session.close()
+        assert api.close_calls == 1
+        api.release.set()
+        worker.join(5)
+        assert not worker.is_alive()
+    finally:
+        api.release.set()
+        worker.join(5)
+    assert len(errors) == 1 and isinstance(errors[0], CaptureError)
+    assert "closed" in str(errors[0])
+    assert session.closed and not session.started
+    assert session.frame() is None
+    session.close()
+    assert api.close_calls == 1
+
+
+def test_close_fences_lazy_backend_creation_after_start_check(monkeypatch):
+    created = []
+
+    class TrackedApi(FakeApi):
+        def __init__(self):
+            super().__init__()
+            created.append(self)
+
+    class PausedStartSession(CaptureSession):
+        def __init__(self):
+            super().__init__()
+            self.entering = threading.Event()
+            self.release = threading.Event()
+
+        def _ensure_api(self):
+            self.entering.set()
+            assert self.release.wait(5)
+            return super()._ensure_api()
+
+    monkeypatch.setattr("freefall.windows_capture._NativeWindowApi", TrackedApi)
+    session = PausedStartSession()
+    errors = []
+
+    def start_session():
+        try:
+            session.start()
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=start_session)
+    worker.start()
+    try:
+        assert session.entering.wait(5)
+        session.close()
+        session.release.set()
+        worker.join(5)
+        assert not worker.is_alive()
+    finally:
+        session.release.set()
+        worker.join(5)
+    assert created == []
+    assert len(errors) == 1 and isinstance(errors[0], CaptureError)
+    assert "closed" in str(errors[0])
+    assert session.frame() is None
+
+
+def test_close_during_frame_discards_in_flight_capture():
+    class BlockingCaptureApi(FakeApi):
+        def __init__(self):
+            super().__init__()
+            self.entering = threading.Event()
+            self.release = threading.Event()
+
+        def capture_display(self, display):
+            self.entering.set()
+            assert self.release.wait(5)
+            return super().capture_display(display)
+
+    api = BlockingCaptureApi()
+    session = CaptureSession(window_api=api)
+    session.start()
+    result = []
+
+    def capture_frame():
+        result.append(session.frame())
+
+    worker = threading.Thread(target=capture_frame)
+    worker.start()
+    try:
+        assert api.entering.wait(5)
+        session.close()
+        assert api.close_calls == 1
+        api.release.set()
+        worker.join(5)
+        assert not worker.is_alive()
+    finally:
+        api.release.set()
+        worker.join(5)
+    assert result == [None]
+    assert api.close_calls == 1
+
+
 def test_context_manager_starts_and_closes():
     api = FakeApi(desktop=Image.new("RGB", (400, 300), (10, 20, 30)))
     with CaptureSession(window_api=api) as session:

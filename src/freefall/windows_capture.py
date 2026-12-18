@@ -966,6 +966,7 @@ class CaptureSession:
             self._snapshot = _Binding(None, None)
 
         self._lock = threading.RLock()
+        self._state_lock = threading.RLock()
         # Native screen capture is serialized per session.  Keep this lock
         # separate from _lock so close() can fence a hung native call without
         # waiting for the frame producer.
@@ -998,23 +999,29 @@ class CaptureSession:
 
     @property
     def started(self) -> bool:
-        return self._started
+        with self._state_lock:
+            return self._started
 
     @property
     def closed(self) -> bool:
-        return self._closed
+        with self._state_lock:
+            return self._closed
 
     @property
     def display_id(self) -> int | None:
         return self._display.id if self._display is not None else None
 
     def _ensure_api(self) -> Any:
-        if self._api is None:
-            self._api = _NativeWindowApi()
-        return self._api
+        with self._state_lock:
+            if self._api is None and not self._closed:
+                self._api = _NativeWindowApi()
+            return self._api
 
     def _validate_target(self) -> bool:
         api = self._ensure_api()
+        if api is None:
+            self.last_error = "capture session is closed"
+            return False
         validate = getattr(api, "validate_target", None)
         if not callable(validate):
             try:
@@ -1066,11 +1073,14 @@ class CaptureSession:
 
     def start(self) -> None:
         with self._lock:
-            if self._closed:
-                raise CaptureError("capture session is closed")
-            if self._started:
-                return
+            with self._state_lock:
+                if self._closed:
+                    raise CaptureError("capture session is closed")
+                if self._started:
+                    return
             api = self._ensure_api()
+            if api is None:
+                raise CaptureError("capture session is closed")
             self.last_error = None
             if self.private:
                 if not self._validate_target():
@@ -1081,10 +1091,13 @@ class CaptureSession:
                         "window_api does not support exclude_apps; refusing to silently ignore exclusions"
                     )
             raw_display, display = self._select_display(api)
-            self._display_raw = raw_display
-            self._display = display
-            self._target_lost = False
-            self._started = True
+            with self._state_lock:
+                if self._closed:
+                    raise CaptureError("capture session is closed")
+                self._display_raw = raw_display
+                self._display = display
+                self._target_lost = False
+                self._started = True
 
     @staticmethod
     def _has_exclude_api(api: Any) -> bool:
@@ -1097,11 +1110,12 @@ class CaptureSession:
         # Do not acquire _lock here. frame() deliberately keeps native calls
         # outside the state lock, and a hung PrintWindow/MSS call must not
         # prevent shutdown from fencing the session and releasing the backend.
-        if self._closed:
-            return
-        self._closed = True
-        self._started = False
-        api = self._api
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._started = False
+            api = self._api
         if api is not None:
             close_fn = getattr(api, "close", None)
             if callable(close_fn):
@@ -1124,10 +1138,17 @@ class CaptureSession:
     def frame(self) -> dict[str, Any] | None:
         with self._frame_lock:
             with self._lock:
-                if self._closed:
+                if self.closed:
                     return None
-                if not self._started:
-                    self.start()
+                if not self.started:
+                    try:
+                        self.start()
+                    except CaptureError:
+                        if self.closed:
+                            return None
+                        raise
+                if self.closed:
+                    return None
                 display = self._display
                 private = self.private
                 target_lost = self._target_lost
@@ -1242,8 +1263,12 @@ class CaptureSession:
     def _full_frame(self) -> dict[str, Any] | None:
         assert self._display is not None
         api = self._ensure_api()
+        if api is None or self.closed:
+            return None
         display = self._display
         image = self._capture_full_image(api)
+        if self.closed:
+            return None
         if self.exclude_apps:
             windows = self._exclude_windows(api)
             matching = [
@@ -1261,6 +1286,8 @@ class CaptureSession:
                     y1 = min(display.height, bottom - display.top)
                     if x1 > x0 and y1 > y0:
                         draw.rectangle((x0, y0, x1 - 1, y1 - 1), fill=(0, 0, 0))
+        if self.closed:
+            return None
         self.last_error = None
         return self._finish(image, display.region, display.id, 0, None)
 
@@ -1378,6 +1405,8 @@ class CaptureSession:
     def _private_frame(self) -> dict[str, Any] | None:
         assert self._display is not None
         api = self._ensure_api()
+        if api is None or self.closed:
+            return None
         display = self._display
         self.last_error = None
 
@@ -1428,7 +1457,7 @@ class CaptureSession:
         # target_windows is front-to-back; paint in reverse so front windows win.
         captured: list[tuple[Image.Image, tuple[int, int, int, int]]] = []
         for view in candidates:
-            if self._target_lost:
+            if self._target_lost or self.closed:
                 return None
             if not self._validate_target():
                 self._latch_target_lost()
@@ -1452,6 +1481,8 @@ class CaptureSession:
             if normalized is None:
                 self.last_error = f"window {view.hwnd} returned invalid bounds or pixels"
                 continue
+            if self.closed:
+                return None
             image, bounds = normalized
             clipped = self._clip_to_display(image, bounds, display)
             if clipped is None:
@@ -1472,6 +1503,8 @@ class CaptureSession:
         rx2 = min(display.right, x2 + CROP_PADDING)
         ry2 = min(display.bottom, y2 + CROP_PADDING)
         if rx2 <= rx1 or ry2 <= ry1:
+            return None
+        if self.closed:
             return None
         # Allocate only the target crop, never a full 4K/8K display canvas.
         canvas = Image.new("RGB", (rx2 - rx1, ry2 - ry1), (0, 0, 0))
