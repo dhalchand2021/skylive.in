@@ -103,6 +103,14 @@ def test_noise_tags_are_not_a_request():
         "멈춰",
         "Стоп!",
         "रुको",
+        "Dur.",
+        "DURDUR!",
+        "Dur artık",
+        "İptal et!",
+        "Vazgeç",
+        "Bırak",
+        "Yeter.",
+        "Lütfen dur",
     ],
 )
 def test_stop_words(text):
@@ -122,6 +130,8 @@ def test_stop_words(text):
         "[BLANK_AUDIO]",
         "",
         "Open the notes fixture",
+        "kronometreyi durdurma",
+        "dosyayı iptal etme işlemini aç",
     ],
 )
 def test_not_stop_words(text):

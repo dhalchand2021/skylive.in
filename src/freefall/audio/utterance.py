@@ -105,6 +105,18 @@ _STOP_WORDS = {
     "الغاء",
     "ألغ",
     "الغ",
+    # Turkish (with and without dotless ı for uppercase ASCII/Whisper transcripts)
+    "dur",
+    "durdur",
+    "dur artık",
+    "dur artik",
+    "iptal",
+    "iptal et",
+    "vazgeç",
+    "bırak",
+    "birak",
+    "kes",
+    "yeter",
     # Hindi, Chinese, Japanese, Korean, Russian
     "रुको",
     "बंद करो",
@@ -127,7 +139,7 @@ _STOP_WORDS = {
     "отмена",
 }
 _STOP_WORDS = {_norm(w) for w in _STOP_WORDS}
-_POLITE = r"hey|ok|okay|please|freefall|s'il te plait|por favor|bitte|من فضلك"
+_POLITE = r"hey|ok|okay|please|freefall|s'il te plait|por favor|bitte|lutfen|من فضلك"
 _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
 
