@@ -62,7 +62,7 @@ enum OverlayLayout {
     static let pillSlotHeight: CGFloat = 84
 
     static func maxPillWidth(for screenWidth: CGFloat) -> CGFloat {
-        min(ConfirmPill.defaultMaxWidth, max(260, screenWidth - edgeInset * 2))
+        min(ConfirmPill.defaultMaxWidth, max(0, screenWidth - edgeInset * 2))
     }
 
     /// Center the pill below the companion, clamped horizontally inside the

@@ -141,8 +141,14 @@ import FreefallCore
 
     // MARK: Layout and clickability
 
-    @MainActor @Test func longSummaryWrapsWithinMaxWidthAndHugsShortText() async {
+    @MainActor @Test func longSummaryWrapsWithinMaxWidthAndHugsShortText() async throws {
         _ = NSApplication.shared
+        // SwiftUI builds its accessibility tree lazily only for an AX client;
+        // turn it on for the in-process walk below, then put it back.
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(NSNumber(value: true), forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous ?? NSNumber(value: false), forAttribute: enhanced) }
 
         let shortHost = FirstClickHostingView(rootView: ConfirmPill(
             summary: "Press Send", remaining: 10, total: 10, onApprove: { _ in }, onCancel: {}
@@ -163,31 +169,43 @@ import FreefallCore
         #expect(longSize.height > shortSize.height && longSize.height <= 72)
 
         // Render off-screen so we can verify Cancel and Now stay inside the pill frame.
-        let win = NSWindow(contentRect: CGRect(origin: .zero, size: longSize), styleMask: .borderless, backing: .buffered, defer: false)
+        let win = NSWindow(
+            contentRect: CGRect(x: -10_000, y: -10_000, width: longSize.width, height: longSize.height),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
         win.contentView = longHost
         longHost.frame = CGRect(origin: .zero, size: longSize)
+        win.orderFrontRegardless()
+        win.displayIfNeeded()
         longHost.layoutSubtreeIfNeeded()
         func collectButtons(_ el: AnyObject, into out: inout [(String, CGRect)]) {
+            let label = (el.accessibilityLabel?() ?? nil) ?? (el.accessibilityTitle?() ?? nil)
             if let role = el.accessibilityRole?(), role == .button,
-               let title = el.accessibilityTitle?() as String?,
+               let label,
                let frame = el.accessibilityFrame?() {
-                out.append((title, frame))
+                out.append((label, frame))
             }
             if let kids = el.accessibilityChildren?() as? [AnyObject] {
                 for k in kids { collectButtons(k, into: &out) }
             }
         }
         var buttons: [(String, CGRect)] = []
-        collectButtons(longHost, into: &buttons)
-        if let cancel = buttons.first(where: { $0.0 == "Cancel" })?.1,
-           let now = buttons.first(where: { $0.0 == "Now" })?.1 {
-            let pillFrame = win.frame
-            #expect(cancel.width >= 30 && cancel.height >= 18)
-            #expect(now.width >= 24 && now.height >= 18)
-            #expect(cancel.minX >= pillFrame.minX && cancel.maxX <= pillFrame.maxX + 1)
-            #expect(now.minX >= pillFrame.minX && now.maxX <= pillFrame.maxX + 1)
-            #expect(cancel.maxX <= now.minX + 1)
+        for _ in 0..<40 {
+            buttons.removeAll()
+            collectButtons(longHost, into: &buttons)
+            if buttons.contains(where: { $0.0 == "Cancel" }) && buttons.contains(where: { $0.0 == "Now" }) { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
         }
+        let cancel = try #require(buttons.first(where: { $0.0 == "Cancel" })?.1,
+                                  "Cancel button is missing from the pill's accessibility tree")
+        let now = try #require(buttons.first(where: { $0.0 == "Now" })?.1,
+                               "Now button is missing from the pill's accessibility tree")
+        let pillFrame = win.frame
+        #expect(cancel.width >= 30 && cancel.height >= 18)
+        #expect(now.width >= 24 && now.height >= 18)
+        #expect(cancel.minX >= pillFrame.minX && cancel.maxX <= pillFrame.maxX + 1)
+        #expect(now.minX >= pillFrame.minX && now.maxX <= pillFrame.maxX + 1)
+        #expect(cancel.maxX <= now.minX + 1)
         win.orderOut(nil)
         await Task.yield()
 
@@ -205,6 +223,16 @@ import FreefallCore
             state: .working, text: String(repeating: "working ", count: 40), onStop: {}
         ))
         #expect(labelHost.fittingSize.width <= LabelPill.defaultMaxWidth + 1)
+    }
+
+    @Test func maxPillWidthFitsNarrowAndDegenerateScreens() {
+        #expect(OverlayLayout.maxPillWidth(for: 1512) == ConfirmPill.defaultMaxWidth)
+        #expect(OverlayLayout.maxPillWidth(for: 240) == 224)
+        #expect(OverlayLayout.maxPillWidth(for: 240) <= 240 - OverlayLayout.edgeInset * 2)
+        for width: CGFloat in [0, 8, 16] {
+            #expect(OverlayLayout.maxPillWidth(for: width) == 0)
+            #expect(OverlayLayout.maxPillWidth(for: width) <= max(0, width - OverlayLayout.edgeInset * 2))
+        }
     }
 
     @Test func overlayLayoutClampsPillInsideScreenBounds() {
