@@ -269,9 +269,7 @@ mod linux {
             Some(_) => match atspi_dbus::DbusSource::connect() {
                 Ok(src) => Some(src),
                 Err(err) if server == DisplayServer::X11 && mode != Mode::Background => {
-                    eprintln!(
-                        "note: AT-SPI is unavailable ({err}); Private mode continues without element tables"
-                    );
+                    eprintln!("note: AT-SPI is unavailable ({err}); Private mode continues without element tables");
                     None
                 }
                 Err(err) => {

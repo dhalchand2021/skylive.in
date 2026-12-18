@@ -768,7 +768,9 @@ impl Input for XTestInput {
         self.hold.clear();
         let mut failed: Option<String> = None;
         for op in ups {
-            if let Err(err) = self.send(&op) && failed.is_none() {
+            if let Err(err) = self.send(&op)
+                && failed.is_none()
+            {
                 failed = Some(err);
             }
         }
