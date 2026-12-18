@@ -1402,6 +1402,30 @@ def test_background_click_type_scroll_uses_only_safe_uia_patterns():
     assert sum(control.focus_calls for control in controls) == 0
 
 
+def test_background_click_refuses_disabled_actionable_element():
+    invoke = InvokePattern()
+    disabled = FakeControl(
+        control_type=50000,
+        name="Disabled",
+        rect=(150, 120, 100, 30),
+        runtime_id=(42, 501),
+        enabled=False,
+        patterns={10000: invoke},
+        label="Disabled",
+    )
+    accessibility, target, *_ = _make_accessibility(disabled)
+    click = Command(
+        "click",
+        {"x": 200, "y": 70, "button": "left", "count": 1},
+        "click 200 70",
+    )
+
+    assert accessibility.background(
+        target, click, DEFAULT_REGION, DEFAULT_SIZE
+    ) == {"ok": False, "error": "element_disabled"}
+    assert invoke.calls == []
+
+
 def test_background_scroll_refuses_unscrollable_or_invalid_requests():
     scroll = ScrollPattern(horizontal=True, vertical=False)
     listbox = FakeControl(
