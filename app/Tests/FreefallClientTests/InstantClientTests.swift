@@ -155,6 +155,39 @@ import Testing
         }
     }
 
+    /// Status ticks must leave a pending launch for the next input command.
+    /// Count lookups so the regression doesn't depend on machine speed.
+    @MainActor @Test func reportingStateLeavesTheLaunchForTheNextKey() throws {
+        var config = SessionConfig()
+        config.mode = .background
+        config.captureEnabled = false
+        config.inputTap = false
+        let session = ClientSession(config: config)
+        session.readingFocus = true  // no AX read of the real foreground app
+        let e = session.executor
+        let path = "/tmp/Fixture.app"
+        e.resolveOpen = { _ in .app(path: path) }
+        e.performOpen = { _, _ in nil }
+        e.launchWait = 0
+        var lookups = 0
+        var running: pid_t?
+        e.runningPID = { _ in
+            lookups += 1
+            return running
+        }
+        #expect(e.execute(.open(target: "Fixture"), mapping: nil).ok)
+        #expect(lookups == 1 && e.launchingPath == path)
+        session.publishState()
+        let state = try #require(session.lastState)
+        #expect(state.frontmost_bundle == nil)
+        #expect(lookups == 1)
+        running = 4343
+        session.publishState(force: true)
+        #expect(lookups == 1 && e.launchingPath == path && e.lastPID == nil)
+        #expect(e.targetPID(at: nil) == 4343)
+        #expect(lookups == 2 && e.launchingPath == nil && e.lastPID == 4343)
+    }
+
     /// Public benchmark: "open calculator and add 2 and 2" typed into Finder.
     /// In Background, `open` launched Calculator without bringing it forward,
     /// and NSWorkspace's running list (updated on the main run loop) did not
