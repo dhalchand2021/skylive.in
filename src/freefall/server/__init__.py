@@ -184,6 +184,17 @@ class Hub:
             writer.close()
 
 
+async def _close_windows_control(server, path):
+    # A reader may still have the endpoint open on Windows. Report the
+    # filesystem error, but never leave the loopback listener running (#1253).
+    try:
+        if path is not None:
+            path.unlink(missing_ok=True)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
 class _WindowsControl:
     """Loopback control server plus its endpoint file, removed on exit."""
 
@@ -195,9 +206,7 @@ class _WindowsControl:
         return self
 
     async def __aexit__(self, *exc):
-        self.path.unlink(missing_ok=True)
-        self.server.close()
-        await self.server.wait_closed()
+        await _close_windows_control(self.server, self.path)
         return False
 
 
@@ -213,10 +222,7 @@ async def _start_windows_control(hub, path):
             fh.write(json.dumps({"port": server.sockets[0].getsockname()[1], "token": token}))
         os.replace(tmp, path)
     except BaseException:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
-        server.close()
-        await server.wait_closed()
+        await _close_windows_control(server, tmp)
         raise
     return _WindowsControl(server, path)
 

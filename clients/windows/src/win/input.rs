@@ -48,8 +48,12 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 /// points of the same command do not open the process handle every time.
 type StartTimeSource<'a> = &'a dyn Fn(u32) -> Option<u64>;
 
+/// The window is the bound instance's (same pid, same start time).
+/// Resolves Store app frames (`ApplicationFrameWindow` and their frame-host
+/// children) through `probe::window_owner_pid` so Private mode recognizes a
+/// foreground or clicked Store app without matching other Store apps (#413).
 fn owned_by(h: HWND, target: TargetBinding, start_time: StartTimeSource<'_>) -> bool {
-    !h.0.is_null() && probe::pid_of(h) == target.pid && start_time(target.pid) == Some(target.start_time)
+    !h.0.is_null() && probe::window_owner_pid(h) == target.pid && start_time(target.pid) == Some(target.start_time)
 }
 
 /// Top-level window ownership, including Store/UWP frames (`ApplicationFrameHost`).
@@ -209,17 +213,27 @@ fn send(records: &[Record]) -> usize {
 
 /// The virtual screen and the foreground thread's keyboard layout.
 fn screen_and_layout() -> (keys::VirtualScreen, HKL) {
-    // SAFETY: system metrics and the foreground thread's layout are plain reads.
-    unsafe {
-        let screen = [
-            GetSystemMetrics(SM_XVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN),
-            GetSystemMetrics(SM_CXVIRTUALSCREEN),
-            GetSystemMetrics(SM_CYVIRTUALSCREEN),
-        ];
-        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
-        (screen, GetKeyboardLayout(thread))
-    }
+    // SAFETY: system metrics and the foreground window handle are plain reads.
+    let (screen, front) = unsafe {
+        (
+            [
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            ],
+            GetForegroundWindow(),
+        )
+    };
+    // A Store app's input thread is its CoreWindow's, not the frame host's (#413).
+    let input_win = if front.0.is_null() {
+        front
+    } else {
+        probe::hwnd(probe::owner_of(front).1)
+    };
+    // SAFETY: querying the thread and keyboard layout of a window handle is a plain read.
+    let layout = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(input_win, None)) };
+    (screen, layout)
 }
 
 fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {

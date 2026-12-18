@@ -18,6 +18,17 @@ pub fn memo_by_pid<T: Copy>(lookup: impl Fn(u32) -> T) -> impl Fn(u32) -> T {
     move |pid| *seen.borrow_mut().entry(pid).or_insert_with(|| lookup(pid))
 }
 
+/// Private mode keeps the display ids announced at startup. A new monitor
+/// cannot take over an old id, even if Windows puts it in the same slot.
+/// Full screen follows the current primary monitor (index zero) (#1289).
+pub fn display_id(private_handles: Option<&[isize]>, index: usize, handle: isize) -> Option<u32> {
+    let index = match private_handles {
+        Some(initial) => initial.iter().position(|&h| h == handle)?,
+        None => index,
+    };
+    Some(index as u32 + 1)
+}
+
 /// Which monitor streams a re-enumerated layout invalidates (#748), pure:
 /// a stream (keyed by -(display index + 1)) survives only when its monitor
 /// still exists at the same index with the same handle and rect. Handles
@@ -124,16 +135,32 @@ pub fn is_frame_host_image(image_path: &str) -> bool {
 /// without that child (the app is suspended) stays with the frame host and
 /// never matches a Store app target. (From public #75 by Kaviraj19.)
 pub fn owner(w: &RawWindow) -> (u32, isize) {
-    if w.class == FRAME_HOST_CLASS
-        && w.frame_host
-        && let Some((_, pid, hwnd)) = w
+    if w.class == FRAME_HOST_CLASS && w.frame_host {
+        // During a transition, picking the first CoreWindow can bind a different
+        // app as the enumeration order changes. Wait for one unambiguous owner (#1905).
+        let mut candidates = w
             .hosted
             .iter()
-            .find(|(class, pid, _)| class == CORE_WINDOW_CLASS && *pid != w.pid)
-    {
-        return (*pid, *hwnd);
+            .filter(|(class, pid, _)| class == CORE_WINDOW_CLASS && *pid != w.pid);
+        if let (Some((_, pid, hwnd)), None) = (candidates.next(), candidates.next())
+            && *pid != 0
+            && *hwnd != 0
+        {
+            return (*pid, *hwnd);
+        }
     }
     (w.pid, w.hwnd)
+}
+
+/// The owning app process of a window (top-level or child) whose own process
+/// is `pid` and whose top-level ancestor is `root`. A Store app's
+/// `ApplicationFrameWindow` and its frame-host children (such as
+/// `ApplicationFrameTitleBarWindow`) share `root.pid`
+/// (`ApplicationFrameHost.exe`) and are attributed to the hosted
+/// `CoreWindow`'s process through [`owner`]. Any other window (including a
+/// child from another process) keeps its own `pid` (#413).
+pub fn window_owner_pid(pid: u32, root: &RawWindow) -> u32 {
+    if pid == root.pid { owner(root).0 } else { pid }
 }
 
 impl RawWindow {
@@ -152,10 +179,11 @@ impl RawWindow {
 
 /// Visible windows (not cloaked, not minimized) with their owning app
 /// instance; windows whose process start time cannot be read are left out
-/// (they can never match a binding). Order kept: topmost first.
+/// (they can never match a binding), and so are the shell's surfaces
+/// ([`SHELL_CLASSES`]) (#891). Order kept: topmost first.
 pub fn window_infos(raws: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>) -> Vec<(isize, WindowInfo)> {
     raws.iter()
-        .filter(|w| w.visible)
+        .filter(|w| w.visible && !is_shell_window(&w.class))
         .filter_map(|w| {
             let (pid, _) = owner(w);
             let start_time = start_time(pid)?;
@@ -809,6 +837,96 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn ambiguous_or_stale_core_windows_do_not_bind_by_enumeration_order() {
+        let mut frame = raw(1, 500, [0, 0, 300, 400]);
+        frame.class = FRAME_HOST_CLASS.into();
+        frame.frame_host = true;
+        let core = |pid, hwnd| (CORE_WINDOW_CLASS.to_owned(), pid, hwnd);
+        for children in [
+            vec![core(42, 12), core(43, 13)],
+            vec![core(43, 13), core(42, 12)],
+            vec![core(42, 12), core(42, 13)],
+            vec![core(0, 12)],
+            vec![core(42, 0)],
+        ] {
+            frame.hosted = children;
+            assert_eq!(owner(&frame), (500, 1));
+        }
+        frame.hosted = vec![core(42, 12)];
+        assert_eq!(owner(&frame), (42, 12));
+    }
+
+    #[test]
+    fn window_owner_pid_attributes_store_frames_and_host_children_only() {
+        let mut frame = raw(1, 500, [0, 0, 300, 400]);
+        frame.class = FRAME_HOST_CLASS.into();
+        frame.frame_host = true;
+        frame.hosted = vec![
+            ("ApplicationFrameTitleBarWindow".into(), 500, 11),
+            (CORE_WINDOW_CLASS.into(), 42, 12),
+        ];
+        assert_eq!(window_owner_pid(500, &frame), 42);
+        assert_eq!(window_owner_pid(42, &frame), 42);
+        assert_eq!(window_owner_pid(999, &frame), 999);
+
+        let mut other_frame = frame.clone();
+        other_frame.hwnd = 2;
+        other_frame.hosted = vec![(CORE_WINDOW_CLASS.into(), 43, 13)];
+        assert_eq!(window_owner_pid(500, &other_frame), 43);
+
+        let mut suspended = frame.clone();
+        suspended.hosted.truncate(1);
+        assert_eq!(window_owner_pid(500, &suspended), 500);
+
+        let mut imposter = frame;
+        imposter.frame_host = false;
+        assert_eq!(window_owner_pid(500, &imposter), 500);
+
+        let ordinary = raw(10, 10, [0, 0, 200, 200]);
+        assert_eq!(window_owner_pid(10, &ordinary), 10);
+        assert_eq!(window_owner_pid(11, &ordinary), 11);
+    }
+
+    #[test]
+    fn the_taskbar_and_desktop_never_belong_to_an_app() {
+        let shell = |class: &str, bounds| RawWindow {
+            class: class.into(),
+            ..raw(1, 10, bounds)
+        };
+        let explorer = RawWindow {
+            class: "CabinetWClass".into(),
+            ..raw(2, 20, [673, 0, 1798, 634])
+        };
+        let mut raws = vec![
+            shell("Shell_TrayWnd", [0, 0, 48, 1080]),
+            explorer,
+            shell("Shell_SecondaryTrayWnd", [1920, 1040, 3840, 1080]),
+            shell("WorkerW", [0, 0, 1920, 1080]),
+            shell("Progman", [0, 0, 1920, 1080]),
+        ];
+        for (i, w) in raws.iter_mut().enumerate() {
+            w.hwnd = i as isize + 1;
+        }
+        let list = window_infos(&raws, &|pid| Some(pid as u64));
+        assert_eq!(list.iter().map(|(h, _)| *h).collect::<Vec<_>>(), [2], "{list:?}");
+        let image = |_| Some(r"C:\Windows\explorer.exe".to_string());
+        let target = find_target(&list, "explorer", &image).unwrap();
+        assert_eq!(target.pid, 20, "the File Explorer window, not the taskbar");
+        let same = window_infos(
+            &raws
+                .iter()
+                .map(|w| RawWindow { pid: 10, ..w.clone() })
+                .collect::<Vec<_>>(),
+            &|pid| Some(pid as u64),
+        );
+        let shell_binding = TargetBinding {
+            pid: 10,
+            start_time: 10,
+        };
+        assert_eq!(paint_order(&same, shell_binding), [(2, [673.0, 0.0, 1125.0, 634.0])]);
+    }
 }
 
 #[cfg(test)]
@@ -885,10 +1003,37 @@ mod shell_tests {
 
 #[cfg(test)]
 mod layout_tests {
-    use super::stale_monitor_keys;
+    use super::{display_id, stale_monitor_keys};
 
     fn m(handle: isize, rect: [i32; 4]) -> (isize, [i32; 4]) {
         (handle, rect)
+    }
+
+    #[test]
+    fn private_display_tracks_the_original_monitor_after_an_insertion() {
+        let initial = [10, 20];
+        let live = [
+            m(10, [0, 0, 100, 100]),
+            m(30, [-100, 0, 0, 100]),
+            m(20, [100, 20, 300, 120]),
+        ];
+        let (_, bounds) = live
+            .iter()
+            .enumerate()
+            .find_map(|(i, m)| (display_id(Some(&initial), i, m.0) == Some(2)).then_some(m))
+            .unwrap();
+        assert_eq!(*bounds, [100, 20, 300, 120]);
+    }
+
+    #[test]
+    fn a_replacement_monitor_cannot_take_over_a_private_display_id() {
+        assert_eq!(display_id(Some(&[10, 20]), 1, 30), None);
+    }
+
+    #[test]
+    fn only_full_screen_follows_a_new_primary_monitor() {
+        assert_eq!(display_id(None, 0, 20), Some(1));
+        assert_eq!(display_id(Some(&[10, 20]), 0, 20), Some(2));
     }
 
     #[test]

@@ -739,6 +739,10 @@ def cmd_doctor(args) -> int:
     print(f"Agent CLIs signed in on {THIS_COMPUTER} (their own status command only):")
     for line in agent_accounts_check():
         print(f"  {line}")
+    from . import datadir
+
+    for line in datadir.report(cfg.data_dir):
+        print(line)
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:

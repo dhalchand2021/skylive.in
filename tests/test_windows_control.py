@@ -10,6 +10,7 @@ import asyncio
 import json
 import sys
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -42,6 +43,32 @@ def test_control_port_needs_the_run_token_and_removes_its_endpoint(tmp_path):
         assert not path.exists()
 
     asyncio.run(run())
+
+
+def test_locked_endpoint_still_closes_the_listener():
+    listener = Mock(wait_closed=AsyncMock())
+    path = Mock(unlink=Mock(side_effect=PermissionError("endpoint in use")))
+
+    async def run():
+        async with server._WindowsControl(listener, path):
+            pass
+
+    with pytest.raises(PermissionError, match="endpoint in use"):
+        asyncio.run(run())
+    listener.close.assert_called_once_with()
+    listener.wait_closed.assert_awaited_once_with()
+
+
+def test_locked_temporary_file_still_closes_the_listener_on_startup_failure(tmp_path, monkeypatch):
+    listener = Mock(sockets=[Mock(getsockname=lambda: ("127.0.0.1", 12345))], wait_closed=AsyncMock())
+    monkeypatch.setattr(asyncio, "start_server", AsyncMock(return_value=listener))
+    monkeypatch.setattr(server.os, "replace", Mock(side_effect=PermissionError("cannot publish")))
+    monkeypatch.setattr(server.Path, "unlink", Mock(side_effect=PermissionError("temporary file in use")))
+
+    with pytest.raises(PermissionError, match="temporary file in use"):
+        asyncio.run(server._start_windows_control(server.Hub(Config()), tmp_path / "control.json"))
+    listener.close.assert_called_once_with()
+    listener.wait_closed.assert_awaited_once_with()
 
 
 def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):

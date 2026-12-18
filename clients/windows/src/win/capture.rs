@@ -735,6 +735,8 @@ pub struct WinCapture {
     grabber: Grabber,
     jpeg: Jpeg,
     monitors: Vec<Monitor>,
+    /// Private display ids are tied to these handles, even after a layout change (#1289).
+    private_handles: Option<Vec<isize>>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
     /// The last encoded frame and what it was encoded for.
@@ -819,6 +821,7 @@ impl WinCapture {
         Ok(WinCapture {
             grabber,
             jpeg: Jpeg::new()?,
+            private_handles: target.map(|_| monitors.iter().map(|m| m.handle.0 as isize).collect()),
             monitors,
             target,
             last: FrameCache::new(),
@@ -839,7 +842,8 @@ impl WinCapture {
         // The cycle starts here: the next window read must be fresh.
         self.windows_cache.borrow_mut().take();
         let fresh = monitors();
-        if fresh.is_empty() {
+        // Only full screen can reuse the last layout if enumeration fails (#1289).
+        if fresh.is_empty() && self.target.is_none() {
             return;
         }
         let old_pairs: Vec<(isize, [i32; 4])> = self.monitors.iter().map(|m| (m.handle.0 as isize, m.rect)).collect();
@@ -1046,6 +1050,13 @@ impl WinCapture {
         }
     }
 
+    fn session_monitors(&self) -> impl Iterator<Item = (u32, &Monitor)> {
+        self.monitors.iter().enumerate().filter_map(|(i, m)| {
+            let id = winlist::display_id(self.private_handles.as_deref(), i, m.handle.0 as isize)?;
+            Some((id, m))
+        })
+    }
+
     fn window_stream<'a>(
         d3d: &D3d,
         streams: &'a mut HashMap<isize, Stream>,
@@ -1097,11 +1108,9 @@ impl Capture for WinCapture {
 
     fn displays(&self) -> Vec<DisplayInfo> {
         // Per-monitor DPI aware: points are physical pixels on Windows.
-        self.monitors
-            .iter()
-            .enumerate()
-            .map(|(i, m)| DisplayInfo {
-                id: i as u32 + 1,
+        self.session_monitors()
+            .map(|(id, m)| DisplayInfo {
+                id,
                 width_pt: (m.rect[2] - m.rect[0]) as f64,
                 height_pt: (m.rect[3] - m.rect[1]) as f64,
                 scale: 1.0,
@@ -1112,8 +1121,8 @@ impl Capture for WinCapture {
 
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
         // Layout is refreshed by the session (refresh()) before this read
-        // each capture cycle; never the startup layout (#748).
-        let m = self.monitors.get(display.checked_sub(1)? as usize)?;
+        // each capture cycle; never the startup layout (#748 / #1289).
+        let (_, m) = self.session_monitors().find(|(id, _)| *id == display)?;
         Some([
             m.rect[0] as f64,
             m.rect[1] as f64,

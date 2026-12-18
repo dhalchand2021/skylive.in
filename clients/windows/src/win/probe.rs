@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{
     PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
+    EnumChildWindows, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
@@ -157,20 +157,43 @@ fn hosted(h: HWND, class: &str) -> Vec<(String, u32, isize)> {
         .collect()
 }
 
-/// The app process a top-level window belongs to, and the window UI
-/// Automation starts from (a Store app's CoreWindow, else the window).
-pub fn owner_of(h: HWND) -> (u32, isize) {
+fn raw_owner_window(h: HWND, pid: u32) -> RawWindow {
     let class = class_name(h);
-    let pid = pid_of(h);
-    let raw = RawWindow {
+    RawWindow {
         hwnd: h.0 as isize,
         pid,
         hosted: hosted(h, &class),
         frame_host: frame_host(pid, &class),
         class,
         ..Default::default()
-    };
-    winlist::owner(&raw)
+    }
+}
+
+/// The app process a top-level window belongs to, and the window UI
+/// Automation starts from (a Store app's CoreWindow, else the window).
+pub fn owner_of(h: HWND) -> (u32, isize) {
+    winlist::owner(&raw_owner_window(h, pid_of(h)))
+}
+
+/// The owning app process of any window (top-level or child): resolves a
+/// Store app's `ApplicationFrameWindow` and its frame-host children to the
+/// hosted `CoreWindow`'s process; any other window keeps its own pid (#413).
+pub fn window_owner_pid(h: HWND) -> u32 {
+    if h.0.is_null() {
+        return 0;
+    }
+    let pid = pid_of(h);
+    if pid == 0 {
+        return 0;
+    }
+    // SAFETY: plain read on a window handle; returns null if stale or desktop.
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    let root = if root.0.is_null() { h } else { root };
+    let root_pid = if root == h { pid } else { pid_of(root) };
+    if root_pid != pid {
+        return pid;
+    }
+    winlist::window_owner_pid(pid, &raw_owner_window(root, root_pid))
 }
 
 /// The window's process is ApplicationFrameHost.exe; only asked for windows
@@ -267,12 +290,14 @@ mod tests {
 
     #[test]
     fn an_ordinary_window_is_its_own_owner() {
+        assert_eq!(window_owner_pid(hwnd(0)), 0);
         for w in raw_windows()
             .into_iter()
             .filter(|w| w.class != winlist::FRAME_HOST_CLASS)
             .take(20)
         {
             assert_eq!(owner_of(hwnd(w.hwnd)), (w.pid, w.hwnd));
+            assert_eq!(window_owner_pid(hwnd(w.hwnd)), w.pid);
         }
     }
 }
