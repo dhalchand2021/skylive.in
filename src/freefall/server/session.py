@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant, instant_router
+from .. import draw, instant, instant_router, routine_router
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -1217,6 +1217,12 @@ class Session:
                 intent = await self.route_instant(text, app, decider)
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
+            if intent is None and user and self.routines and self.cfg.routine_router:
+                routine = await self.route_routine(text, decider)
+                if routine and (
+                    not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
+                ):
+                    raise ValueError("share the routine's target app in an acting mode or dry-run")
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1415,6 +1421,21 @@ class Session:
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
+
+    async def route_routine(self, text, decider=None):
+        """The semantic routine router: one fast choice decision maps a natural
+        request onto a registered routine, or None for the planner. Never
+        raises: any failure sends the request to the planner as before."""
+        try:
+            decision = get_decider(decider or self.cfg.decider, self.cfg)
+        except Exception:
+            return None
+        return await routine_router.route(
+            decision,
+            self.routines,
+            text,
+            timeout_s=self.cfg.routine_router_timeout_s,
+        )
 
     async def route_instant(self, text, app=None, decider=None):
         """The semantic instant router: one fast choice decision maps a short

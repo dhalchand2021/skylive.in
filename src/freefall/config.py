@@ -103,6 +103,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Semantic instant router adds one decider call to unmatched short text.
         "instant_router",
         "instant_router_timeout_s",
+        # Semantic routine matching adds one decider call when routines exist.
+        "routine_router",
+        "routine_router_timeout_s",
         "drive_allowed",
         "pointer",
         "dexter_url",
@@ -231,6 +234,10 @@ class Config:
     # the instant grammar did not match. Opt-in because it adds a model call.
     instant_router: bool = False
     instant_router_timeout_s: float = 0.8
+    # Semantic routine matching: when this client registered routines, one
+    # fast decider call can map a natural request to a routine to replay.
+    routine_router: bool = True
+    routine_router_timeout_s: float = 0.8
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
@@ -664,6 +671,11 @@ def load_config(
         raise ConfigError(
             "instant_router_timeout_s must be more than 0 and at most 10 "
             "(check FREEFALL_INSTANT_ROUTER_TIMEOUT_S or the config file)"
+        )
+    if not math.isfinite(cfg.routine_router_timeout_s) or not 0 < cfg.routine_router_timeout_s <= 10:
+        raise ConfigError(
+            "routine_router_timeout_s must be more than 0 and at most 10 "
+            "(check FREEFALL_ROUTINE_ROUTER_TIMEOUT_S or the config file)"
         )
     if cfg.planner_max_edge < 0:
         raise ConfigError("planner_max_edge must be 0 or more (0 = send frames as captured)")
