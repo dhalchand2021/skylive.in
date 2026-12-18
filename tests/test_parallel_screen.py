@@ -25,7 +25,7 @@ from freefall.config import Config
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server import Hub, parallel
-from freefall.server.session import HEADER
+from freefall.server.session import HEADER, IDLE_FPS, Session
 from freefall.server.parallel import ParallelScreens, ScreenError, ScreenExecutor, launch, translate
 from freefall.types import DisplayGeometry, Frame
 
@@ -280,6 +280,8 @@ def help_calls(screen):
 def test_it_asks_the_user_to_step_in_and_goes_on_with_the_task(setup, monkeypatch):
     hub, planner, made = setup
     planner.runs = [['say "Enter the code to sign in."'], ["click 10 20", 'done "ok"']]
+    brains, brain = [], Session.brain
+    monkeypatch.setattr(Session, "brain", lambda self, *a, **kw: brains.append(brain(self, *a, **kw)) or brains[-1])
 
     async def body(connect):
         ws = await connect()
@@ -296,6 +298,23 @@ def test_it_asks_the_user_to_step_in_and_goes_on_with_the_task(setup, monkeypatc
         ("computer", {"action": "left_click", "coordinate": [10.5, 20.5]}),
     ]
     assert "tookOver" in planner.sent
+    assert any("tookOver" in h for h in brains[-1].private_hints)  # the answer stays out of the run log
+
+
+def test_pictures_slow_down_while_no_task_looks_at_them(setup):
+    hub, _, _ = setup
+
+    async def body(connect):
+        ws = await connect()
+        await until(ws, "parallel.screen")
+        s = session(hub)
+        assert s.capture.fps == IDLE_FPS
+        await s.label("Working")
+        assert s.capture.fps == 30
+        await s.label("Waiting for you")
+        assert s.capture.fps == IDLE_FPS
+
+    run(hub, body)
 
 
 @pytest.mark.parametrize("how", ["timeout", "stop"])

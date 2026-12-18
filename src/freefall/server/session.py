@@ -48,6 +48,8 @@ from .parallel import UNSUPPORTED, ScreenCapture, ScreenExecutor
 from . import routines
 
 HEADER = struct.Struct(">BdI")
+IDLE = ("Listening", "Paused", "Waiting for you")
+IDLE_FPS = 1  # the parallel screen's pictures while no task looks at them
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
@@ -426,6 +428,7 @@ class Session:
                 self.hands.release_all()
         if value != self.status:
             self.status = value
+            self.pace()
             await self.emit("computer.label.updated", label=value)
 
     async def request(self, key, kind, timeout, **data):
@@ -539,6 +542,10 @@ class Session:
             gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
         )
 
+    def pace(self):
+        if self.hands is not None and self.capture:
+            self.capture.fps = IDLE_FPS if self.status in IDLE else self.cfg.fps
+
     async def open_screen(self):
         """Show and capture the parallel screen: the one already open, or a new one."""
         async with self.opening:
@@ -549,6 +556,7 @@ class Session:
             self.hands.screen = screen = await asyncio.to_thread(self.screens.get)
             self.fresh_after = self.clock.now()
             self.capture = self.capturer(ScreenCapture(screen), screen.geometry).start()
+            self.pace()
             await self.emit("parallel.screen", url=screen.url)
 
     async def seeing(self) -> bool:
@@ -1206,7 +1214,7 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+        self.job = asyncio.create_task(self.plan(b, t, routine, provider, decider))
         return self.describe(t)
 
     def note_frames_held(self, reason):
@@ -1289,7 +1297,7 @@ class Session:
             await self.label("Listening")
             await self.publish_tasks()
 
-    async def plan(self, b, t, routine=None):
+    async def plan(self, b, t, routine=None, provider=None, decider=None):
         candidate = None
         try:
             await self.publish_tasks()
@@ -1310,11 +1318,13 @@ class Session:
                             await self.label("Thinking")
                             self.fresh_after = self.clock.now()
                             await self.fresh()
-                            b = self.planning = self.brain(planning=True)
-                            b.hints.append(
+                            b = self.planning = self.brain(provider, decider, planning=True)
+                            hint = (
                                 f'You already worked on this task and asked the user: "{result.summary}" '
                                 f"Their answer: {answer[:1000]} Go on from the screen as it is now."
                             )
+                            b.hints.append(hint)
+                            b.private_hints.append(hint)  # the answer can be a code: never in the run log
                             result = await b.run(t.title)
                     else:
                         result = await routines.replay(b, routine)

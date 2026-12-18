@@ -81,7 +81,6 @@ class Capturer:
         return frame
 
     def _run(self) -> None:
-        period = 1.0 / max(self.fps, 0.1)
         while not self._stop.is_set():
             start = time.monotonic()
             try:
@@ -94,7 +93,7 @@ class Capturer:
                     self.on_capture_lost()
                     break
             elapsed = time.monotonic() - start
-            self._stop.wait(max(0.0, period - elapsed))
+            self._stop.wait(max(0.0, 1.0 / max(self.fps, 0.1) - elapsed))  # fps can change while running
 
     def start(self) -> "Capturer":
         if self._thread is None:
