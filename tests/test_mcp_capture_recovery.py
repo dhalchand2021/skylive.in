@@ -23,7 +23,8 @@ FAILED_RESTARTS = 1024  # used to overflow on the next backoff calculation
 
 
 @pytest.mark.parametrize("failure", ["backend", "first_grab"])
-def test_local_mcp_recovers_without_an_observe_to_restart_it(monkeypatch, tmp_path, failure):
+@pytest.mark.parametrize("recovery", ["timer", "observe"])
+def test_local_mcp_recovers_after_a_capture_outage(monkeypatch, tmp_path, failure, recovery):
     class Screen:
         name = "synthetic"
         offline = False
@@ -106,7 +107,10 @@ def test_local_mcp_recovers_without_an_observe_to_restart_it(monkeypatch, tmp_pa
             assert screen.attempts == FAILED_RESTARTS + 1
 
             screen.offline = False
-            fire()
+            if recovery == "timer":
+                fire()
+            else:
+                await expect_held()  # observe starts capture before the 5 s retry is due
             assert screen.attempts == FAILED_RESTARTS + 2 and session.capture is not None
             capture = session.capture
             await expect_held()  # the replacement started but has no frame yet
@@ -114,8 +118,16 @@ def test_local_mcp_recovers_without_an_observe_to_restart_it(monkeypatch, tmp_pa
                 new = capture.capture_once()
                 notify.assert_called_once_with(new)
                 await expect_held()  # new pixels in the ring, notification still queued
+            if recovery == "observe":
+                assert not retries[0][1].cancelled()  # no frame notification yet
             capture.on_frame(new)
             await asyncio.sleep(0)
+
+            if recovery == "observe":
+                # The new frame must retire the old wait, even for identical pixels.
+                assert len(retries) == 1
+                _, pending, _ = retries.pop()
+                assert pending.cancelled()
 
             again = await client.call_tool("freefall_observe", {})
             assert not again.isError and screen.attempts == FAILED_RESTARTS + 2
@@ -128,6 +140,12 @@ def test_local_mcp_recovers_without_an_observe_to_restart_it(monkeypatch, tmp_pa
             await asyncio.sleep(0)
             assert len(retries) == 1 and retries[0][0] == 0.5
             assert not retries[0][1].cancelled()
+            if recovery == "observe":
+                fire()  # still offline: the new retry runs on its own and backs off from scratch
+                await asyncio.sleep(0)
+                assert screen.attempts == FAILED_RESTARTS + 3
+                assert len(retries) == 1 and retries[0][0] == 1.0
+                assert not retries[0][1].cancelled()
         assert retries[0][1].cancelled()
 
     asyncio.run(run())
