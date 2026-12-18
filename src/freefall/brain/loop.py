@@ -103,6 +103,9 @@ ADOPT_NEVER = frozenset(
         # Windows (the executable, as WindowsFrontApp.bundle_id names it)
         "credentialuibroker.exe",
         "consent.exe",
+        "logonui.exe",
+        "lockapp.exe",
+        "smartscreen.exe",
     }
 )
 RETARGET_POLL_S = 0.05
