@@ -40,6 +40,8 @@ public enum EventType {
     public static let say = "say"
     public static let taskUpdated = "task.updated"
     public static let clockReport = "clock.report"
+    /// The parallel screen is open: where to watch it.
+    public static let parallelScreen = "parallel.screen"
     public static let error = "error"
 }
 
@@ -686,6 +688,10 @@ public struct ClockReport: Codable, Equatable, Sendable {
     public var disp: Double?
     public var app: Double?
     public var fb: Double?
+}
+
+public struct ParallelScreenEvent: Codable, Equatable, Sendable {
+    public var url: String
 }
 
 public struct ErrorEvent: Codable, Equatable, Sendable {

@@ -76,7 +76,7 @@
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "ax.query", "parallel.screen"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -110,6 +110,7 @@
         {"if": {"properties": {"type": {"const": "say"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Say"}}}},
         {"if": {"properties": {"type": {"const": "task.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskUpdated"}}}},
         {"if": {"properties": {"type": {"const": "clock.report"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ClockReport"}}}},
+        {"if": {"properties": {"type": {"const": "parallel.screen"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ParallelScreen"}}}},
         {"if": {"properties": {"type": {"const": "error"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Error"}}}},
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
@@ -150,7 +151,8 @@
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
         "app_notes": {"type": "boolean"},
         "owner_nonce": {"type": "string", "pattern": "^[A-Za-z0-9]{32,128}$", "description": "Fresh per session, from the app that started the brain only."},
-        "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "hex HMAC-SHA256(owner token, \"freefall owner app\\n\" + owner_nonce). The token itself is never sent."}
+        "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "hex HMAC-SHA256(owner token, \"freefall owner app\\n\" + owner_nonce). The token itself is never sent."},
+        "parallel_screen": {"type": "boolean", "description": "Work on the brain's own parallel screen (macOS, Background or Dry-run): the brain captures it and acts on it; the client sends no frames and gets no commands. Ignored here: target_app, capture, client.state, media frames, and the capabilities ax.query, draw, draw.visible and routines. Refused: live.start and answer.insert. An error with code parallel_screen says why it could not open."}
       },
       "examples": [{"client": "Freefall.app/0.3", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
     },
@@ -498,6 +500,13 @@
         "fb": {"type": ["number", "null"]}
       },
       "examples": [{"cmd_id": "0001", "obs": 12.5, "net": 1.0, "inf": 300.0, "line": 20.0, "disp": 3.0, "app": null, "fb": null}]
+    },
+    "ParallelScreen": {
+      "x-events": ["parallel.screen"], "x-direction": "brain-to-client", "x-swift": "ParallelScreenEvent",
+      "description": "The parallel screen is open. url: its view-only page on this Mac.",
+      "type": "object", "required": ["url"], "additionalProperties": false,
+      "properties": {"url": {"type": "string"}},
+      "examples": [{"url": "http://127.0.0.1:57289/d/0000"}]
     },
     "Error": {
       "x-events": ["error"], "x-direction": "brain-to-client", "x-swift": "ErrorEvent",

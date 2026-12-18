@@ -3,14 +3,14 @@ import CoreGraphics
 import FreefallCore
 
 public enum Displays {
-    /// Active displays in Quartz global points, main display first.
+    /// The user's active displays in Quartz global points, main display first.
     public static func all() -> [DisplayGeometry] {
         var count: UInt32 = 0
         CGGetActiveDisplayList(0, nil, &count)
         var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
         CGGetActiveDisplayList(count, &ids, &count)
         let main = CGMainDisplayID()
-        return ids.sorted { a, _ in a == main }.map(geometry(for:))
+        return ids.filter { isUsers($0) }.sorted { a, _ in a == main }.map(geometry(for:))
     }
 
     public static func geometry(for id: CGDirectDisplayID) -> DisplayGeometry {
@@ -36,11 +36,19 @@ public enum Displays {
         DisplayInfo(id: d.id, widthPt: d.widthPt, heightPt: d.heightPt, scale: d.scale, originX: d.x, originY: d.y)
     }
 
+    /// False for Agent Screen's virtual displays (the parallel screen): a window
+    /// of ours over those would take the clicks meant for the apps there.
+    static func isUsers(_ id: CGDirectDisplayID, vendor: (CGDirectDisplayID) -> UInt32 = CGDisplayVendorNumber) -> Bool {
+        vendor(id) != 21331
+    }
+
+    static func id(of screen: NSScreen) -> CGDirectDisplayID {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+    }
+
     /// The NSScreen for a display id.
     public static func screen(for id: CGDirectDisplayID) -> NSScreen? {
-        NSScreen.screens.first {
-            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
-        }
+        NSScreen.screens.first { Self.id(of: $0) == id }
     }
 
     /// Quartz global (top-left origin) -> AppKit global (bottom-left of the main screen).

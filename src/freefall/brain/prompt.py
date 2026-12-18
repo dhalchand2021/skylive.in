@@ -146,6 +146,16 @@ BACKGROUND_HINT = (
     "the front), and keys go to it all the same: never open it again to bring it forward."
 )
 
+PARALLEL_HINT = (
+    "You work on your own separate screen; the user keeps theirs and cannot see yours unless they look. It starts "
+    'empty: open what you need with open "Name" or open "https://...". Its browser is separate from the user\'s and '
+    "is not signed in to their accounts. There is no Dock or Spotlight. Copy, cut, paste, undo, bold, italic and "
+    "underline shortcuts and the copy command do nothing here: type text out, or use the app's own buttons and menus. "
+    "Never choose Copy, Cut or Paste from a menu either: the clipboard is the user's own. For a step only the user can "
+    "do (a sign-in, a code, a choice that is theirs), reply with one say line alone that tells them what you need in "
+    "one short sentence: they can step in on your screen, and then you go on. Never say anything alone otherwise."
+)
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """

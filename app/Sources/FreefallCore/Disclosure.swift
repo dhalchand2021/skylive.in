@@ -326,19 +326,26 @@ public enum Disclosure {
     /// talk, Live): "Screen → OpenAI", "Safari → OpenAI, Google". While idle
     /// frames stay with the brain on this Mac until you ask: "Shared with
     /// OpenAI when you ask".
-    public static func menuBarTitle(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true) -> String {
+    public static func menuBarTitle(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true,
+                                    parallelScreen: Bool = false) -> String {
         let app = targetApp.flatMap { $0.isEmpty ? nil : $0 }
-        if capture == .app && app == nil { return "Private: no app picked" }
+        if !parallelScreen, capture == .app, app == nil { return "Private: no app picked" }
         if recipients.isEmpty { return "Stays on this Mac" }
         guard active else { return "Shared with \(list(recipients)) when you ask" }
-        return "\(capture == .screen ? "Screen" : app ?? "") → \(recipients.joined(separator: ", "))"
+        return "\(parallelScreen ? "Parallel screen" : capture == .screen ? "Screen" : app ?? "") → \(recipients.joined(separator: ", "))"
     }
 
     /// The indicator sentence (tooltip, popover, Settings): what is sent, and
     /// to whom; while idle, that it is shared only when you ask.
     public static func indicator(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true,
-                                 voiceLocal: Bool = false) -> String {
+                                 voiceLocal: Bool = false, parallelScreen: Bool = false) -> String {
         let stays = voiceLocal ? voiceStays : ""
+        if parallelScreen {
+            let what = voiceLocal ? "the parallel screen" : "the parallel screen and your voice"
+            if recipients.isEmpty { return "The parallel screen and your voice stay on this Mac" }
+            return (active ? "Sending \(what) to \(list(recipients))" : "Shared with \(list(recipients)) when you ask: \(what)")
+                + stays
+        }
         switch capture {
         case .screen:
             if recipients.isEmpty { return "Your screen, voice and app text stay on this Mac" }

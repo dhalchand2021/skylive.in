@@ -273,8 +273,8 @@ public final class OverlayController {
             p.orderOut(nil)
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
         }
-        panels = NSScreen.screens.map { screen in
-            let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+        panels = NSScreen.screens.filter { Displays.isUsers(Displays.id(of: $0)) }.map { screen in
+            let id = Displays.id(of: screen)
             let p = OverlayPanel(screen: screen, displayID: id)
             let b = CGDisplayBounds(id)
             let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size))

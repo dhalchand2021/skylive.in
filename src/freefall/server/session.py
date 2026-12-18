@@ -24,10 +24,12 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
-from ..brain.prompt import BACKGROUND_HINT
+from ..brain.prompt import BACKGROUND_HINT, PARALLEL_HINT
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
+from ..capture.capturer import Capturer
+from ..capture.gate import ChangeGate
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
@@ -42,9 +44,12 @@ from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .parallel import UNSUPPORTED, ScreenCapture, ScreenExecutor
 from . import routines
 
 HEADER = struct.Struct(">BdI")
+IDLE = ("Listening", "Paused", "Waiting for you")
+IDLE_FPS = 1  # the parallel screen's pictures while no task looks at them
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
@@ -258,8 +263,12 @@ MAX_TALK_S = 120
 
 
 class Session:
-    def __init__(self, cfg, ws=None, task_ids=None):
+    def __init__(self, cfg, ws=None, task_ids=None, screens=None):
         self.ws = ws
+        self.screens = screens  # the brain's ParallelScreens
+        self.hands = None  # a ScreenExecutor when this session works on the parallel screen
+        self.opening = asyncio.Lock()
+        self.opened = None  # the task that opens it early
         self.local = ws is None
         self.cfg = cfg
         self.id = "s_" + uuid.uuid4().hex
@@ -415,8 +424,11 @@ class Session:
     async def label(self, value):
         if value in ("Paused", "Listening"):
             self.held.clear()
+            if self.hands is not None:  # the client does this for the user's own screen
+                self.hands.release_all()
         if value != self.status:
             self.status = value
+            self.pace()
             await self.emit("computer.label.updated", label=value)
 
     async def request(self, key, kind, timeout, **data):
@@ -489,6 +501,14 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        if data.get("parallel_screen") is True:
+            if self.screens is None or self.mode not in ("dry-run", "background"):
+                raise ValueError("the parallel screen needs Background or Dry-run")
+            self.modes &= {"dry-run", "background"}
+            self.hands = ScreenExecutor(None, self.clock, live=False)
+            # These all read or draw on the user's own screen.
+            self.target_app, self.capture_mode = None, "screen"
+            self.capabilities -= {"ax.query", "draw", "draw.visible", "routines"}
         await self.emit(
             "session.created",
             session=self.id,
@@ -507,6 +527,52 @@ class Session:
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
+        if self.hands is not None:
+            self.opened = asyncio.create_task(self.open_early())
+
+    def capturer(self, backend, display):
+        return Capturer(
+            backend,
+            display,
+            self.clock,
+            self.ring,
+            fps=self.cfg.fps,
+            max_edge=self.cfg.max_edge,
+            jpeg_quality=self.cfg.jpeg_quality,
+            gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
+        )
+
+    def pace(self):
+        if self.hands is not None and self.capture:
+            self.capture.fps = IDLE_FPS if self.status in IDLE else self.cfg.fps
+
+    async def open_screen(self):
+        """Show and capture the parallel screen: the one already open, or a new one."""
+        async with self.opening:
+            if self.hands.screen is not None and not self.hands.screen.ended:
+                return
+            if self.capture:
+                await asyncio.to_thread(self.capture.stop)
+            self.hands.screen = screen = await asyncio.to_thread(self.screens.get)
+            self.fresh_after = self.clock.now()
+            self.capture = self.capturer(ScreenCapture(screen), screen.geometry).start()
+            self.pace()
+            await self.emit("parallel.screen", url=screen.url)
+
+    async def seeing(self) -> bool:
+        """False when the parallel screen's pictures stopped (a locked Mac): never act on an old one."""
+
+        def current(f):
+            return self.clock.now() - max(f.t, f.meta.get("verified_t", f.t)) < 2
+
+        return await self.ring.wait_for(current, 5, poll=0.1) is not None
+
+    async def open_early(self):
+        """Open it before the first request, which tries again if this fails."""
+        try:
+            await self.open_screen()
+        except Exception as exc:
+            await self.emit("error", code="parallel_screen", message=error_text(exc)[:300])
 
     async def warm_provider(self):
         """Get the configured planner ready while the user is still speaking:
@@ -546,6 +612,8 @@ class Session:
             self.audio.extend(payload)
             self.feed_early(payload)
             return
+        if self.hands is not None:
+            return  # a picture of the user's own screen: never kept
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
         # An exact heartbeat can share the last accepted JPEG and its decoded
@@ -816,6 +884,8 @@ class Session:
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
                     raise ValueError("invalid held keys")
+                if self.hands is not None:
+                    return  # about the user's own screen and keyboard
                 # A report without ax_focus means nothing is focused (or the
                 # client cannot tell): never keep an older focus.
                 # Checked first: a malformed hold rejects the whole report,
@@ -993,7 +1063,8 @@ class Session:
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
-        sink.held.keys = list(self.state.get("held", []))
+        if self.hands is None:
+            sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
@@ -1031,7 +1102,7 @@ class Session:
             ),
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
-            b.hints.append(BACKGROUND_HINT)
+            b.hints.append(BACKGROUND_HINT if self.hands is None else PARALLEL_HINT)
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
@@ -1143,7 +1214,7 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+        self.job = asyncio.create_task(self.plan(b, t, routine, provider, decider))
         return self.describe(t)
 
     def note_frames_held(self, reason):
@@ -1182,6 +1253,8 @@ class Session:
         return "held: waiting for a fresh frame after the app resumed sending the screen"
 
     async def fresh(self, *, allow_held=False):
+        if self.hands is not None:
+            await self.open_screen()
         while True:
             if self.frames_held is not None:
                 if allow_held:
@@ -1224,17 +1297,35 @@ class Session:
             await self.label("Listening")
             await self.publish_tasks()
 
-    async def plan(self, b, t, routine=None):
+    async def plan(self, b, t, routine=None, provider=None, decider=None):
         candidate = None
         try:
             await self.publish_tasks()
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
+            async with asyncio.timeout(self.cfg.max_seconds) as limit:
                 await self.fresh(allow_held=True)
                 self.planning = b
                 try:
                     if routine is None:
                         result = await b.run(t.title)
+                        while result.status == "asked" and self.hands is not None and self.mode == "background":
+                            limit.reschedule(None)  # the user's time is not the task's
+                            await self.label("Waiting for you")
+                            answer = await self.hands.ask(result.summary)
+                            if answer is None:
+                                break
+                            limit.reschedule(asyncio.get_running_loop().time() + self.cfg.max_seconds)
+                            await self.label("Thinking")
+                            self.fresh_after = self.clock.now()
+                            await self.fresh()
+                            b = self.planning = self.brain(provider, decider, planning=True)
+                            hint = (
+                                f'You already worked on this task and asked the user: "{result.summary}" '
+                                f"Their answer: {answer[:1000]} Go on from the screen as it is now."
+                            )
+                            b.hints.append(hint)
+                            b.private_hints.append(hint)  # the answer can be a code: never in the run log
+                            result = await b.run(t.title)
                     else:
                         result = await routines.replay(b, routine)
                         if result is None:
@@ -1314,6 +1405,8 @@ class Session:
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
         "open_not_found": "no app or folder by that name",
+        "not_found": "nothing by that name, or nothing at that spot, on the parallel screen",
+        UNSUPPORTED: "that does not work on the parallel screen",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
         "mode_unavailable": "that mode is not available",
@@ -1343,7 +1436,7 @@ class Session:
         """The pointer sent with this request (push to talk), in `frame`
         pixels, or None: typed text carries none, so its scrolls land at the
         frame centre and a typed "click" asks the user to point and say it."""
-        p = self.request_pointer
+        p = self.request_pointer if self.hands is None else None  # the user's pointer is on their own screen
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
     async def run_instant(self, t, intent, decider=None):
@@ -1449,6 +1542,9 @@ class Session:
         if self.live is not None or self.guard_tripped():
             return
         self.live_starts += 1  # before any await or refusal: this attempt reports for itself
+        if self.hands is not None:
+            await self.emit("live.state", on=False, error="Live works on your own screen only")
+            raise LiveStartError("Live works on your own screen only")
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
@@ -1627,6 +1723,9 @@ class Session:
         text = insert_text(text)
         if not text or len(text) > MAX_TYPE_CHARS:
             raise ValueError("invalid answer")
+        if self.hands is not None:
+            await self.emit("error", code="insert", message="Insert types on your own screen; switch back to it first")
+            return None
         self.idle()
         self.validate_mode(self.mode)
         # Private mode: Insert types only into the shared app. Background
@@ -1702,8 +1801,11 @@ class Session:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
             cleanup.callback(self.tasks.close)
-            if self.capture:
-                cleanup.callback(self.capture.stop)
+            cleanup.callback(lambda: self.capture and self.capture.stop())  # read last: it may still be opening
+            if self.opened is not None:
+                self.opened.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await self.opened
             cleanup.push_async_callback(self.live_stop, notify=False)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
@@ -1716,20 +1818,10 @@ class Session:
             self.validate_mode(args.get("mode") or self.mode)
         if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
             from ..capture.backends import make_backend
-            from ..capture.capturer import Capturer
             from ..capture.displays import pick_display
-            from ..capture.gate import ChangeGate
 
-            self.capture = Capturer(
-                make_backend("auto", self.cfg.exclude_bundle_ids),
-                pick_display(self.cfg.display),
-                self.clock,
-                self.ring,
-                fps=self.cfg.fps,
-                max_edge=self.cfg.max_edge,
-                jpeg_quality=self.cfg.jpeg_quality,
-                gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
-            ).start()
+            backend = make_backend("auto", self.cfg.exclude_bundle_ids)
+            self.capture = self.capturer(backend, pick_display(self.cfg.display)).start()
         if self.local and op in ("act", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")
         if op in ("act", "observe", "decide") and self.frames_held is not None:

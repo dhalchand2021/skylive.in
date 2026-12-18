@@ -24,6 +24,7 @@ from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
 from .dispatch import DryRunOnly, MissingKey
+from .parallel import ParallelScreens
 from .session import Session
 
 
@@ -90,6 +91,7 @@ class Hub:
     def __init__(self, cfg, owner_token=None):
         self.cfg = cfg
         self.sessions = set()
+        self.screens = ParallelScreens()  # outlives a session: the user can switch back to it
         # A session that proves this token in session.create is the app that
         # started the brain: it may set the user's settings (Drive,
         # confirmations, the Live provider). A brain started with a token
@@ -130,7 +132,7 @@ class Hub:
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
-        s = Session(self.cfg, ws, task_ids=self.task_ids)
+        s = Session(self.cfg, ws, task_ids=self.task_ids, screens=self.screens)
         try:
             async with asyncio.timeout(10):
                 raw = await ws.recv()

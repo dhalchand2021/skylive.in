@@ -19,6 +19,7 @@ from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
+from .parallel import UNSUPPORTED
 
 
 def target(cmd, frame):
@@ -269,6 +270,11 @@ class WireSink(Executor):
         # last await before a line is posted.
         self.stopping = lambda: False
         self.releasing = lambda: False
+        if session.hands is not None:
+            self.held = session.hands.held
+
+    def release_all(self):
+        return self.s.hands.release_all() if self.s.hands is not None else super().release_all()
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -290,6 +296,22 @@ class WireSink(Executor):
         s.validate_mode(s.mode)
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
+        if s.hands is not None:  # the parallel screen: never sent to the client, which acts on the user's own
+            await s.label("Working")
+            if not await s.seeing():
+                return ExecResult(cmd, error="No picture from the parallel screen, so nothing was done.")
+            if stale(cmd, frame, s.ring.newest(), s.clock.now()):  # it changed while we waited
+                return ExecResult(cmd, error="stale_target")
+            if self.stopping():
+                return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
+            s.sent_cmd_id = s.cmd_id
+            s.hands.live = s.mode == "background"
+            res = await s.hands.execute(cmd, frame)
+            if res.error is None and cmd.verb in MUTATING:
+                s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
+            if res.error is None and cmd.verb == "scroll":
+                s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
+            return res
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
         item = dict(
@@ -382,6 +404,9 @@ RECOVERY_HINTS = {
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
+    UNSUPPORTED: "that does not work on this screen. Do it another way, and never with Copy, Cut or Paste from a "
+    "menu: type text out.",
+    "not_found": 'nothing was found there. Open an app with open "Name" first, or look at the screenshot again.',
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
@@ -519,7 +544,7 @@ class SessionBrain(Brain):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if self.refuses_long_type(cmd, timing, assessment):
             return  # too long for Windows Drive: no command id, the model splits it next turn
-        if not s.local:
+        if not s.local and s.hands is None:
             self.executor.held.keys = list(s.state.get("held", []))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
@@ -569,7 +594,8 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                # The parallel screen's own errors say what the user can do.
+                self.killswitch.trigger((s.hands is not None and error) or "command failed or denied")
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
@@ -696,6 +722,9 @@ class SessionBrain(Brain):
         goes up after the move, where it went down."""
         s = self.executor.s
         frame = self.ring.newest()
+        if s.hands is not None:
+            s.hands.release_all()
+            return
         if s.local or frame is None:
             return
         s.serial += 1

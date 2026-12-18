@@ -28,6 +28,9 @@ public struct SessionConfig {
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
     public var captureEnabled = true
+    /// Work on the parallel screen (the brain runs it, src/freefall/server/parallel.py):
+    /// no picture, app or focus of the user's own screen is captured or reported.
+    public var parallelScreen = false
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
@@ -41,7 +44,7 @@ public struct SessionConfig {
     public var interruptOnUserInput: Bool? = nil
     /// Guide never acts, so the user's own clicks (following the pointer)
     /// never stop it.
-    public var interruptsOnInput: Bool { interruptOnUserInput ?? (mode != .background && mode != .guide) }
+    public var interruptsOnInput: Bool { interruptOnUserInput ?? (!parallelScreen && mode != .background && mode != .guide) }
     /// How much pointer motion counts as a takeover (Settings > Safety).
     /// Applies in Drive and Dry-run; Background keeps Standard.
     public var pointerTolerance: PointerTolerance = .standard
@@ -108,6 +111,8 @@ public struct SessionEvents {
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
+    /// The parallel screen is open; its view-only page on this Mac.
+    public var parallelScreen: (URL) -> Void = { _ in }
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
     public init() {}
@@ -155,7 +160,7 @@ public final class ClientSession {
     private let generationLock = NSLock()
 
     func backend(for command: WireCommand) -> Executor? {
-        guard !stopped else { return nil }
+        guard !stopped, !config.parallelScreen else { return nil }
         if command.mode == InputMode.dryRun.rawValue { return simulation }
         guard command.mode == config.mode.rawValue,
               config.mode != .drive || config.driveConsent else { return nil }
@@ -344,6 +349,7 @@ public final class ClientSession {
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
+            if config.parallelScreen { o["parallel_screen"] = .bool(true) }
             if let token = config.ownerToken {
                 // Prove the token without sending it, and ask the brain to prove it too.
                 let nonce = BrainLaunch.newOwnerToken()
@@ -383,6 +389,7 @@ public final class ClientSession {
             }
         }
         brainVerified = true
+        if config.parallelScreen { return true }
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
@@ -968,6 +975,9 @@ public final class ClientSession {
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
+        case EventType.parallelScreen:
+            if let p = try? env.payload(ParallelScreenEvent.self), let url = URL(string: p.url),
+               url.scheme == "http", url.host == "127.0.0.1" { events.parallelScreen(url) }
         case EventType.clockReport:
             if let c = try? env.payload(ClockReport.self) { events.clock(c) }
         case EventType.error:

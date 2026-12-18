@@ -246,11 +246,32 @@ struct PopoverView: View {
         }
     }
 
+    /// Which screen Freefall works on, and the command to switch.
+    var screenRow: some View {
+        HStack(spacing: 8) {
+            Circle().fill(state.parallelScreen ? P.canopy : P.ink3).frame(width: 6, height: 6)
+            Text(state.parallelScreen ? "Parallel screen" : "Your screen").font(T.label).foregroundStyle(P.ink)
+            Spacer()
+            if state.parallelScreen {
+                Button("Watch") { if let url = state.parallelScreenURL { WatchWindow.show(url) } }
+                    .buttonStyle(SecondaryButton())
+                    .disabled(state.parallelScreenURL == nil)
+                    .help("See it full screen. Swipe to come back.")
+            }
+            Button(state.parallelScreen ? "Back to my screen" : "Use parallel screen") { state.toggleParallelScreen() }
+                .fixedSize()
+                .buttonStyle(SecondaryButton())
+                .help(state.companion.parallel.map { "Shortcut: \($0.display)" } ?? "Set a shortcut in Settings > Shortcuts")
+        }
+    }
+
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
             liveToggle.padding(.bottom, 3)
-            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-            Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
+            screenRow.padding(.bottom, 3)
+            if !state.parallelScreen { ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent) }
+            Text(state.parallelScreen ? "Works in its own apps and browser while you keep your screen, mouse and keyboard."
+                 : BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
                 .animation(Theme.Motion.snappy, value: state.mode)

@@ -342,6 +342,52 @@ Swift tests run offline (no capture, no microphone, no posted input; one test st
 cd app && ./scripts/test.sh                # use this rather than plain `swift test` with only the Command Line Tools
 ```
 
+### The parallel screen
+
+Freefall can work on a second, virtual screen while you keep yours. Press ⌃⇧⌘P, or choose **Use parallel screen** in the menu-bar panel, and voice and typed requests run there. The same command brings it back. **Watch** shows that screen full screen, so you can swipe between it and your own.
+
+**Set it up.** The virtual screen comes from [Agent Screen](https://github.com/Fanzzzd/agent-screen), a separate free app (MIT, macOS 15 or later). You can hand this section to an AI agent. Steps for the agent:
+
+```bash
+brew tap fanzzzd/agent-screen && brew trust fanzzzd/agent-screen && brew install --cask agent-screen   # or the DMG from agentscreen.app/download, into /Applications
+open -a "Agent Screen"
+test -x "/Applications/Agent Screen.app/Contents/MacOS/AgentScreen" && echo "Agent Screen is installed"
+```
+
+Steps for you:
+
+1. In Agent Screen, allow **Accessibility** and **Screen & System Audio Recording**. Skip **Connect All Detected**: Freefall talks to Agent Screen by itself.
+2. In Freefall, press ⌃⇧⌘P. The panel shows **Parallel screen** when it is on.
+3. Hold the talk shortcut and speak, or type a request. Press **Watch** to see it work.
+
+**Until this is merged.** The parallel screen is an open pull request ([#1158](https://github.com/walidboulanouar/freefall/pull/1158)), so released builds don't have it yet. To use it today, build this branch next to the Freefall you have. Steps for the agent:
+
+```bash
+osascript -e 'quit app "Freefall"'
+git clone -b parallel-screen https://github.com/NadavGrossman/freefall freefall-parallel && cd freefall-parallel
+make app && open app/build/Freefall.app      # needs the Command Line Tools and Python 3.11+ or uv
+```
+
+Steps for you:
+
+1. Turn on this build of **Freefall** under Screen & System Audio Recording, Accessibility and Microphone. macOS asks again because the build is signed on your Mac, not with the release's signature.
+2. If macOS asks to let Freefall read its key from your Keychain, choose **Always Allow**. Your model, key and settings carry over.
+3. Set up Agent Screen as above.
+
+Nothing of your installed Freefall is changed. To go back, quit this build and open the one in Applications; if you built Freefall from source, run `make app` in that folder again. Run one Freefall at a time. When the pull request is merged, update Freefall as usual and delete the `freefall-parallel` folder.
+
+What to know:
+
+- One task runs at a time, on either screen. Stop it before switching.
+- Pictures of the parallel screen and your voice go to your model. Your own screen does not.
+- It stays open with its apps when you switch back, until you quit Freefall, change the model or a key, or close it in Agent Screen.
+- Tasks can't run while your Mac is locked: macOS blocks pictures and input on every screen.
+- It starts empty, and its Chrome is separate from yours, so it isn't signed in to your accounts.
+- When a step needs you (a sign-in, a code, a choice), Agent Screen shows a card on your own screen. Take over there, or reply on the card, and Freefall goes on from where you left it. It waits 10 minutes.
+- It works in Background mode: it asks before risky steps, your typing and mouse don't interrupt it, and Esc twice stops it.
+- Copy, paste, undo and formatting shortcuts, drawings, Live mode, Private mode and saved routines don't work there.
+- Password fields aren't blacked out in its pictures, so don't leave a password showing there.
+
 ## Use it from other agents (MCP)
 
 `freefall mcp` serves MCP over stdio. For HTTP, set `FREEFALL_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `freefall mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall`.
@@ -522,7 +568,7 @@ Freefall acts for you and stays out of your way, and you can always stop it:
 - **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first, and so do quitting an app and closing a window or tab. Settings > Safety turns these confirmations off; quitting an app and closing a window or tab still ask.
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
-- **Passwords stay out.** Password and secure field values are never read or sent.
+- **Passwords stay out.** Password and secure field values on your own screen are never read or sent.
 - **No telemetry.** Timing logs stay on your machine under `runs/`. Frames go only to the model providers you choose; use a local model if that is not acceptable.
 - **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
 
