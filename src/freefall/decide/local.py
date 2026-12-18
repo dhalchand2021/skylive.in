@@ -156,6 +156,43 @@ _LOOKALIKES = str.maketrans(
         "χ": "x",
         "ϲ": "c",
         "ϳ": "j",
+        # Latin-block letters drawn as plain ASCII ones. The Cyrillic and
+        # Greek twins of these shapes are above, so without these a
+        # spoofing is only a matter of picking the Latin spelling: "pɑssword"
+        # read as neither a risk word nor a sensitive field, while
+        # "pаssword" with the Cyrillic glyph read as both. gate.fast_name_ok
+        # refuses a name that mixes Latin with Cyrillic, and these are
+        # Latin by name, so they went through the script check untouched.
+        "ɑ": "a",
+        "ɡ": "g",
+        "ɩ": "i",
+        "ı": "i",
+        "ȷ": "j",
+        "ɛ": "e",
+        "ɔ": "o",
+        # Small capitals, which read as the capital letters they copy.
+        "ᴀ": "a",
+        "ʙ": "b",
+        "ᴄ": "c",
+        "ᴅ": "d",
+        "ᴇ": "e",
+        "ɢ": "g",
+        "ʜ": "h",
+        "ɪ": "i",
+        "ᴊ": "j",
+        "ᴋ": "k",
+        "ʟ": "l",
+        "ᴍ": "m",
+        "ɴ": "n",
+        "ᴏ": "o",
+        "ᴘ": "p",
+        "ʀ": "r",
+        "ᴛ": "t",
+        "ᴜ": "u",
+        "ᴠ": "v",
+        "ᴡ": "w",
+        "ʏ": "y",
+        "ᴢ": "z",
     }
 )
 
