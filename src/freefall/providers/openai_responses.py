@@ -74,6 +74,10 @@ class OpenAIResponses:
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
+                    if not data:
+                        # A `data:` line with no value is a keep-alive, not a
+                        # broken reply: providers/_http.py skips it the same way.
+                        continue
                     if data == "[DONE]":
                         self.timing.mark_done()
                         return
@@ -84,11 +88,15 @@ class OpenAIResponses:
                     saw_event = True
                     kind = event.get("type") if isinstance(event, dict) else None
                     if kind == "response.output_text.delta":
+                        delta = event.get("delta")
+                        if not isinstance(delta, str):
+                            raise ProviderError(f"{host} sent a text delta with no text")
                         self.timing.mark_token()
-                        yield event["delta"]
+                        yield delta
                     elif kind == "response.completed":
                         self.timing.mark_done()
-                        usage = event["response"].get("usage") or {}
+                        done = event.get("response")
+                        usage = (done.get("usage") or {}) if isinstance(done, dict) else {}
                         self.timing.input_tokens = usage.get("input_tokens")
                         self.timing.output_tokens = usage.get("output_tokens")
                         return
