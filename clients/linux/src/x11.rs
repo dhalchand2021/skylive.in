@@ -683,7 +683,7 @@ impl XTestInput {
 
     fn same_window(&self, window: &X11Window, target: TargetBinding) -> bool {
         match window.pid {
-            Some(pid) if pid == target.pid => ProcProbe.start_time(&ProcProbe, pid) == Some(target.start_time),
+            Some(pid) if pid == target.pid => ProcProbe.start_time(pid) == Some(target.start_time),
             _ => false,
         }
     }
@@ -700,7 +700,7 @@ impl XTestInput {
             }
             if let Some(window) = windows.iter().find(|w| w.id == id || w.frame == id) {
                 let pid = window.pid?;
-                let start_time = ProcProbe.start_time(&ProcProbe, pid)?;
+                let start_time = ProcProbe.start_time(pid)?;
                 return Some(TargetBinding { pid, start_time });
             }
             let parent = self.x.conn.query_tree(id).ok()?.reply().ok()?.parent;
