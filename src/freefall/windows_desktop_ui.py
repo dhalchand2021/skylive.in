@@ -39,6 +39,7 @@ class DesktopLayout:
         style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
         style.configure("Card.TFrame", background="#ffffff", relief="solid", borderwidth=1)
         style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"), padding=(14, 8))
+        style.configure("Destructive.TButton", font=("Segoe UI", 10), foreground="#b42318", padding=(12, 7))
         outer = ttk.Frame(self.root, padding=(26, 20))
         outer.pack(fill="both", expand=True)
         header = ttk.Frame(outer)
@@ -53,19 +54,52 @@ class DesktopLayout:
         self.quick_profile = ttk.Combobox(quick, state="readonly", width=34)
         self.quick_profile.pack(side="left")
         self.quick_profile.bind("<<ComboboxSelected>>", self._quick_profile_selected)
-        ttk.Label(quick, text="Switch profiles instantly; edit them in Settings.", style="Hint.TLabel").pack(side="left", padx=12)
         ttk.Button(quick, text="Manage models", command=self._show_settings).pack(side="right")
         notebook = ttk.Notebook(outer)
         self.main_notebook = notebook
         notebook.pack(fill="both", expand=True)
-        workspace, settings = ttk.Frame(notebook, padding=16), ttk.Frame(notebook, padding=20)
-        self.settings_tab = settings
+        workspace, settings_page = ttk.Frame(notebook, padding=16), ttk.Frame(notebook)
+        self.settings_tab = settings_page
         notebook.add(workspace, text="Workspace")
-        notebook.add(settings, text="Settings")
+        notebook.add(settings_page, text="Settings")
         self._build_workspace(workspace)
-        self._build_settings(settings)
+        self._build_settings_page(settings_page, style)
         ttk.Label(outer, textvariable=self.status, wraplength=1000, style="Hint.TLabel").pack(anchor="w", pady=(12, 0))
         self._refresh_profile_views()
+
+    def _build_settings_page(self, page: ttk.Frame, style: ttk.Style) -> None:
+        page.rowconfigure(0, weight=1)
+        page.columnconfigure(0, weight=1)
+        background = style.lookup("TFrame", "background") or self.root.cget("background")
+        canvas = tk.Canvas(page, borderwidth=0, highlightthickness=0, background=background)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        content = ttk.Frame(canvas, padding=20)
+        window = canvas.create_window((0, 0), window=content, anchor="nw")
+        content.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
+        self.settings_canvas = canvas
+        self.settings_content = content
+        self.settings_scrollbar = scrollbar
+        self._build_settings(content)
+        for widget in (page, canvas, scrollbar):
+            widget.bind("<MouseWheel>", self._settings_mousewheel, add="+")
+        self._bind_settings_mousewheel(content)
+
+    def _bind_settings_mousewheel(self, widget: tk.Widget) -> None:
+        widget.bind("<MouseWheel>", self._settings_mousewheel, add="+")
+        for child in widget.winfo_children():
+            self._bind_settings_mousewheel(child)
+
+    def _settings_mousewheel(self, event) -> str | None:
+        page_path = str(self.settings_tab)
+        widget_path = str(event.widget)
+        if widget_path != page_path and not widget_path.startswith(page_path + "."):
+            return None
+        self.settings_canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+        return "break"
 
     def _build_workspace(self, parent: ttk.Frame) -> None:
         choices = ttk.Frame(parent)
@@ -152,27 +186,30 @@ class DesktopLayout:
         profile_box.grid(row=2, column=0, columnspan=2, sticky="ew")
         profile_box.columnconfigure(0, weight=1)
         profile_box.rowconfigure(0, weight=1)
-        self.profile_tree = ttk.Treeview(profile_box, columns=("provider", "state"), show="tree headings", height=4, selectmode="browse")
+        self.profile_tree = ttk.Treeview(profile_box, columns=("provider", "state"), show="tree headings", height=7, selectmode="browse")
         self.profile_tree.heading("#0", text="Profile")
         self.profile_tree.heading("provider", text="Provider spec")
         self.profile_tree.heading("state", text="Status")
-        self.profile_tree.column("#0", width=150, minwidth=110)
-        self.profile_tree.column("provider", width=400, minwidth=220)
-        self.profile_tree.column("state", width=110, stretch=False)
+        self.profile_tree.column("#0", width=180, minwidth=130)
+        self.profile_tree.column("provider", width=440, minwidth=220)
+        self.profile_tree.column("state", width=145, stretch=False)
         self.profile_tree.grid(row=0, column=0, sticky="nsew")
         profile_scroll = ttk.Scrollbar(profile_box, orient="vertical", command=self.profile_tree.yview)
         profile_scroll.grid(row=0, column=1, sticky="ns")
         self.profile_tree.configure(yscrollcommand=profile_scroll.set)
         self.profile_tree.bind("<<TreeviewSelect>>", self._profile_selected)
+        self.profile_tree.bind("<Double-1>", self._profile_edit)
         profile_actions = ttk.Frame(profile_box)
         profile_actions.grid(row=1, column=0, sticky="w", pady=(8, 0))
-        for label, callback in (("Add", self._profile_add), ("Edit", self._profile_edit),
-                                ("Test connection", self._profile_test), ("Set default", self._profile_default),
-                                ("Enable / disable", self._profile_toggle), ("Delete", self._profile_delete)):
-            button = ttk.Button(profile_actions, text=label, command=callback)
+        self.profile_action_buttons = {}
+        for key, label, callback in (("add", "Add profile", self._profile_add), ("edit", "Edit", self._profile_edit),
+                                     ("test", "Test connection", self._profile_test), ("default", "Set default", self._profile_default),
+                                     ("toggle", "Disable", self._profile_toggle), ("delete", "Delete", self._profile_delete)):
+            button = ttk.Button(profile_actions, text=label, command=callback,
+                                style="Destructive.TButton" if key == "delete" else "TButton")
             button.pack(side="left", padx=(0, 5))
-            if label == "Test connection":
-                self.profile_test_button = button
+            self.profile_action_buttons[key] = button
+        self.profile_test_button = self.profile_action_buttons["test"]
         self.profile_status = tk.StringVar(self.root, "Select a profile to manage it.")
         ttk.Label(profile_box, textvariable=self.profile_status, style="Hint.TLabel").grid(
             row=2, column=0, columnspan=2, sticky="w", pady=(7, 0))
@@ -275,7 +312,11 @@ class DesktopLayout:
             for item in self.profile_tree.get_children():
                 self.profile_tree.delete(item)
             for profile in data["profiles"]:
-                state = "Default" if profile["name"] == data["default"] else ("Enabled" if profile["enabled"] else "Disabled")
+                is_default = profile["name"] == data["default"]
+                is_active = profile["enabled"] and profile["spec"] == self.provider.get()
+                state = "Default" if is_default else ("Enabled" if profile["enabled"] else "Disabled")
+                if is_active:
+                    state += " · Active"
                 self.profile_tree.insert("", "end", iid=profile["name"], text=profile["name"],
                                          values=(profile["spec"], state))
             if selected_name and self.profile_tree.exists(selected_name):
@@ -283,10 +324,40 @@ class DesktopLayout:
         if hasattr(self, "quick_profile"):
             active = [p["name"] for p in data["profiles"] if p["enabled"]]
             self.quick_profile.configure(values=active)
-            current = next((p["name"] for p in data["profiles"] if p["enabled"] and p["spec"] == self.provider.get()), "")
+            current = next((p["name"] for p in data["profiles"] if p["enabled"] and p["spec"] == self.provider.get()),
+                           self.provider.get())
             self.quick_profile.set(current)
+            active_profiles = [profile for profile in data["profiles"] if profile["enabled"]]
+            self.quick_profile.configure(state="readonly" if active_profiles else "disabled")
+        if hasattr(self, "profile_action_buttons"):
+            self._update_profile_actions()
+        if hasattr(self, "profile_status") and not data["profiles"] and not getattr(self, "_model_profiles_error", None):
+            self.profile_status.set("No profiles yet. Add a profile to enable quick switching.")
         if hasattr(self, "profile_status") and getattr(self, "_model_profiles_error", None):
             self.profile_status.set("The model profile file could not be loaded. Add a profile to replace it.")
+
+    def _update_profile_actions(self) -> None:
+        profile = self._selected_profile()
+        for key in ("edit", "test", "default", "toggle", "delete"):
+            self.profile_action_buttons[key].configure(state="normal" if profile else "disabled")
+        if profile:
+            self.profile_action_buttons["toggle"].configure(text="Disable" if profile["enabled"] else "Enable")
+            if not profile["enabled"] or profile["name"] == self._model_profiles["default"]:
+                self.profile_action_buttons["default"].configure(state="disabled")
+            self.profile_status.set(
+                f"{profile['name']} · {profile['spec']} · "
+                f"{'Enabled' if profile['enabled'] else 'Disabled'}"
+                f"{' · Active' if profile['enabled'] and profile['spec'] == self.provider.get() else ''}"
+                f"{' · Default' if profile['name'] == self._model_profiles['default'] else ''}"
+            )
+        elif not self._model_profiles["profiles"] and not getattr(self, "_model_profiles_error", None):
+            self.profile_status.set("No profiles yet. Add a profile to enable quick switching.")
+        else:
+            self.profile_status.set("Select a profile to manage it.")
+        if getattr(self, "_profile_test_inflight", None):
+            self.profile_action_buttons["test"].configure(state="disabled", text="Testing…")
+        else:
+            self.profile_action_buttons["test"].configure(text="Test connection")
 
     def _selected_profile(self) -> dict | None:
         if not hasattr(self, "profile_tree"):
@@ -297,8 +368,8 @@ class DesktopLayout:
     def _profile_selected(self, _event=None) -> None:
         profile = self._selected_profile()
         if profile:
-            self.profile_status.set(f"{profile['name']} · {profile['spec']} · {'Enabled' if profile['enabled'] else 'Disabled'}")
             self.status.set(f"{profile['name']}: {profile['spec']}")
+        self._update_profile_actions()
 
     def _profile_add(self) -> None:
         self._profile_dialog()
@@ -342,6 +413,9 @@ class DesktopLayout:
                     self.provider.set(spec.get().strip())
                     self._persist_model_selection()
                 self._refresh_profile_views()
+                self.profile_tree.selection_set(name.get().strip())
+                self.profile_tree.focus(name.get().strip())
+                self._profile_selected()
                 self.status.set(f"Model profile saved: {name.get().strip()}")
             except (OSError, ValueError) as exc:
                 self.status.set(f"Could not save model profile: {exc}")
@@ -389,6 +463,7 @@ class DesktopLayout:
             self._store_profiles(set_default(self._model_profiles, profile["name"]))
             self.provider.set(profile["spec"])
             self._persist_model_selection()
+            self._refresh_profile_views()
             self.status.set(f"Default model set to {profile['name']}")
         except (OSError, ValueError) as exc:
             messagebox.showerror("Cannot set default", str(exc), parent=self.root)
@@ -465,8 +540,9 @@ class DesktopLayout:
         self._profile_test_token = getattr(self, "_profile_test_token", 0) + 1
         token = self._profile_test_token
         self._profile_test_inflight = (token, profile["name"])
-        self.profile_test_button.configure(state="disabled")
+        self._update_profile_actions()
         self.status.set(f"Testing {profile['name']}...")
+        self.profile_status.set(f"Testing {profile['name']}...")
 
         def run() -> None:
             try:
@@ -876,7 +952,8 @@ class DesktopController(DesktopLayout):
         running = self._running()
         busy = self._closing or self._disconnecting or self._pending_mode is not None or running and not self._worker_ready
         task_busy = self._task_is_active()
-        self.quick_profile.configure(state="disabled" if running or self._closing else "readonly")
+        has_enabled_profiles = any(profile["enabled"] for profile in self._model_profiles["profiles"])
+        self.quick_profile.configure(state="disabled" if running or self._closing or not has_enabled_profiles else "readonly")
         self.start_button.configure(state="disabled" if busy or task_busy else "normal")
         self.stop_button.configure(state="normal" if running and self._worker_ready and not busy and not self._stop_requested else "disabled")
         self.end_button.configure(state="normal" if running and not busy else "disabled")
@@ -1463,7 +1540,7 @@ class DesktopController(DesktopLayout):
                     if token is not None and token != self._profile_test_token:
                         continue
                     self._profile_test_inflight = None
-                    self.profile_test_button.configure(state="normal")
+                    self._update_profile_actions()
                     self.status.set(f"{name}: {result}" if name else result)
                     self.profile_status.set(self.status.get())
                     if result.startswith("Connection failed:"):

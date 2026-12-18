@@ -267,6 +267,89 @@ def test_profile_test_timeout_closes_stream_and_restores_environment(monkeypatch
     assert "OPENAI_API_KEY" not in __import__("os").environ
 
 
+def test_profile_manager_actions_follow_selection_and_show_active_default(desktop):
+    from freefall.windows_model_profiles import upsert
+
+    actions = desktop.profile_action_buttons
+    assert str(actions["add"]["state"]) == "normal"
+    assert all(str(actions[key]["state"]) == "disabled" for key in ("edit", "test", "default", "toggle", "delete"))
+    assert str(desktop.quick_profile["state"]) == "disabled"
+    assert desktop.quick_profile.get() == "fake:demo"
+
+    desktop._store_profiles(upsert(desktop._model_profiles, "Demo", "fake:demo"))
+    assert str(desktop.quick_profile["state"]) == "readonly"
+    desktop.profile_tree.selection_set("Demo")
+    desktop._profile_selected()
+
+    assert all(str(actions[key]["state"]) == "normal" for key in ("edit", "test", "default", "toggle", "delete"))
+    assert actions["toggle"]["text"] == "Disable"
+    assert "Active" in desktop.profile_status.get()
+    assert "Active" in desktop.profile_tree.set("Demo", "state")
+
+    desktop._profile_default()
+    assert desktop._model_profiles["default"] == "Demo"
+    assert str(actions["default"]["state"]) == "disabled"
+    assert "Default" in desktop.profile_status.get()
+
+
+def test_profile_quick_switch_persists_selected_provider(desktop):
+    from freefall.windows_model_profiles import upsert
+
+    desktop._store_profiles(upsert(desktop._model_profiles, "Local", "ollama:llama3"))
+    desktop.quick_profile.set("Local")
+    desktop._quick_profile_selected()
+
+    assert desktop.provider.get() == "ollama:llama3"
+    saved = json.loads((desktop._app.settings_path()).read_text(encoding="utf-8"))
+    assert saved["provider"] == "ollama:llama3"
+    assert desktop.quick_profile.get() == "Local"
+
+
+def test_profile_test_updates_button_and_status_without_blocking_ui(desktop, monkeypatch):
+    from freefall.windows_model_profiles import upsert
+
+    desktop._store_profiles(upsert(desktop._model_profiles, "Demo", "fake:demo"))
+    desktop.profile_tree.selection_set("Demo")
+    desktop._profile_selected()
+    monkeypatch.setattr(desktop._app, "test_model_connection", lambda _spec: "Connection successful: fake:demo")
+
+    class ImmediateThread:
+        def __init__(self, *, target, **_kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(ui.threading, "Thread", ImmediateThread)
+    desktop._profile_test()
+    assert str(desktop.profile_test_button["state"]) == "disabled"
+    assert desktop.profile_test_button["text"] == "Testing…"
+
+    desktop._drain_events()
+    assert str(desktop.profile_test_button["state"]) == "normal"
+    assert desktop.profile_test_button["text"] == "Test connection"
+    assert desktop.profile_status.get() == "Demo: Connection successful: fake:demo"
+
+
+def test_settings_mousewheel_scrolls_only_the_settings_page(desktop, monkeypatch):
+    from types import SimpleNamespace
+
+    desktop.main_notebook.select(desktop.settings_tab)
+    desktop.root.update_idletasks()
+    bounds = desktop.settings_canvas.bbox("all")
+    assert bounds and bounds[3] > desktop.settings_canvas.winfo_height()
+
+    calls = []
+    monkeypatch.setattr(desktop.settings_canvas, "yview_scroll", lambda *args: calls.append(args))
+    event = SimpleNamespace(widget=desktop.profile_tree, delta=-120)
+    assert desktop._settings_mousewheel(event) == "break"
+    assert calls == [(1, "units")]
+
+    event = SimpleNamespace(widget=desktop.task, delta=120)
+    assert desktop._settings_mousewheel(event) is None
+    assert calls == [(1, "units")]
+
+
 def test_talk_shortcut_releases_even_when_modifiers_are_released_first():
     assert app.hotkey_bindings("Ctrl+Shift+Space") == ("<Control-Shift-KeyPress-space>", "<KeyRelease-space>")
     assert app.hotkey_bindings("F8") == ("<KeyPress-F8>", "<KeyRelease-F8>")
