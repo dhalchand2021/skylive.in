@@ -235,7 +235,9 @@ def test_every_pinned_file_exists_with_the_pinned_size():
         assert resp.status_code == 200, f"{spec}: cannot list {m.repo}@{m.revision} ({resp.status_code})"
         sizes = {f["path"]: f.get("lfs", {}).get("size", f.get("size")) for f in resp.json()}
         for _, (remote, size, _) in m.files.items():
-            assert sizes.get(remote) == size, f"{spec}: {remote} is {sizes.get(remote)} bytes on the hub, pinned as {size}"
+            assert sizes.get(remote) == size, (
+                f"{spec}: {remote} is {sizes.get(remote)} bytes on the hub, pinned as {size}"
+            )
 
 
 def test_language_follows_the_user(monkeypatch):
