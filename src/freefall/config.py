@@ -382,7 +382,13 @@ def _checked(key: str, current: Any, value: Any) -> Any:
     elif isinstance(current, float):
         expected, ok = "a number", isinstance(value, (int, float)) and not isinstance(value, bool)
         if ok:
-            value = float(value)
+            try:
+                value = float(value)
+            except OverflowError:
+                expected, ok = "a finite number", False
+            else:
+                if not math.isfinite(value):
+                    expected, ok = "a finite number", False
     elif isinstance(current, str):
         expected, ok = "a string", isinstance(value, str)
     elif isinstance(current, list):
