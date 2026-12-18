@@ -61,12 +61,14 @@ def test_mcp_reads_keep_the_earlier_action_in_the_stop_note(tmp_path, monkeypatc
             assert final["notes"] == task["notes"]
             assert app.data("error")[-1]["code"] == "stuck"
             note = task["notes"][-1]
-            # The CLI counts actions. The task note only says whether any ran.
+            # Task-list edits can succeed without a desktop action.
+            ending = "so nothing ran on the desktop"
             if case == "failed-first":
-                assert "no line" in note and "so nothing ran" in note and "earlier" not in note
+                assert "no line" in note and ending in note and "earlier" not in note
             else:
                 assert "refused" in note and "could not be read" in note
-                ending = "nothing ran in them, after earlier actions ran" if clicked else "so nothing ran"
+                if clicked:
+                    ending += " in them, after earlier desktop actions ran"
                 assert note.endswith(ending)
 
     asyncio.run(run())
