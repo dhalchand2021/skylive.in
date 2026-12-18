@@ -242,11 +242,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         host.sizingOptions = [.preferredContentSize]
         host.view.setFrameSize(host.preferredContentSize)  // placed from its real size, as the popover
         let p = NSPanel(contentViewController: host)
-        p.styleMask = [.titled, .closable, .fullSizeContentView]
+        p.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         p.title = "Freefall"
         p.titleVisibility = .hidden
         p.titlebarAppearsTransparent = true
-        p.level = .floating
+        p.level = .normal
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
