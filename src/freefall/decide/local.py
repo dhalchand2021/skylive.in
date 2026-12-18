@@ -181,12 +181,29 @@ def strip_marks(text: str) -> str:
 _MARKED_SAFE = re.compile(r"\bpagó\b")
 
 
+# A case change inside a name is a word break the spelling carries.
+# sendButton holds the words send and Button. APIKey holds API and Key.
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def split_camel(text: str) -> str:
+    """`text` with a space at each case change inside a word."""
+    return _CAMEL.sub(" ", text)
+
+
 def readings(text: str) -> list[str]:
-    """`text` the four ways `risky` reads it: normalized, without combining
-    marks, and both with Cyrillic and Greek lookalike letters taken as Latin."""
-    n = normalize(text)
-    s = strip_marks(n)
-    return [n, s, n.translate(_LOOKALIKES), s.translate(_LOOKALIKES)]
+    """`text` the ways `risky` reads it: normalized and without combining
+    marks and both with Cyrillic and Greek lookalike letters taken as Latin.
+    A camelCase name is read as written and with a space at each case change
+    so apiKey is also read as api Key."""
+    out: list[str] = []
+    for form in (text, split_camel(text)):
+        n = normalize(form)
+        s = strip_marks(n)
+        for reading in (n, s, n.translate(_LOOKALIKES), s.translate(_LOOKALIKES)):
+            if reading not in out:
+                out.append(reading)
+    return out
 
 
 def _match(text: str) -> bool:
@@ -202,11 +219,14 @@ def risky(text: str) -> bool:
 
     An underscore is read as a space: it is a word character, so the word
     boundary never found the word in an accessibility id such as
-    `send_button`, the only name an unlabelled icon button has."""
-    n = normalize(text).replace("_", " ")
-    for t in (n, strip_marks(_MARKED_SAFE.sub(" ", n))):
-        if _match(t) or _match(t.translate(_LOOKALIKES)):
-            return True
+    `send_button`, the only name an unlabelled icon button has. A camelCase
+    name is also read with a space at each case change so sendButton reads
+    as send Button and deleteAll reads as delete All."""
+    for form in (text, split_camel(text)):
+        n = normalize(form).replace("_", " ")
+        for t in (n, strip_marks(_MARKED_SAFE.sub(" ", n))):
+            if _match(t) or _match(t.translate(_LOOKALIKES)):
+                return True
     return False
 
 
