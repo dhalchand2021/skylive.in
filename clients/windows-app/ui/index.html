@@ -1,205 +1,416 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Freefall</title>
 <style>
-  :root {
-    --bg: #17181c;
-    --panel: #22242a;
-    --panel2: #2a2d34;
-    --line: #343842;
-    --text: #f1f2f4;
-    --muted: #9aa0ab;
-    --dim: #6f7580;
-    --accent: #ff6b47;
-    --accent2: #f2552f;
-    --green: #52c98a;
-    --amber: #f0b24a;
-    --red: #ff6b6b;
+  :root, [data-theme="light"] {
+    --bg: #eef4f9;
+    --panel: #ffffff;
+    --panel-2: #f5f9fc;
+    --rail: #ffffff;
+    --border: #e2ecf4;
+    --border-strong: #cfe0ed;
+    --text: #1c2a3a;
+    --text-2: #455a70;
+    --muted: #7b8ea4;
+    --dim: #a4b4c6;
+    --accent: #2f8bfd;
+    --accent-2: #11b5a4;
+    --accent-soft: rgba(47, 139, 253, .10);
+    --accent-soft-2: rgba(17, 181, 164, .12);
+    --grad: linear-gradient(135deg, #2dd4bf 0%, #38bdf8 52%, #4f8dfd 100%);
+    --grad-soft: linear-gradient(135deg, rgba(45,212,191,.12) 0%, rgba(79,141,253,.10) 100%);
+    --bubble-ai: #ffffff;
+    --shadow: 0 14px 38px rgba(30, 64, 110, .12);
+    --shadow-sm: 0 2px 10px rgba(30, 64, 110, .06);
+    --green: #12b886;
+    --red: #ef5b63;
+    --amber: #e6921c;
+    --ring: rgba(47, 139, 253, .18);
+  }
+  [data-theme="dark"] {
+    --bg: #0c1523;
+    --panel: #121e31;
+    --panel-2: #18273f;
+    --rail: #0f1a2c;
+    --border: #20314a;
+    --border-strong: #2b3f5d;
+    --text: #e8eff8;
+    --text-2: #b6c6da;
+    --muted: #8094b0;
+    --dim: #5d7291;
+    --accent: #60a5fa;
+    --accent-2: #2dd4bf;
+    --accent-soft: rgba(96, 165, 250, .14);
+    --accent-soft-2: rgba(45, 212, 191, .15);
+    --grad: linear-gradient(135deg, #2dd4bf 0%, #38bdf8 52%, #60a5fa 100%);
+    --grad-soft: linear-gradient(135deg, rgba(45,212,191,.16) 0%, rgba(96,165,250,.14) 100%);
+    --bubble-ai: #18273f;
+    --shadow: 0 16px 44px rgba(0, 0, 0, .42);
+    --shadow-sm: 0 2px 12px rgba(0, 0, 0, .28);
+    --green: #2dd4bf;
+    --red: #fb7185;
+    --amber: #fbbf24;
+    --ring: rgba(96, 165, 250, .26);
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
     font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
-    font-size: 13px; -webkit-font-smoothing: antialiased; }
+    font-size: 13.5px; -webkit-font-smoothing: antialiased; }
   input, select, button { font: inherit; color: inherit; }
   button { cursor: pointer; }
   .hidden { display: none !important; }
-  ::-webkit-scrollbar { width: 8px; }
-  ::-webkit-scrollbar-thumb { background: #3a3e48; border-radius: 4px; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
   ::-webkit-scrollbar-track { background: transparent; }
+  svg { display: block; }
 
   #app { height: 100vh; display: flex; flex-direction: column; }
 
-  /* ---- title bar ---- */
-  header {
-    height: 46px; flex: none; display: flex; align-items: center; gap: 8px;
-    padding: 0 10px 0 14px; border-bottom: 1px solid var(--line);
-    background: #1b1c21; user-select: none;
-  }
-  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: .01em; }
-  .brand img { width: 22px; height: 22px; }
-  .status { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; max-width: 170px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  /* ================= titlebar ================= */
+  #titlebar { height: 52px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 14px;
+    background: var(--panel); border-bottom: 1px solid var(--border); user-select: none; }
+  .tb-brand { display: flex; align-items: center; gap: 9px; }
+  .brand-logo { width: 28px; height: 28px; }
+  .brand-name { font-weight: 800; font-size: 16.5px; letter-spacing: -.01em; }
+  .brand-tag { font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--accent-2); background: var(--accent-soft-2); padding: 2px 7px; border-radius: 999px; }
+  .tb-spacer { flex: 1; }
+  .status-pill { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; margin-right: 6px;
+    border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border);
+    font-size: 12px; font-weight: 650; color: var(--text-2); white-space: nowrap; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
-  .dot.green { background: var(--green); }
+  .dot.green { background: var(--green); box-shadow: 0 0 0 3px rgba(18, 184, 134, .16); }
   .dot.amber { background: var(--amber); }
-  .dot.orange { background: var(--accent); }
+  .dot.orange { background: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
   .dot.red { background: var(--red); }
-  .iconbtn { border: none; background: transparent; color: var(--muted); width: 28px; height: 28px; border-radius: 7px; font-size: 15px; line-height: 1; display: grid; place-items: center; }
-  .iconbtn:hover { background: #2a2d34; color: var(--text); }
+  .win-btns { display: flex; gap: 4px; }
+  .winbtn { width: 34px; height: 32px; border: none; background: transparent; color: var(--muted);
+    border-radius: 9px; display: grid; place-items: center; }
+  .winbtn:hover { background: var(--panel-2); color: var(--text); }
+  .winbtn.close:hover { background: var(--red); color: #fff; }
 
-  main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 12px 14px 18px; }
+  /* ================= workspace shell ================= */
+  .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 68px minmax(0, 1fr); }
+  .rail { background: var(--rail); border-right: 1px solid var(--border); display: flex; flex-direction: column;
+    align-items: center; padding: 12px 0; gap: 6px; }
+  .rail-btn { width: 44px; height: 44px; border: none; background: transparent; color: var(--muted);
+    border-radius: 14px; display: grid; place-items: center; position: relative; transition: background .15s, color .15s; }
+  .rail-btn:hover { background: var(--panel-2); color: var(--text); }
+  .rail-btn.active { background: var(--accent-soft); color: var(--accent); }
+  .rail-btn.active::before { content: ""; position: absolute; left: -12px; top: 11px; bottom: 11px; width: 3px;
+    border-radius: 0 3px 3px 0; background: var(--accent); }
+  .rail-spacer { flex: 1; }
+  .rail-avatar { width: 38px; height: 38px; border-radius: 12px; background: var(--grad); display: grid; place-items: center;
+    box-shadow: 0 4px 12px rgba(47, 139, 253, .25); }
+  .rail-avatar img { width: 24px; height: 24px; filter: brightness(0) invert(1); opacity: .96; }
+  .theme-ic { display: none; }
+  [data-theme="light"] .ic-sun { display: block; }
+  [data-theme="dark"] .ic-moon { display: block; }
 
-  /* ---- input card ---- */
-  .inputcard { display: flex; align-items: center; gap: 8px; background: #101114; border: 1px solid var(--line); border-radius: 14px; padding: 8px 10px; }
-  .inputcard:focus-within { border-color: #4a4f5c; }
-  .micbtn { width: 36px; height: 36px; border-radius: 50%; border: 1.5px solid var(--accent); background: rgba(255,107,71,.12); color: var(--accent); font-size: 16px; display: grid; place-items: center; flex: none; }
-  .micbtn:hover { background: rgba(255,107,71,.22); }
-  .micbtn.recording { background: var(--accent); color: #fff; box-shadow: 0 0 0 4px rgba(255,107,71,.22); }
-  #cmdInput { flex: 1; min-width: 0; background: transparent; border: none; outline: none; color: var(--text); font-size: 14px; padding: 6px 2px; }
+  .content { min-width: 0; min-height: 0; overflow-y: auto; padding: 20px 24px 18px; }
+  .page { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+
+  /* ================= home: hero ================= */
+  .hero-card { position: relative; overflow: hidden; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 20px; padding: 18px 18px 14px; box-shadow: var(--shadow-sm); }
+  .hero-card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 4px; background: var(--grad); }
+  .hero-top { display: flex; align-items: center; gap: 13px; margin-bottom: 14px; }
+  .hero-avatar { width: 48px; height: 48px; border-radius: 15px; background: var(--grad); display: grid; place-items: center;
+    flex: none; box-shadow: 0 8px 20px rgba(47, 139, 253, .28); }
+  .hero-avatar img { width: 30px; height: 30px; filter: brightness(0) invert(1); }
+  .hero-titles { flex: 1; min-width: 0; }
+  .hero-title { font-size: 18px; font-weight: 800; letter-spacing: -.01em; display: flex; align-items: center; gap: 8px; }
+  .hero-title .badge { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--accent-2); background: var(--accent-soft-2); padding: 2px 7px; border-radius: 999px; }
+  .hero-sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hero-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+  .pill-btn { height: 32px; padding: 0 13px; border-radius: 999px; border: 1px solid var(--border-strong);
+    background: var(--panel); color: var(--text-2); font-size: 12px; font-weight: 650; display: inline-flex; align-items: center; gap: 6px; }
+  .pill-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .pill-btn:disabled { opacity: .45; cursor: default; }
+  .pill-btn.live .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+  .pill-btn.live.on { background: var(--accent-soft-2); border-color: var(--accent-2); color: var(--accent-2); }
+  .pill-btn.live.on .live-dot { animation: pulse-dot 1s infinite; }
+  .pill-btn.stop { background: rgba(239, 91, 99, .1); border-color: rgba(239, 91, 99, .45); color: var(--red); }
+  .pill-btn.stop:hover { background: rgba(239, 91, 99, .18); color: var(--red); }
+
+  /* command bar */
+  .composer { display: flex; align-items: center; gap: 8px; background: var(--panel-2); border: 1px solid var(--border-strong);
+    border-radius: 16px; padding: 7px; transition: border-color .15s, box-shadow .15s, background .15s; }
+  .composer:focus-within { border-color: var(--accent); background: var(--panel); box-shadow: 0 0 0 3px var(--ring); }
+  .composer.recording { border-color: var(--accent-2); box-shadow: 0 0 0 3px var(--accent-soft-2); }
+  .mic-btn { width: 40px; height: 40px; border-radius: 12px; border: none; background: var(--accent-soft-2); color: var(--accent-2);
+    display: grid; place-items: center; flex: none; transition: all .15s; }
+  .mic-btn:hover { filter: brightness(.97); transform: translateY(-1px); }
+  .mic-btn.recording { background: var(--grad); color: #fff; animation: micpulse 1.2s ease-in-out infinite; }
+  .mic-btn:disabled { opacity: .4; cursor: default; transform: none; }
+  #cmdInput { flex: 1; min-width: 0; background: transparent; border: none; outline: none; color: var(--text);
+    font-size: 14px; padding: 8px 4px; }
   #cmdInput::placeholder { color: var(--dim); }
-  .chip { flex: none; font-size: 11px; color: var(--muted); background: #202228; border: 1px solid var(--line); border-radius: 7px; padding: 4px 7px; white-space: nowrap; }
-  .sendbtn { flex: none; width: 32px; height: 32px; border-radius: 9px; border: none; background: var(--accent); color: #fff; font-size: 14px; display: grid; place-items: center; }
-  .sendbtn:hover { filter: brightness(1.08); }
+  .hotkey { flex: none; font-size: 11px; color: var(--muted); background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 4px 8px; white-space: nowrap; }
+  .send-btn { width: 38px; height: 38px; border: none; border-radius: 12px; background: var(--grad); color: #fff;
+    display: grid; place-items: center; flex: none; box-shadow: 0 5px 14px rgba(47, 139, 253, .26); transition: transform .12s, filter .12s; }
+  .send-btn:hover { filter: brightness(1.06); }
+  .send-btn:active { transform: scale(.95); }
 
-  .modes { display: flex; background: #101114; border: 1px solid var(--line); border-radius: 11px; padding: 3px; gap: 2px; margin-top: 10px; }
-  .modes button { flex: 1; border: none; background: transparent; color: var(--muted); padding: 7px 4px; border-radius: 8px; font-weight: 600; font-size: 12.5px; }
-  .modes button:hover { color: var(--text); }
-  .modes button.active { background: #2c3038; color: var(--text); }
-  .modes button:disabled { opacity: .35; }
-  .modedesc { color: var(--muted); font-size: 12px; margin: 8px 2px 0; line-height: 1.4; min-height: 17px; }
+  .quick-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
+  .quick-chip { border: 1px solid var(--border); background: var(--panel); color: var(--text-2);
+    border-radius: 999px; padding: 7px 13px; font-size: 12px; font-weight: 600; transition: all .15s; }
+  .quick-chip:hover { border-color: var(--accent); color: var(--accent); transform: translateY(-1px); box-shadow: var(--shadow-sm); }
 
-  .targetrow { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
-  .targetrow select { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 7px 8px; outline: none; color: var(--text); font-size: 12.5px; }
-  .targetrow select:focus { border-color: #4a4f5c; }
-  .minibtn { border: 1px solid var(--line); background: var(--panel); color: var(--muted); border-radius: 9px; padding: 7px 10px; font-size: 12px; font-weight: 600; }
-  .minibtn:hover { color: var(--text); background: var(--panel2); }
-  .minibtn.on { background: rgba(82,201,138,.16); border-color: rgba(82,201,138,.55); color: var(--green); }
-  .minibtn.stop { background: rgba(255,107,107,.14); border-color: rgba(255,107,107,.5); color: var(--red); }
+  /* control bar */
+  .control-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+  .seg { display: inline-flex; background: var(--panel-2); border: 1px solid var(--border); border-radius: 11px; padding: 3px; gap: 2px; }
+  .seg button { border: none; background: transparent; color: var(--muted); padding: 6px 13px; border-radius: 8px;
+    font-weight: 650; font-size: 12px; transition: background .15s, color .15s; }
+  .seg button:hover { color: var(--text); }
+  .seg button.active { background: var(--panel); color: var(--accent); box-shadow: var(--shadow-sm); }
+  [data-theme="dark"] .seg button.active { background: var(--accent-soft); }
+  .seg button:disabled { opacity: .35; cursor: default; }
+  .target-wrap { margin-left: auto; display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .target-wrap select { max-width: 230px; height: 32px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--panel); padding: 0 10px; font-size: 12px; color: var(--text); outline: none; }
+  .target-wrap select:focus { border-color: var(--accent); }
+  .icon-btn { width: 32px; height: 32px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel);
+    color: var(--muted); display: grid; place-items: center; }
+  .icon-btn:hover { color: var(--accent); border-color: var(--accent); }
+  .modehint { font-size: 11.5px; color: var(--muted); margin-top: 8px; min-height: 15px; }
 
-  .disclosure { margin-top: 9px; font-size: 11.5px; color: var(--muted); line-height: 1.45; padding: 0 2px; }
-  .verified { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 10px; background: rgba(82,201,138,.14); color: var(--green); }
-  .unverified { background: rgba(240,178,74,.16); color: var(--amber); }
+  /* ================= cards ================= */
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 18px; padding: 16px 18px; box-shadow: var(--shadow-sm); }
+  .card-head { display: flex; align-items: center; gap: 9px; margin-bottom: 8px; }
+  .card-head .spacer { flex: 1; }
+  .eyebrow { font-size: 10.5px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .state-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; padding: 3px 10px;
+    border-radius: 999px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--border); }
+  .state-badge.active { background: var(--accent-soft); color: var(--accent); border-color: rgba(47, 139, 253, .28); }
+  .state-badge.done { background: var(--accent-soft-2); color: var(--accent-2); border-color: rgba(17, 181, 164, .3); }
+  .state-badge.stopped { background: rgba(230, 146, 28, .12); color: var(--amber); border-color: rgba(230, 146, 28, .3); }
+  .task-title { font-size: 16px; font-weight: 750; letter-spacing: -.01em; line-height: 1.35; }
+  .task-notes { margin-top: 9px; display: flex; flex-direction: column; gap: 2px; }
+  .note { position: relative; padding: 3px 0 3px 20px; font-size: 13px; line-height: 1.45; color: var(--text-2); }
+  .note::before { content: "✓"; position: absolute; left: 1px; top: 3px; color: var(--accent-2); font-weight: 700; font-size: 11.5px; }
+  .steps { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--border-strong); display: flex; flex-direction: column; gap: 6px; }
+  .step { display: flex; gap: 9px; align-items: flex-start; font-size: 12px; }
+  .step .mark { width: 18px; height: 18px; border-radius: 50%; flex: none; display: grid; place-items: center; font-size: 10.5px;
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--dim); margin-top: 0; }
+  .step.ok .mark { color: var(--accent-2); border-color: rgba(17, 181, 164, .35); background: var(--accent-soft-2); }
+  .step.err .mark { color: var(--red); border-color: rgba(239, 91, 99, .35); background: rgba(239, 91, 99, .1); }
+  .step.pending .mark { color: var(--accent); border-color: rgba(47, 139, 253, .35); background: var(--accent-soft); animation: pulse-dot 1.1s infinite; }
+  .step .line { font-family: Consolas, "Cascadia Mono", monospace; color: var(--text-2); word-break: break-word; line-height: 1.5; padding-top: 1px; }
+  .step.err .line { color: var(--red); }
+  .step .errtext { color: var(--red); font-size: 11px; margin-left: 5px; font-family: inherit; }
 
-  .banner { margin-top: 10px; background: rgba(255,107,71,.12); border: 1px solid rgba(255,107,71,.45); border-radius: 11px; padding: 10px 12px; display: flex; align-items: center; gap: 10px; }
-  .banner .txt { flex: 1; line-height: 1.35; }
-  .banner .txt strong { display: block; margin-bottom: 2px; }
-  .btn { border: none; border-radius: 9px; padding: 8px 14px; font-weight: 600; font-size: 12.5px; }
-  .btn.primary { background: linear-gradient(180deg, #ff7d5c, var(--accent2)); color: #fff; }
-  .btn.primary:hover { filter: brightness(1.08); }
-  .btn.ghost { background: #2c2f36; color: var(--text); }
-  .btn.ghost:hover { background: #373b44; }
-  .btn.small { padding: 6px 11px; font-size: 12px; }
+  .answer-card { position: relative; background: var(--panel); border: 1px solid rgba(47, 139, 253, .28);
+    border-radius: 18px; padding: 15px 18px; box-shadow: var(--shadow-sm); overflow: hidden; }
+  .answer-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--grad); }
+  .answer-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .answer-avatar { width: 24px; height: 24px; border-radius: 8px; background: var(--grad); display: grid; place-items: center; flex: none; }
+  .answer-avatar img { width: 15px; height: 15px; filter: brightness(0) invert(1); }
+  .answer-label { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent-2); }
+  .answer-text { font-size: 14.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; color: var(--text); }
 
-  .taskcard { margin-top: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 13px; padding: 12px 13px; }
-  .taskhead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-  .tasktitle { font-size: 15px; font-weight: 700; flex: 1; line-height: 1.3; }
-  .badge { font-size: 10.5px; padding: 2px 7px; border-radius: 999px; background: #2c2f36; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
-  .badge.active { background: rgba(255,107,71,.16); color: var(--accent); }
-  .badge.done { background: rgba(82,201,138,.15); color: var(--green); }
-  .badge.stopped { background: rgba(240,178,74,.15); color: var(--amber); }
-  .note { color: #c5c9d1; font-size: 12.5px; line-height: 1.45; padding: 3px 0 3px 18px; position: relative; }
-  .note::before { content: "✓"; position: absolute; left: 1px; top: 3px; color: var(--green); font-size: 11px; }
-  .steps { margin-top: 6px; border-top: 1px dashed #30333c; padding-top: 7px; display: flex; flex-direction: column; gap: 4px; }
-  .step { display: flex; gap: 8px; font-size: 12px; align-items: baseline; }
-  .step .mark { width: 14px; flex: none; text-align: center; color: var(--dim); }
-  .step.ok .mark { color: var(--green); }
-  .step.err .mark { color: var(--red); }
-  .step.pending .mark { color: var(--accent); }
-  .step .line { font-family: Consolas, "Cascadia Mono", monospace; color: #cfd3da; word-break: break-word; }
-  .step.err .line { color: #ffb3b3; }
-  .step .errtext { color: var(--red); font-size: 11px; margin-left: 4px; }
-  .say { margin-top: 10px; background: #2b2523; border: 1px solid rgba(255,107,71,.35); border-radius: 10px; padding: 9px 11px; line-height: 1.45; white-space: pre-wrap; }
+  .live-card { background: var(--panel); border: 1px solid var(--border); border-radius: 18px; padding: 14px 18px; box-shadow: var(--shadow-sm); }
+  .live-line { display: flex; gap: 9px; font-size: 12.5px; line-height: 1.5; padding: 4px 0; }
+  .live-line .who { flex: none; width: 62px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding-top: 2px; }
+  .live-line.agent .who { color: var(--accent-2); }
+  .live-line .txt { color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
 
-  #entries { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
-  .entry { padding: 8px 11px; border-radius: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; font-size: 12.5px; }
-  .entry.user { background: #2b303b; align-self: flex-end; max-width: 88%; }
-  .entry.say { background: #23262d; border: 1px solid #30333c; }
-  .entry.error { background: rgba(255,107,107,.1); border: 1px solid rgba(255,107,107,.35); color: #ffc2c2; }
-  .entry.system { color: var(--muted); font-size: 11.5px; padding: 2px 4px; }
-  .entry.log { color: var(--dim); font-size: 11px; font-family: Consolas, monospace; padding: 1px 4px; }
+  .banner { background: var(--accent-soft); border: 1px solid rgba(47, 139, 253, .35); border-radius: 16px;
+    padding: 12px 14px; display: flex; align-items: center; gap: 10px; }
+  .banner .txt { flex: 1; font-size: 13px; line-height: 1.4; }
+  .banner .txt strong { display: block; font-size: 10.5px; color: var(--accent); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 3px; }
+  .btn { border: none; border-radius: 11px; padding: 9px 16px; font-weight: 650; font-size: 12.5px; transition: filter .12s, background .12s; }
+  .btn.primary { background: var(--grad); color: #fff; box-shadow: 0 5px 14px rgba(47, 139, 253, .24); }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn.ghost { background: var(--panel-2); color: var(--text-2); border: 1px solid var(--border); }
+  .btn.ghost:hover { color: var(--text); border-color: var(--border-strong); }
+  .btn.small { padding: 6px 12px; font-size: 12px; }
 
-  #liveArea { margin-top: 10px; background: #1d2422; border: 1px solid rgba(82,201,138,.35); border-radius: 11px; padding: 9px 11px; }
-  .livehead { display: flex; align-items: center; gap: 7px; color: var(--green); font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 5px; }
-  .transcript { font-size: 12.5px; line-height: 1.45; margin-top: 3px; }
-  .transcript .who { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; margin-right: 5px; }
-  .transcript.user .text { color: #dfe3ea; }
-  .transcript.agent .text { color: #b9e6cf; }
+  .welcome { text-align: center; padding: 18px 16px 8px; }
+  .welcome h2 { margin: 0 0 6px; font-size: 19px; font-weight: 800; letter-spacing: -.02em; }
+  .welcome p { margin: 0 auto; max-width: 440px; color: var(--muted); font-size: 12.5px; line-height: 1.55; }
 
-  #notes { margin-top: 12px; display: flex; flex-direction: column; gap: 4px; }
-  .bnote { font-size: 11.5px; color: var(--amber); line-height: 1.4; }
-  .berr { font-size: 11.5px; color: var(--red); line-height: 1.4; white-space: pre-wrap; }
+  .activity-card { background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 12px 16px; box-shadow: var(--shadow-sm); }
+  .activity-row { display: flex; gap: 9px; align-items: flex-start; padding: 4px 0; font-size: 12px; line-height: 1.45; color: var(--text-2); }
+  .activity-row .ar-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--dim); margin-top: 6px; flex: none; }
+  .activity-row.user .ar-dot { background: var(--accent); }
+  .activity-row.error .ar-dot { background: var(--red); }
+  .activity-row.error { color: var(--red); }
+  .activity-row.log { color: var(--dim); font-family: Consolas, monospace; font-size: 11px; }
+  .activity-row.system { color: var(--muted); }
+  .activity-row .ar-text { white-space: pre-wrap; word-break: break-word; }
+  .activity-more { font-size: 11.5px; color: var(--muted); padding: 4px 0 0 15px; }
 
-  /* ---- onboarding ---- */
-  #onboarding { height: 100%; margin: -12px -14px -18px; display: flex; flex-direction: column; }
-  .hero { height: 190px; flex: none; background: linear-gradient(160deg, #9db8ef 0%, #c9b6e6 38%, #f2b596 100%);
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: #17181c; }
-  .hero img { width: 64px; height: 64px; filter: drop-shadow(0 4px 10px rgba(0,0,0,.18)); }
-  .hero .title { font-size: 24px; font-weight: 800; letter-spacing: .01em; }
-  .hero .sub { font-size: 12.5px; color: #2c3038; font-weight: 500; opacity: .85; }
-  .onbbody { flex: 1; overflow-y: auto; padding: 16px 20px 20px; }
-  .dots { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11.5px; margin-bottom: 12px; }
-  .dots .d { width: 14px; height: 3px; border-radius: 2px; background: #3a3e48; }
-  .dots .d.on { background: var(--accent); width: 22px; }
-  h2 { margin: 0 0 8px; font-size: 19px; letter-spacing: -.01em; }
-  p { margin: 0 0 10px; line-height: 1.5; color: #cfd3da; }
-  .muted { color: var(--muted); font-size: 12px; }
+  .foot-line { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); padding: 2px 4px; flex-wrap: wrap; }
+  .foot-line .grow { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .verified { flex: none; display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 10px; font-weight: 650;
+    background: var(--accent-soft-2); color: var(--accent-2); }
+  .verified.warn { background: rgba(230, 146, 28, .14); color: var(--amber); }
+  .foot-note { color: var(--amber); max-width: 46%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .foot-note.err { color: var(--red); }
+
+  /* ================= history ================= */
+  .page-head { display: flex; align-items: center; gap: 10px; padding: 2px 2px 0; }
+  .page-head h2 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -.02em; }
+  .page-head .count { font-size: 12px; font-weight: 650; color: var(--muted); background: var(--panel); border: 1px solid var(--border);
+    border-radius: 999px; padding: 3px 10px; }
+  .hist-list { display: flex; flex-direction: column; gap: 10px; }
+  .hist-item { background: var(--panel); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-sm); overflow: hidden; }
+  .hist-item summary { list-style: none; cursor: pointer; padding: 13px 16px; display: flex; align-items: center; gap: 10px; }
+  .hist-item summary::-webkit-details-marker { display: none; }
+  .hist-item summary:hover { background: var(--panel-2); }
+  .hist-caret { color: var(--muted); transition: transform .15s; flex: none; }
+  .hist-item[open] .hist-caret { transform: rotate(90deg); }
+  .hist-title { flex: 1; font-weight: 650; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hist-body { padding: 2px 16px 14px 41px; }
+  .empty-page { text-align: center; padding: 60px 20px; color: var(--muted); }
+  .empty-page .big { width: 64px; height: 64px; border-radius: 20px; background: var(--grad-soft); display: grid; place-items: center;
+    margin: 0 auto 14px; color: var(--accent); }
+  .empty-page h3 { margin: 0 0 5px; font-size: 16px; color: var(--text); font-weight: 750; }
+  .empty-page p { margin: 0; font-size: 12.5px; }
+
+  /* ================= settings ================= */
+  .set-card { background: var(--panel); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow-sm);
+    display: flex; overflow: hidden; min-height: 430px; }
+  .set-nav { width: 176px; flex: none; background: var(--panel-2); border-right: 1px solid var(--border); padding: 14px 10px; display: flex; flex-direction: column; gap: 3px; }
+  .set-tab { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 10px; border: none;
+    background: transparent; color: var(--text-2); font-weight: 650; font-size: 12.5px; text-align: left; }
+  .set-tab:hover { background: var(--panel); }
+  .set-tab.active { background: var(--panel); color: var(--accent); box-shadow: var(--shadow-sm); }
+  .set-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .set-content { flex: 1; padding: 18px 22px 8px; }
+  .pane { display: none; }
+  .pane.active { display: block; }
+  .pane h4 { margin: 0 0 4px; font-size: 16px; font-weight: 800; letter-spacing: -.01em; }
+  .pane .sub { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+  .field { margin-top: 12px; }
+  .field > label, label.fld { display: block; font-size: 12px; font-weight: 650; color: var(--text-2); margin: 0 0 5px; }
+  input[type=text], input[type=password], select { width: 100%; height: 40px; background: var(--panel-2);
+    border: 1px solid var(--border-strong); border-radius: 11px; padding: 0 12px; outline: none; color: var(--text);
+    transition: border-color .15s, box-shadow .15s, background .15s; }
+  input[type=text]:focus, input[type=password]:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); background: var(--panel); }
+  .key-label { display: flex; align-items: center; justify-content: space-between; }
+  .linkbtn { border: none; background: transparent; color: var(--accent); padding: 0; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+  .linkbtn:hover { text-decoration: underline; }
+  .hint { font-size: 11.5px; color: var(--muted); margin-top: 5px; }
+  .savedTag { display: inline-block; margin-left: 6px; padding: 1px 7px; font-size: 10px; font-weight: 650; border-radius: 999px;
+    background: var(--accent-soft-2); color: var(--accent-2); }
+  .sec-label { margin: 16px 0 4px; font-size: 10.5px; font-weight: 750; color: var(--muted); text-transform: uppercase; letter-spacing: .07em; }
+  .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0;
+    border-bottom: 1px solid var(--border); cursor: pointer; }
+  .switch-row:last-child { border-bottom: none; }
+  .switch-row b { display: block; font-size: 12.5px; font-weight: 650; color: var(--text); }
+  .switch-row small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 2px; line-height: 1.35; }
+  input.switch { appearance: none; -webkit-appearance: none; width: 40px; height: 22px; border-radius: 999px;
+    background: var(--border-strong); position: relative; cursor: pointer; flex: none; transition: background .18s; margin: 0; }
+  input.switch::after { content: ""; position: absolute; width: 18px; height: 18px; border-radius: 50%; background: #fff;
+    left: 2px; top: 2px; transition: transform .18s; box-shadow: 0 1px 4px rgba(0, 0, 0, .22); }
+  input.switch:checked { background: var(--accent); }
+  input.switch:checked::after { transform: translateX(18px); }
+  .set-foot { flex: none; display: flex; justify-content: flex-end; gap: 9px; padding: 12px 20px; border-top: 1px solid var(--border); background: var(--panel); }
+
+  /* ================= onboarding ================= */
+  .onboarding { flex: 1; min-height: 0; display: flex; background: var(--bg); }
+  .hero-panel { flex: 0 0 40%; position: relative; overflow: hidden; padding: 42px 38px; display: flex; flex-direction: column;
+    color: #fff; background: var(--grad); }
+  .hero-panel::before { content: ""; position: absolute; width: 420px; height: 420px; border-radius: 50%;
+    background: rgba(255, 255, 255, .14); right: -140px; top: -120px; }
+  .hero-panel::after { content: ""; position: absolute; width: 300px; height: 300px; border-radius: 50%;
+    background: rgba(255, 255, 255, .12); left: -110px; bottom: -110px; }
+  .hero-brand { display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 800; position: relative; z-index: 1; }
+  .hero-brand img { width: 34px; height: 34px; filter: brightness(0) invert(1); }
+  .hero-copy { margin: auto 0; position: relative; z-index: 1; }
+  .hero-copy h1 { margin: 0 0 13px; font-size: 36px; line-height: 1.12; font-weight: 850; letter-spacing: -.03em; }
+  .hero-copy p { margin: 0 0 24px; font-size: 14px; line-height: 1.6; color: rgba(255, 255, 255, .92); max-width: 400px; }
+  .hero-feat { display: flex; flex-direction: column; gap: 10px; }
+  .hero-feat div { display: flex; align-items: center; gap: 10px; font-size: 12.5px; font-weight: 550;
+    background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .2); border-radius: 13px; padding: 10px 13px; }
+  .hero-feat svg { width: 17px; height: 17px; flex: none; }
+  .hero-foot { position: relative; z-index: 1; font-size: 11.5px; color: rgba(255, 255, 255, .82); }
+  .onb-panel { flex: 1; display: flex; align-items: center; justify-content: center; padding: 26px 36px; min-width: 0; overflow-y: auto; }
+  .onb-box { width: 100%; max-width: 450px; }
+  .dots { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11.5px; font-weight: 600; margin-bottom: 14px; }
+  .dots .d { width: 22px; height: 4px; border-radius: 2px; background: var(--border-strong); transition: background .2s; }
+  .dots .d.on { background: var(--grad); }
+  .dots span:last-child { margin-left: 5px; }
+  .onb-box h2 { margin: 0 0 8px; font-size: 24px; font-weight: 800; letter-spacing: -.02em; }
+  .onb-box p { margin: 0 0 12px; line-height: 1.55; color: var(--text-2); font-size: 13px; }
+  .muted { color: var(--muted); font-size: 12.5px; }
   .small { font-size: 11.5px; }
-  .ticks { margin: 6px 0 12px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
-  .ticks li { position: relative; padding-left: 20px; color: #cfd3da; line-height: 1.4; font-size: 12.5px; }
-  .ticks li::before { content: "✓"; position: absolute; left: 1px; color: var(--accent); font-weight: 700; }
-  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
-  input[type=text], input[type=password], select { width: 100%; background: #101114; border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; outline: none; color: var(--text); }
-  input:focus, select:focus { border-color: #565c6b; }
-  .chips { display: flex; flex-wrap: wrap; gap: 7px; margin: 4px 0 8px; }
-  .chipbtn { border: 1px solid var(--line); background: #202228; color: #cfd3da; border-radius: 999px; padding: 6px 12px; font-weight: 600; font-size: 12.5px; }
-  .chipbtn.active { border-color: var(--accent); background: rgba(255,107,71,.16); color: #ffb39f; }
-  .hint { font-size: 11.5px; color: var(--dim); margin-top: 4px; }
-  .savedTag { display: inline-block; margin-left: 6px; padding: 1px 6px; font-size: 10px; border-radius: 999px; background: rgba(82,201,138,.15); color: var(--green); }
+  .ticks { margin: 9px 0 14px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+  .ticks li { position: relative; padding-left: 24px; color: var(--text-2); line-height: 1.45; font-size: 13px; }
+  .ticks li::before { content: "✓"; position: absolute; left: 0; top: 0; width: 17px; height: 17px; border-radius: 50%;
+    background: var(--accent-soft-2); color: var(--accent-2); display: grid; place-items: center; font-size: 10px; font-weight: 800; }
+  .chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 6px 0 4px; }
+  .chipbtn { border: 1px solid var(--border-strong); background: var(--panel); color: var(--text-2); border-radius: 12px;
+    padding: 10px 8px; font-weight: 650; font-size: 12.5px; text-align: center; transition: all .15s; }
+  .chipbtn:hover { border-color: var(--accent); color: var(--accent); }
+  .chipbtn.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
   .onbrow { display: flex; justify-content: space-between; gap: 10px; margin-top: 16px; }
+  .onbrow .btn { padding: 10px 22px; font-size: 13px; border-radius: 12px; }
   .err { color: var(--red); font-size: 12px; margin-top: 8px; min-height: 15px; }
-  .consentbox { background: var(--panel); border: 1px solid var(--line); border-radius: 11px; padding: 11px 13px 4px; margin: 10px 0; }
-  .consentbox strong { font-size: 12.5px; }
-  .check { display: flex; align-items: flex-start; gap: 8px; color: #d6d9df; font-size: 12.5px; line-height: 1.4; margin-top: 10px; cursor: pointer; }
-  .check input { margin-top: 2px; accent-color: var(--accent); }
+  .consentbox { background: var(--panel-2); border: 1px solid var(--border); border-radius: 15px; padding: 12px 15px 3px; margin: 10px 0; }
+  .consentbox strong { font-size: 12.5px; color: var(--text); }
+  .check { display: flex; align-items: flex-start; gap: 9px; color: var(--text-2); font-size: 12.5px; line-height: 1.45; margin-top: 10px; cursor: pointer; }
+  .check input { margin-top: 2px; accent-color: var(--accent); width: 15px; height: 15px; }
 
-  /* ---- modals ---- */
-  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.62); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
-  .card { width: 100%; max-width: 372px; max-height: calc(100vh - 32px); overflow-y: auto; background: #1e2026; border: 1px solid var(--line); border-radius: 14px; padding: 16px 16px 14px; box-shadow: 0 18px 50px rgba(0,0,0,.5); }
-  .card h3 { margin: 0 0 4px; font-size: 16px; }
-  .card .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-  .card label { margin-top: 9px; }
-  .sec { margin-top: 14px; padding-top: 11px; border-top: 1px solid var(--line); }
-  .sec h4 { margin: 0 0 2px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
-  .toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; font-size: 12.5px; color: #d6d9df; cursor: pointer; margin: 0; }
-  .toggle input { accent-color: var(--accent); width: 15px; height: 15px; }
-  .linkbtn { border: none; background: transparent; color: var(--accent); padding: 0; font-size: 11.5px; text-decoration: underline; cursor: pointer; }
-  .recipients { margin: 8px 0 2px; padding-left: 18px; color: #ffd0c3; }
-  .recipients li { margin: 3px 0; }
+  /* ================= modal dialogs ================= */
+  .modal { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); backdrop-filter: blur(5px);
+    display: flex; align-items: center; justify-content: center; z-index: 60; padding: 20px; }
+  .dialog { width: 100%; max-width: 420px; max-height: calc(100vh - 40px); overflow-y: auto; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 18px; padding: 22px; box-shadow: var(--shadow); }
+  .dialog h3 { margin: 0 0 6px; font-size: 18px; font-weight: 800; letter-spacing: -.01em; }
+  .dialog .row { display: flex; justify-content: flex-end; gap: 9px; margin-top: 16px; }
+  .card-icon { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; margin-bottom: 12px;
+    background: var(--accent-soft); color: var(--accent); }
+  .card-icon.warn { background: rgba(239, 91, 99, .12); color: var(--red); }
+  .recipients { margin: 10px 0 2px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+  .recipients li { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 11px;
+    font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+  .dialog-text { margin: 0; color: var(--text-2); line-height: 1.55; font-size: 13px; }
+  .dialog-note { margin: 10px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+
+  @keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+  @keyframes micpulse { 0%, 100% { box-shadow: 0 0 0 0 var(--accent-soft-2); } 50% { box-shadow: 0 0 0 5px var(--accent-soft-2); } }
 </style>
 </head>
-<body>
+<body data-theme="light">
 <div id="app">
-  <header id="bar">
-    <div class="brand"><img id="logo" alt=""><span>Freefall</span></div>
-    <div class="status"><span id="dot" class="dot"></span><span id="statusText">Starting…</span></div>
-    <button class="iconbtn" id="btnSettings" title="Settings">&#9881;</button>
-    <button class="iconbtn" id="btnClose" title="Close to tray">&#10005;</button>
+  <header id="titlebar">
+    <div class="tb-brand"><img id="logo" class="brand-logo" alt=""><span class="brand-name">Freefall</span><span class="brand-tag">Windows</span></div>
+    <div class="tb-spacer"></div>
+    <div class="status-pill"><span id="dot" class="dot"></span><span id="statusText">Starting…</span></div>
+    <div class="win-btns">
+      <button class="winbtn" id="btnMin" title="Minimize"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
+      <button class="winbtn close" id="btnClose" title="Close to tray"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
   </header>
-  <main id="main">
-    <!-- Onboarding -->
-    <section id="onboarding" class="hidden">
-      <div class="hero">
-        <img id="onbLogo" alt="">
-        <div class="title">Freefall</div>
-        <div class="sub">Talk, it clicks. Your screen agent for Windows.</div>
-      </div>
-      <div class="onbbody">
-        <div class="dots"><span class="d" id="d1"></span><span class="d" id="d2"></span><span class="d" id="d3"></span><span id="onbStepText">Step 1 of 3</span></div>
 
+  <!-- Onboarding -->
+  <section id="onboarding" class="onboarding hidden">
+    <div class="hero-panel">
+      <div class="hero-brand"><img id="onbLogo" alt=""><span>Freefall</span></div>
+      <div class="hero-copy">
+        <h1>Talk, it clicks.</h1>
+        <p>Your open-source screen agent for Windows. Freefall understands what you ask, sees your screen and acts in your apps — with any model you choose.</p>
+        <div class="hero-feat">
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg><span>Push to talk, or type — it acts while you speak</span></div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 20h8M12 18v2"/></svg><span>Background mode works inside one app, pointer untouched</span></div>
+          <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg><span>Safety gate, confirmations, Esc twice — always in control</span></div>
+        </div>
+      </div>
+      <div class="hero-foot">Open source · MIT · Your keys stay on this PC</div>
+    </div>
+    <div class="onb-panel">
+      <div class="onb-box">
+        <div class="dots"><span class="d" id="d1"></span><span class="d" id="d2"></span><span class="d" id="d3"></span><span id="onbStepText">Step 1 of 3</span></div>
         <div id="onbStep1">
-          <h2>See it work first</h2>
-          <p>Freefall streams your screen, understands what you ask, and acts in your apps: it clicks, types and scrolls. You can stop it at any time with Esc twice.</p>
+          <h2>An agent, not another chat</h2>
+          <p>Freefall works in the background as your screen companion. Give it a task; it plans the steps, acts in your apps, and shows you exactly what it did. Esc twice stops everything.</p>
           <ul class="ticks">
             <li>Background mode acts inside one app while your pointer stays put</li>
             <li>Every action passes the safety gate on this computer</li>
@@ -207,14 +418,12 @@
           </ul>
           <div class="onbrow"><span></span><button class="btn primary" id="onbNext1">Get started</button></div>
         </div>
-
         <div id="onbStep2" class="hidden">
           <h2>Pick a model</h2>
           <p class="muted">Any provider works. Your key goes to the Windows Credential Manager and is handed only to the brain on this PC.</p>
           <div id="onbProviders" class="chips"></div>
-          <label>Model</label>
-          <input id="onbModel" type="text" autocomplete="off" spellcheck="false">
-          <div id="onbKeyWrap">
+          <div class="field"><label>Model</label><input id="onbModel" type="text" autocomplete="off" spellcheck="false"></div>
+          <div id="onbKeyWrap" class="field">
             <label>API key <span id="onbKeySaved" class="savedTag hidden">saved</span></label>
             <input id="onbKey" type="password" autocomplete="off" spellcheck="false">
             <div id="onbHint" class="hint"></div>
@@ -222,7 +431,6 @@
           <div class="err" id="onbErr"></div>
           <div class="onbrow"><button class="btn ghost" id="onbBack2">Back</button><button class="btn primary" id="onbNext2">Continue</button></div>
         </div>
-
         <div id="onbStep3" class="hidden">
           <h2>What leaves your computer</h2>
           <p id="onbDisclosure" class="muted"></p>
@@ -240,59 +448,119 @@
           <div class="onbrow"><button class="btn ghost" id="onbBack3">Back</button><button class="btn primary" id="onbFinish">Start Freefall</button></div>
         </div>
       </div>
-    </section>
+    </div>
+  </section>
 
-    <!-- Home -->
-    <section id="home" class="hidden">
-      <div class="inputcard">
-        <button class="micbtn" id="micBtn" title="Hold to talk">&nbsp;&#127908;</button>
-        <input id="cmdInput" placeholder="Ask Freefall to do something" autocomplete="off" spellcheck="false">
-        <span class="chip" id="hotkeyChip">Ctrl+Alt+Space</span>
-        <button class="sendbtn" id="sendBtn" title="Send">&#10148;</button>
+  <!-- Workspace: slim rail + agent pages (no chat) -->
+  <div id="workspace" class="workspace hidden">
+    <nav class="rail">
+      <button class="rail-btn active" id="navHome" title="Assistant">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="m8.5 11.5 2 2 4.5-4.5"/></svg>
+      </button>
+      <button class="rail-btn" id="navHistory" title="History">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      </button>
+      <button class="rail-btn" id="navSettings" title="Settings">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5h.1a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1h.2a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+      </button>
+      <div class="rail-spacer"></div>
+      <button class="rail-btn" id="themeBtn" title="Toggle light / dark theme">
+        <svg class="theme-ic ic-sun" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <svg class="theme-ic ic-moon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+      </button>
+      <div class="rail-avatar" title="Freefall"><img id="railLogo" alt=""></div>
+    </nav>
+
+    <main class="content">
+      <!-- Assistant dashboard -->
+      <div id="viewHome" class="page">
+        <section class="hero-card">
+          <div class="hero-top">
+            <div class="hero-avatar"><img id="heroLogo" alt=""></div>
+            <div class="hero-titles">
+              <div class="hero-title">Freefall <span class="badge" id="heroModeBadge">Dry-run</span></div>
+              <div class="hero-sub" id="heroSub">Waiting for you</div>
+            </div>
+            <div class="hero-actions">
+              <button class="pill-btn live" id="liveBtn"><span class="live-dot"></span>Live</button>
+              <button class="pill-btn stop hidden" id="stopBtn">■ Stop</button>
+            </div>
+          </div>
+          <div class="composer" id="composerBox">
+            <button id="micBtn" class="mic-btn" title="Hold to talk">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg>
+            </button>
+            <input id="cmdInput" placeholder="Ask Freefall to do something…" autocomplete="off" spellcheck="false">
+            <span class="hotkey" id="hotkeyChip">Ctrl+Alt+Space</span>
+            <button id="sendBtn" class="send-btn" title="Send"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/></svg></button>
+          </div>
+          <div class="quick-row" id="quickRow">
+            <button class="quick-chip" data-act="quick" data-text="scroll down">Scroll down</button>
+            <button class="quick-chip" data-act="quick" data-text="open Notepad and type hello">Open Notepad and type hello</button>
+            <button class="quick-chip" data-act="quick" data-text="what is on my screen?">What is on my screen?</button>
+          </div>
+          <div class="control-row">
+            <div class="seg" id="modes">
+              <button data-act="mode" data-mode="dry-run">Dry-run</button>
+              <button data-act="mode" data-mode="background">Background</button>
+              <button data-act="mode" data-mode="drive">Drive</button>
+              <button data-act="mode" data-mode="guide">Guide</button>
+            </div>
+            <div class="target-wrap">
+              <select id="appSelect" title="Target app (Private mode)"></select>
+              <button class="icon-btn" id="refreshApps" title="Refresh the app list"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg></button>
+            </div>
+          </div>
+          <div class="modehint" id="modeDesc"></div>
+        </section>
+
+        <div id="confirmBanner" class="banner hidden"></div>
+        <div id="welcomeBox" class="welcome hidden">
+          <h2>Ready when you are</h2>
+          <p>Type a request or hold the talk shortcut. Freefall plans the steps, acts in your apps, and keeps you in control with confirmations and Esc twice.</p>
+        </div>
+        <div id="taskCard"></div>
+        <div id="answerCard"></div>
+        <div id="liveCard"></div>
+        <div id="activityCard"></div>
+        <div class="foot-line">
+          <span id="disclosure" class="grow"></span>
+          <span id="verifiedChip" class="verified hidden"></span>
+          <span id="notesInline" class="foot-note"></span>
+        </div>
       </div>
 
-      <div class="modes" id="modes">
-        <button data-act="mode" data-mode="dry-run">Dry-run</button>
-        <button data-act="mode" data-mode="background">Background</button>
-        <button data-act="mode" data-mode="drive">Drive</button>
-        <button data-act="mode" data-mode="guide">Guide</button>
-      </div>
-      <div class="modedesc" id="modeDesc"></div>
-
-      <div class="targetrow">
-        <select id="appSelect" title="Target app (Private mode)"></select>
-        <button class="minibtn" id="refreshApps" title="Refresh the app list">&#8635;</button>
-        <button class="minibtn" id="liveBtn">Live</button>
-        <button class="minibtn stop hidden" id="stopBtn">&#9632; Stop</button>
+      <!-- History -->
+      <div id="viewHistory" class="page hidden">
+        <div class="page-head"><h2>History</h2><span class="count" id="histCount">0 tasks</span></div>
+        <div id="histList" class="hist-list"></div>
       </div>
 
-      <div class="disclosure" id="disclosure"></div>
-      <div id="liveArea" class="hidden"></div>
-      <div id="confirmBanner" class="banner hidden"></div>
-      <div id="taskCard"></div>
-      <div id="entries"></div>
-      <div id="notes"></div>
-    </section>
-  </main>
+      <!-- Settings -->
+      <div id="viewSettings" class="page hidden">
+        <div class="page-head"><h2>Settings</h2></div>
+        <div id="settingsMount"></div>
+      </div>
+    </main>
+  </div>
 </div>
 
-<!-- Settings modal (filled on open) -->
-<div id="modalSettings" class="modal hidden"></div>
-<!-- Consent for new hosted recipients -->
 <div id="modalConsent" class="modal hidden"></div>
-<!-- Drive consent -->
 <div id="modalDrive" class="modal hidden"></div>
 
 <script>
 'use strict';
-window.onerror = function (m, src, line, col) { try { window.ipc.postMessage(JSON.stringify({ cmd: 'jserror', message: String(m) + ' @' + src + ':' + line + ':' + col })); } catch (e) {} };
+window.onerror = function (m, src, line, col) {
+  try { window.ipc.postMessage(JSON.stringify({ cmd: 'jserror', message: String(m) + ' @' + src + ':' + line + ':' + col })); } catch (e) {}
+};
 const $ = (id) => document.getElementById(id);
 let S = null;
+let view = 'home';
+let settingsMounted = false;
 let lastAppsSig = '';
 let onbInit = false;
 let onbStep = 1;
 let onbProvider = 'demo';
-let modalSettingsOpen = false;
 let modalDriveMode = null;
 
 function esc(s) {
@@ -300,9 +568,7 @@ function esc(s) {
 }
 function sendIpc(o) { window.ipc.postMessage(JSON.stringify(o)); }
 
-window.__ff = {
-  state(s) { S = s; render(); },
-};
+window.__ff = { state(s) { S = s; render(); } };
 
 const MODE_DESC = {
   'dry-run': 'Plans every step on your real screen and shows what it would do. Nothing is clicked or typed.',
@@ -310,7 +576,19 @@ const MODE_DESC = {
   'drive': 'Uses your real mouse and keyboard.',
   'guide': 'Explains, points and draws. Never acts.',
 };
-const STATE_LABEL = { active: 'working', queued: 'queued', done: 'done', stopped: 'stopped' };
+const STATE_LABEL = { active: 'Working', queued: 'Queued', done: 'Done', stopped: 'Stopped' };
+
+/* ---------------- theme ---------------- */
+(function initTheme() {
+  let t = 'light';
+  try { t = localStorage.getItem('ff-theme') || 'light'; } catch (e) {}
+  document.body.dataset.theme = t;
+})();
+function toggleTheme() {
+  const t = document.body.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.body.dataset.theme = t;
+  try { localStorage.setItem('ff-theme', t); } catch (e) {}
+}
 
 function headerStatus() {
   if (!S) return { text: 'Starting…', cls: 'amber' };
@@ -330,21 +608,46 @@ function render() {
   $('statusText').textContent = st.text;
   $('logo').src = S.icon || '';
   $('onbLogo').src = S.icon || '';
+  $('railLogo').src = S.icon || '';
+  $('heroLogo').src = S.icon || '';
   $('hotkeyChip').textContent = S.hotkey || 'Ctrl+Alt+Space';
 
   const onboard = !S.settings.onboarded;
+  document.body.classList.toggle('onboarding-mode', onboard);
   $('onboarding').classList.toggle('hidden', !onboard);
-  $('home').classList.toggle('hidden', onboard);
+  $('workspace').classList.toggle('hidden', onboard);
   renderConsent();
   if (onboard) { renderOnboarding(); return; }
-  renderHome();
+  renderWorkspace();
+}
+
+/* ---------------- workspace ---------------- */
+function currentTask() {
+  const all = S.tasks || [];
+  if (S.current_task != null) {
+    const t = all.find((x) => String(x.id) === String(S.current_task));
+    if (t) return t;
+  }
+  const busy = all.filter((x) => x.state === 'active' || x.state === 'queued');
+  if (busy.length) return busy[busy.length - 1];
+  return all.length ? all[all.length - 1] : null;
+}
+
+function renderWorkspace() {
+  // rail active state + view visibility
+  $('navHome').classList.toggle('active', view === 'home');
+  $('navHistory').classList.toggle('active', view === 'history');
+  $('navSettings').classList.toggle('active', view === 'settings');
+  $('viewHome').classList.toggle('hidden', view !== 'home');
+  $('viewHistory').classList.toggle('hidden', view !== 'history');
+  $('viewSettings').classList.toggle('hidden', view !== 'settings');
+
+  if (view === 'home') renderHome();
+  if (view === 'history') renderHistory();
+  if (view === 'settings') renderSettingsMeta();
 }
 
 function renderHome() {
-  const main = $('main');
-  const nearBottom = main.scrollHeight - main.scrollTop - main.clientHeight < 90;
-
-  // Modes
   const mode = S.settings.mode || 'dry-run';
   const scripted = S.settings.spec && S.settings.spec.startsWith('fake:');
   document.querySelectorAll('#modes button').forEach((b) => {
@@ -355,11 +658,11 @@ function renderHome() {
     b.title = locked ? 'The Demo model plans in dry-run only' : '';
   });
   $('modeDesc').textContent = MODE_DESC[mode] || '';
+  $('heroModeBadge').textContent = (mode.charAt(0).toUpperCase() + mode.slice(1));
 
-  // Target app picker
-  const sig = JSON.stringify([S.apps.map((a) => [a.exe, a.title]), S.settings.private_app, S.apps_loaded]);
-  if (sig !== lastAppsSig) {
-    lastAppsSig = sig;
+  const appSig = JSON.stringify([S.apps.map((a) => [a.exe, a.title]), S.settings.private_app, S.apps_loaded]);
+  if (appSig !== lastAppsSig) {
+    lastAppsSig = appSig;
     const sel = $('appSelect');
     let opts = '<option value="">Full screen (all windows)</option>';
     const cur = S.settings.private_app || '';
@@ -373,91 +676,271 @@ function renderHome() {
     sel.value = cur;
   }
 
-  // Live / Stop
-  $('liveBtn').classList.toggle('on', !!S.live.on);
-  $('liveBtn').disabled = !S.mic_available && !S.live.on;
+  const liveOn = !!S.live.on;
+  const busy = S.session.phase === 'busy' || liveOn || S.ptt.recording;
+  $('liveBtn').classList.toggle('on', liveOn);
+  $('liveBtn').disabled = !S.mic_available && !liveOn;
   $('liveBtn').title = S.mic_available ? 'Always-on live voice (uses the microphone)' : 'No microphone found';
-  const busy = S.session.phase === 'busy' || S.live.on || S.ptt.recording;
   $('stopBtn').classList.toggle('hidden', !busy);
   $('micBtn').classList.toggle('recording', !!S.ptt.recording);
   $('micBtn').disabled = !S.mic_available;
+  $('composerBox').classList.toggle('recording', !!S.ptt.recording);
 
-  // Disclosure
-  let disc = esc(S.disclosure || '');
-  if (S.session.detail) disc += (disc ? ' · ' : '') + esc(S.session.detail);
-  const verified = S.session.verified
-    ? '<span class="verified">brain verified</span>'
-    : (S.brain.state === 'ready' ? '<span class="verified unverified">brain not verified</span>' : '');
-  $('disclosure').innerHTML = disc + verified;
+  let sub;
+  if (S.ptt.recording) sub = 'Listening… release the shortcut to send';
+  else if (liveOn) sub = 'Live voice' + (S.live.provider ? ' · ' + S.live.provider : '') + ' · on';
+  else if (S.session.phase === 'busy') sub = 'Working on your request…';
+  else if (S.brain.state === 'starting') sub = 'Starting the brain…';
+  else if (S.brain.state === 'error') sub = 'The brain is not available';
+  else if (!S.session.verified) sub = 'Connected · brain not verified';
+  else sub = 'Waiting for you · ready when you are';
+  $('heroSub').textContent = sub;
 
-  // Confirmation banner (in addition to the floating card)
+  // confirm banner
   const cb = $('confirmBanner');
   if (S.confirm) {
     cb.classList.remove('hidden');
     cb.innerHTML = `<div class="txt"><strong>Confirmation needed</strong>${esc(S.confirm.summary)}</div>
       <button class="btn ghost small" data-act="confirm" data-id="${esc(S.confirm.id)}" data-ok="0">Cancel</button>
       <button class="btn primary small" data-act="confirm" data-id="${esc(S.confirm.id)}" data-ok="1">Approve</button>`;
-  } else {
-    cb.classList.add('hidden');
-    cb.innerHTML = '';
-  }
+  } else { cb.classList.add('hidden'); cb.innerHTML = ''; }
 
-  // Live transcripts
-  const la = $('liveArea');
-  if (S.live.on || S.transcripts.length > 0) {
-    la.classList.remove('hidden');
-    let h = `<div class="livehead"><span class="dot ${S.live.on ? 'green' : 'amber'}"></span>${S.live.on ? 'Live voice on' : 'Live voice'}</div>`;
-    for (const t of S.transcripts.slice(-8)) {
-      h += `<div class="transcript ${esc(t.role)}"><span class="who">${t.role === 'user' ? 'You' : 'Freefall'}</span><span class="text">${esc(t.text)}</span></div>`;
-    }
-    if (S.live.error) h += `<div class="transcript"><span class="text" style="color:var(--red)">${esc(S.live.error)}</span></div>`;
-    la.innerHTML = h;
-  } else { la.classList.add('hidden'); la.innerHTML = ''; }
-
-  // Task card
-  const tc = $('taskCard');
-  let task = null;
-  if (S.current_task) task = S.tasks.find((t) => String(t.id) === String(S.current_task));
-  if (!task && S.tasks.length && (S.steps.length || S.say)) task = S.tasks[S.tasks.length - 1];
+  // active task card
+  const active = currentTask();
+  const latestId = S.tasks && S.tasks.length ? String(S.tasks[S.tasks.length - 1].id) : null;
+  const taskEl = $('taskCard');
   let th = '';
-  if (task || S.steps.length || S.say) {
-    const title = task ? task.title : (S.entries.filter((e) => e.role === 'user').slice(-1)[0] || {}).text || '';
-    const state = task ? task.state : (S.session.phase === 'busy' ? 'active' : 'done');
-    th += `<div class="taskcard"><div class="taskhead"><div class="tasktitle">${esc(title)}</div><span class="badge ${esc(state)}">${esc(STATE_LABEL[state] || state)}</span></div>`;
-    const notes = task && Array.isArray(task.notes) ? task.notes : [];
-    for (const n of notes) th += `<div class="note">${esc(n)}</div>`;
-    if (S.steps.length) {
+  if (active) {
+    const cls = active.state || 'done';
+    const notes = Array.isArray(active.notes) ? active.notes : [];
+    const isLatest = String(active.id) === latestId;
+    const steps = isLatest ? (S.steps || []) : [];
+    th += `<div class="card"><div class="card-head"><span class="eyebrow">Current task</span><span class="spacer"></span>
+      <span class="state-badge ${esc(cls)}"><span class="dot ${cls === 'active' || cls === 'queued' ? 'orange' : cls === 'done' ? 'green' : 'amber'}"></span>${esc(STATE_LABEL[cls] || cls)}</span></div>
+      <div class="task-title">${esc(active.title || 'Task')}</div>`;
+    if (notes.length) {
+      th += '<div class="task-notes">';
+      for (const n of notes) th += `<div class="note">${esc(n)}</div>`;
+      th += '</div>';
+    }
+    if (steps.length) {
       th += '<div class="steps">';
-      for (const s of S.steps) {
-        const cls = s.ok === true ? 'ok' : (s.ok === false ? 'err' : 'pending');
+      for (const s of steps) {
+        const sc = s.ok === true ? 'ok' : (s.ok === false ? 'err' : 'pending');
         const mark = s.ok === true ? '✓' : (s.ok === false ? '✕' : '●');
-        th += `<div class="step ${cls}"><span class="mark">${mark}</span><span class="line">${esc(s.line)}${s.error ? `<span class="errtext">${esc(s.error)}</span>` : ''}</span></div>`;
+        th += `<div class="step ${sc}"><span class="mark">${mark}</span><span class="line">${esc(s.line)}${s.error ? `<span class="errtext">${esc(s.error)}</span>` : ''}</span></div>`;
       }
       th += '</div>';
     }
-    if (S.say) th += `<div class="say">${esc(S.say)}</div>`;
     th += '</div>';
   }
-  tc.innerHTML = th;
+  taskEl.innerHTML = th;
 
-  // Conversation entries (skip say entries duplicated in the task card? keep all)
-  let eh = '';
-  for (const e of S.entries) {
-    eh += `<div class="entry ${esc(e.role)}">${esc(e.text)}</div>`;
-  }
-  $('entries').innerHTML = eh;
+  // answer card
+  const ansEl = $('answerCard');
+  if (S.say) {
+    ansEl.innerHTML = `<div class="answer-card"><div class="answer-head"><div class="answer-avatar"><img src="${esc(S.icon || '')}" alt=""></div><span class="answer-label">Freefall says</span></div><div class="answer-text">${esc(S.say)}</div></div>`;
+  } else { ansEl.innerHTML = ''; }
 
-  // Brain notes / errors
-  let nh = '';
-  if (S.brain.error) nh += `<div class="berr">${esc(S.brain.error)}</div>`;
-  for (const n of (S.brain.notes || [])) nh += `<div class="bnote">${esc(n)}</div>`;
-  $('notes').innerHTML = nh;
+  // live transcripts
+  const liveEl = $('liveCard');
+  if (S.transcripts && S.transcripts.length) {
+    let lh = `<div class="live-card"><div class="eyebrow">${liveOn ? 'Live voice · on' : 'Live transcript'}</div>`;
+    for (const t of S.transcripts.slice(-8)) {
+      lh += `<div class="live-line ${esc(t.role)}"><span class="who">${t.role === 'user' ? 'You' : 'Freefall'}</span><span class="txt">${esc(t.text)}</span></div>`;
+    }
+    if (S.live.error) lh += `<div class="live-line"><span class="txt" style="color:var(--red)">${esc(S.live.error)}</span></div>`;
+    liveEl.innerHTML = lh + '</div>';
+  } else { liveEl.innerHTML = ''; }
 
-  if (nearBottom) main.scrollTop = main.scrollHeight;
+  // welcome / quick chips
+  const hasTask = !!active;
+  $('welcomeBox').classList.toggle('hidden', hasTask || S.session.phase === 'busy' || liveOn);
+  $('quickRow').classList.toggle('hidden', hasTask || S.session.phase === 'busy');
+
+  // activity feed (no chat bubbles — compact event log of this session)
+  const actEl = $('activityCard');
+  const rows = (S.entries || []).filter((e) => e.role !== 'say');
+  if (rows.length) {
+    let ah = '<div class="card"><div class="eyebrow" style="margin-bottom:4px">Activity</div>';
+    for (const e of rows.slice(-6)) {
+      ah += `<div class="activity-row ${esc(e.role)}"><span class="ar-dot"></span><span class="ar-text">${esc(e.text)}</span></div>`;
+    }
+    if (rows.length > 6) ah += `<div class="activity-more">+ ${rows.length - 6} earlier events</div>`;
+    actEl.innerHTML = ah + '</div>';
+  } else { actEl.innerHTML = ''; }
+
+  // footer line
+  $('disclosure').textContent = S.disclosure || S.session.detail || '';
+  const vchip = $('verifiedChip');
+  if (S.brain.state === 'ready') {
+    if (S.session.verified) { vchip.className = 'verified'; vchip.textContent = 'brain verified'; }
+    else { vchip.className = 'verified warn'; vchip.textContent = 'not verified'; }
+  } else { vchip.className = 'verified hidden'; vchip.textContent = ''; }
+  const ni = $('notesInline');
+  if (S.brain.error) { ni.className = 'foot-note err'; ni.textContent = S.brain.error; ni.title = S.brain.error; }
+  else if (S.brain.notes && S.brain.notes.length) { ni.className = 'foot-note'; ni.textContent = S.brain.notes[0]; ni.title = S.brain.notes.join('\n'); }
+  else { ni.className = 'foot-note'; ni.textContent = ''; ni.title = ''; }
 }
 
-// ------------------------------------------------------------------ onboarding
+function renderHistory() {
+  const tasks = [...(S.tasks || [])].reverse();
+  $('histCount').textContent = `${tasks.length} task${tasks.length === 1 ? '' : 's'}`;
+  if (!tasks.length) {
+    $('histList').innerHTML = `<div class="empty-page"><div class="big"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><h3>No tasks yet</h3><p>Tasks you ask Freefall to do will show up here.</p></div>`;
+    return;
+  }
+  let h = '';
+  tasks.forEach((t, i) => {
+    const cls = t.state || 'done';
+    const notes = Array.isArray(t.notes) ? t.notes : [];
+    h += `<details class="hist-item"${i === 0 ? ' open' : ''}><summary>
+      <svg class="hist-caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+      <span class="hist-title">${esc(t.title || 'Task')}</span>
+      <span class="state-badge ${esc(cls)}">${esc(STATE_LABEL[cls] || cls)}</span>
+    </summary><div class="hist-body">${notes.length ? notes.map((n) => `<div class="note">${esc(n)}</div>`).join('') : '<div class="muted small">No notes for this task.</div>'}</div></details>`;
+  });
+  $('histList').innerHTML = h;
+}
 
+/* ---------------- settings view ---------------- */
+function renderSettingsMeta() {
+  if (!settingsMounted) openSettings();
+}
+function openSettings() {
+  if (!S) return;
+  view = 'settings';
+  settingsMounted = true;
+  $('navHome').classList.remove('active');
+  $('navHistory').classList.remove('active');
+  $('navSettings').classList.add('active');
+  $('viewHome').classList.add('hidden');
+  $('viewHistory').classList.add('hidden');
+  $('viewSettings').classList.remove('hidden');
+
+  const s = S.settings;
+  const provOpts = S.providers.map((p) => `<option value="${esc(p.id)}"${p.id === s.provider ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
+  const curStt = sttKey(s.stt);
+  const sttOpts = Object.entries(STT_LABELS).map(([k, v]) => `<option value="${k}"${k === curStt ? ' selected' : ''}>${esc(v)}</option>`).join('');
+  const langSel = [['', 'Detect automatically'], ['en', 'English'], ['zh', 'Chinese'], ['ja', 'Japanese'], ['ko', 'Korean'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'], ['ru', 'Russian'], ['pt', 'Portuguese']]
+    .map(([k, v]) => `<option value="${k}"${k === (s.stt_language || '') ? ' selected' : ''}>${esc(v)}</option>`).join('');
+  const provider = S.providers.find((p) => p.id === s.provider) || {};
+  const keyPlaceholder = provider.key_saved ? 'Saved — leave blank to keep' : (provider.key_env || 'Enter API key');
+  const html = `<div class="set-card">
+    <div class="set-nav">
+      <button class="set-tab active" data-stab="model"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></svg>Model &amp; keys</button>
+      <button class="set-tab" data-stab="voice"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg>Voice</button>
+      <button class="set-tab" data-stab="behavior"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5h.1a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1h.2a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.5 1Z"/></svg>Behavior</button>
+    </div>
+    <div class="set-body">
+      <div class="set-content">
+        <div class="pane active" data-pane="model">
+          <h4>Model &amp; keys</h4>
+          <p class="sub">Pick any provider. Keys are stored in Windows Credential Manager and handed only to the brain on this PC.</p>
+          <div class="field"><label>Provider</label><select id="stProvider">${provOpts}</select></div>
+          <div class="field"><label>Model</label><input id="stModel" type="text" value="${esc(s.model)}" autocomplete="off" spellcheck="false"></div>
+          <div class="field">
+            <div class="key-label"><label class="fld">API key ${provider.key_env && provider.key_saved ? '<span class="savedTag">saved</span>' : ''}</label>
+              ${provider.key_env && provider.key_saved ? `<button class="linkbtn" data-act="settings-clear-key" data-env="${esc(provider.key_env)}">Remove saved key</button>` : ''}</div>
+            <input id="stApiKey" type="password" placeholder="${esc(keyPlaceholder)}" autocomplete="off" spellcheck="false">
+            <div class="hint" id="stKeyHint">${esc(provider.key_hint || '')}</div>
+          </div>
+        </div>
+        <div class="pane" data-pane="voice">
+          <h4>Voice</h4>
+          <p class="sub">Push to talk streams microphone audio to the speech-to-text provider you choose.</p>
+          <div class="field"><label>Speech-to-text</label><select id="stStt">${sttOpts}</select></div>
+          <div class="field"><label>OpenAI key (for voice) ${s.openai_key_saved ? '<span class="savedTag">saved</span>' : ''}</label>
+            <input id="stOpenAiKey" type="password" placeholder="${s.openai_key_saved ? 'Saved — leave blank to keep' : 'sk-... (only needed for OpenAI speech)'}" autocomplete="off" spellcheck="false"></div>
+          <div class="field"><label>Deepgram key ${s.deepgram_key_saved ? '<span class="savedTag">saved</span>' : ''}</label>
+            <input id="stDeepgramKey" type="password" placeholder="${s.deepgram_key_saved ? 'Saved — leave blank to keep' : 'only needed for Deepgram speech'}" autocomplete="off" spellcheck="false"></div>
+          <div class="field"><label>Speech language</label><select id="stLang">${langSel}</select></div>
+        </div>
+        <div class="pane" data-pane="behavior">
+          <h4>Behavior</h4>
+          <p class="sub">Shortcut and window preferences.</p>
+          <div class="field"><label>Talk shortcut (hold to speak)</label><input id="stHotkey" type="text" value="${esc(s.hotkey)}" autocomplete="off" spellcheck="false">
+            <div class="hint">For example ctrl+alt+space, ctrl+shift+space or shift+f9.</div></div>
+          <div class="sec-label">Startup &amp; window</div>
+          ${switchRow('stLogin', 'Start Freefall when I sign in', 'Runs minimized in the tray at login', s.launch_at_login)}
+          ${switchRow('stAlways', 'Keep the window on top', 'Stay above other windows', s.always_on_top)}
+          <div class="sec-label">Modes &amp; replies</div>
+          ${switchRow('stDrive', 'Allow Drive mode', 'Moves your real mouse and keyboard after an explicit confirmation', s.drive_consent)}
+          ${switchRow('stVoice', 'Speak replies aloud', 'Read say lines with the built-in Windows voice', s.voice_replies)}
+          ${switchRow('stLiveSpeak', 'Live voice answers aloud', 'Let the Live model speak its replies', s.live_speak)}
+          ${switchRow('stDraw', 'Draw on screen in Guide mode', 'Show pointers, circles, arrows and highlights', s.draw)}
+        </div>
+      </div>
+      <div class="set-foot">
+        <button class="btn ghost" id="stClose">Back</button>
+        <button class="btn primary" id="stSave">Save changes</button>
+      </div>
+    </div>
+  </div>`;
+  const m = $('settingsMount');
+  m.innerHTML = html;
+  m.querySelectorAll('.set-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      m.querySelectorAll('.set-tab').forEach((t) => t.classList.toggle('active', t === tab));
+      m.querySelectorAll('.pane').forEach((p) => p.classList.toggle('active', p.dataset.pane === tab.dataset.stab));
+    });
+  });
+  $('stProvider').addEventListener('change', () => {
+    const p = S.providers.find((x) => x.id === $('stProvider').value);
+    if (!p) return;
+    $('stModel').value = p.scripted ? 'demo' : p.default_model;
+    $('stKeyHint').textContent = p.key_hint || '';
+    $('stApiKey').value = '';
+    $('stApiKey').placeholder = p.key_saved ? 'Saved — leave blank to keep' : (p.key_env || 'Enter API key');
+  });
+  $('stClose').addEventListener('click', closeSettings);
+  $('stSave').addEventListener('click', () => {
+    sendIpc({
+      cmd: 'save_settings',
+      provider: $('stProvider').value,
+      model: $('stModel').value,
+      api_key: $('stApiKey').value,
+      openai_key: $('stOpenAiKey').value,
+      deepgram_key: $('stDeepgramKey').value,
+      stt: $('stStt').value,
+      stt_language: $('stLang').value,
+      hotkey: $('stHotkey').value,
+      always_on_top: $('stAlways').checked,
+      launch_at_login: $('stLogin').checked,
+      drive_consent: $('stDrive').checked,
+      voice_replies: $('stVoice').checked,
+      live_speak: $('stLiveSpeak').checked,
+      draw: $('stDraw').checked,
+    });
+    closeSettings();
+  });
+}
+function closeSettings() {
+  settingsMounted = false;
+  $('settingsMount').innerHTML = '';
+  view = 'home';
+  renderWorkspace();
+}
+
+const STT_LABELS = {
+  off: 'Off',
+  openai: 'OpenAI — gpt-4o-mini-transcribe',
+  deepgram: 'Deepgram — nova-3',
+  fake: 'Fake transcript (offline, testing)',
+};
+function sttKey(spec) {
+  if (!spec) return 'off';
+  if (spec.startsWith('openai')) return 'openai';
+  if (spec.startsWith('deepgram')) return 'deepgram';
+  if (spec.startsWith('fake')) return 'fake';
+  return 'off';
+}
+function switchRow(id, title, desc, checked) {
+  return `<label class="switch-row"><span><b>${esc(title)}</b><small>${esc(desc)}</small></span>
+    <input id="${id}" class="switch" type="checkbox"${checked ? ' checked' : ''}></label>`;
+}
+
+/* ---------------- onboarding ---------------- */
 function renderOnboarding() {
   if (!onbInit) {
     onbInit = true;
@@ -485,7 +968,6 @@ function renderOnboarding() {
     $('onbDisclosure').textContent = text;
   }
 }
-
 function updateOnbProviderUI() {
   const p = S.providers.find((x) => x.id === onbProvider);
   if (!p) return;
@@ -496,6 +978,51 @@ function updateOnbProviderUI() {
   $('onbHint').textContent = p.key_hint || '';
 }
 
+/* ---------------- modals ---------------- */
+function renderConsent() {
+  const m = $('modalConsent');
+  if (!S || !S.consent) { m.classList.add('hidden'); m.innerHTML = ''; return; }
+  const names = S.consent.length ? S.consent.map((n) => `<li>${esc(n)}</li>`).join('')
+    : '<li>the brain on this computer (no hosted service)</li>';
+  m.classList.remove('hidden');
+  m.innerHTML = `<div class="dialog">
+    <div class="card-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg></div>
+    <h3>Share with these services?</h3>
+    <p class="dialog-text">Freefall sends your screen, the text you type and the text of the app you use to:</p>
+    <ul class="recipients">${names}</ul>
+    <p class="dialog-note">No screen is sent before you accept. Esc twice stops everything.</p>
+    <div class="row">
+      <button class="btn ghost" data-act="consent-decline">Cancel</button>
+      <button class="btn primary" data-act="consent-accept">Accept and continue</button>
+    </div>
+  </div>`;
+}
+
+function openDriveModal(what) {
+  modalDriveMode = what;
+  const m = $('modalDrive');
+  m.classList.remove('hidden');
+  if (what === 'drive') {
+    m.innerHTML = `<div class="dialog">
+      <div class="card-icon warn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg></div>
+      <h3>Enable Drive mode?</h3>
+      <p class="dialog-text">Drive mode uses your <strong>real mouse and keyboard</strong>. Freefall can click, type and drag anywhere while a task runs.</p>
+      <p class="dialog-note">Esc twice stops everything and lets go of held keys. You can turn it off in Settings at any time.</p>
+      <div class="row">
+        <button class="btn ghost" data-act="drive-cancel">Cancel</button>
+        <button class="btn primary" data-act="drive-enable">Enable Drive</button>
+      </div></div>`;
+  } else {
+    m.innerHTML = `<div class="dialog">
+      <div class="card-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/></svg></div>
+      <h3>Background mode works in one app</h3>
+      <p class="dialog-text">Pick the target app in the <strong>Target app</strong> menu first (for example Notepad), then choose Background again. Your pointer stays put while Freefall acts inside that app's windows.</p>
+      <div class="row"><button class="btn primary" data-act="drive-cancel">OK</button></div></div>`;
+  }
+}
+function closeDriveModal() { modalDriveMode = null; $('modalDrive').classList.add('hidden'); $('modalDrive').innerHTML = ''; }
+
+/* ---------------- events ---------------- */
 document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-act], [data-onb-provider]');
   if (!t) return;
@@ -509,7 +1036,10 @@ document.addEventListener('click', (e) => {
     return;
   }
   const act = t.dataset.act;
-  if (act === 'mode') {
+  if (act === 'quick') {
+    $('cmdInput').value = t.dataset.text;
+    sendCommand();
+  } else if (act === 'mode') {
     const mode = t.dataset.mode;
     if (!S) return;
     if (mode === 'drive' && !S.settings.drive_consent) { openDriveModal('drive'); return; }
@@ -531,166 +1061,32 @@ document.addEventListener('click', (e) => {
       sendIpc({ cmd: 'set_mode', mode: 'drive' });
     } else if (what === 'background') {
       sendIpc({ cmd: 'list_apps' });
-      const sel = $('appSelect');
-      sel.focus();
+      $('appSelect').focus();
     }
   } else if (act === 'settings-clear-key') {
     sendIpc({ cmd: 'clear_key', env: t.dataset.env });
   }
 });
 
-// ------------------------------------------------------------------ modals
-
-function renderConsent() {
-  const m = $('modalConsent');
-  if (!S || !S.consent) { m.classList.add('hidden'); m.innerHTML = ''; return; }
-  const names = S.consent.length ? S.consent.map((n) => `<li>${esc(n)}</li>`).join('')
-    : '<li>the brain on this computer (no hosted service)</li>';
-  m.classList.remove('hidden');
-  m.innerHTML = `<div class="card">
-    <h3>Share with these services?</h3>
-    <p class="muted">Freefall sends your screen, the text you type and the text of the app you use to:</p>
-    <ul class="recipients">${names}</ul>
-    <p class="muted small" style="margin-top:8px">No screen is sent before you accept. Esc twice stops everything.</p>
-    <div class="row">
-      <button class="btn ghost" data-act="consent-decline">Cancel</button>
-      <button class="btn primary" data-act="consent-accept">Accept and continue</button>
-    </div>
-  </div>`;
-}
-
-function openDriveModal(what) {
-  modalDriveMode = what;
-  const m = $('modalDrive');
-  m.classList.remove('hidden');
-  if (what === 'drive') {
-    m.innerHTML = `<div class="card">
-      <h3>Enable Drive mode?</h3>
-      <p class="muted">Drive mode uses your <strong>real mouse and keyboard</strong>. Freefall can click, type and drag anywhere while a task runs.</p>
-      <p class="muted small">Esc twice stops everything and lets go of held keys. You can turn it off in Settings at any time.</p>
-      <div class="row">
-        <button class="btn ghost" data-act="drive-cancel">Cancel</button>
-        <button class="btn primary" data-act="drive-enable">Enable Drive</button>
-      </div></div>`;
-  } else {
-    m.innerHTML = `<div class="card">
-      <h3>Background mode works in one app</h3>
-      <p class="muted">Pick the target app in the <strong>Target app</strong> menu first (for example Notepad), then choose Background again. Your pointer stays put while Freefall acts inside that app's windows.</p>
-      <div class="row"><button class="btn primary" data-act="drive-cancel">OK</button></div></div>`;
-  }
-}
-function closeDriveModal() { modalDriveMode = null; $('modalDrive').classList.add('hidden'); $('modalDrive').innerHTML = ''; }
-
-const STT_LABELS = {
-  off: 'Off',
-  openai: 'OpenAI — gpt-4o-mini-transcribe',
-  deepgram: 'Deepgram — nova-3',
-  fake: 'Fake transcript (offline, testing)',
-};
-function sttKey(spec) {
-  if (!spec) return 'off';
-  if (spec.startsWith('openai')) return 'openai';
-  if (spec.startsWith('deepgram')) return 'deepgram';
-  if (spec.startsWith('fake')) return 'fake';
-  return 'off';
-}
-
-function openSettings() {
-  if (!S) return;
-  const s = S.settings;
-  const provOpts = S.providers.map((p) => `<option value="${esc(p.id)}"${p.id === s.provider ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
-  const curStt = sttKey(s.stt);
-  const sttOpts = Object.entries(STT_LABELS).map(([k, v]) => `<option value="${k}"${k === curStt ? ' selected' : ''}>${esc(v)}</option>`).join('');
-  const langSel = [['', 'Detect automatically'], ['en', 'English'], ['zh', 'Chinese'], ['ja', 'Japanese'], ['ko', 'Korean'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'], ['ru', 'Russian'], ['pt', 'Portuguese']]
-    .map(([k, v]) => `<option value="${k}"${k === (s.stt_language || '') ? ' selected' : ''}>${esc(v)}</option>`).join('');
-  const provider = S.providers.find((p) => p.id === s.provider) || {};
-  const keyPlaceholder = provider.key_saved ? 'Saved — leave blank to keep' : (provider.key_env || '');
-  let html = `<div class="card">
-    <h3>Settings</h3>
-    <div class="sec"><h4>Model</h4>
-      <label>Provider</label><select id="stProvider">${provOpts}</select>
-      <label>Model</label><input id="stModel" type="text" value="${esc(s.model)}" autocomplete="off" spellcheck="false">
-      <label>API key ${provider.key_env && provider.key_saved ? '<span class="savedTag">saved</span>' : ''}
-        ${provider.key_env && provider.key_saved ? `<button class="linkbtn" data-act="settings-clear-key" data-env="${esc(provider.key_env)}">remove</button>` : ''}</label>
-      <input id="stApiKey" type="password" placeholder="${esc(keyPlaceholder)}" autocomplete="off" spellcheck="false">
-      <div class="hint" id="stKeyHint">${esc(provider.key_hint || '')}</div>
-    </div>
-    <div class="sec"><h4>Voice (push to talk)</h4>
-      <label>Speech-to-text</label><select id="stStt">${sttOpts}</select>
-      <label>OpenAI key (for voice) ${s.openai_key_saved ? '<span class="savedTag">saved</span>' : ''}</label>
-      <input id="stOpenAiKey" type="password" placeholder="${s.openai_key_saved ? 'Saved — leave blank to keep' : 'sk-... (only needed for OpenAI speech)'}" autocomplete="off" spellcheck="false">
-      <label>Deepgram key ${s.deepgram_key_saved ? '<span class="savedTag">saved</span>' : ''}</label>
-      <input id="stDeepgramKey" type="password" placeholder="${s.deepgram_key_saved ? 'Saved — leave blank to keep' : 'only needed for Deepgram speech'}" autocomplete="off" spellcheck="false">
-      <label>Speech language</label><select id="stLang">${langSel}</select>
-    </div>
-    <div class="sec"><h4>Behavior</h4>
-      <label>Talk shortcut (hold to speak)</label><input id="stHotkey" type="text" value="${esc(s.hotkey)}" autocomplete="off" spellcheck="false">
-      <div class="hint">For example ctrl+alt+space, ctrl+shift+space or shift+f9.</div>
-      <label class="toggle">Start Freefall when I sign in <input id="stLogin" type="checkbox"${s.launch_at_login ? ' checked' : ''}></label>
-      <label class="toggle">Keep the window on top <input id="stAlways" type="checkbox"${s.always_on_top ? ' checked' : ''}></label>
-      <label class="toggle">Allow Drive mode (real mouse and keyboard) <input id="stDrive" type="checkbox"${s.drive_consent ? ' checked' : ''}></label>
-      <label class="toggle">Speak replies aloud <input id="stVoice" type="checkbox"${s.voice_replies ? ' checked' : ''}></label>
-      <label class="toggle">Live voice answers aloud <input id="stLiveSpeak" type="checkbox"${s.live_speak ? ' checked' : ''}></label>
-      <label class="toggle">Draw on screen in Guide mode <input id="stDraw" type="checkbox"${s.draw ? ' checked' : ''}></label>
-    </div>
-    <div class="row">
-      <button class="btn ghost" id="stClose">Close</button>
-      <button class="btn primary" id="stSave">Save</button>
-    </div>
-  </div>`;
-  const m = $('modalSettings');
-  m.innerHTML = html;
-  m.classList.remove('hidden');
-  modalSettingsOpen = true;
-  $('stProvider').addEventListener('change', () => {
-    const p = S.providers.find((x) => x.id === $('stProvider').value);
-    if (!p) return;
-    $('stModel').value = p.scripted ? 'demo' : p.default_model;
-    $('stKeyHint').textContent = p.key_hint || '';
-    $('stApiKey').value = '';
-    $('stApiKey').placeholder = p.key_saved ? 'Saved — leave blank to keep' : (p.key_env || '');
-  });
-  $('stClose').addEventListener('click', closeSettings);
-  $('stSave').addEventListener('click', () => {
-    sendIpc({
-      cmd: 'save_settings',
-      provider: $('stProvider').value,
-      model: $('stModel').value,
-      api_key: $('stApiKey').value,
-      openai_key: $('stOpenAiKey').value,
-      deepgram_key: $('stDeepgramKey').value,
-      stt: $('stStt').value,
-      stt_language: $('stLang').value,
-      hotkey: $('stHotkey').value,
-      always_on_top: $('stAlways').checked,
-      launch_at_login: $('stLogin').checked,
-      drive_consent: $('stDrive').checked,
-      voice_replies: $('stVoice').checked,
-      live_speak: $('stLiveSpeak').checked,
-      draw: $('stDraw').checked,
-    });
-    closeSettings();
-  });
-}
-function closeSettings() { modalSettingsOpen = false; $('modalSettings').classList.add('hidden'); $('modalSettings').innerHTML = ''; }
-
-// ------------------------------------------------------------------ static handlers
-
-$('btnSettings').addEventListener('click', () => { if (S) openSettings(); });
-$('btnClose').addEventListener('click', () => sendIpc({ cmd: 'hide' }));
-$('bar').addEventListener('mousedown', (e) => {
-  if (e.button === 0 && !e.target.closest('button')) sendIpc({ cmd: 'drag' });
+$('titlebar').addEventListener('mousedown', (e) => {
+  if (e.button === 0 && !e.target.closest('button, input, select, a')) sendIpc({ cmd: 'drag' });
 });
+$('btnMin').addEventListener('click', () => sendIpc({ cmd: 'minimize' }));
+$('btnClose').addEventListener('click', () => sendIpc({ cmd: 'hide' }));
+$('themeBtn').addEventListener('click', toggleTheme);
+$('navHome').addEventListener('click', () => { view = 'home'; renderWorkspace(); });
+$('navHistory').addEventListener('click', () => { view = 'history'; renderWorkspace(); });
+$('navSettings').addEventListener('click', () => { if (S && S.settings.onboarded) { openSettings(); } });
 
 $('sendBtn').addEventListener('click', sendCommand);
 $('cmdInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); sendCommand(); } });
 function sendCommand() {
-  if (!S) return;
-  if (!S.settings.onboarded) return;
+  if (!S || !S.settings.onboarded) return;
   const el = $('cmdInput');
   const text = el.value.trim();
   if (!text) return;
   el.value = '';
+  view = 'home';
   sendIpc({ cmd: 'submit', text });
 }
 
@@ -704,16 +1100,12 @@ $('refreshApps').addEventListener('click', () => sendIpc({ cmd: 'list_apps' }));
 $('appSelect').addEventListener('change', () => sendIpc({ cmd: 'set_private', app: $('appSelect').value }));
 $('appSelect').addEventListener('focus', () => { if (S && !S.apps_loaded) sendIpc({ cmd: 'list_apps' }); });
 
-// Onboarding buttons
 $('onbNext1').addEventListener('click', () => { onbStep = 2; renderOnboarding(); });
 $('onbBack2').addEventListener('click', () => { onbStep = 1; renderOnboarding(); });
 $('onbNext2').addEventListener('click', () => {
   const p = S.providers.find((x) => x.id === onbProvider);
   const key = $('onbKey').value.trim();
-  if (p.key_env && !p.key_saved && !key) {
-    $('onbErr').textContent = 'Enter an API key, or pick Demo to try offline.';
-    return;
-  }
+  if (p.key_env && !p.key_saved && !key) { $('onbErr').textContent = 'Enter an API key, or pick Demo to try offline.'; return; }
   const model = $('onbModel').value.trim();
   if (!model) { $('onbErr').textContent = 'Enter a model name.'; return; }
   $('onbErr').textContent = '';
@@ -723,7 +1115,6 @@ $('onbNext2').addEventListener('click', () => {
 $('onbBack3').addEventListener('click', () => { onbStep = 2; renderOnboarding(); });
 $('onbFinish').addEventListener('click', () => {
   if (!$('onbAgree').checked) { $('onbErr3').textContent = 'Please confirm that you agree before starting.'; return; }
-  const p = S.providers.find((x) => x.id === onbProvider);
   sendIpc({
     cmd: 'save_settings',
     provider: onbProvider,
@@ -734,7 +1125,6 @@ $('onbFinish').addEventListener('click', () => {
   });
 });
 
-// Tell the host we are ready for the first state snapshot.
 sendIpc({ cmd: 'ready' });
 </script>
 </body>

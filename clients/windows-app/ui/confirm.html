@@ -6,45 +6,56 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; }
   body {
-    background: #1c1d22;
-    color: #f2f3f5;
+    background: #ffffff;
+    color: #1c2a3a;
     font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
     font-size: 14px;
     user-select: none;
   }
   #card {
     height: 100%;
-    padding: 12px 20px 10px;
+    padding: 14px 20px 12px;
     display: none;
     flex-direction: column;
     justify-content: center;
-    gap: 8px;
-    border-top: 3px solid #ff6b47;
+    gap: 9px;
+    position: relative;
     overflow: hidden;
+  }
+  #card::before {
+    content: "";
+    position: absolute;
+    left: 0; right: 0; top: 0;
+    height: 4px;
+    background: linear-gradient(135deg, #2dd4bf 0%, #38bdf8 52%, #4f8dfd 100%);
   }
   #card.show { display: flex; }
   .top { display: flex; align-items: center; justify-content: space-between; }
-  .label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #9aa0ab; font-weight: 600; }
-  .timer { font-variant-numeric: tabular-nums; font-size: 12px; color: #c8ccd3; background: #2a2c33; padding: 2px 9px; border-radius: 999px; }
-  .timer.low { color: #ff8c6b; background: #3a2622; }
-  #summary { font-size: 15px; font-weight: 600; line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .row { display: flex; gap: 10px; justify-content: flex-end; }
+  .label { display: flex; align-items: center; gap: 7px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #5f7c99; font-weight: 700; }
+  .label .shield { width: 16px; height: 16px; color: #11b5a4; }
+  .timer { font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 650; color: #3d6b96; background: #eef6fc; padding: 3px 10px; border-radius: 999px; }
+  .timer.low { color: #c0392b; background: #fdecea; }
+  #summary { font-size: 15.5px; font-weight: 700; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; color: #17293c; }
+  .row { display: flex; gap: 9px; justify-content: flex-end; }
   button {
-    border: none; border-radius: 9px; padding: 7px 16px; font: inherit; font-weight: 600;
-    cursor: pointer; color: #f2f3f5;
+    border: none; border-radius: 11px; padding: 8px 18px; font: inherit; font-weight: 650; font-size: 13px;
+    cursor: pointer; transition: filter .12s, background .12s;
   }
   button:disabled { opacity: .45; cursor: default; }
-  #cancel { background: #2c2f36; }
-  #cancel:hover:not(:disabled) { background: #373b44; }
-  #approve { background: linear-gradient(180deg, #ff7d5c, #f2552f); color: #fff; }
-  #approve:hover:not(:disabled) { filter: brightness(1.08); }
-  .hint { font-size: 11px; color: #7c828d; text-align: right; }
+  #cancel { background: #eef3f8; color: #405a74; }
+  #cancel:hover:not(:disabled) { background: #e2ebf4; }
+  #approve { background: linear-gradient(135deg, #2dd4bf 0%, #38bdf8 52%, #4f8dfd 100%); color: #fff; box-shadow: 0 5px 14px rgba(47, 139, 253, .28); }
+  #approve:hover:not(:disabled) { filter: brightness(1.05); }
+  .hint { font-size: 11px; color: #8a9db2; text-align: right; }
 </style>
 </head>
 <body>
 <div id="card">
   <div class="top">
-    <span class="label">Freefall needs your confirmation</span>
+    <span class="label">
+      <svg class="shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
+      Freefall needs your confirmation
+    </span>
     <span class="timer" id="timer">60 s</span>
   </div>
   <div id="summary"></div>

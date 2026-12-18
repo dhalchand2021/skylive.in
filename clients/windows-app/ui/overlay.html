@@ -21,7 +21,8 @@ let raf = 0;
 let dpr = 1;
 const c = document.getElementById('c');
 const ctx = c.getContext('2d');
-const ACCENT = '#ff6b47';
+const ACCENT = '#3b82f6';
+const POINT = '#14b8a6';
 
 function resize() {
   dpr = window.devicePixelRatio || 1;
@@ -84,11 +85,11 @@ function drawItem(it, t) {
     const [x, y] = toCss(cmd, p.x || 0, p.y || 0);
     const pulse = 1 + 0.22 * Math.sin((t / 300) * Math.PI * 2);
     ctx.beginPath(); ctx.arc(x, y, 12 * pulse, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255,107,71,0.25)'; ctx.fill();
+    ctx.fillStyle = 'rgba(20,184,166,0.22)'; ctx.fill();
     ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2);
-    ctx.fillStyle = col; ctx.fill();
+    ctx.fillStyle = (cmd.color && cmd.color !== ACCENT) ? col : POINT; ctx.fill();
     ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
-    if (p.label) labelBox(x + 16, y - 8, String(p.label), col);
+    if (p.label) labelBox(x + 16, y - 8, String(p.label), (cmd.color && cmd.color !== ACCENT) ? col : POINT);
   } else if (shape === 'circle') {
     ctx.lineWidth = 3; ctx.strokeStyle = col;
     ctx.beginPath();
@@ -125,7 +126,7 @@ function drawItem(it, t) {
     const [x2, y2] = toCss(cmd, (p.x || 0) + w, (p.y || 0) + h);
     const rx = Math.min(x1, x2), ry = Math.min(y1, y2), rw = Math.abs(x2 - x1), rh = Math.abs(y2 - y1);
     ctx.beginPath(); ctx.roundRect(rx, ry, rw, rh, shape === 'highlight' ? 4 : 8);
-    if (shape === 'highlight') { ctx.fillStyle = 'rgba(255,200,80,0.24)'; ctx.fill(); }
+    if (shape === 'highlight') { ctx.fillStyle = 'rgba(47,139,253,0.16)'; ctx.fill(); }
     ctx.lineWidth = 3; ctx.strokeStyle = col; ctx.stroke();
     const label = p.label || p.text;
     if (label) labelBox(rx + 4, ry - 4, String(label), col);

@@ -477,8 +477,9 @@ fn main() {
     // Main popover window (frameless dark card like the Mac app).
     let main_window = WindowBuilder::new()
         .with_title("Freefall")
-        .with_inner_size(LogicalSize::new(420.0, 700.0))
-        .with_resizable(false)
+        .with_inner_size(LogicalSize::new(860.0, 660.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 560.0))
+        .with_resizable(true)
         .with_decorations(false)
         .with_visible(!start_minimized)
         .with_always_on_top(settings.always_on_top)
@@ -512,6 +513,7 @@ fn main() {
         .with_window_icon(window_icon)
         .build(&event_loop)
         .expect("confirm window");
+    round_corners("Freefall Confirmation");
     let confirm_webview = WebViewBuilder::new()
         .with_html(CONFIRM_HTML)
         .with_ipc_handler({
