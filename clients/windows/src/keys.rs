@@ -15,6 +15,8 @@
 use freefall_client_core::lines::Button;
 use freefall_client_core::plan::{Held, PlannedEvent};
 
+use crate::uia::control;
+
 pub const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
 pub const KEYEVENTF_UNICODE: u32 = 0x0004;
@@ -277,6 +279,187 @@ impl<'a> TypingWatch<'a> {
             Some(_) => {}
         }
         Ok(())
+    }
+}
+
+/// Longest field or document read back through UI Automation after Drive
+/// typing (#939 / #1072). Longer documents skip readback rather than copying
+/// megabytes across COM or false-failing past the truncation point.
+pub const MAX_READBACK_CHARS: usize = 65_536;
+/// How long Drive typing waits for the focused control's UIA text to settle
+/// after the last SendInput call, and the poll interval within that window.
+pub const READBACK_WAIT_MS: u64 = 300;
+pub const READBACK_STEP_MS: u64 = 25;
+
+/// The focused control's text before Drive typing (#939 / #1072), read only
+/// when UI Automation exposes a non-password text control.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldSnapshot {
+    pub text: String,
+    /// Selected text before typing when UIA TextPattern reports a single
+    /// selection range (`Some("")` = caret with no selection, `None` = unknown,
+    /// as on ValuePattern-only controls).
+    pub selection: Option<String>,
+}
+
+/// Control types whose text can be read back to verify Drive `type`: plain
+/// edits, editable combo boxes and documents (such as Windows 11 Notepad).
+/// Buttons, list items and custom canvases are skipped.
+pub fn reads_back_control(control_type: i32) -> bool {
+    matches!(control_type, control::EDIT | control::COMBO_BOX | control::DOCUMENT)
+}
+
+/// The literal text a Drive batch is expected to insert when readback applies,
+/// or `None` to skip verification. Skips batches with held keys/buttons, mixed
+/// pointer/key events (which may shift focus or edit text), control characters
+/// (`\n`, `\r`, `\t`, etc. can submit a form or move focus) and strings past
+/// `MAX_READBACK_CHARS`.
+pub fn readback_target(events: &[PlannedEvent], held: &Held) -> Option<String> {
+    if !held.is_empty() {
+        return None;
+    }
+    let mut expected = String::new();
+    for e in events {
+        match e {
+            PlannedEvent::Unicode { text } => expected.push_str(text),
+            PlannedEvent::Sleep { .. } => {}
+            _ => return None,
+        }
+    }
+    if expected.is_empty() || expected.chars().any(char::is_control) || expected.chars().count() > MAX_READBACK_CHARS {
+        return None;
+    }
+    Some(expected)
+}
+
+fn normalize_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn common_prefix_bytes(a: &str, b: &str) -> usize {
+    let mut n = 0;
+    for (ca, cb) in a.chars().zip(b.chars()) {
+        if ca != cb {
+            break;
+        }
+        n += ca.len_utf8();
+    }
+    n
+}
+
+fn common_suffix_bytes(a: &str, b: &str) -> usize {
+    let mut n = 0;
+    for (ca, cb) in a.chars().rev().zip(b.chars().rev()) {
+        if ca != cb {
+            break;
+        }
+        n += ca.len_utf8();
+    }
+    n
+}
+
+/// Whether `after` equals `before` with `expected` inserted at the caret (or
+/// replacing the pre-existing selection). Used after Drive typing (#939 / #1072)
+/// so dropped or repeated characters report a failure instead of `ok=true`.
+pub fn typed_text_arrived(before: &FieldSnapshot, after: &str, expected: &str) -> bool {
+    if expected.is_empty() {
+        return true;
+    }
+    let before_text = normalize_newlines(&before.text);
+    let after_text = normalize_newlines(after);
+    let p = common_prefix_bytes(&before_text, &after_text);
+    let s = common_suffix_bytes(&before_text, &after_text);
+
+    let (deleted, required_sel) = match before.selection.as_deref() {
+        Some(raw_sel) => {
+            let sel = normalize_newlines(raw_sel);
+            if sel.len() > before_text.len() || after_text.len() + sel.len() != before_text.len() + expected.len() {
+                return false;
+            }
+            (sel.len(), Some(sel))
+        }
+        None => {
+            // Selection unknown (ValuePattern-only): unchanged text means
+            // nothing arrived; otherwise allow insertion or replacing one span.
+            if after_text == before_text
+                || after_text.len() < expected.len()
+                || after_text.len() > before_text.len() + expected.len()
+            {
+                return false;
+            }
+            (before_text.len() + expected.len() - after_text.len(), None)
+        }
+    };
+
+    let min_i = before_text.len().saturating_sub(deleted + s);
+    let max_i = p.min(before_text.len().saturating_sub(deleted));
+    if min_i > max_i {
+        return false;
+    }
+    let mut lo = min_i;
+    while lo <= max_i && !after_text.is_char_boundary(lo) {
+        lo += 1;
+    }
+    let mut hi = max_i;
+    while hi >= lo && !after_text.is_char_boundary(hi) {
+        if hi == 0 {
+            return false;
+        }
+        hi -= 1;
+    }
+    if lo > hi {
+        return false;
+    }
+
+    let mut pos = lo;
+    while pos <= hi {
+        let Some(rel) = after_text[pos..].find(expected) else {
+            return false;
+        };
+        let i = pos + rel;
+        if i > hi {
+            return false;
+        }
+        let ok = match required_sel.as_deref() {
+            Some("") => true,
+            Some(sel) => before_text.get(i..i + sel.len()) == Some(sel),
+            None => before_text.is_char_boundary(i + deleted),
+        };
+        if ok {
+            return true;
+        }
+        let step = after_text[i..].chars().next().map_or(1, char::len_utf8);
+        pos = i + step;
+    }
+    false
+}
+
+/// Poll the focused control's text after Drive typing until `expected` has
+/// arrived or `READBACK_WAIT_MS` passes (#939 / #1072). Returns `Ok(())`
+/// immediately when `read_after` yields `None` (the control disappeared, focus
+/// moved, became a password field, or the user intervened) so verification
+/// never false-fails when UI Automation cannot read the field. Error messages
+/// never include field or typed text.
+pub fn verify_typed(
+    before: &FieldSnapshot,
+    expected: &str,
+    read_after: &mut dyn FnMut() -> Option<String>,
+    sleep: &mut dyn FnMut(u64),
+) -> Result<(), String> {
+    let mut waited = 0u64;
+    loop {
+        let Some(after) = read_after() else {
+            return Ok(());
+        };
+        if typed_text_arrived(before, &after, expected) {
+            return Ok(());
+        }
+        if waited >= READBACK_WAIT_MS {
+            return Err("input: typed text did not arrive in the focused field".into());
+        }
+        let step = READBACK_STEP_MS.min(READBACK_WAIT_MS - waited);
+        sleep(step);
+        waited += step;
     }
 }
 
@@ -1427,5 +1610,278 @@ mod tests {
                 unit(b'c', KEYEVENTF_KEYUP),
             ]
         );
+    }
+
+    #[test]
+    fn readback_target_selects_plain_typing_batches_only() {
+        let empty = Held::default();
+        assert_eq!(
+            readback_target(
+                &[PlannedEvent::Unicode {
+                    text: "hello 1234".into()
+                }],
+                &empty
+            )
+            .as_deref(),
+            Some("hello 1234")
+        );
+        assert_eq!(
+            readback_target(
+                &[
+                    PlannedEvent::Unicode { text: "ab".into() },
+                    PlannedEvent::Sleep { ms: 10 },
+                    PlannedEvent::Unicode { text: "cd".into() },
+                ],
+                &empty
+            )
+            .as_deref(),
+            Some("abcd")
+        );
+        // Empty, non-typing, mixed click+type, control keys and held modifiers skip readback.
+        assert_eq!(readback_target(&[], &empty), None);
+        assert_eq!(
+            readback_target(&[PlannedEvent::Unicode { text: "".into() }], &empty),
+            None
+        );
+        assert_eq!(
+            readback_target(&[PlannedEvent::KeyDown { key: "a".into() }], &empty),
+            None
+        );
+        assert_eq!(
+            readback_target(
+                &[
+                    PlannedEvent::MouseMove { x: 1.0, y: 2.0 },
+                    PlannedEvent::Unicode { text: "hi".into() },
+                ],
+                &empty
+            ),
+            None
+        );
+        for ctrl in ["hi\n", "a\r\nb", "a\tb", "x\x08"] {
+            assert_eq!(
+                readback_target(&[PlannedEvent::Unicode { text: ctrl.into() }], &empty),
+                None,
+                "control characters can submit or shift focus: {ctrl:?}"
+            );
+        }
+        let mut holding = Held::default();
+        holding.apply(&PlannedEvent::KeyDown { key: "control".into() });
+        assert_eq!(
+            readback_target(&[PlannedEvent::Unicode { text: "hi".into() }], &holding),
+            None
+        );
+        assert_eq!(
+            readback_target(
+                &[PlannedEvent::Unicode {
+                    text: "a".repeat(MAX_READBACK_CHARS + 1),
+                }],
+                &empty
+            ),
+            None
+        );
+        assert!(reads_back_control(control::EDIT));
+        assert!(reads_back_control(control::COMBO_BOX));
+        assert!(reads_back_control(control::DOCUMENT));
+        assert!(!reads_back_control(control::BUTTON));
+        assert!(!reads_back_control(control::WINDOW));
+    }
+
+    #[test]
+    fn typed_text_arrived_matches_inserts_replacements_and_catches_corruption() {
+        let snap = |text: &str, sel: Option<&str>| FieldSnapshot {
+            text: text.into(),
+            selection: sel.map(str::to_string),
+        };
+        // Empty, append, middle insert (including overlapping prefix/suffix), CJK and emoji.
+        assert!(typed_text_arrived(&snap("", Some("")), "hello 1234", "hello 1234"));
+        assert!(typed_text_arrived(&snap("X", Some("")), "Xhello 1234", "hello 1234"));
+        assert!(typed_text_arrived(&snap("abcdef", Some("")), "abcXYZdef", "XYZ"));
+        assert!(typed_text_arrived(&snap("ab", Some("")), "abab", "ba"));
+        assert!(typed_text_arrived(&snap("你好", Some("")), "你😀好", "😀"));
+        // RichEdit / multiline CR/CRLF normalization and trailing paragraph mark.
+        assert!(typed_text_arrived(&snap("\r", Some("")), "abc\r", "abc"));
+        assert!(typed_text_arrived(
+            &snap("line1\r\nline2", Some("")),
+            "line1\nline2abc",
+            "abc"
+        ));
+        // Selection replacement (including replacing selected text with itself via Ctrl+A).
+        assert!(typed_text_arrived(&snap("abcdef", Some("cd")), "abXYZef", "XYZ"));
+        assert!(typed_text_arrived(&snap("old stuff", Some("old stuff")), "new", "new"));
+        assert!(typed_text_arrived(&snap("hello", Some("hello")), "hello", "hello"));
+        assert!(typed_text_arrived(&snap("ababa", Some("ab")), "abababa", "abab"));
+        // Dropped text with empty selection is caught even when the field already holds it.
+        assert!(!typed_text_arrived(&snap("hello", Some("")), "hello", "hello"));
+        assert!(!typed_text_arrived(
+            &snap("hello world", Some("")),
+            "hello world",
+            "hello"
+        ));
+        // Public #939 corruption cases: repeated, dropped or truncated characters fail.
+        assert!(!typed_text_arrived(&snap("", Some("")), "hello 4444", "hello 1234"));
+        assert!(!typed_text_arrived(&snap("X", Some("")), "Xhello 4444", "hello 1234"));
+        assert!(!typed_text_arrived(&snap("hello", Some("")), "helloaab", "ab"));
+        let expected_2000 = "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, ".repeat(67);
+        let dropped_1993 = format!("{}{}", &expected_2000[..207], &expected_2000[214..]);
+        assert!(!typed_text_arrived(&snap("", Some("")), &dropped_1993, &expected_2000));
+        // ValuePattern-only (selection unknown): insert and replace work, unchanged or corrupted fails.
+        assert!(typed_text_arrived(&snap("", None), "hello", "hello"));
+        assert!(typed_text_arrived(&snap("abcdef", None), "abXYZef", "XYZ"));
+        assert!(typed_text_arrived(&snap("old stuff", None), "XYZ", "XYZ"));
+        assert!(!typed_text_arrived(&snap("hello", None), "hello", "hello"));
+        assert!(!typed_text_arrived(&snap("hello world", None), "hello world", "hello"));
+        assert!(!typed_text_arrived(&snap("X", None), "Xhello 4444", "hello 1234"));
+        assert!(!typed_text_arrived(&snap("hello", None), "helloaab", "ab"));
+    }
+
+    #[test]
+    fn verify_typed_polls_until_settled_reports_missing_and_skips_unreadable() {
+        let before = FieldSnapshot {
+            text: "hi ".into(),
+            selection: Some("".into()),
+        };
+        // Immediate arrival: zero sleeps.
+        let mut sleeps = Vec::new();
+        assert!(
+            verify_typed(&before, "there", &mut || Some("hi there".into()), &mut |ms| sleeps
+                .push(ms))
+            .is_ok()
+        );
+        assert!(sleeps.is_empty());
+
+        // App catches up on the third read: waits twice and succeeds.
+        let mut reads = vec![Some("hi th".into()), Some("hi ther".into()), Some("hi there".into())].into_iter();
+        let mut sleeps = Vec::new();
+        assert!(
+            verify_typed(&before, "there", &mut || reads.next().flatten(), &mut |ms| {
+                sleeps.push(ms)
+            })
+            .is_ok()
+        );
+        assert_eq!(sleeps, vec![READBACK_STEP_MS, READBACK_STEP_MS]);
+
+        // Never arrives: waits out the budget and fails without leaking field or typed text.
+        let mut sleeps = Vec::new();
+        let err = verify_typed(&before, "secret-token", &mut || Some("hi sec".into()), &mut |ms| {
+            sleeps.push(ms)
+        })
+        .unwrap_err();
+        assert_eq!(sleeps.iter().sum::<u64>(), READBACK_WAIT_MS);
+        assert!(err.contains("did not arrive"), "{err}");
+        assert!(
+            !err.contains("secret-token") && !err.contains("hi "),
+            "never leak text: {err}"
+        );
+
+        // Control disappears / focus shifts / becomes unreadable: skip instead of false-failing.
+        let mut sleeps = Vec::new();
+        assert!(verify_typed(&before, "there", &mut || None, &mut |ms| sleeps.push(ms)).is_ok());
+        assert!(sleeps.is_empty());
+    }
+
+    #[test]
+    fn verify_typed_and_readback_handle_multibyte_boundaries() {
+        // Delayed readback where the character after the selection is 2-, 3-, or 4-byte UTF-8:
+        // the unchanged first read must not slice mid-character, and the second read settles.
+        for tail in ["é", "中", "😀"] {
+            let unchanged = format!("a{tail}");
+            let updated = format!("x{tail}");
+            let before = FieldSnapshot {
+                text: unchanged.clone(),
+                selection: Some("a".into()),
+            };
+            let mut reads = vec![Some(unchanged.clone()), Some(updated)].into_iter();
+            let mut sleeps = Vec::new();
+            assert!(
+                verify_typed(&before, "x", &mut || reads.next().flatten(), &mut |ms| sleeps.push(ms)).is_ok(),
+                "delayed read with trailing {tail:?} should settle on second poll"
+            );
+            assert_eq!(sleeps, vec![READBACK_STEP_MS]);
+
+            // Permanently unchanged text reaches the missing-text error without panicking.
+            let mut sleeps = Vec::new();
+            let err =
+                verify_typed(&before, "x", &mut || Some(unchanged.clone()), &mut |ms| sleeps.push(ms)).unwrap_err();
+            assert_eq!(sleeps.iter().sum::<u64>(), READBACK_WAIT_MS);
+            assert!(err.contains("did not arrive"), "{err}");
+            assert!(!err.contains(&unchanged), "never leak field text: {err}");
+        }
+
+        // Multibyte selection replaced by same-byte-length ASCII before another multibyte char.
+        let before = FieldSnapshot {
+            text: "é中".into(),
+            selection: Some("é".into()),
+        };
+        let mut reads = vec![Some("é中".into()), Some("xy中".into())].into_iter();
+        let mut sleeps = Vec::new();
+        assert!(verify_typed(&before, "xy", &mut || reads.next().flatten(), &mut |ms| sleeps.push(ms)).is_ok());
+        assert_eq!(sleeps, vec![READBACK_STEP_MS]);
+
+        // A copy of `expected` appearing past `hi` (after a multibyte char) must be rejected.
+        let before_with_tail = FieldSnapshot {
+            text: "aéx".into(),
+            selection: Some("a".into()),
+        };
+        assert!(!typed_text_arrived(&before_with_tail, "yéx", "x"));
+        assert!(!typed_text_arrived(&before_with_tail, "aéx", "x"));
+        assert!(typed_text_arrived(&before_with_tail, "xéx", "x"));
+
+        // ValuePattern-only (`selection: None`) with multibyte boundary right after `hi`.
+        let unknown_sel = FieldSnapshot {
+            text: "abé".into(),
+            selection: None,
+        };
+        assert!(!typed_text_arrived(&unknown_sel, "aé", "x"));
+
+        // Exhaustive UTF-8 oracle check across ASCII and 2-/3-/4-byte characters.
+        let oracle = |before: &FieldSnapshot, after: &str, expected: &str| -> bool {
+            let b = normalize_newlines(&before.text);
+            let a = normalize_newlines(after);
+            let bounds: Vec<usize> = b
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(b.len()))
+                .collect();
+            match before.selection.as_deref() {
+                Some(raw_sel) => {
+                    let sel = normalize_newlines(raw_sel);
+                    bounds.iter().any(|&i| {
+                        b.get(i..i + sel.len()) == Some(sel.as_str())
+                            && format!("{}{expected}{}", &b[..i], &b[i + sel.len()..]) == a
+                    })
+                }
+                None => {
+                    a != b
+                        && bounds.iter().any(|&i| {
+                            bounds
+                                .iter()
+                                .filter(|&&j| j >= i)
+                                .any(|&j| format!("{}{expected}{}", &b[..i], &b[j..]) == a)
+                        })
+                }
+            }
+        };
+        let texts = [
+            "", "a", "x", "aé", "xé", "yé", "a中", "a😀", "é中", "xy中", "aéx", "abé",
+        ];
+        let sels: &[Option<&str>] = &[None, Some(""), Some("a"), Some("é"), Some("中"), Some("ab")];
+        let expecteds = ["x", "xy", "é", "😀"];
+        for &b in &texts {
+            for &sel in sels {
+                let snap = FieldSnapshot {
+                    text: b.into(),
+                    selection: sel.map(str::to_string),
+                };
+                for &a in &texts {
+                    for &exp in &expecteds {
+                        assert_eq!(
+                            typed_text_arrived(&snap, a, exp),
+                            oracle(&snap, a, exp),
+                            "mismatch for before={b:?} sel={sel:?} after={a:?} expected={exp:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

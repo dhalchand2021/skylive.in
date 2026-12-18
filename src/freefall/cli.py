@@ -843,6 +843,12 @@ async def _run_async(args, cfg: Config) -> int:
         killswitch.trigger("screen capture failed")
         call_soon(executor.release_all)
 
+    if live and sys.platform == "win32":
+        from .capture.displays import list_displays
+
+        # Refuse a pointer line whose display moved since its frame (#1660).
+        executor.live_displays = list_displays
+
     ring = FrameRing(cfg.ring_size)
     capturer = Capturer(
         backend,
@@ -938,6 +944,15 @@ async def _run_async(args, cfg: Config) -> int:
 
     task_text = args.text
     voice_task = None
+    from .act.console_exit import ConsoleExitRelease
+
+    # Closing the console or Ctrl+Break skips the finally below on Windows (#1641).
+    console_exit = ConsoleExitRelease(executor.release_all, killswitch.trigger)
+    if sys.platform == "win32":
+        # Input goes through the handler's gate, so a post under way when the
+        # console closes is waited for and let go, and nothing posts after.
+        executor.backend = console_exit.gate(executor.backend)
+    console_exit.start()
     try:
         if args.voice or args.voice_file:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
@@ -979,7 +994,8 @@ async def _run_async(args, cfg: Config) -> int:
         if result.status == "done" and (record := tasks.get(request.id)) and record.status != "done":
             tasks.done(request.id)
     finally:
-        executor.release_all()
+        console_exit.release()
+        console_exit.close()
         capturer.stop()
         if monitor:
             monitor.stop()

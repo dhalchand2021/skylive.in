@@ -14,6 +14,11 @@ use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::{Mode, Point};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationValuePattern,
+    UIA_TextPatternId, UIA_ValuePatternId,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
@@ -37,6 +42,119 @@ pub struct WinInput {
     /// with it too: by then another window, with another layout, may be in
     /// front, where a punctuation key maps to another key or to none.
     held_layout: Option<HKL>,
+    /// Lazily created for Drive-mode typing readback (#939 / #1072).
+    uia: Option<IUIAutomation>,
+}
+
+const MAX_ANCESTOR_DEPTH: usize = 40;
+
+#[derive(Clone, Copy)]
+enum TextSource {
+    TextPattern,
+    ValuePattern,
+}
+
+struct Readback {
+    element: IUIAutomationElement,
+    source: TextSource,
+    before: keys::FieldSnapshot,
+}
+
+/// True when `el` or any same-process ancestor is a password field, or when
+/// that cannot be determined (fail-closed: secrets are never read).
+fn is_password_or_under(uia: &IUIAutomation, el: &IUIAutomationElement, pid: u32) -> bool {
+    // SAFETY: read-only UIA queries on a live element from this thread's client.
+    unsafe {
+        if el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true) {
+            return true;
+        }
+        let Ok(walker) = uia.RawViewWalker() else {
+            return true;
+        };
+        let mut cur = el.clone();
+        for _ in 0..MAX_ANCESTOR_DEPTH {
+            let Ok(parent) = walker.GetParentElement(&cur) else {
+                return false;
+            };
+            let Ok(parent_pid) = parent.CurrentProcessId() else {
+                return true;
+            };
+            if parent_pid as u32 != pid {
+                return false;
+            }
+            if parent.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true) {
+                return true;
+            }
+            cur = parent;
+        }
+        true // deeper than MAX_ANCESTOR_DEPTH: fail closed
+    }
+}
+
+fn read_text_pattern(tp: &IUIAutomationTextPattern) -> Option<(String, Option<String>)> {
+    let cap = (keys::MAX_READBACK_CHARS + 1) as i32;
+    // SAFETY: read-only UIA TextPattern queries on a verified non-password element.
+    unsafe {
+        let doc = tp.DocumentRange().ok()?.GetText(cap).ok()?.to_string();
+        if doc.chars().count() > keys::MAX_READBACK_CHARS {
+            return None;
+        }
+        let selection = match tp.GetSelection() {
+            Ok(arr) if arr.Length().ok() == Some(1) => {
+                let sel = arr.GetElement(0).ok()?.GetText(cap).ok()?.to_string();
+                if sel.chars().count() > keys::MAX_READBACK_CHARS {
+                    return None;
+                }
+                Some(sel)
+            }
+            _ => None,
+        };
+        Some((doc, selection))
+    }
+}
+
+fn read_value_pattern(el: &IUIAutomationElement) -> Option<String> {
+    // SAFETY: read-only UIA ValuePattern query on a verified non-password element.
+    unsafe {
+        let vp = el
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()?;
+        let val = vp.CurrentValue().ok()?.to_string();
+        (val.chars().count() <= keys::MAX_READBACK_CHARS).then_some(val)
+    }
+}
+
+impl Readback {
+    fn read_after(&self, uia: &IUIAutomation, target: Option<TargetBinding>) -> Option<String> {
+        // SAFETY: read-only UIA queries on the previously verified element.
+        unsafe {
+            let focused = uia.GetFocusedElement().ok()?;
+            if !uia.CompareElements(&self.element, &focused).ok()?.as_bool() {
+                return None;
+            }
+            let pid = self.element.CurrentProcessId().ok()? as u32;
+            if let Some(t) = target
+                && (pid != t.pid || probe::start_time(pid) != Some(t.start_time))
+            {
+                return None;
+            }
+            if is_password_or_under(uia, &self.element, pid) {
+                return None;
+            }
+        }
+        match self.source {
+            TextSource::TextPattern => {
+                // SAFETY: read-only pattern query on the previously verified element.
+                let tp = unsafe {
+                    self.element
+                        .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                }
+                .ok()?;
+                read_text_pattern(&tp).map(|(text, _)| text)
+            }
+            TextSource::ValuePattern => read_value_pattern(&self.element),
+        }
+    }
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -245,6 +363,48 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
 }
 
 impl WinInput {
+    fn uia(&mut self) -> Option<&IUIAutomation> {
+        if self.uia.is_none() {
+            // SAFETY: COM (MTA) is initialized by win::init; failure only skips readback.
+            self.uia = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok();
+        }
+        self.uia.as_ref()
+    }
+
+    fn begin_readback(&mut self, target: Option<TargetBinding>) -> Option<Readback> {
+        let uia = self.uia()?;
+        // SAFETY: read-only UIA queries; password fields and other processes
+        // in Private mode are refused before reading any value.
+        let el = unsafe { uia.GetFocusedElement() }.ok()?;
+        let pid = unsafe { el.CurrentProcessId() }.ok()? as u32;
+        if let Some(t) = target
+            && (pid != t.pid || probe::start_time(pid) != Some(t.start_time))
+        {
+            return None;
+        }
+        let control_type = unsafe { el.CurrentControlType() }.ok()?.0;
+        if !keys::reads_back_control(control_type) || is_password_or_under(uia, &el, pid) {
+            return None;
+        }
+        // Prefer TextPattern when supported (Notepad, RichEdit, XAML, browsers):
+        // if it fails or exceeds the cap, skip rather than falling back to a
+        // potentially truncated ValuePattern.
+        if let Ok(tp) = unsafe { el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) } {
+            let (text, selection) = read_text_pattern(&tp)?;
+            return Some(Readback {
+                element: el,
+                source: TextSource::TextPattern,
+                before: keys::FieldSnapshot { text, selection },
+            });
+        }
+        let text = read_value_pattern(&el)?;
+        Some(Readback {
+            element: el,
+            source: TextSource::ValuePattern,
+            before: keys::FieldSnapshot { text, selection: None },
+        })
+    }
+
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
         // SAFETY: GetAsyncKeyState only reads key state.
         keys::modifier_guard(
@@ -282,12 +442,15 @@ impl WinInput {
                 top_owned_by(front, target, &start_time),
             )?;
         }
+        let expected = keys::readback_target(events, &self.held);
+        let readback = expected.as_deref().and_then(|_| self.begin_readback(target));
         let (screen, front_layout) = screen_and_layout();
         let layout = self.held_layout.unwrap_or(front_layout);
         // Checked again before each typed character after the first (#939
         // review): Esc, a takeover, a held modifier or another window in
         // front stops the line within one pause.
         let user_input = monitor::user_input_count;
+        let input_at_start = user_input();
         // SAFETY: GetAsyncKeyState only reads key state.
         let modifiers =
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
@@ -311,6 +474,22 @@ impl WinInput {
         );
         self.held_layout = (!self.held.is_empty()).then_some(layout);
         driven?;
+        // Verify that the typed text actually landed in the focused field when
+        // UI Automation can read it (#939 / #1072).
+        if let (Some(expected), Some(rb), Some(uia)) = (expected.as_deref(), readback, self.uia.as_ref()) {
+            keys::verify_typed(
+                &rb.before,
+                expected,
+                &mut || {
+                    let count = user_input();
+                    if count == u64::MAX || count != input_at_start {
+                        return None;
+                    }
+                    rb.read_after(uia, target)
+                },
+                &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
+            )?;
+        }
         Ok("hid-events")
     }
 }
