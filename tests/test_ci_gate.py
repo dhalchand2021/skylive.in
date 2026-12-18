@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -172,3 +174,63 @@ def test_a_job_key_written_plainly_still_needs_a_timeout(gate, tmp_path, key):
     text = GOOD.replace("  a:\n", key).replace("    timeout-minutes: 5\n", "")
     problems = problems_of(gate, tmp_path, text)
     assert any("job a has no timeout-minutes" in p for p in problems), problems
+
+
+# ---------------------------------------------------------------- locks
+# A hashed lock is the exact set of wheels a release installs. The audit reads
+# the locks the Makefile lists, so a lock that is not listed is never audited,
+# and a lock behind `if [ -f ]` is skipped in silence when it goes missing.
+GIT = shutil.which("git")
+needs_git = pytest.mark.skipif(GIT is None, reason="needs git")
+
+TWO_LOCKS = "BRAIN_LOCKS := scripts/brain-lock.txt scripts/brain-lock-windows.txt\n"
+
+
+def lock_repo(tmp_path, monkeypatch, gate, makefile, locks):
+    """A throwaway repository with this Makefile and these lock files tracked."""
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "Makefile").write_text(makefile)
+    for name in locks:
+        (repo / name).write_text("annotated-types==0.8.0 \\\n    --hash=sha256:00\n")
+    subprocess.run([GIT, "init", "-q", str(repo)], check=True)
+    subprocess.run([GIT, "-C", str(repo), "add", "-A"], check=True)
+    monkeypatch.setattr(gate, "ROOT", repo)
+    return repo
+
+
+def test_every_lock_in_the_tree_is_audited(gate):
+    assert gate.locks() == []
+
+
+@needs_git
+def test_a_lock_the_makefile_does_not_list_is_reported(gate, tmp_path, monkeypatch):
+    locks = ["scripts/brain-lock.txt", "scripts/brain-lock-windows.txt"]
+    lock_repo(tmp_path, monkeypatch, gate, "BRAIN_LOCKS := scripts/brain-lock.txt\n", locks)
+    problems = gate.locks()
+    assert len(problems) == 1
+    assert problems[0].startswith("scripts/brain-lock-windows.txt:") and "never audits it" in problems[0]
+
+
+@needs_git
+def test_a_lock_that_is_listed_but_missing_is_reported(gate, tmp_path, monkeypatch):
+    lock_repo(tmp_path, monkeypatch, gate, TWO_LOCKS, ["scripts/brain-lock.txt"])
+    problems = gate.locks()
+    assert problems == ["scripts/brain-lock-windows.txt: audited by make ci-deps but not in the tree"]
+
+
+@needs_git
+def test_a_lock_behind_an_if_f_guard_is_reported(gate, tmp_path, monkeypatch):
+    """`if [ -f lock ]; then pip-audit ...; fi` skips the audit when the lock is gone."""
+    makefile = TWO_LOCKS + "\t@if [ -f scripts/brain-lock.txt ]; then pip-audit -r scripts/brain-lock.txt; fi\n"
+    lock_repo(tmp_path, monkeypatch, gate, makefile, ["scripts/brain-lock.txt", "scripts/brain-lock-windows.txt"])
+    problems = gate.locks()
+    assert len(problems) == 1 and "skipped in silence" in problems[0]
+
+
+@needs_git
+def test_a_makefile_without_the_list_is_reported(gate, tmp_path, monkeypatch):
+    lock_repo(tmp_path, monkeypatch, gate, "ci: \n", ["scripts/brain-lock.txt"])
+    assert gate.locks() == [
+        "scripts/brain-lock.txt: a hashed lock that BRAIN_LOCKS in the Makefile does not list, so make ci-deps never audits it"
+    ]

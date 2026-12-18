@@ -271,11 +271,21 @@ ci-secrets: tools-gitleaks
 # Known vulnerabilities: every exact Python pin (pyproject.toml, all platforms
 # and extras), the DMG's hashed brain lock, the CI tools' lock; then RustSec
 # advisories, licenses and sources (crates.io only) with cargo-deny.
+# Every hashed lock a release installs from. The DMG's brain and the MSI's brain
+# are two different lock files, so both are audited, and a lock that is missing
+# fails here instead of being skipped: a lock nobody audits is a lock nobody
+# checked. `make ci-deps` asks scripts/ci/gate.py locks whether this list is the
+# whole list.
+BRAIN_LOCKS := scripts/brain-lock.txt scripts/brain-lock-windows.txt
+
 ci-deps: tools-python tools-cargo-deny
+	$(TPY)/python scripts/ci/gate.py locks
 	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
 	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip -r .scratch/ci/pins.txt
-	@if [ -f scripts/brain-lock.txt ]; then \
-		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock.txt; fi
+	@for lock in $(BRAIN_LOCKS); do \
+		[ -f "$$lock" ] || { echo "$$lock is missing: the audit would skip it"; exit 1; }; \
+		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r "$$lock" || exit 1; \
+	done
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt
 	PATH="$(TOOLCHAIN_BIN):$$PATH" $(TOOLS_BIN)/cargo-deny --manifest-path $(CLIENTS) --locked check
 

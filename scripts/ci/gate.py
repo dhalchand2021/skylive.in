@@ -5,6 +5,7 @@
                                                    writes them (markers dropped) for pip-audit
     python3 scripts/ci/gate.py leaks               no machine paths or personal emails in tracked text files
     python3 scripts/ci/gate.py conflicts           no merge conflict markers in any tracked text file
+    python3 scripts/ci/gate.py locks               every hashed lock in scripts/ is audited by make ci-deps
     python3 scripts/ci/gate.py workflows           workflow policy: no pull_request_target, actions
                                                    pinned by commit, read-only token by default,
                                                    a timeout on every job, no continue-on-error
@@ -119,6 +120,38 @@ def conflicts() -> list[str]:
     return problems
 
 
+# ---------------------------------------------------------------- locks
+# A hashed lock is the exact set of wheels a release installs. Two of them exist
+# (the DMG's brain and the MSI's brain) and the audit reads whatever the
+# Makefile lists, so a lock that is not listed is a lock nobody checks, and a
+# lock that is listed but missing used to be skipped in silence by `if [ -f ]`.
+LOCK_NAME = re.compile(r"^scripts/[^/]*lock[^/]*\.txt$")
+BRAIN_LOCKS = re.compile(r"^BRAIN_LOCKS\s*:?=\s*(.+)$", re.M)
+
+
+def locks() -> list[str]:
+    """Every hashed lock in scripts/ is audited by `make ci-deps`."""
+    makefile = ROOT / "Makefile"
+    if not makefile.is_file():
+        return ["Makefile: missing, so nothing says which locks are audited"]
+    text = makefile.read_text()
+    listed = BRAIN_LOCKS.search(text)
+    audited = set(listed.group(1).split()) if listed else set()
+    res = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True)
+    tracked = [rel for rel in res.stdout.decode().split("\0") if rel and LOCK_NAME.match(rel)]
+    problems = [
+        f"{rel}: a hashed lock that BRAIN_LOCKS in the Makefile does not list, so make ci-deps never audits it"
+        for rel in tracked
+        if rel not in audited
+    ]
+    for lock in sorted(audited):
+        if lock not in tracked:
+            problems.append(f"{lock}: audited by make ci-deps but not in the tree")
+        if f"[ -f {lock} ]" in text:
+            problems.append(f"{lock}: guarded with `if [ -f ]`, so a missing lock is skipped in silence")
+    return problems
+
+
 # ---------------------------------------------------------------- workflows
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*['\"]?([^'\"\s#]+)")
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
@@ -189,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path)
     sub.add_parser("leaks")
     sub.add_parser("conflicts")
+    sub.add_parser("locks")
     sub.add_parser("workflows")
     args = ap.parse_args(argv)
     if args.cmd == "pins":
@@ -197,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         problems = leaks()
     elif args.cmd == "conflicts":
         problems = conflicts()
+    elif args.cmd == "locks":
+        problems = locks()
     else:
         problems = workflows()
     for line in problems:
