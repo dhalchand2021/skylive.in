@@ -254,9 +254,9 @@ pub fn open_settings(uri: &str) {
 /// The first-run permissions, in `onboarding::PERMISSIONS` order: acting in
 /// apps (Windows has no switch for it), screen capture, the microphone.
 pub fn permissions() -> [bool; 3] {
-    let wgc_or_fallback = crate::win::capture::is_supported().unwrap_or(false)
-        || crate::frame::CaptureMode::from_env().may_omit_yellow_border();
-    let capture = wgc_or_fallback && crate::win::consent_allows("graphicsCaptureProgrammatic");
+    let capture = crate::win::consent_allows("graphicsCaptureProgrammatic")
+        && (crate::frame::CaptureMode::from_env().may_omit_yellow_border()
+            || crate::win::capture::is_supported().unwrap_or(false));
     [true, capture, crate::win::consent_allows("microphone")]
 }
 

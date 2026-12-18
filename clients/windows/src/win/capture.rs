@@ -757,11 +757,12 @@ impl WinCapture {
             .map(|_| session);
         let consent = super::consent_status("graphicsCaptureProgrammatic");
         let private = target.is_some();
-        // Skip touching WinRT entirely when the user explicitly requests full-screen DXGI or GDI.
-        let supported = if !private && matches!(mode, CaptureMode::Dxgi | CaptureMode::Gdi) {
-            Ok(false)
-        } else {
+        // Skip loading GraphicsCapture.dll / WinRT when Session 0, privacy denial,
+        // or explicit DXGI/GDI already decides the outcome.
+        let supported = if frame::should_probe_wgc(mode, session, consent.is_ok()) {
             is_supported()
+        } else {
+            Ok(false)
         };
         let wgc_skip_reason = match &supported {
             Ok(true) => None,
@@ -896,7 +897,17 @@ impl WinCapture {
             region: plan.region,
             mask: plan.mask.clone(),
         };
+        let mut checked_consent = false;
         loop {
+            // Re-verify Windows privacy & Group Policy consent before every non-WGC
+            // frame so turning off screen capture mid-session fails closed immediately
+            // instead of continuing via DXGI/GDI.
+            if !checked_consent && !matches!(self.grabber, Grabber::Wgc { .. }) {
+                checked_consent = true;
+                if let Err(denial) = super::consent_status("graphicsCaptureProgrammatic") {
+                    return Err(denial.capture_message().into());
+                }
+            }
             enum Transition {
                 ToDxgi(String),
                 ToGdi(String),
@@ -1006,10 +1017,13 @@ impl WinCapture {
                 }
             };
             self.last.clear();
-            // Re-verify Windows privacy & Group Policy consent before falling back so a
-            // live mid-session privacy denial fails closed instead of switching to DXGI/GDI.
-            if let Err(denial) = super::consent_status("graphicsCaptureProgrammatic") {
-                return Err(denial.capture_message().into());
+            // Re-verify consent BEFORE logging a fallback transition so a live
+            // privacy revocation fails closed without misleading "switching to ..." noise.
+            if !checked_consent {
+                checked_consent = true;
+                if let Err(denial) = super::consent_status("graphicsCaptureProgrammatic") {
+                    return Err(denial.capture_message().into());
+                }
             }
             match transition {
                 Transition::ToDxgi(why) => {

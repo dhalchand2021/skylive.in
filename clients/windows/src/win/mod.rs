@@ -13,7 +13,7 @@ use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
 };
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RO_INIT_SINGLETHREADED, RoInitialize};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -63,7 +63,7 @@ fn read_reg_sz(root: HKEY, key: &str) -> Option<String> {
             root,
             windows::core::PCWSTR(key.as_ptr()),
             w!("Value"),
-            RRF_RT_REG_SZ,
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
             None,
             Some(buf.as_mut_ptr() as *mut _),
             Some(&mut len),
@@ -87,7 +87,7 @@ fn read_reg_dword(root: HKEY, key: &str, value_name: &str) -> Option<u32> {
             root,
             windows::core::PCWSTR(key.as_ptr()),
             windows::core::PCWSTR(val.as_ptr()),
-            RRF_RT_REG_DWORD,
+            RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
             None,
             Some(&mut data as *mut u32 as *mut _),
             Some(&mut len),

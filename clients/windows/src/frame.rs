@@ -508,6 +508,14 @@ pub fn select_capture_backend(
     select_capture_backend_with_consent(mode, session, consent, supported, private)
 }
 
+/// True when startup should probe `GraphicsCaptureSession::IsSupported()`.
+/// Skips touching WinRT / `GraphicsCapture.dll` whenever Session 0, an explicit
+/// privacy/GPO denial, or an explicit `--capture=dxgi|gdi` mode already decides
+/// the outcome (or fails closed).
+pub fn should_probe_wgc(mode: CaptureMode, session: Option<u32>, consent_ok: bool) -> bool {
+    session != Some(0) && consent_ok && !matches!(mode, CaptureMode::Dxgi | CaptureMode::Gdi)
+}
+
 /// Same as [`select_capture_backend`], preserving the exact [`ConsentDenial`]
 /// layer in the fail-closed error message.
 pub fn select_capture_backend_with_consent(
@@ -524,19 +532,19 @@ pub fn select_capture_backend_with_consent(
         return Err(denial.capture_message().into());
     }
     if private {
+        if matches!(mode, CaptureMode::Dxgi | CaptureMode::Gdi) {
+            return Err(
+                "capture: Private mode requires Windows.Graphics.Capture (--capture=dxgi/gdi is full screen only)"
+                    .into(),
+            );
+        }
         if let Some(detail) = wgc_unavailable_detail(session, &supported) {
             return Err(format!(
                 "capture: Private mode requires Windows.Graphics.Capture and never falls back to full-screen \
                  capture ({detail})"
             ));
         }
-        return match mode {
-            CaptureMode::Wgc | CaptureMode::Fallback => Ok(CaptureBackend::Wgc),
-            CaptureMode::Dxgi | CaptureMode::Gdi => Err(
-                "capture: Private mode requires Windows.Graphics.Capture (--capture=dxgi/gdi is full screen only)"
-                    .into(),
-            ),
-        };
+        return Ok(CaptureBackend::Wgc);
     }
     match mode {
         CaptureMode::Wgc => match capture_unavailable(session, supported) {
@@ -1268,5 +1276,22 @@ mod tests {
 
         let unrelated = "capture: Windows.Graphics.Capture sent no frame".to_string();
         assert_eq!(annotate_wgc_runtime_error(unrelated.clone(), false), unrelated);
+
+        // WGC WinRT probe is skipped for Session 0, denied consent, and explicit DXGI/GDI.
+        assert!(should_probe_wgc(CaptureMode::Wgc, Some(1), true));
+        assert!(should_probe_wgc(CaptureMode::Fallback, Some(1), true));
+        assert!(should_probe_wgc(CaptureMode::Wgc, None, true));
+        assert!(!should_probe_wgc(CaptureMode::Wgc, Some(0), true));
+        assert!(!should_probe_wgc(CaptureMode::Fallback, Some(0), true));
+        assert!(!should_probe_wgc(CaptureMode::Wgc, Some(1), false));
+        assert!(!should_probe_wgc(CaptureMode::Fallback, Some(1), false));
+        assert!(!should_probe_wgc(CaptureMode::Dxgi, Some(1), true));
+        assert!(!should_probe_wgc(CaptureMode::Gdi, Some(1), true));
+
+        // Private + explicit DXGI/GDI always explains the flag conflict even when WGC wasn't probed.
+        for mode in [CaptureMode::Dxgi, CaptureMode::Gdi] {
+            let e = select_capture_backend_with_consent(mode, Some(1), Ok(()), Ok(false), true).unwrap_err();
+            assert!(e.contains("--capture=dxgi/gdi is full screen only"), "{mode:?}: {e}");
+        }
     }
 }

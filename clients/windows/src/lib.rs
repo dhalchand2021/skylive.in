@@ -49,8 +49,29 @@ pub fn parse_windows_args(args: &[String], env_capture: Option<&str>) -> Result<
     let mut cli_mode: Option<CaptureMode> = None;
     let mut forwarded = Vec::with_capacity(args.len());
     let mut it = args.iter();
+    let mut end_of_opts = false;
     while let Some(arg) = it.next() {
-        if let Some(val) = arg.strip_prefix("--capture=") {
+        if end_of_opts {
+            forwarded.push(arg.clone());
+            continue;
+        }
+        if arg == "--" {
+            end_of_opts = true;
+            forwarded.push(arg.clone());
+        } else if matches!(
+            arg.as_str(),
+            "--brain" | "--text" | "--mode" | "--private" | "--seconds"
+        ) {
+            // Preserve the option's value verbatim so `--text "--capture=gdi"` is never
+            // hijacked as a Windows `--capture` flag.
+            forwarded.push(arg.clone());
+            if let Some(val) = it.next() {
+                forwarded.push(val.clone());
+            }
+        } else if let Some(val) = arg.strip_prefix("--capture=") {
+            if val.trim().is_empty() {
+                return Err("invalid --capture value '' (expected wgc, fallback, dxgi, or gdi)".into());
+            }
             cli_mode =
                 Some(CaptureMode::parse(val).ok_or_else(|| {
                     format!("invalid --capture value '{val}' (expected wgc, fallback, dxgi, or gdi)")
@@ -59,6 +80,9 @@ pub fn parse_windows_args(args: &[String], env_capture: Option<&str>) -> Result<
             let val = it
                 .next()
                 .ok_or_else(|| "--capture needs a value (wgc, fallback, dxgi, or gdi)".to_string())?;
+            if val.trim().is_empty() {
+                return Err("invalid --capture value '' (expected wgc, fallback, dxgi, or gdi)".into());
+            }
             cli_mode =
                 Some(CaptureMode::parse(val).ok_or_else(|| {
                     format!("invalid --capture value '{val}' (expected wgc, fallback, dxgi, or gdi)")
@@ -317,8 +341,18 @@ mod tests {
         let (_, m) = parse_windows_args(&["--capture=wgc".into(), "--fake".into()], Some("bogus")).unwrap();
         assert_eq!(m, CaptureMode::Wgc);
         assert!(parse_windows_args(&["--capture=bogus".into()], None).is_err());
+        assert!(parse_windows_args(&["--capture=".into()], None).is_err());
+        assert!(parse_windows_args(&["--capture".into(), " ".into()], None).is_err());
         assert!(parse_windows_args(&["--capture".into()], None).is_err());
         assert!(parse_windows_args(&[], Some("bogus")).is_err());
+        // Values belonging to runner options (like `--text`) are never hijacked as `--capture`.
+        let (parsed_text, m) =
+            parse_windows_args(&["--text".into(), "--capture=gdi".into(), "--fake".into()], None).unwrap();
+        assert_eq!(parsed_text.text.as_deref(), Some("--capture=gdi"));
+        assert_eq!(m, CaptureMode::Wgc);
+        // `--` stops option parsing so subsequent tokens are never consumed as `--capture`.
+        let err_after_sep = parse_windows_args(&["--".into(), "--capture=gdi".into()], None).unwrap_err();
+        assert!(err_after_sep.contains("--capture"), "{err_after_sep}");
         assert!(
             parse_windows_args(&["--help".into()], None)
                 .unwrap_err()
