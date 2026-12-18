@@ -469,6 +469,31 @@ def test_scroll_down_is_done_only_when_the_screen_moves(monkeypatch, mode):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize("envelope_ts", [1.45, 1.75])
+def test_instant_scroll_rejects_pre_input_frame_with_late_metadata(monkeypatch, mode, envelope_ts):
+    # Public #2082: a changed frame captured before the scroll (1.4 < 1.5) must
+    # not report done even when media.frame.meta arrives 150 ms after the JPEG.
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client(mode) as (ws, s):
+            s.cfg.app_response_timeout_s = 0.35
+            await send(ws, "input.text.append", text="scroll down")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1.5, ok=True)])
+            await asyncio.sleep(0.04)
+            await ws.send(frame(18, color="black", ts=envelope_ts))
+            await asyncio.sleep(0.15)
+            await send(ws, "media.frame.meta", seq=18, display=7, captured=1.4)
+            err = await until(ws, "error", code="instant")
+            assert "nothing on screen moved" in err["message"]
+            await asyncio.wait_for(s.job, 2)
+            assert s.stopped
+
+    asyncio.run(run())
+
+
 def test_dry_run_scroll_does_not_wait_for_the_screen(monkeypatch):
     NoNetwork(monkeypatch)
 
