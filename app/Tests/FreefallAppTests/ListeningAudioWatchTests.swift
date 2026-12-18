@@ -347,3 +347,40 @@ private func runOverlayErrorReset(_ state: AppState) {
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
 }
+
+@MainActor @Test func duckingFollowsPushToTalkAndRestoresOnEveryExit() throws {
+    let state = watchState(FakeMic())
+    let output = FakeOutput()
+    state.outputDucking = OutputDucking(output)
+    let session = try #require(state.session)
+    state.wire(session)
+    var now: TimeInterval = 0
+    state.audioClock = { now }
+    state.companion.talkVolumeLimit = 25
+    for finish in [state.stopListening, state.stop, session.events.escape, session.userStop, {
+        now += AppState.micStopAfter + 1
+        state.checkMicrophoneAudio()
+    }, { state.companion.talkVolumeLimit = nil }] {
+        state.startListening()
+        #expect(output.levels[1] == 0.25)
+        finish()
+        #expect(output.levels[1] == 0.8)
+        state.stopListening()
+    }
+    #expect(output.writes.count == 12)
+}
+
+@MainActor @Test func duckingLeavesLiveAndFailedPushToTalkAlone() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let output = FakeOutput()
+    state.outputDucking = OutputDucking(output)
+    state.companion.talkVolumeLimit = 25
+    mic.startError = MicFailure()
+    state.startListening()
+    mic.startError = nil
+    state.setLive(true)
+    #expect(state.live)
+    state.setLive(false)
+    #expect(output.writes.isEmpty)
+}
