@@ -414,6 +414,70 @@ class MemoryTransport(chatgpt.Transport):
         await self.from_codex.put(None)
 
 
+class BlockingTransport(chatgpt.Transport):
+    def __init__(self):
+        self.sent = []
+        self.closed = asyncio.Event()
+        self.close_called = False
+
+    async def send(self, msg):
+        self.sent.append(msg)
+
+    async def recv(self):
+        await self.closed.wait()
+        return None
+
+    async def close(self):
+        self.close_called = True
+        self.closed.set()
+
+
+def test_codex_request_failure_and_cancellation_clear_pending():
+    class FailingSend(BlockingTransport):
+        async def send(self, msg):
+            raise ProviderError("write failed")
+
+    async def run():
+        failed = chatgpt.CodexClient(FailingSend())
+        with pytest.raises(ProviderError, match="write failed"):
+            await failed.request("initialize", {})
+        assert failed._pending == {}
+
+        transport = BlockingTransport()
+        client = chatgpt.CodexClient(transport)
+        client._reader = asyncio.create_task(client._read_loop())
+        await asyncio.sleep(0)
+        pending = asyncio.create_task(client.request("slow", {}, timeout=10))
+        while not transport.sent:
+            await asyncio.sleep(0)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert client._pending == {}
+        await client.close()
+
+    asyncio.run(run())
+
+
+def test_codex_close_fails_pending_requests_and_awaits_reader():
+    async def run():
+        transport = BlockingTransport()
+        client = chatgpt.CodexClient(transport)
+        client._reader = asyncio.create_task(client._read_loop())
+        await asyncio.sleep(0)
+        pending = asyncio.create_task(client.request("slow", {}, timeout=10))
+        while not transport.sent:
+            await asyncio.sleep(0)
+        await client.close()
+        assert pending.done()
+        with pytest.raises(ProviderError, match="not running"):
+            await pending
+        assert client._pending == {} and client._reader is None
+        assert transport.close_called
+
+    asyncio.run(run())
+
+
 async def fake_codex(t: MemoryTransport, on_turn):
     while True:
         msg = await t.to_codex.get()
