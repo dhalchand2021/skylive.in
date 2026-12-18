@@ -147,3 +147,35 @@ Run `opencode mcp list` and look for Freefall to show `connected`. On 2.6.0 the 
   }
 }
 ```
+
+## VS Code 1.151.0 (editor-managed servers)
+
+For an existing [editor-managed configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration#editor-managed-configuration-for-local-harness-compatibility), edit the profile's `mcp.json` (`User/mcp.json` under the user data directory for the default profile). The Local harness is deprecated. For a new native Copilot setup, use [Copilot's own configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) with `mcpServers`. The examples below use the editor's `servers` format.
+
+```json
+{
+  "servers": {
+    "freefall": {
+      "type": "stdio",
+      "command": "/absolute/path/to/freefall",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+For HTTP, start a fresh VS Code process from the shell where you exported `FREEFALL_MCP_TOKEN`. An already running instance may have a different environment.
+
+```json
+{
+  "servers": {
+    "freefall": {
+      "type": "http",
+      "url": "http://127.0.0.1:8766/mcp",
+      "headers": { "Authorization": "Bearer ${env:FREEFALL_MCP_TOKEN}" }
+    }
+  }
+}
+```
+
+Run **MCP: List Servers** in the Command Palette, choose **freefall**, then **Start Server** if stopped. Open **Show Configuration** from the same server menu and look for **9 tools**. We saw **Running** even with a wrong token, while the server returned HTTP 401 and the tool count was absent. Both examples passed discovery without a tool call or a signed-in Copilot session.
