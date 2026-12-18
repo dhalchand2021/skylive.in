@@ -516,6 +516,7 @@ def test_linux_background_instant_commands_go_to_the_planner(monkeypatch):
     # Linux Background refuses pointer/key lines, so "type hello" must reach
     # the planner (which can use type #N), not the instant path. `open`
     # stays instant: the client answers it itself.
+    as_brain_host(monkeypatch, "linux")
     built = []
 
     class Planner:
