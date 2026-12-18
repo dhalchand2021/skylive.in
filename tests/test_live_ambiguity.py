@@ -140,6 +140,87 @@ def test_known_points_need_complete_geometry_to_count_as_one():
     assert match_ax("Save button", incomplete) is None
 
 
+@pytest.mark.parametrize(
+    "titles",
+    [
+        ("First result", "Second result", "Third result"),
+        ("1st result", "2nd result", "3rd result"),
+        ("Result", "Second result", "Result"),
+    ],
+)
+def test_position_in_a_numbered_list_does_not_depend_on_ordinal_spelling(titles):
+    rows = [dict(role="AXLink", title=t, x=20, y=20 * i, w=80, h=16) for i, t in enumerate(titles, 1)]
+    for controls in (rows, rows[::-1]):
+        for query in ("second result", "2nd result", "the second result in the list"):
+            assert match_ax(query, controls)[0] is rows[1]
+        assert match_ax("last result", controls)[0] is rows[2]
+        assert match_ax("fourth result", controls) is None
+
+    rows[1]["enabled"] = False
+    assert match_ax("2nd result", rows) is None
+    del rows[1]["enabled"], rows[1]["w"]
+    assert match_ax("second result", rows) is None
+
+
+@pytest.mark.parametrize(
+    "controls",
+    [
+        [button("Second result", enabled=False), button("Result summary", y=80)],
+        [button("Result"), button("Delete result", y=60), button("Second result", y=100)],
+    ],
+)
+def test_a_numbered_result_cannot_authorize_a_different_action(controls):
+    async def run():
+        agent = make_agent(controls)
+        for query in ("second result", "2nd result", "2nd result?", "second result!"):
+            assert match_ax(query, controls) is None
+            assert (await agent.tool_find(query))["clarify"]
+            assert (await agent.tool_act(f'click @"{query}"'))["clarify"]
+        assert not agent.refs and not agent.decider.calls
+        agent.resolver.grounder.locate.assert_not_awaited()
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "query,controls",
+    [
+        ("first result", [button("Delete result")]),
+        ("last result", [button("First Aid", id="result")]),
+        ("please click the second result", [button("First result"), button("Delete result", y=80)]),
+        (
+            "2nd result link",
+            [dict(button(t, y=y), role="AXLink") for t, y in [("First result", 20), ("Delete result", 80)]],
+        ),
+    ],
+)
+def test_positional_result_request_does_not_authorize_a_fuzzy_action(query, controls):
+    async def run():
+        agent = make_agent(controls)
+        assert (await agent.tool_act(f'click @"{query}"'))["clarify"]
+        agent.s.live_act.assert_not_awaited()
+        agent.resolver.grounder.locate.assert_not_awaited()
+        assert not agent.decider.calls
+
+    asyncio.run(run())
+
+
+def test_a_numbered_result_list_can_mix_words_digits_and_numeric_suffixes():
+    titles = ["Result 1", "Second result", "3rd result", *(f"{i}th result" for i in range(4, 11))]
+    rows = [button(t, y=i * 20) for i, t in enumerate(titles, 1)]
+    assert match_ax("second result", rows)[0] is rows[1]
+    assert match_ax("2nd result", rows)[0] is rows[1]
+    assert match_ax("last result", rows)[0] is rows[-1]
+
+
+def test_positional_words_inside_an_explicit_name_still_identify_the_control():
+    rows = [button("Result"), button("First result", y=80)]
+    for query in ('button named "First result"', "button called First result"):
+        assert match_ax(query, rows)[0] is rows[1]
+    assert match_ax("last Result List button", [button("Result List"), button("Result", y=80)])[0]["y"] == 20
+
+
 def test_ordered_rows_can_be_matched_but_do_not_supply_a_live_point():
     rows = [dict(role="AXLink", title=f"Result {i}", y=i * 20) for i in (3, 1, 2)]
     assert match_ax("second result", rows)[0] is rows[2]

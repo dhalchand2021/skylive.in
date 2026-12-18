@@ -281,7 +281,15 @@ def _match_ax(
         return None
     cutoff = best if ordinal is None else best - 0.15
     tied = [c for s, c in scored if s >= cutoff]
-    if len(tied) > 1:
+    # A position like "second result" can itself be a row's label. Do not
+    # filter out the other rows just because the spelling happens to match.
+    if ordinal is not None and _counts_numbered_results(target, tied):
+        for c in tied:
+            names = _visible_names(c)
+            # A fuzzy hit like "Delete result" is not a row in the list.
+            if not names or not all(_result_label(name) for name in names):
+                return Ambiguous(target)
+    elif len(tied) > 1:
         # Check all visible names before availability or ordinal counting.
         # A disabled Save must never redirect to an enabled Save As.
         requested = set(content) or set(toks).difference(ROLE_WORDS, ORDINALS, {"a", "an", "the"})
@@ -320,6 +328,33 @@ def _match_ax(
             return Ambiguous(target)
         return None
     return group[i], best
+
+
+def _counts_numbered_results(target: str, tied: list[dict]) -> bool:
+    """Keep explicit names and qualifiers intact, including non-ASCII words."""
+    phrase = " ".join(target.casefold().split()).rstrip(".!?")
+    query = re.fullmatch(
+        r"(?:please )?(?:(?:click|tap|press) )?(?:the )?([a-z0-9]+) results?"
+        r"(?: link| button)?(?: in the list)?(?: please)?",
+        phrase,
+    )
+    if not query or query[1] not in ORDINALS:
+        return False
+    return len(tied) == 1 or any(_ordinal_prefix(name.split()[0]) for c in tied for name in _visible_names(c))
+
+
+def _ordinal_prefix(word: str) -> bool:
+    # A visible row can have a higher number than the positions Live accepts.
+    return word in ORDINALS or re.fullmatch(r"[0-9]+(?:st|nd|rd|th)", word) is not None
+
+
+def _result_label(name: str) -> bool:
+    parts = name.rstrip(".!?").split()
+    if parts and _ordinal_prefix(parts[0]):
+        parts = parts[1:]
+    if len(parts) == 2 and parts[1].isdecimal():
+        parts = parts[:1]
+    return parts in (["result"], ["results"])
 
 
 def _spoken_parts(target: str) -> dict[str, int]:
