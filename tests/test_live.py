@@ -385,6 +385,34 @@ def test_live_backend_failure_releases_session_for_restart():
     assert states == [dict(on=False, provider="broken:live", error="live session closed")]
 
 
+def test_live_agent_close_awaits_tool_tasks_without_late_reply():
+    from freefall.live.agent import LiveAgent
+
+    async def run():
+        s, _ = local_session()
+        backend = FakeLiveBackend()
+        backend.send_tool_result = AsyncMock()
+        backend.close = AsyncMock()
+        agent = LiveAgent(s, backend, None, None)
+        started = asyncio.Event()
+
+        async def slow_say(text=""):
+            started.set()
+            await asyncio.Event().wait()
+
+        agent.tool_say = slow_say
+        await agent._on_event(LiveEvent("tool_call", call_id="c1", name="say", args={"text": "hi"}))
+        task = next(iter(agent.tasks))
+        await asyncio.wait_for(started.wait(), 1)
+        await asyncio.wait_for(agent.close(), 1)
+        return task, backend
+
+    task, backend = asyncio.run(run())
+    assert task.done() and task.cancelled()
+    backend.send_tool_result.assert_not_awaited()
+    backend.close.assert_awaited_once()
+
+
 def test_live_ignores_unchanged_and_unrelated_tables(monkeypatch):
     monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 30)
 
