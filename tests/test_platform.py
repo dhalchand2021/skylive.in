@@ -46,9 +46,21 @@ def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
     assert system_prompt() == mac
     monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="win32"))
     assert system_prompt() == system_prompt(platform="windows")
-    assert SYSTEM_PROMPT in (mac, system_prompt(platform="windows"))
+    monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="linux"))
+    assert system_prompt() == system_prompt(platform="linux")
+    assert SYSTEM_PROMPT in (mac, system_prompt(platform="windows"), system_prompt(platform="linux"))
     # The norm1000 rewrite still applies on top.
     assert "0-1000 grid" in system_prompt("norm1000", platform="windows")
+
+
+@pytest.mark.parametrize(
+    ("sys_platform", "expected"),
+    [("darwin", "macos"), ("win32", "windows"), ("linux", "linux"), ("freebsd14", "macos")],
+)
+def test_local_platform_names_the_brains_own_os(monkeypatch, sys_platform, expected):
+    monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform=sys_platform))
+    assert platforms.local_platform() == expected
+    assert platforms.resolve_platform(None) == expected
 
 
 def test_session_create_reads_the_platform(monkeypatch):
@@ -96,9 +108,9 @@ def test_gate_uses_the_clients_platform_not_the_brains(monkeypatch):
     assert not win.needs_risk_check(parse_line("press ctrl+l"))
     assert win.needs_risk_check(parse_line("press cmd+l")), "Win+L is not a navigation shortcut"
 
-    # This brain's own OS reads as macOS; the Linux client's gate follows Linux.
+    # A brain on Linux names Linux as its own OS; the Linux client's gate follows Linux.
     as_brain_host(monkeypatch, "linux")
-    assert platforms.local_platform() == "macos"
+    assert platforms.local_platform() == "linux"
     linux = SafetyGate(platform="linux")
     assert linux.platform == "linux"
     assert linux.rule_check(parse_line("press shift+del")).action == "confirm"
@@ -111,6 +123,19 @@ def test_gate_uses_the_clients_platform_not_the_brains(monkeypatch):
     assert not mac.needs_risk_check(parse_line("press cmd+l"))
     with pytest.raises(ValueError):
         SafetyGate(platform="os2")
+
+
+def test_the_screenshot_line_uses_the_session_platform():
+    """#1594: the display clause's unit follows the session platform —
+    px on pc clients (physical pixels), pt only on macOS."""
+    from freefall.brain.prompt import build_context
+    from freefall.types import DisplayGeometry, Frame
+
+    d = DisplayGeometry(1, 0, 0, 1920, 1080, 1)
+    f = Frame(b"\xff\xd8", 1920, 1080, 0.0, display=d)
+    for plat, unit in (("windows", "px"), ("linux", "px"), ("macos", "pt")):
+        ctx = build_context(task="t", frame=f, turn=1, max_turns=1, held="", confirmed=[], feedback=[], platform=plat)
+        assert f"(1920x1080 {unit})" in ctx, plat
 
 
 def test_instant_zoom_uses_ctrl_off_macos():

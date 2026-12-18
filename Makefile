@@ -4,6 +4,37 @@ CLI := $(PY) -m freefall.cli
 
 .PHONY: app app-debug app-stable app-adhoc forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
 
+OS := $(shell uname -s)
+ifeq ($(OS),Linux)
+help:
+	@echo "make app           Build the Linux client and Python brain"
+	@echo "make app-debug     Build a faster debug version"
+	@echo "make open          Check the local connection or pass ARGS='--text ...'"
+	@echo "make demo          Run on fake input with no API key"
+	@echo "make doctor        Check display and provider configuration"
+	@echo "make brain-only    Install just the Python brain"
+	@echo "make brain         Run the brain on loopback"
+	@echo "make test          Run Python and Linux client tests"
+	@echo "make e2e-linux     Exercise the Linux backends under Xvfb"
+	@echo "make appimage-linux  Package an x86_64 AppImage"
+
+app:
+	scripts/install.sh
+
+app-debug:
+	scripts/install.sh --debug
+
+build/linux/freefall:
+	scripts/install.sh
+
+open: build/linux/freefall
+	build/linux/freefall $(ARGS)
+
+demo: build/linux/freefall
+	FREEFALL_REQUIRE_NEW_BRAIN=1 FREEFALL_PROVIDER=fake:demo FREEFALL_DECIDER=local build/linux/freefall --fake --text "show me a dry run"
+
+test: test-python test-linux
+else
 help:
 	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh), signed with a"
 	@echo "                 stable identity so rebuilds keep macOS permissions (the build says which)"
@@ -45,11 +76,13 @@ forget-signing:
 	rm -f "$(HOME)/Library/Application Support/Freefall/signing-keychain.pass"
 	@echo "Removed the local signing identity. The next make app creates a new one, or use make app-adhoc."
 
-brain-only:
-	scripts/install.sh --brain
-
 open:
 	open app/build/Freefall.app
+
+endif
+
+brain-only:
+	scripts/install.sh --brain
 
 $(PY):
 	scripts/install.sh --brain
@@ -60,6 +93,7 @@ brain: $(PY)
 doctor: $(PY)
 	$(CLI) doctor
 
+ifneq ($(OS),Linux)
 demo: $(PY)
 	$(CLI) run --provider fake:demo --decider local --text "show me a dry run"
 
@@ -70,6 +104,7 @@ dmg-check:
 	scripts/check_dmg.sh
 
 test: test-python test-swift
+endif
 
 test-python: $(PY)
 	$(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev]' 2>/dev/null || uv pip install --quiet --python $(PY) -e '.[dev]'
@@ -79,7 +114,7 @@ test-swift:
 	app/scripts/test.sh
 
 clean:
-	rm -rf .venv app/build app/.build build/dmg dist
+	rm -rf .venv app/build app/.build build/dmg build/linux clients/target dist
 
 # ---------------------------------------------------------------- monorepo parts (clients/MONOREPO.md)
 # These targets never write the installed app's brain path: `make venv` builds
@@ -104,7 +139,7 @@ venv:
 	@if [ ! -x $(PY) ]; then if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else python3 -m venv .venv; fi; fi
 	@if command -v uv >/dev/null 2>&1; then uv pip install --quiet --python $(PY) -e '.[dev]'; else $(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev]'; fi
 
-test-all: test-brain test-macos test-clients
+test-all: test-brain $(if $(filter Darwin,$(OS)),test-macos) test-clients
 
 test-brain: venv
 	$(PY) -m pytest -p no:cacheprovider

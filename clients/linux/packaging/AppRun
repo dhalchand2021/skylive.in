@@ -5,6 +5,8 @@
 #                                      none is running, then the client
 #   Freefall.AppImage brain [flags]    run only the brain (loopback)
 #   Freefall.AppImage client [flags]   run only the client
+#   Freefall.AppImage prompt           optional GTK 4 dry-run window
+#   Freefall.AppImage --check          report which modes work on this session
 #
 # Client flags: freefall-linux --help. Dry-run is the default mode; full
 # screen is the default capture, --private NAME binds one app instead.
@@ -55,6 +57,12 @@ need_pipewire() {
 case "${1:-}" in
   brain) shift; brain "$@" ;;
   client) shift; need_pipewire; exec "$CLIENT" "$@" ;;
+  prompt)
+    need_pipewire
+    unset FREEFALL_OWNER_TOKEN FREEFALL_OWNER_BRAIN
+    export FREEFALL_PY="$PY" FREEFALL_CLIENT="$CLIENT"
+    exec /usr/bin/python3 "$HERE/usr/share/freefall/prompt.py" ;;
+  --check|--help|-h) need_pipewire; exec "$CLIENT" "$@" ;;
 esac
 
 need_pipewire
@@ -65,6 +73,10 @@ unset FREEFALL_OWNER_TOKEN FREEFALL_OWNER_BRAIN
 # brain, which serves only the Freefall that started it, the client says so in
 # plain words and exits 3 (close the other Freefall first).
 if listening; then
+  if [ "${FREEFALL_REQUIRE_NEW_BRAIN:-}" = 1 ]; then
+    echo "Stop the service on port 8765 before running the offline demo." >&2
+    exit 1
+  fi
   exec "$CLIENT" "$@"
 fi
 BRAIN=
@@ -112,6 +124,9 @@ until listening; do
 done
 # Wait in the shell so it can run a signal trap without waiting for a foreground client.
 # Save stdin before the shell gives the asynchronous command /dev/null.
+if ! ( : 3<&0 ) 2>/dev/null; then
+  exec </dev/null  # A launcher may have closed stdin entirely.
+fi
 {
   "$CLIENT" "$@" <&3 3<&- &
   CLIENT_PID=$!

@@ -107,7 +107,9 @@
       <li><b>Push to talk always hears you.</b> When your speech-to-text has no key or is down, Freefall uses a speech model already on your computer.</li>
     </ul>
 
-    <h2 id="install">Install</h2>
+    <h2 id="install">Build on Linux</h2>
+    <p>Use the <a href="https://github.com/aryansondharva/freefall#install-on-linux">Linux setup guide</a> for X11 or Wayland. Run <code>make app</code> followed by <code>make demo</code> for an offline test.</p>
+    <h3>Upstream downloads</h3>
     <p><b>Mac</b> (macOS 14 or later, Apple silicon): download <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><code>Freefall-macOS.dmg</code></a>, the app and its brain in one, no Python or command line tools needed. It is not signed with an Apple Developer ID yet, so open it once, then click <b>Open Anyway</b> in System Settings &gt; Privacy &amp; Security. Or install with one line in Terminal, which checks the download against the release's <code>SHA256SUMS</code> and skips that step:</p>
 <pre><code>curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh</code></pre>
     <p><b>Windows</b> (preview): <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-windows-x64.msi"><code>Freefall-windows-x64.msi</code></a>, the Windows client and its brain in one installer. It is not signed yet, so SmartScreen may warn the first time.</p>

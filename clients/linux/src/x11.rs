@@ -40,6 +40,9 @@ fn e<E: std::fmt::Display>(err: E) -> String {
     format!("x11: {err}")
 }
 
+/// Windows inside one target window that are asked to repaint.
+const MAX_EXPOSED: usize = 256;
+
 struct Atoms {
     client_list_stacking: u32,
     client_list: u32,
@@ -76,6 +79,43 @@ impl X11 {
             root,
             atoms,
         })
+    }
+
+    /// XInput 2: the Esc-twice monitor (`start_monitor`) needs it.
+    pub fn has_xinput2(&self) -> bool {
+        self.conn
+            .xinput_xi_query_version(2, 2)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|v| v.major_version >= 2)
+    }
+
+    /// XTest: drive-mode input (`XTestInput`) needs it.
+    pub fn has_xtest(&self) -> bool {
+        self.conn
+            .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// Composite 0.4 and Damage 1.1: Private-mode capture (`X11Capture`) needs them.
+    pub fn has_private_capture(&self) -> bool {
+        let has = |name: &'static str| self.conn.extension_information(name).ok().flatten().is_some();
+        has(composite::X11_EXTENSION_NAME)
+            && has(damage::X11_EXTENSION_NAME)
+            && self
+                .conn
+                .composite_query_version(0, 4)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some()
+            && self
+                .conn
+                .damage_query_version(1, 1)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some()
     }
 
     fn prop32(&self, w: Window, prop: u32, kind: impl Into<u32>, max: u32) -> Vec<u32> {
@@ -316,9 +356,9 @@ pub struct X11Capture {
     probe: ProcProbe,
     /// Private mode: the only app instance frames may be built from.
     target: Option<TargetBinding>,
-    /// Frames this capture redirected (Automatic) with their Damage object;
-    /// unredirected and destroyed on drop.
-    redirected: RefCell<HashMap<Window, u32>>,
+    /// Frames this capture redirected (Automatic) with their Damage object and
+    /// client window; unredirected and destroyed on drop.
+    redirected: RefCell<HashMap<Window, (u32, Window)>>,
     /// Which redirected frames hold only their app's own pixels.
     paint: RefCell<PaintTracker>,
     private_ok: bool,
@@ -326,19 +366,7 @@ pub struct X11Capture {
 
 impl X11Capture {
     pub fn new(x: X11, target: Option<TargetBinding>) -> Result<X11Capture, String> {
-        let has = |name: &'static str| x.conn.extension_information(name).ok().flatten().is_some();
-        let private_ok = has(composite::X11_EXTENSION_NAME)
-            && has(damage::X11_EXTENSION_NAME)
-            && x.conn
-                .composite_query_version(0, 4)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .is_some()
-            && x.conn
-                .damage_query_version(1, 1)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .is_some();
+        let private_ok = x.has_private_capture();
         if target.is_some() && !private_ok {
             return Err("Private mode needs the X Composite and Damage extensions, which this X server lacks".into());
         }
@@ -356,9 +384,9 @@ impl X11Capture {
         windows::owned(&self.x.list(), &self.probe)
     }
 
-    /// Redirect each of the target's frames once, watch it for drawing
-    /// (Damage) and for map and size changes (StructureNotify), and ask the
-    /// app to repaint it all. Frames seen before keep their state.
+    /// Redirect each of the target's frames once and watch it for drawing
+    /// (Damage) and for map and size changes (StructureNotify). Nothing counts
+    /// as drawn until `pump` arms the frame. Frames seen before keep their state.
     fn track_target(&self, owned: &[Owned], target: TargetBinding) -> Result<(), String> {
         for o in owned
             .iter()
@@ -371,9 +399,6 @@ impl X11Capture {
                 continue;
             }
             let c = &self.x.conn;
-            // Read before the redirect: a resize in between leaves a stale
-            // size, so the next ConfigureNotify resets (never the reverse).
-            let geo = c.get_geometry(w.frame).map_err(e)?.reply().map_err(e)?;
             c.composite_redirect_window(w.frame, composite::Redirect::AUTOMATIC)
                 .map_err(e)?
                 .check()
@@ -383,39 +408,74 @@ impl X11Capture {
                 &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
             )
             .map_err(e)?;
-            // Created after the redirect: the server's seed copy is never
-            // reported, only drawing that happens from now on.
             let damage = c.generate_id().map_err(e)?;
-            c.damage_create(damage, w.frame, damage::ReportLevel::BOUNDING_BOX)
+            // Delta rectangles: each newly drawn area once, exactly, and
+            // nothing more once the whole window is drawn.
+            c.damage_create(damage, w.frame, damage::ReportLevel::DELTA_RECTANGLES)
                 .map_err(e)?;
-            c.clear_area(true, w.id, 0, 0, 0, 0).map_err(e)?;
-            self.redirected.borrow_mut().insert(w.frame, damage);
-            self.paint
-                .borrow_mut()
-                .track(w.frame, client, [geo.width as i32, geo.height as i32]);
+            self.redirected.borrow_mut().insert(w.frame, (damage, w.id));
+            self.paint.borrow_mut().track(w.frame, client);
         }
         Ok(())
     }
 
-    /// Apply every pending Damage, map and configure event.
-    fn pump(&self) -> Result<(), String> {
-        self.x.conn.sync().map_err(e)?;
+    /// Start counting what the app draws into a new or resized pixmap.
+    ///
+    /// The order matters. After the geometry reply, everything the server
+    /// reported before it is in the queue, the full-window report of
+    /// Damage.Create included; it is applied while the frame is not armed, so
+    /// none of it counts. Then the Damage object is emptied and the app is
+    /// asked to repaint it all. A resize after the reply resets the frame.
+    fn arm(&self, frame: Window) -> Result<(), String> {
+        let Some((damage, client)) = self.redirected.borrow().get(&frame).copied() else {
+            return Ok(());
+        };
+        let Ok(geo) = self.x.conn.get_geometry(frame).map_err(e)?.reply() else {
+            return Ok(()); // gone: its DestroyNotify is on the way
+        };
+        self.paint
+            .borrow_mut()
+            .set_size(frame, [geo.width as i32, geo.height as i32]);
+        self.drain()?;
+        if !self.paint.borrow().tracked(frame) {
+            return Ok(());
+        }
+        self.paint.borrow_mut().arm(frame);
+        self.x
+            .conn
+            .damage_subtract(damage, x11rb::NONE, x11rb::NONE)
+            .map_err(e)?;
+        self.expose(client)
+    }
+
+    /// Ask the app to repaint a window and every window inside it (an Expose
+    /// of the parent does not reach its children).
+    fn expose(&self, window: Window) -> Result<(), String> {
+        let mut todo = vec![window];
+        for _ in 0..MAX_EXPOSED {
+            let Some(w) = todo.pop() else { break };
+            self.x.conn.clear_area(true, w, 0, 0, 0, 0).map_err(e)?;
+            if let Ok(tree) = self.x.conn.query_tree(w).map_err(e)?.reply() {
+                todo.extend(tree.children);
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply every event received so far.
+    fn drain(&self) -> Result<(), String> {
         while let Some(event) = self.x.conn.poll_for_event().map_err(e)? {
             let mut paint = self.paint.borrow_mut();
             match event {
-                Event::DamageNotify(d) => {
-                    paint.on_damage(
-                        d.drawable,
-                        [
-                            d.area.x as i32,
-                            d.area.y as i32,
-                            d.area.width as i32,
-                            d.area.height as i32,
-                        ],
-                    );
-                    // Re-arm: with a bounding-box level the next report comes only after a subtract.
-                    let _ = self.x.conn.damage_subtract(d.damage, x11rb::NONE, x11rb::NONE);
-                }
+                Event::DamageNotify(d) => paint.on_damage(
+                    d.drawable,
+                    [
+                        d.area.x as i32,
+                        d.area.y as i32,
+                        d.area.width as i32,
+                        d.area.height as i32,
+                    ],
+                ),
                 Event::MapNotify(m) => paint.on_map_change(m.window),
                 Event::UnmapNotify(u) => paint.on_map_change(u.window),
                 Event::ConfigureNotify(c) => paint.on_configure(c.window, c.width as i32, c.height as i32),
@@ -425,6 +485,18 @@ impl X11Capture {
                 }
                 _ => {}
             }
+        }
+        Ok(())
+    }
+
+    /// Apply every pending Damage, map and configure event, and arm the frames
+    /// that are new or got a new pixmap.
+    fn pump(&self) -> Result<(), String> {
+        self.x.conn.sync().map_err(e)?;
+        self.drain()?;
+        let unarmed = self.paint.borrow().unarmed();
+        for frame in unarmed {
+            self.arm(frame)?;
         }
         self.x.conn.flush().map_err(e)
     }
@@ -448,19 +520,16 @@ impl X11Capture {
             return Err("no Composite or Damage".into());
         }
         let keep = plan.keep.as_deref().ok_or("Private mode without a window list")?;
-        let owned = self.owned();
+        let mut owned = self.owned();
         self.track_target(&owned, target)?;
         self.pump()?;
+        // An unpainted window must not consume a painted one's identical clip.
+        owned.retain(|o| self.paint.borrow().painted(o.win.frame));
         let sources = windows::private_sources(&owned, target, keep, display)?;
         let size = [plan.region[2].round() as u32, plan.region[3].round() as u32];
         let mut canvas = Canvas::black(size[0], size[1]);
         let mut reads = Vec::new();
         for w in &sources {
-            // Not yet repainted since its pixmap was (re)made: its pixels may
-            // be another window's. Leave it black.
-            if !self.paint.borrow().painted(w.frame) {
-                continue;
-            }
             let visual = self
                 .x
                 .conn
@@ -485,14 +554,10 @@ impl X11Capture {
                 .image(pixmap, visual, w.offset[0] as i16, w.offset[1] as i16, cw, ch);
             let _ = self.x.conn.free_pixmap(pixmap);
             let rgb = rgb?;
-            let clip = keep
-                .iter()
-                .map(|k| pixels::to_canvas(*k, plan.region, size))
-                .find(|c| {
-                    let r = pixels::to_canvas(w.rect.map(|v| v as f64), plan.region, size);
-                    c[0] >= r[0] && c[1] >= r[1] && c[0] + c[2] <= r[0] + r[2] && c[1] + c[3] <= r[1] + r[3]
-                })
-                .ok_or("window outside the plan")?;
+            // private_sources matched this exact intersection. Another
+            // window's smaller clip may also fit inside this one.
+            let rect = w.display_rect(display).ok_or("window outside the plan")?;
+            let clip = pixels::to_canvas(rect, plan.region, size);
             let dx = (w.rect[0] as f64 - plan.region[0]).round() as i64;
             let dy = (w.rect[1] as f64 - plan.region[1]).round() as i64;
             reads.push((w.frame, (rgb, cw, ch, dx, dy, clip)));
@@ -527,7 +592,7 @@ impl X11Capture {
 
 impl Drop for X11Capture {
     fn drop(&mut self) {
-        for (w, damage) in self.redirected.borrow_mut().drain() {
+        for (w, (damage, _)) in self.redirected.borrow_mut().drain() {
             let _ = self.x.conn.damage_destroy(damage);
             let _ = self
                 .x
@@ -556,6 +621,13 @@ impl Capture for X11Capture {
 
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
         self.x.monitors().get(display.checked_sub(1)? as usize).copied()
+    }
+
+    fn placement_windows(&self) -> Vec<WindowInfo> {
+        // X11 lists bottom first. Prefer the topmost visible target.
+        let mut windows = windows::infos(&self.owned());
+        windows.reverse();
+        windows
     }
 
     fn windows(&self) -> Vec<WindowInfo> {

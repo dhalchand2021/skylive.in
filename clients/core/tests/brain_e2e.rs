@@ -272,6 +272,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
             polls += 1;
             if polls == 2 { vec![esc(1.0), esc(1.3)] } else { vec![] }
         }),
+        voice: None,
     };
     let out = freefall_client_core::runner::run_with("freefall-test/0.1", &a, fakes::backends(None).0, hooks).unwrap();
     assert!(out.iter().any(|l| l == "stopped: Esc pressed twice"), "{out:?}");
@@ -393,4 +394,51 @@ fn a_brain_this_launch_did_not_start_is_named_unverified() {
             .any(|l| l == &format!("{} at {}", freefall_client_core::runner::NOT_VERIFIED, b.url)),
         "{out:?}"
     );
+}
+
+#[test]
+fn a_spoken_request_reaches_the_real_brain_and_runs_the_task() {
+    use freefall_client_core::runner::{RunHooks, parse_args, run_with};
+
+    // The fake microphone: 1.5 s of a tone at 48 kHz stereo, converted to
+    // 24 kHz mono. The brain's level check hears it, the fake speech-to-text
+    // (`fake:search`) transcribes it and the fake model's dry-run demo runs.
+    let Some(b) = brain() else { return };
+    let a = parse_args(&["--fake".into(), "--voice".into(), "--brain".into(), b.url.clone()]).unwrap();
+    let (backends, h) = fakes::backends(None);
+    let out = run_with("freefall-test/0.1", &a, backends, RunHooks::fake()).unwrap();
+    assert!(out.iter().any(|l| l.starts_with("recording: ")), "{out:?}");
+    assert!(out.iter().any(|l| l == "sent 1.5 s of audio"), "{out:?}");
+    assert!(
+        out.iter().any(|l| l.contains("ok=true")),
+        "the spoken task ran: {out:?}"
+    );
+    assert!(out.iter().any(|l| l.starts_with("say: ")), "{out:?}");
+    assert!(h.posted.borrow().is_empty(), "dry-run posts nothing");
+}
+
+#[test]
+fn silence_is_never_a_request() {
+    use freefall_client_core::audio::MicFormat;
+    use freefall_client_core::runner::{RunHooks, Voice, parse_args, run_with};
+
+    let Some(b) = brain() else { return };
+    let a = parse_args(&["--fake".into(), "--voice".into(), "--brain".into(), b.url.clone()]).unwrap();
+    let silence = fakes::FakeMic::tone(
+        MicFormat {
+            rate: 16_000,
+            channels: 1,
+        },
+        1.0,
+        0.0,
+    );
+    let hooks = RunHooks {
+        voice: Some(Voice {
+            mic: Box::new(silence),
+            ..Voice::fake()
+        }),
+        ..RunHooks::fake()
+    };
+    let err = run_with("freefall-test/0.1", &a, fakes::backends(None).0, hooks).unwrap_err();
+    assert_eq!(err, "audio: No speech heard");
 }

@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use freefall_client_core::media::HEADER_BYTES;
+use freefall_client_core::media::{HEADER_BYTES, MediaKind};
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding, element_table};
 use freefall_client_core::protocol::*;
 use serde_json::{Value, json};
@@ -60,6 +60,13 @@ fn same_events_media_header_and_modes() {
     assert_eq!(c2b, events(&s, "client-to-brain"));
     assert_eq!(b2c, events(&s, "brain-to-client"));
     assert_eq!(s["x-media"]["header_bytes"], json!(HEADER_BYTES));
+    // Voice input: kind 2, PCM16 at the rate the audio seam converts to, and
+    // input.audio.end with an empty payload.
+    let audio_in = &s["x-media"]["kinds"][(MediaKind::AudioIn as u8).to_string()];
+    assert_eq!(audio_in["name"], json!("audio_in"));
+    let rate = format!("PCM16 {} kHz mono", freefall_client_core::audio::RATE / 1000);
+    assert_eq!(audio_in["payload"], json!(rate));
+    keys_fit(&s, "Empty", &json!({}));
     assert_eq!(s["x-default-mode"], json!(Mode::default().as_str()));
     // Every mode of the spec, guide included (the client refuses to act in guide).
     let modes: Vec<String> = [Mode::DryRun, Mode::Background, Mode::Drive, Mode::Guide]

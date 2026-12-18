@@ -127,6 +127,8 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    /// `audio_in` media frames have their own sequence.
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -164,6 +166,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -217,7 +220,7 @@ impl<T: Transport> Client<T> {
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
-        if self.cfg.platform.as_deref() == Some("windows")
+        if matches!(self.cfg.platform.as_deref(), Some("windows" | "linux"))
             && let CaptureScope::Private { display, .. } = self.cfg.scope
             && let Some(index) = displays.iter().position(|d| d.id == display)
         {
@@ -287,6 +290,32 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// One chunk of push to talk: PCM16 at 24 kHz, mono, little endian
+    /// (`audio::Recorder` makes them). After Esc twice nothing more of the
+    /// recording leaves; returns whether the chunk was sent.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<bool, String> {
+        if self.stopped {
+            return Ok(false);
+        }
+        if pcm.len() % 2 != 0 {
+            return Err("audio chunk is not whole PCM16 samples".into());
+        }
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        self.t.send_binary(frame)?;
+        Ok(true)
+    }
+
+    /// The recording is over: the brain transcribes what it got and starts a
+    /// task from it. Not sent after Esc twice (the recording is dropped).
+    pub fn end_audio(&mut self) -> Result<bool, String> {
+        if self.stopped {
+            return Ok(false);
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))?;
+        Ok(true)
     }
 
     /// Capture and send one frame if the scope allows it, then the target's

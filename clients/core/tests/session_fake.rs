@@ -1042,3 +1042,30 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+#[test]
+fn audio_chunks_have_their_own_sequence_and_end_with_input_audio_end() {
+    fn expect_media(brain: &mut Brain, kind: u8, seq: u32) {
+        let event = brain.expect("media");
+        assert_eq!(event["kind"], kind);
+        assert_eq!(event["seq"], seq);
+        assert!(event["ts"].as_f64().unwrap() >= 0.0);
+    }
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    c.capture_once().unwrap();
+    expect_media(&mut brain, 1, 1);
+    brain.expect("media.frame.meta");
+    let chunk = vec![0u8; 1920];
+    assert!(c.send_audio(&chunk).unwrap() && c.send_audio(&chunk).unwrap());
+    expect_media(&mut brain, 2, 1);
+    expect_media(&mut brain, 2, 2);
+    // Screen frames keep counting on their own: the brain refuses a frame
+    // whose seq does not grow.
+    c.capture_once().unwrap();
+    expect_media(&mut brain, 1, 2);
+    brain.expect("media.frame.meta");
+    assert!(c.end_audio().unwrap());
+    assert_eq!(brain.expect("input.audio.end"), json!({}));
+    assert!(c.send_audio(&[0]).is_err(), "half a sample");
+    assert!(brain.idle());
+}

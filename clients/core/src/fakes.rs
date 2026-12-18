@@ -1,11 +1,14 @@
 //! Fake OS backends: a fixture frame, a scripted accessibility tree, an input
-//! recorder. They run on any OS and never touch the real screen, pointer or
-//! keyboard, so the whole client is testable on a Mac.
+//! recorder, a synthesized microphone. They run on any OS and never touch the
+//! real screen, pointer, keyboard or microphone, so the whole client is
+//! testable on a Mac.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
+use crate::audio::{Mic, MicFormat, Pcm};
 use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
@@ -223,4 +226,57 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         },
         handles,
     )
+}
+
+/// A microphone that plays synthesized samples: a sine tone (heard as speech
+/// by the brain's level check) or silence, in any format, as fast as it is
+/// read. Records nothing.
+pub struct FakeMic {
+    pub format: MicFormat,
+    /// Interleaved f32 samples still to deliver.
+    samples: Vec<f32>,
+    /// Frames per read (10 ms by default).
+    pub per_read: usize,
+    pub started: Rc<RefCell<bool>>,
+    pub stopped: Rc<RefCell<u32>>,
+}
+
+impl FakeMic {
+    /// `seconds` of a `hz` sine at half scale (`hz` 0: silence), the same on
+    /// every channel.
+    pub fn tone(format: MicFormat, seconds: f32, hz: f32) -> Self {
+        let frames = (format.rate as f32 * seconds) as usize;
+        let mut samples = Vec::with_capacity(frames * format.channels as usize);
+        for i in 0..frames {
+            let v = (i as f32 * hz * std::f32::consts::TAU / format.rate as f32).sin() * 0.5;
+            samples.extend(std::iter::repeat_n(v, format.channels as usize));
+        }
+        FakeMic {
+            format,
+            samples,
+            per_read: (format.rate / 100).max(1) as usize,
+            started: Rc::new(RefCell::new(false)),
+            stopped: Rc::new(RefCell::new(0)),
+        }
+    }
+}
+
+impl Mic for FakeMic {
+    fn start(&mut self) -> Result<MicFormat, String> {
+        *self.started.borrow_mut() = true;
+        Ok(self.format)
+    }
+    fn read(&mut self, _timeout: Duration) -> Result<Option<Pcm>, String> {
+        if !*self.started.borrow() || *self.stopped.borrow() > 0 {
+            return Err("fake mic is not running".into());
+        }
+        if self.samples.is_empty() {
+            return Ok(None);
+        }
+        let n = (self.per_read * self.format.channels as usize).min(self.samples.len());
+        Ok(Some(Pcm::F32(self.samples.drain(..n).collect())))
+    }
+    fn stop(&mut self) {
+        *self.stopped.borrow_mut() += 1;
+    }
 }

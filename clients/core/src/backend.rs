@@ -27,6 +27,11 @@ pub trait Capture {
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
+    /// Geometry for selecting a monitor before capture starts. This must
+    /// never be used to authorize pixels (X11 can still be awaiting repaint).
+    fn placement_windows(&self) -> Vec<WindowInfo> {
+        self.windows()
+    }
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.

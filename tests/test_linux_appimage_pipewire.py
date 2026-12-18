@@ -19,11 +19,12 @@ APP_RUN = ROOT / "clients/linux/packaging/AppRun"
 PYTHON = """#!/bin/sh
 case "$*" in
   *ctypes*) [ -n "${TEST_PIPEWIRE:-}" ] ;;
+  *socket*) touch "$TEST_DIR/brain.probed"; exit 1 ;;
   *freefall.cli*) touch "$TEST_DIR/brain.started" ;;
   *) exit 1 ;;
 esac
 """
-CLIENT = '#!/bin/sh\ntouch "$TEST_DIR/client.started"\n'
+CLIENT = '#!/bin/sh\nprintf "%s\\n" "$*" > "$TEST_DIR/client.started"\n'
 
 
 @pytest.fixture
@@ -62,7 +63,7 @@ def run(appdir, *args, os_release="", pipewire=False):
         ("ID=nixos\n", "your distribution's PipeWire library package (it provides libpipewire-0.3.so.0)"),
     ],
 )
-@pytest.mark.parametrize("args", [(), ("client", "--help")])
+@pytest.mark.parametrize("args", [(), ("client", "--help"), ("--check",), ("prompt",)])
 def test_missing_libpipewire_prints_the_install_command_and_starts_nothing(appdir, os_release, command, args):
     done = run(appdir, *args, os_release=os_release)
     assert done.returncode == 1
@@ -86,6 +87,15 @@ def test_a_client_built_without_pipewire_is_not_checked(appdir):
 def test_the_brain_alone_does_not_need_libpipewire(appdir):
     done = run(appdir, "brain")
     assert done.returncode == 0 and (appdir / "brain.started").exists()
+
+
+@pytest.mark.parametrize("option", ["--check", "--help", "-h"])
+def test_top_level_check_skips_the_brain_and_forwards_to_client(appdir, option):
+    done = run(appdir, option, pipewire=True)
+    assert done.returncode == 0
+    assert (appdir / "client.started").read_text().strip() == option
+    assert not (appdir / "brain.probed").exists()
+    assert not (appdir / "brain.started").exists()
 
 
 def test_the_build_marks_a_pipewire_client():

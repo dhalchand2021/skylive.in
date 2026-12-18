@@ -695,22 +695,22 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         if missing:
             fix = (
                 f"Voice uses {cfg.stt}, which needs {KEY_ENV_FOR.get(key, 'a ' + key + ' key')}. Set it, or keep "
-                "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
+                "the voice on this device with a local Whisper server: --stt whisper-local."
             )
         return line, fix
     base = cfg.base_url_unchecked(LOCAL_VENDOR)
     status = asyncio.run((probe or probe_local)(base))
-    line = f"{cfg.stt}, audio stays on this Mac: {status}{lang}"
+    line = f"{cfg.stt}, audio stays on this device: {status}{lang}"
     if status.startswith("answers"):
         return line, None
     if status.startswith("REFUSED"):
         return line, (
-            f"The local speech-to-text URL is not on this Mac ({base}). Set "
+            f"The local speech-to-text URL is not on this device ({base}). Set "
             "FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:8178/v1."
         )
     return line, (
-        f"Voice is set to stay on this Mac, but no local Whisper server answers at {base}. "
-        f"Start one (README: Voice that stays on your Mac): {LOCAL_STT_START}"
+        f"Voice is set to stay on this device, but no local Whisper server answers at {base}. "
+        f"Start one: {LOCAL_STT_START}"
     )
 
 
@@ -764,30 +764,42 @@ def _port_open(host: str, port: int) -> bool:
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
-    print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for freefall run here):")
-    perms = _perm_checks()
-    for name, status, why in perms:
-        print_report(why, first=f"  {name:<17} {status:<14} ", rest=" " * 32)
+    linux = sys.platform.startswith("linux")
+    if linux:
+        perms = []
+        session = os.getenv("XDG_SESSION_TYPE", "").lower()
+        if os.getenv("WAYLAND_DISPLAY") or session == "wayland":
+            print_report("Display: Wayland (requires PipeWire and a desktop portal)")
+        elif os.getenv("DISPLAY") or session == "x11":
+            print_report("Display: X11 (background actions require AT-SPI)")
+        else:
+            print_report("Display: no graphical session detected. Use make demo for an offline test.")
+    else:
+        print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for freefall run here):")
+        perms = _perm_checks()
+        for name, status, why in perms:
+            print_report(why, first=f"  {name:<17} {status:<14} ", rest=" " * 32)
     app_lines, app_fixes, has_app = ([], [], False) if sys.platform != "darwin" else app_status.check()
     if app_lines:
         print()
         for line in app_lines:
             lead = line[: len(line) - len(line.lstrip())]
             print_report(line.lstrip(), first=lead, rest=lead + "    ")
-    try:
-        from .capture.displays import cursor_position, list_displays
+    if not linux:
+        try:
+            from .capture.displays import cursor_position, list_displays
 
-        print("\nDisplays:")
-        unit = "px" if sys.platform == "win32" else "pt"
-        for d in list_displays():
-            main = " main" if d.is_main else ""
-            print(
-                f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
-            )
-        cx, cy = cursor_position()
-        print(f"  cursor at ({cx:.0f},{cy:.0f})")
-    except Exception as exc:
-        print(f"\nDisplays: error {exc}")
+            print("\nDisplays:")
+            unit = "pt" if sys.platform == "darwin" else "px"
+            for d in list_displays():
+                main = " main" if d.is_main else ""
+                print(
+                    f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
+                )
+            cx, cy = cursor_position()
+            print(f"  cursor at ({cx:.0f},{cy:.0f})")
+        except Exception as exc:
+            print(f"\nDisplays: error {exc}")
     print()
     print_report("Provider keys (env var names only, values never printed):")
     for vendor in (
@@ -820,11 +832,11 @@ def cmd_doctor(args) -> int:
             print_report(line.strip(), rest="  ")
     print()
     print_report(f"Configured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}", rest="  ")
-    selection = (None, None) if sys.platform == "win32" else app_selection()
+    selection = (None, None) if sys.platform != "darwin" else app_selection()
     for line in selected_key_report(cfg, *selection):
         print_report(line, rest="  ")
     brain_up = _port_open("127.0.0.1", 8765)
-    if sys.platform == "win32":
+    if sys.platform != "darwin":
         how = "start with freefall serve"
     else:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
@@ -844,14 +856,17 @@ def cmd_doctor(args) -> int:
     print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print_report(f"ChatGPT plan: {plan_line}", rest="  ")
-    print_report("Agent CLIs signed in on this Mac (their own status command only):")
+    print_report("Agent CLIs signed in on this computer (their own status command only):")
     for line in agent_accounts_check():
         print_report(line, first="  ", rest="    ")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
-    fixes = app_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
+    if linux and not keys and not up and not cfg.provider.startswith("fake:"):
+        fixes = ["Set your provider key and FREEFALL_PROVIDER, start a local model, or run make demo offline."]
+    else:
+        fixes = app_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
     if has_app:
         # Not fixes: turning these on helps only `freefall run` in this terminal, never Freefall.app.
         for fix in terminal_permission_fixes(perms, _host_app()):
@@ -867,7 +882,10 @@ def cmd_doctor(args) -> int:
     for note in doctor_notes(cfg):
         print()
         print_report(f"Note: {note}", rest="  ")
-    if not fixes:
+    if not fixes and linux:
+        print()
+        print_report("All good for the brain. Run make demo to test the Linux client with simulated input.")
+    elif not fixes:
         print("\n" + all_good_line(has_app, terminal_ready=not terminal_permission_fixes(perms, _host_app())))
     else:
         print(f"\nTo fix ({len(fixes)}):")
@@ -940,7 +958,10 @@ async def _run_async(args, cfg: Config) -> int:
         display = pick_display(cfg.display)
         backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
-        out(f"capture unavailable: {exc}")
+        if sys.platform.startswith("linux") and isinstance(exc, ModuleNotFoundError) and exc.name == "Quartz":
+            out("For Linux capture run make app, then build/linux/freefall --text 'your request'.")
+        else:
+            out(f"capture unavailable: {exc}")
         tele.close()
         return 2
     killswitch = KillSwitch()
@@ -966,7 +987,7 @@ async def _run_async(args, cfg: Config) -> int:
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
         on_capture_lost=capture_lost,
     )
-    unit = "px" if sys.platform == "win32" else "pt"
+    unit = "pt" if sys.platform == "darwin" else "px"
     out(
         f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated"

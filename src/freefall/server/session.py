@@ -1119,7 +1119,15 @@ class Session:
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
-            if intent is not None:
+            # Linux Background acts on elements only, so pointer/key instant
+            # lines are always refused there. Let the planner use type #N /
+            # press #N instead; `open` keeps its instant path.
+            elements_only = (
+                self.private_capture
+                and (mode or self.mode) == "background"
+                and resolve_platform(self.platform) == "linux"
+            )
+            if intent is not None and (intent.kind == "open" or not elements_only):
                 return self.start_instant(text, intent, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and

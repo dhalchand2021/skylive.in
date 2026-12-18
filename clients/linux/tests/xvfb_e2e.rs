@@ -153,16 +153,20 @@ fn xvfb_end_to_end() {
     assert_eq!(ax.act(target, &el("Press me"), &AxAction::Press), Ok("ax-press"));
     wait_for("the press", || status("FREEFALL_FIXTURE_STATUS")["pressed"] == 1);
     assert_eq!(ax.act(target, &el("Name"), &AxAction::Focus), Ok("ax-focus"));
-    assert_eq!(
-        ax.act(target, &el("Name"), &AxAction::Insert("Ada".into())),
-        Ok("ax-insert")
-    );
-    wait_for("the text", || {
-        status("FREEFALL_FIXTURE_STATUS")["name"]
-            .as_str()
-            .unwrap_or("")
-            .contains("Ada")
-    });
+    // GTK can acknowledge InsertText after inserting only a UTF-8 prefix.
+    // Read back the entire field, including a further insert after the emoji.
+    let mut name = String::new();
+    for text in ["Ada", " 李明🙂", " é!"] {
+        assert_eq!(
+            ax.act(target, &el("Name"), &AxAction::Insert(text.into())),
+            Ok("ax-insert")
+        );
+        name.push_str(text);
+        wait_for(&format!("Name to contain exactly {name:?}"), || {
+            status("FREEFALL_FIXTURE_STATUS")["name"] == name.as_str()
+        });
+    }
+    assert_eq!(status("FREEFALL_OTHER_STATUS")["name"], "");
     assert_eq!(
         status("FREEFALL_OTHER_STATUS")["pressed"],
         0,
@@ -224,6 +228,7 @@ fn xvfb_end_to_end() {
             fake: false,
             seconds: 20,
             yes: false,
+            voice: false,
         };
         assert!(real.monitor.is_some(), "the XInput2 monitor started");
         let monitor = freefall_linux::require_monitor(Mode::DryRun, real.monitor).unwrap();
@@ -233,6 +238,7 @@ fn xvfb_end_to_end() {
             // Xvfb: a virtual screen, nothing of this computer.
             consent: None,
             owner_token: None,
+            voice: None,
         };
         let out = runner::run_with(freefall_linux::CLIENT_NAME, &args, real.backends, hooks).unwrap();
         drop(brain.stdin.take());

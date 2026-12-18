@@ -18,10 +18,12 @@ import json
 import time
 
 import pytest
+from websockets.asyncio.client import ClientConnection
 
 from everyday_cases import CASES, STILL_PAGE, Case, Outcome
 from everyday_mac import FakeMac
 from brain_host import as_brain_host
+from coarse_clock import as_windows_clock
 from freefall.config import Config
 from freefall.server import Hub
 from freefall.server.session import HEADER
@@ -113,15 +115,10 @@ async def run_case(case: Case, monkeypatch, timeout: float = 20.0) -> tuple[Fake
             async def loop() -> None:
                 """Act as the Mac until the task ends: answer every command, then show the screen."""
                 nonlocal state
-                while s.job is None:
-                    await asyncio.sleep(0.01)
-                while True:
-                    try:
-                        raw = await asyncio.wait_for(ws.recv(), 0.05)
-                    except TimeoutError:
-                        if s.job.done():
-                            return
-                        continue
+                # The server job can finish before the final error and task
+                # update reach this client. The case timeout bounds the wait.
+                while state not in ("done", "stopped"):
+                    raw = await ws.recv()
                     if isinstance(raw, bytes):
                         continue
                     event = json.loads(raw)
@@ -166,6 +163,28 @@ def test_everyday_request_first_try(case, monkeypatch):
     assert (why is None) == RECORDED[case.id], (
         f"{case.id} is now {'correct' if why is None else 'wrong'} ({why}); update RECORDED and docs/bench-everyday.md"
     )
+
+
+@pytest.mark.parametrize("case", [c for c in ALL if c.text == "scroll down"], ids=lambda c: c.id)
+def test_scroll_waits_for_delayed_result(case, monkeypatch):
+    """The server can finish while the client is still receiving the result."""
+    as_windows_clock(monkeypatch)
+    recv = ClientConnection.recv
+
+    async def delayed_recv(self, *args, **kwargs):
+        raw = await recv(self, *args, **kwargs)
+        if isinstance(raw, str):
+            event = json.loads(raw)
+            if event["type"] == "error" or (
+                event["type"] == "task.updated" and event["data"]["state"] in ("done", "stopped")
+            ):
+                await asyncio.sleep(0.1)  # Longer than the old 50 ms receive poll.
+        return raw
+
+    monkeypatch.setattr(ClientConnection, "recv", delayed_recv)
+    mac, outcome = asyncio.run(run_case(case, monkeypatch))
+    assert outcome.state == ("done" if case.page_scrolls else "stopped")
+    assert case.check(mac, outcome) is None
 
 
 def test_ten_requests_and_their_sources():

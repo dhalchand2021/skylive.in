@@ -80,6 +80,13 @@ fn clip(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     (x2 > x1 && y2 > y1).then_some([x1, y1, x2 - x1, y2 - y1])
 }
 
+impl X11Window {
+    /// The part of this client that belongs to the selected display.
+    pub(crate) fn display_rect(&self, display: [f64; 4]) -> Option<[f64; 4]> {
+        clip(self.rect.map(f64::from), display)
+    }
+}
+
 /// The target's windows a Private-mode frame is built from, bottom to top.
 /// Every rect in `keep` must be one of them (clipped to the display), and
 /// only windows owned by `target` are ever returned. Anything else is an
@@ -90,25 +97,27 @@ pub fn private_sources(
     keep: &[[f64; 4]],
     display: [f64; 4],
 ) -> Result<Vec<X11Window>, String> {
-    let mine: Vec<&Owned> = owned
-        .iter()
-        .filter(|o| o.owner == target && o.win.viewable && !o.win.hidden)
-        .collect();
+    // Consume each planned rectangle once, in stacking order. Maximized
+    // windows often have identical bounds but different contents.
+    let mut remaining = keep.to_vec();
     let mut out: Vec<X11Window> = Vec::new();
-    for k in keep {
-        let found = mine
-            .iter()
-            .find(|o| clip(o.win.rect.map(|v| v as f64), display).is_some_and(|r| r == *k))
-            .ok_or("a planned window is no longer the target's")?;
-        if !out.iter().any(|w| w.id == found.win.id) {
-            out.push(found.win.clone());
+    for o in owned {
+        let w = &o.win;
+        if o.owner != target || !w.viewable || w.hidden || out.iter().any(|prev| prev.id == w.id) {
+            continue;
         }
+        let Some(rect) = w.display_rect(display) else { continue };
+        if let Some(i) = remaining.iter().position(|r| *r == rect) {
+            remaining.swap_remove(i);
+            out.push(w.clone());
+        }
+    }
+    if !remaining.is_empty() {
+        return Err("a planned window is no longer the target's".into());
     }
     if out.is_empty() {
         return Err("no target window".into());
     }
-    // Keep the stacking order of the listing (bottom first).
-    out.sort_by_key(|w| owned.iter().position(|o| o.win.id == w.id));
     Ok(out)
 }
 
@@ -118,8 +127,15 @@ pub fn private_sources(
 /// after a minimize, resize), the server seeds the pixmap from the screen,
 /// other windows stacked on top included. A frame may use the window only
 /// after the Damage extension has reported drawing, made after that moment,
-/// that covers the whole client area. Until then the window counts as not
-/// on screen, so Private mode sends no frame of it.
+/// on every part of the client area: the exact area, not its bounding box, so
+/// two small updates in opposite corners do not vouch for what is between.
+///
+/// Creating a Damage object reports the whole window at once, drawn or not,
+/// and a resize may copy old pixels along. So a new or reset frame ignores
+/// damage until [`PaintTracker::arm`], which the caller calls once it has read
+/// everything reported so far and right before it clears the Damage object.
+/// Until it is painted the window counts as not on screen, so Private mode
+/// sends no frame of it.
 #[derive(Debug, Default)]
 pub struct PaintTracker {
     frames: HashMap<u32, Paint>,
@@ -129,26 +145,30 @@ pub struct PaintTracker {
 struct Paint {
     /// Client area inside the frame, `[x, y, w, h]`.
     client: [i32; 4],
-    /// Frame size when tracking started, then from the last ConfigureNotify.
+    /// Frame size, then from the last ConfigureNotify.
     size: [i32; 2],
-    /// Bounding box of the damage reported since the last reset.
-    covered: Option<[i32; 4]>,
-    painted: bool,
+    /// Damage counts only from `arm` on.
+    armed: bool,
+    /// The client area not drawn yet.
+    missing: Vec<[i32; 4]>,
 }
 
-fn union(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
-    let x1 = a[0].min(b[0]);
-    let y1 = a[1].min(b[1]);
-    let x2 = (a[0] + a[2]).max(b[0] + b[2]);
-    let y2 = (a[1] + a[3]).max(b[1] + b[3]);
-    [x1, y1, x2 - x1, y2 - y1]
-}
-
-fn contains(outer: [i32; 4], inner: [i32; 4]) -> bool {
-    outer[0] <= inner[0]
-        && outer[1] <= inner[1]
-        && outer[0] + outer[2] >= inner[0] + inner[2]
-        && outer[1] + outer[3] >= inner[1] + inner[3]
+/// What is left of `a` without `b`, as up to four rectangles.
+fn subtract(a: [i32; 4], b: [i32; 4]) -> Vec<[i32; 4]> {
+    let (x1, y1) = (a[0].max(b[0]), a[1].max(b[1]));
+    let (x2, y2) = ((a[0] + a[2]).min(b[0] + b[2]), (a[1] + a[3]).min(b[1] + b[3]));
+    if x2 <= x1 || y2 <= y1 {
+        return vec![a];
+    }
+    [
+        [a[0], a[1], a[2], y1 - a[1]],
+        [a[0], y2, a[2], a[1] + a[3] - y2],
+        [a[0], y1, x1 - a[0], y2 - y1],
+        [x2, y1, a[0] + a[2] - x2, y2 - y1],
+    ]
+    .into_iter()
+    .filter(|r| r[2] > 0 && r[3] > 0)
+    .collect()
 }
 
 impl PaintTracker {
@@ -156,19 +176,39 @@ impl PaintTracker {
         self.frames.contains_key(&frame)
     }
 
-    /// Start tracking a frame right after redirecting it (and creating its
-    /// Damage object). Its client area is `client`, relative to the frame;
-    /// `size` is the frame's geometry, so the first resize already counts.
-    pub fn track(&mut self, frame: u32, client: [i32; 4], size: [i32; 2]) {
+    /// Start tracking a frame just redirected; not armed yet. Its client area
+    /// is `client`, relative to the frame.
+    pub fn track(&mut self, frame: u32, client: [i32; 4]) {
         self.frames.insert(
             frame,
             Paint {
                 client,
-                size,
-                covered: None,
-                painted: false,
+                size: [0, 0],
+                armed: false,
+                missing: vec![client],
             },
         );
+    }
+
+    /// Frames that are new or got a new pixmap, and wait for `arm`.
+    pub fn unarmed(&self) -> Vec<u32> {
+        self.frames.iter().filter(|(_, p)| !p.armed).map(|(f, _)| *f).collect()
+    }
+
+    /// The frame's geometry, read before the events queued so far are applied:
+    /// the last ConfigureNotify among them wins.
+    pub fn set_size(&mut self, frame: u32, size: [i32; 2]) {
+        if let Some(p) = self.frames.get_mut(&frame) {
+            p.size = size;
+        }
+    }
+
+    /// Damage reported from here on is the app drawing into this pixmap.
+    pub fn arm(&mut self, frame: u32) {
+        if let Some(p) = self.frames.get_mut(&frame) {
+            Self::reset(p);
+            p.armed = true;
+        }
     }
 
     pub fn forget(&mut self, frame: u32) {
@@ -176,8 +216,8 @@ impl PaintTracker {
     }
 
     fn reset(p: &mut Paint) {
-        p.covered = None;
-        p.painted = false;
+        p.armed = false;
+        p.missing = vec![p.client];
     }
 
     /// The listing saw the client area at `client`: a move or resize inside
@@ -193,12 +233,10 @@ impl PaintTracker {
 
     /// DamageNotify with `area` relative to the frame.
     pub fn on_damage(&mut self, frame: u32, area: [i32; 4]) {
-        if let Some(p) = self.frames.get_mut(&frame) {
-            let covered = p.covered.map_or(area, |c| union(c, area));
-            p.covered = Some(covered);
-            if contains(covered, p.client) {
-                p.painted = true;
-            }
+        if let Some(p) = self.frames.get_mut(&frame)
+            && p.armed
+        {
+            p.missing = p.missing.iter().flat_map(|m| subtract(*m, area)).collect();
         }
     }
 
@@ -220,7 +258,7 @@ impl PaintTracker {
     }
 
     pub fn painted(&self, frame: u32) -> bool {
-        self.frames.get(&frame).is_some_and(|p| p.painted)
+        self.frames.get(&frame).is_some_and(|p| p.armed && p.missing.is_empty())
     }
 
     /// Pixels read per frame, kept only for frames still painted. Called after
@@ -241,13 +279,34 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn updates_in_opposite_corners_do_not_vouch_for_the_middle() {
+        let mut t = PaintTracker::default();
+        t.track(7, [0, 0, 300, 200]);
+        t.arm(7);
+        t.on_damage(7, [0, 0, 20, 20]);
+        t.on_damage(7, [280, 180, 20, 20]);
+        assert!(!t.painted(7), "their bounding box covers the window, they do not");
+        t.on_damage(7, [0, 0, 300, 150]);
+        t.on_damage(7, [0, 150, 280, 50]);
+        assert!(!t.painted(7), "a strip is still missing");
+        t.on_damage(7, [270, 140, 30, 45]);
+        assert!(t.painted(7));
+    }
+
+    #[test]
     fn a_window_counts_only_after_damage_covers_it_and_again_after_map_or_resize() {
         let mut t = PaintTracker::default();
         assert!(!t.painted(7), "untracked is never painted");
         t.on_damage(7, [0, 0, 100, 100]);
         assert!(!t.painted(7), "damage before tracking does not count");
-        t.track(7, [0, 20, 400, 300], [400, 320]);
+        t.track(7, [0, 20, 400, 300]);
+        t.set_size(7, [400, 320]);
         assert!(!t.painted(7), "freshly redirected: seeded from the screen");
+        t.on_damage(7, [0, 0, 400, 320]);
+        assert!(!t.painted(7), "the report of Damage.Create itself does not count");
+        assert_eq!(t.unarmed(), vec![7]);
+        t.arm(7);
+        assert!(!t.painted(7) && t.unarmed().is_empty());
         t.on_damage(7, [0, 20, 400, 150]);
         assert!(!t.painted(7), "half the client area drawn");
         t.on_damage(7, [0, 170, 400, 150]);
@@ -258,9 +317,13 @@ mod tests {
         t.on_configure(7, 500, 320);
         assert!(!t.painted(7), "resized: new pixmap");
         t.on_damage(7, [0, 0, 500, 320]);
+        assert!(!t.painted(7), "pixels the resize copied do not count");
+        t.arm(7);
+        t.on_damage(7, [0, 0, 500, 320]);
         assert!(t.painted(7));
         t.on_map_change(7);
         assert!(!t.painted(7), "remapped after a minimize");
+        t.arm(7);
         t.on_damage(7, [0, 0, 500, 320]);
         t.update_client(7, [0, 20, 400, 300]);
         assert!(t.painted(7), "same client area");
@@ -273,8 +336,12 @@ mod tests {
     #[test]
     fn a_resize_right_after_tracking_unpaints_and_drops_what_was_read() {
         let mut t = PaintTracker::default();
-        t.track(7, [0, 20, 400, 300], [400, 320]);
-        t.track(8, [0, 0, 200, 100], [200, 100]);
+        t.track(7, [0, 20, 400, 300]);
+        t.track(8, [0, 0, 200, 100]);
+        t.set_size(7, [400, 320]);
+        t.set_size(8, [200, 100]);
+        t.arm(7);
+        t.arm(8);
         t.on_damage(7, [0, 0, 400, 320]);
         t.on_damage(8, [0, 0, 200, 100]);
         assert!(t.painted(7) && t.painted(8));
@@ -301,7 +368,9 @@ mod tests {
         let owned = owned(&[win(1, Some(10), [100, 100, 400, 300])], &probe);
         let frame = owned[0].win.frame;
         let mut paint = PaintTracker::default();
-        paint.track(frame, [0, 0, 400, 300], [400, 300]);
+        paint.track(frame, [0, 0, 400, 300]);
+        paint.set_size(frame, [400, 300]);
+        paint.arm(frame);
         paint.on_damage(frame, [0, 0, 400, 300]);
         paint.on_configure(frame, 500, 300);
 
@@ -329,6 +398,7 @@ mod tests {
         assert_eq!(*grabs.borrow(), 0, "nothing was grabbed or sent");
 
         // Once the app has drawn the new pixmap, the window shows again.
+        paint.arm(frame);
         paint.on_damage(frame, [0, 0, 500, 300]);
         assert!(private_infos(&owned, Some(target), |f| paint.painted(f))[0].on_screen);
     }
@@ -386,5 +456,31 @@ mod tests {
         };
         assert!(private_sources(&owned, reused, &keep[..1], display).is_err());
         assert!(private_sources(&owned, target, &[], display).is_err());
+    }
+
+    #[test]
+    fn equally_sized_target_windows_keep_their_stacking_order() {
+        let probe = Probe(HashMap::from([(10, 100), (20, 200)]));
+        let rect = [0, 0, 1920, 1080];
+        let list = [win(3, Some(10), rect), win(2, Some(20), rect), win(1, Some(10), rect)];
+        let windows = owned(&list, &probe);
+        let target = windows[0].owner;
+        let display = rect.map(f64::from);
+        let sources = private_sources(&windows, target, &[display, display], display).unwrap();
+        assert_eq!(sources.iter().map(|w| w.id).collect::<Vec<_>>(), [3, 1]);
+        // If one of the two went away, don't use the other one twice.
+        assert!(private_sources(&windows[..2], target, &[display, display], display).is_err());
+    }
+
+    #[test]
+    fn a_larger_foreground_window_keeps_its_own_clip() {
+        let probe = Probe(HashMap::from([(10, 100)]));
+        let list = [win(1, Some(10), [5, 5, 10, 10]), win(2, Some(10), [-5, 0, 25, 20])];
+        let windows = owned(&list, &probe);
+        let display = [0.0, 0.0, 20.0, 20.0];
+        let keep = [[5.0, 5.0, 10.0, 10.0], display];
+        let sources = private_sources(&windows, windows[0].owner, &keep, display).unwrap();
+        assert_eq!(sources[0].display_rect(display), Some(keep[0]));
+        assert_eq!(sources[1].display_rect(display), Some(display));
     }
 }

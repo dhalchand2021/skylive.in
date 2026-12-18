@@ -1,18 +1,19 @@
 #!/bin/sh
-# From a fresh clone to a working Freefall.app in one command.
+# Linux: build the Rust client and brain in build/linux (use --debug for development).
+# Set FREEFALL_PIPEWIRE=1 for Wayland or 0 for X11 only. Default: auto.
 #
-#   scripts/install.sh            Python brain in .venv + Freefall.app (release build)
+#   scripts/install.sh            Python brain + native client (release build)
 #   scripts/install.sh --debug    faster debug build of the app
-#   scripts/install.sh --brain    only the Python brain (no Swift build)
-#   scripts/install.sh --open     open Freefall.app when done
+#   scripts/install.sh --brain    only the Python brain
+#   scripts/install.sh --open     launch the client when done
 #   FREEFALL_SIGNING=adhoc scripts/install.sh
 #                                 ad-hoc signature (make app-adhoc)
 #
-# The app is signed with a stable identity by default, so macOS keeps its
+# On macOS the app is signed with a stable identity by default, so macOS keeps its
 # permissions when you rebuild (public #831; see app/scripts/bundle.sh for
 # which identity, and the build output for how to undo it).
 #
-# Needs macOS 14+, the Command Line Tools (Swift 6) and Python 3.11+ (or uv,
+# Mac builds need macOS 14+, the Command Line Tools (Swift 6) and Python 3.11+ (or uv,
 # which fetches Python for you). Installs pinned dependencies only, into
 # .venv inside this folder. Writes one small file that tells the app where
 # its brain lives: ~/Library/Application Support/Freefall/brain.json.
@@ -28,7 +29,7 @@ for arg in "$@"; do
     --debug) FREEFALL_CONFIG=debug; export FREEFALL_CONFIG ;;
     --brain) APP_BUILD=0 ;;
     --open) OPEN=1 ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg (see --help)"; exit 2 ;;
   esac
 done
@@ -37,9 +38,17 @@ step() { printf '\n==> %s\n' "$1"; }
 fail() { printf '\nerror: %s\n' "$1" >&2; exit 1; }
 START=$(date +%s)
 
-[ "$(uname -s)" = Darwin ] || fail "Freefall runs on macOS only."
-MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
-[ "$MACOS_MAJOR" -ge 14 ] || fail "Freefall needs macOS 14 or newer (this Mac has $(sw_vers -productVersion))."
+OS=$(uname -s)
+case "$OS" in
+  Linux)
+    if [ "$APP_BUILD" = 1 ]; then
+      command -v cargo >/dev/null || fail "Install Rust with rustup (https://rustup.rs) and retry."
+    fi ;;
+  Darwin)
+    MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
+    [ "$MACOS_MAJOR" -ge 14 ] || fail "Freefall needs macOS 14 or newer (this Mac has $(sw_vers -productVersion))." ;;
+  *) fail "Source installer supports Linux and macOS." ;;
+esac
 
 # ---------------------------------------------------------------- Python brain
 step "Python brain (.venv)"
@@ -62,7 +71,7 @@ if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -c 'import sys; sys.exit(
     "$UV" venv --quiet --no-python-downloads --python ">=3.12,<3.14" "$VENV" 2>/dev/null \
       || "$UV" venv --quiet --python ">=3.11" "$VENV"
   else
-    PY="$(pick_python)" || fail "Python 3.11 or newer is missing. Install uv (https://docs.astral.sh/uv/) or Python from python.org or Homebrew (brew install python)."
+    PY="$(pick_python)" || fail "Python 3.11 or newer is missing. Install uv (https://docs.astral.sh/uv/) or Python with venv support."
     "$PY" -m venv "$VENV"
   fi
 fi
@@ -74,12 +83,50 @@ TARGET="$ROOT"
 if "$VENV/bin/python" -c 'import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 14) else 1)' 2>/dev/null; then
   TARGET="$ROOT[local-stt]"
 fi
+if [ "$OS" = Linux ]; then
+  TARGET="$ROOT[voice]"
+fi
 if [ -n "$UV" ]; then
   "$UV" pip install --quiet --python "$VENV/bin/python" -e "$TARGET"
 else
   "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -e "$TARGET"
 fi
 "$VENV/bin/python" -m freefall.cli --version >/dev/null || fail "the brain did not import; see the pip output above"
+if [ "$OS" = Linux ]; then
+  [ "$APP_BUILD" = 1 ] || exit 0
+  step "Linux client"
+  set -- build --locked --manifest-path clients/Cargo.toml -p freefall-linux --target-dir "$ROOT/clients/target"
+  profile=debug
+  if [ "${FREEFALL_CONFIG:-release}" != debug ]; then
+    profile=release
+    set -- "$@" --release
+  fi
+  case "${FREEFALL_PIPEWIRE:-auto}" in
+    auto)
+      if [ -n "${WAYLAND_DISPLAY:-}" ] || [ "${XDG_SESSION_TYPE:-}" = wayland ] || pkg-config --exists libpipewire-0.3 2>/dev/null; then
+        set -- "$@" --features pipewire
+      else
+        echo "Building for X11 only. Install PipeWire development headers and clang for Wayland."
+      fi ;;
+    1) set -- "$@" --features pipewire ;;
+    0) ;;
+    *) fail "FREEFALL_PIPEWIRE must be auto, 1 or 0" ;;
+  esac
+  cargo "$@"
+  # Reuse AppRun's authenticated loopback startup and signal handling.
+  out="$ROOT/build/linux"
+  mkdir -p "$out/usr/bin"
+  ln -sfn "$VENV" "$out/python"
+  install -m 755 "$ROOT/clients/target/$profile/freefall-linux" "$out/usr/bin/freefall-linux"
+  mkdir -p "$out/usr/share/freefall"
+  install -m 644 clients/linux/packaging/prompt.py "$out/usr/share/freefall/prompt.py"
+  install -m 755 clients/linux/packaging/AppRun "$out/freefall"
+  ln -sfn "$out/freefall" "$VENV/bin/freefall-linux"
+  echo "Ready. Run make demo or make open."
+  if [ "$OPEN" = 1 ]; then exec "$out/freefall"; fi
+  exit 0
+fi
+
 echo "    brain installed (pinned dependencies)"
 
 # Tell the app where its brain is. Paths only, never keys.

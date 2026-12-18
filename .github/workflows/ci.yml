@@ -166,10 +166,17 @@ jobs:
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_TOOLCHAIN"
+      - name: Linux capture and private D-Bus tests
+        run: cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire --lib -- --include-ignored
       - name: Real X11 and AT-SPI backends against Xvfb and two GTK windows
         run: clients/linux/scripts/e2e.sh
-      - name: Wayland capture build (PipeWire)
-        run: cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
+      - name: Linux source installer with Wayland support and offline demo
+        run: |
+          FREEFALL_PIPEWIRE=1 make app-debug
+          build/linux/freefall --check
+          make demo
+          FREEFALL_REQUIRE_NEW_BRAIN=1 FREEFALL_PROVIDER=fake:demo FREEFALL_DECIDER=local FREEFALL_STT=fake:search \
+            build/linux/freefall --fake --voice
       - name: AppImage with the bundled brain (built, never uploaded)
         run: clients/linux/packaging/build-appimage.sh
 

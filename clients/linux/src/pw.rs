@@ -28,7 +28,7 @@ use crate::portal::{
 };
 use crate::portal_dbus::{FrameSource, RawFrame};
 
-type Latest = Arc<Mutex<Option<RawFrame>>>;
+type Latest = Arc<Mutex<Option<Arc<RawFrame>>>>;
 
 // Spelled out: the `pw::keys` constants for these sit behind newer
 // pipewire-rs version features than this crate enables.
@@ -46,12 +46,17 @@ const VIDEO_FLAG_MODIFIER: u32 = 1 << 2;
 
 pub struct PipeWireFrames {
     latest: Latest,
+    current: Option<Arc<RawFrame>>,
     stop: pw::channel::Sender<()>,
 }
 
 impl FrameSource for PipeWireFrames {
-    fn latest(&self) -> Option<RawFrame> {
-        self.latest.lock().ok()?.clone()
+    fn refresh(&mut self) {
+        self.current = self.latest.lock().ok().and_then(|slot| slot.clone());
+    }
+
+    fn current(&self) -> Option<&RawFrame> {
+        self.current.as_deref()
     }
 }
 
@@ -73,7 +78,8 @@ fn layout(f: VideoFormat) -> Option<PixelFormat> {
 /// Copies `len` bytes at `offset` out of a DMA-BUF, mapped read-only and
 /// bracketed by `DMA_BUF_IOCTL_SYNC` so the GPU's writes are visible.
 /// `PW_STREAM_FLAG_MAP_BUFFERS` maps no DMA-BUF, so `Data::data` is `None`
-/// for them. `max` is the buffer's size as PipeWire gives it (0: unknown).
+/// for them. Some compositors report maxsize=1 for a whole frame, so
+/// prefer the descriptor's byte length and reject unknown bounds.
 /// From public #1496 by pdl-clay.
 fn read_dmabuf(fd: i32, offset: usize, len: usize, max: usize) -> Option<Vec<u8>> {
     const PROT_READ: i32 = 1;
@@ -102,7 +108,18 @@ fn read_dmabuf(fd: i32, offset: usize, len: usize, max: usize) -> Option<Vec<u8>
     }
 
     let map_len = offset.checked_add(len)?;
-    if fd < 0 || len == 0 || (max > 0 && map_len > max) {
+    if fd < 0 || len == 0 || map_len > isize::MAX as usize {
+        return None;
+    }
+    // DMA-BUF supports SEEK_END. Use the standard library's off_t ABI
+    // and leave the borrowed descriptor owned by PipeWire.
+    use std::io::{Seek, SeekFrom};
+    use std::os::fd::BorrowedFd;
+    // SAFETY: PipeWire keeps the buffer alive until process() returns.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+    let mut file = std::fs::File::from(borrowed.try_clone_to_owned().ok()?);
+    let bound = file.seek(SeekFrom::End(0)).unwrap_or(max as u64);
+    if map_len as u64 > bound {
         return None;
     }
     // SAFETY: fd is the buffer's descriptor, valid while process() runs.
@@ -166,7 +183,7 @@ fn format_pod(linear: bool) -> Result<Vec<u8>, String> {
             Fraction,
             spa::utils::Fraction { num: 5, denom: 1 },
             spa::utils::Fraction { num: 0, denom: 1 },
-            spa::utils::Fraction { num: 30, denom: 1 }
+            spa::utils::Fraction { num: 120, denom: 1 }
         ),
     ];
     if linear {
@@ -199,12 +216,123 @@ fn is_linear(info: spa::param::video::VideoInfoRaw) -> bool {
     info.flags().bits() & VIDEO_FLAG_MODIFIER != 0 && info.modifier() == MOD_LINEAR as u64
 }
 
+fn allowed_data_types(linear: bool) -> i32 {
+    let shm = (1 << spa::buffer::DataType::MemFd.as_raw()) | (1 << spa::buffer::DataType::MemPtr.as_raw());
+    if linear {
+        shm | (1 << spa::buffer::DataType::DmaBuf.as_raw())
+    } else {
+        shm
+    }
+}
+
+/// Serialize `SPA_PARAM_Buffers` constraints so shared-memory formats require
+/// CPU-mappable `MemFd`/`MemPtr` buffers rather than unmapped GPU buffers.
+fn buffer_params(linear: bool) -> Option<Vec<u8>> {
+    let data_types = allowed_data_types(linear);
+    let obj = spa::pod::Object {
+        type_: spa::utils::SpaTypes::ObjectParamBuffers.as_raw(),
+        id: spa::param::ParamType::Buffers.as_raw(),
+        properties: vec![
+            spa::pod::Property {
+                key: spa::sys::SPA_PARAM_BUFFERS_buffers,
+                flags: spa::pod::PropertyFlags::empty(),
+                value: spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                    spa::utils::ChoiceFlags::empty(),
+                    spa::utils::ChoiceEnum::Range {
+                        default: 2,
+                        min: 1,
+                        max: 16,
+                    },
+                ))),
+            },
+            spa::pod::Property {
+                key: spa::sys::SPA_PARAM_BUFFERS_blocks,
+                flags: spa::pod::PropertyFlags::empty(),
+                value: spa::pod::Value::Int(1),
+            },
+            spa::pod::Property {
+                key: spa::sys::SPA_PARAM_BUFFERS_dataType,
+                flags: spa::pod::PropertyFlags::empty(),
+                value: spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                    spa::utils::ChoiceFlags::empty(),
+                    spa::utils::ChoiceEnum::Flags {
+                        default: data_types,
+                        flags: vec![data_types],
+                    },
+                ))),
+            },
+        ],
+    };
+    spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(obj))
+        .ok()
+        .map(|(cursor, _)| cursor.into_inner())
+}
+
 struct Negotiated {
     format: Option<PixelFormat>,
     size: [u32; 2],
     /// The format carries the linear modifier, so a DMA-BUF buffer is rows
     /// of pixels. A DMA-BUF under any other format is not read.
     linear: bool,
+}
+
+impl Negotiated {
+    /// Validate row geometry and extract pixels from mapped SHM bytes.
+    fn shm_frame(&self, bytes: &[u8], offset: usize, size: usize, stride: i32, flags: i32) -> Option<RawFrame> {
+        let (format, w, h, stride, needed) = self.layout_dims(stride, flags)?;
+        if needed > size {
+            return None;
+        }
+        // SPA chunk offsets are relative to the mapped buffer modulo maxsize.
+        let start = offset.checked_rem(bytes.len())?;
+        let data = bytes.get(start..)?.get(..needed)?;
+        Some(RawFrame {
+            width: w,
+            height: h,
+            stride,
+            format,
+            data: data.to_vec(),
+        })
+    }
+
+    fn layout_dims(&self, stride: i32, flags: i32) -> Option<(PixelFormat, u32, u32, usize, usize)> {
+        let format = self.format?;
+        let [w, h] = self.size;
+        if flags != 0 || w == 0 || h == 0 {
+            return None;
+        }
+        let row = (w as usize).checked_mul(4)?;
+        let stride = if stride == 0 {
+            row
+        } else {
+            usize::try_from(stride).ok()?
+        };
+        let needed = stride.checked_mul(h as usize - 1)?.checked_add(row)?;
+        (stride >= row).then_some((format, w, h, stride, needed))
+    }
+
+    fn frame(&self, d: &mut spa::buffer::Data) -> Option<RawFrame> {
+        let (offset, size, stride, flags) = {
+            let c = d.chunk();
+            (c.offset() as usize, c.size() as usize, c.stride(), c.flags().bits())
+        };
+        if let Some(bytes) = d.data() {
+            return self.shm_frame(bytes, offset, size, stride, flags);
+        }
+        let (format, w, h, stride, needed) = self.layout_dims(stride, flags)?;
+        if self.linear && d.type_() == spa::buffer::DataType::DmaBuf {
+            let max = d.as_raw().maxsize as usize;
+            let data = read_dmabuf(d.fd(), offset, needed, max)?;
+            return Some(RawFrame {
+                width: w,
+                height: h,
+                stride,
+                format,
+                data,
+            });
+        }
+        None
+    }
 }
 
 impl PipeWireFrames {
@@ -269,6 +397,8 @@ impl PipeWireFrames {
                 };
                 let first_frame = ready_tx.clone();
                 let failed = ready_tx.clone();
+                let state_slot = shared.clone();
+                let format_slot = shared.clone();
                 let listener = stream
                     .add_local_listener_with_user_data(Negotiated {
                         format: None,
@@ -276,64 +406,58 @@ impl PipeWireFrames {
                         linear: false,
                     })
                     .state_changed(move |_, _, _, new| {
+                        use pw::stream::StreamState;
                         // Format negotiation failing ("no more input formats",
-                        // public #1495) ends here; no frame would ever come.
-                        if let pw::stream::StreamState::Error(e) = new {
-                            let _ = failed.send(Err(stream_failed(&e)));
+                        // public #1495) or disconnecting ends startup at once;
+                        // pausing or closing a source clears stale frames.
+                        let reason = match new {
+                            StreamState::Paused => None,
+                            StreamState::Unconnected => Some("pipewire: stream disconnected".into()),
+                            StreamState::Error(e) => Some(stream_failed(&e)),
+                            _ => return,
+                        };
+                        if let Ok(mut slot) = state_slot.lock() {
+                            *slot = None;
+                        }
+                        if let Some(msg) = reason {
+                            let _ = failed.send(Err(msg));
                         }
                     })
-                    .param_changed(|_, n, id, param| {
-                        let Some(param) = param else { return };
+                    .param_changed(move |stream, n, id, param| {
                         if id != spa::param::ParamType::Format.as_raw() {
                             return;
                         }
+                        if let Ok(mut slot) = format_slot.lock() {
+                            *slot = None;
+                        }
+                        n.format = None;
+                        n.linear = false;
+                        let Some(param) = param else { return };
                         let mut info = spa::param::video::VideoInfoRaw::default();
                         if info.parse(param).is_ok() {
                             n.format = layout(info.format());
                             n.size = [info.size().width, info.size().height];
                             n.linear = is_linear(info);
+                            if n.format.is_some()
+                                && let Some(bytes) = buffer_params(n.linear)
+                                && let Some(pod) = Pod::from_bytes(&bytes)
+                            {
+                                let _ = stream.update_params(&mut [pod]);
+                            }
                         }
                     })
                     .process(move |stream, n| {
-                        let Some(format) = n.format else { return };
+                        // Always dequeue so PipeWire buffers do not stall before format negotiation.
                         let Some(mut buffer) = stream.dequeue_buffer() else {
                             return;
                         };
-                        let datas = buffer.datas_mut();
-                        let Some(d) = datas.first_mut() else { return };
-                        let (offset, size, stride) = {
-                            let c = d.chunk();
-                            (c.offset() as usize, c.size() as usize, c.stride())
-                        };
-                        let [w, h] = n.size;
-                        if w == 0 || h == 0 {
+                        if n.format.is_none() {
                             return;
                         }
-                        let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
-                        let needed = stride * (h as usize - 1) + w as usize * 4;
-                        let data = if let Some(bytes) = d.data() {
-                            let end = offset.saturating_add(size).min(bytes.len());
-                            if end <= offset || end - offset < needed {
-                                return;
-                            }
-                            bytes[offset..end].to_vec()
-                        } else if n.linear && d.type_() == spa::buffer::DataType::DmaBuf {
-                            let max = d.as_raw().maxsize as usize;
-                            let Some(bytes) = read_dmabuf(d.fd(), offset, needed, max) else {
-                                return;
-                            };
-                            bytes
-                        } else {
-                            return;
-                        };
-                        let frame = RawFrame {
-                            width: w,
-                            height: h,
-                            stride,
-                            format,
-                            data,
-                        };
-                        publish_frame(&shared, frame, &first_frame);
+                        let datas = buffer.datas_mut();
+                        let Some(d) = datas.first_mut() else { return };
+                        let Some(frame) = n.frame(d) else { return };
+                        publish_frame(&shared, Arc::new(frame), &first_frame);
                     })
                     .register();
                 let _listener = match listener {
@@ -364,8 +488,13 @@ impl PipeWireFrames {
             })
             .map_err(|e| format!("pipewire thread: {e}"))?;
         // Construct before waiting so Drop also stops the loop on timeout.
-        let frames = PipeWireFrames { latest, stop };
+        let mut frames = PipeWireFrames {
+            latest,
+            current: None,
+            stop,
+        };
         wait_for_first_frame(&ready_rx, FIRST_FRAME_TIMEOUT)?;
+        frames.refresh();
         Ok(frames)
     }
 }
@@ -525,7 +654,7 @@ mod tests {
         file.write_all(&bytes).unwrap();
         let file = std::fs::File::open(&path).unwrap();
         let fd = file.as_raw_fd();
-        assert_eq!(read_dmabuf(fd, 10, 20, 8192).unwrap(), bytes[10..30]);
+        assert_eq!(read_dmabuf(fd, 10, 20, 1).unwrap(), bytes[10..30]);
         assert_eq!(read_dmabuf(fd, 4096, 4096, 0).unwrap(), bytes[4096..]);
         // Past the buffer's size, empty, or no descriptor: nothing is mapped.
         assert_eq!(read_dmabuf(fd, 4096, 4097, 8192), None);
@@ -533,5 +662,95 @@ mod tests {
         assert_eq!(read_dmabuf(-1, 0, 4, 8192), None);
         assert_eq!(read_dmabuf(fd, usize::MAX, 2, 0), None);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn resize_does_not_mix_two_frames_in_one_capture() {
+        let frame = |width: u32| RawFrame {
+            width,
+            height: 1,
+            stride: width as usize * 4,
+            format: PixelFormat::BGRX,
+            data: vec![0; width as usize * 4],
+        };
+        let initial = Arc::new(frame(4));
+        let latest: Latest = Arc::new(Mutex::new(Some(initial.clone())));
+        let (stop, _rx) = pw::channel::channel();
+        let mut frames = PipeWireFrames {
+            latest: latest.clone(),
+            current: None,
+            stop,
+        };
+        frames.refresh();
+        let bounds = frames.current().unwrap().width;
+        *latest.lock().unwrap() = Some(Arc::new(frame(2)));
+        let grab = frames.current().unwrap();
+        assert_eq!(grab.width, bounds);
+        assert!(std::ptr::eq(grab, initial.as_ref()));
+
+        frames.refresh();
+        assert_eq!(frames.current().unwrap().width, 2);
+        *latest.lock().unwrap() = None;
+        frames.refresh();
+        assert!(frames.current().is_none());
+    }
+
+    #[test]
+    fn overlapping_or_corrupted_shm_rows_are_rejected() {
+        let n = Negotiated {
+            format: Some(PixelFormat::BGRX),
+            size: [2, 2],
+            linear: false,
+        };
+        let bytes = [0u8; 16];
+        assert!(n.shm_frame(&bytes, 0, 16, 4, 0).is_none());
+        assert!(n.shm_frame(&bytes, 0, 16, -8, 0).is_none());
+        assert!(n.shm_frame(&bytes, 0, 16, 8, 1).is_none());
+        assert!(n.shm_frame(&bytes, 0, 16, 8, 2).is_none());
+    }
+
+    #[test]
+    fn shm_rows_handle_offset_modulo_and_stride_padding() {
+        let n = Negotiated {
+            format: Some(PixelFormat::RGBX),
+            size: [1, 2],
+            linear: false,
+        };
+        let bytes = [99, 1, 2, 3, 0, 55, 56, 57, 58, 4, 5, 6, 0, 63];
+        let f = n.shm_frame(&bytes, 1, 13, 8, 0).unwrap();
+        assert_eq!(f.data.len(), 12);
+        assert_eq!(n.shm_frame(&bytes, bytes.len() + 1, 12, 8, 0).unwrap().data, f.data);
+        assert_eq!(
+            crate::pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format).unwrap(),
+            [1, 2, 3, 4, 5, 6]
+        );
+        assert!(n.shm_frame(&bytes, 1, 11, 8, 0).is_none());
+        assert!(n.shm_frame(&bytes[..12], 1, 12, 8, 0).is_none());
+        assert!(n.shm_frame(&[], 0, 12, 8, 0).is_none());
+        assert_eq!(n.shm_frame(&bytes, 1, 8, 0, 0).unwrap().stride, 4);
+    }
+
+    #[test]
+    fn buffer_params_request_mappable_single_block_buffers() {
+        for linear in [false, true] {
+            let bytes = buffer_params(linear).expect("buffer params serialize cleanly");
+            let (_, value) = PodDeserializer::deserialize_any_from(&bytes).expect("deserializes");
+            let Value::Object(obj) = value else {
+                panic!("expected SPA object");
+            };
+            assert_eq!(obj.type_, spa::utils::SpaTypes::ObjectParamBuffers.as_raw());
+            assert_eq!(obj.id, spa::param::ParamType::Buffers.as_raw());
+            let expected_types = allowed_data_types(linear);
+            assert!(obj.properties.iter().any(|p| {
+                p.key == spa::sys::SPA_PARAM_BUFFERS_dataType
+                    && matches!(
+                        &p.value,
+                        Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                            _,
+                            spa::utils::ChoiceEnum::Flags { default, .. }
+                        ))) if *default == expected_types
+                    )
+            }));
+        }
     }
 }

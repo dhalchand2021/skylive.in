@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use zbus::blocking::Connection;
+use zbus::blocking::{Connection, connection::Builder};
 use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type, Value};
 
 use crate::atspi::{NodeInfo, ObjRef, Source, press_action_index};
@@ -17,6 +17,7 @@ use crate::atspi::{NodeInfo, ObjRef, Source, press_action_index};
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+const APPLICATION: &str = "org.a11y.atspi.Application";
 const COMPONENT: &str = "org.a11y.atspi.Component";
 const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
@@ -30,17 +31,76 @@ fn e<E: std::fmt::Display>(err: E) -> String {
     format!("at-spi: {err}")
 }
 
+/// The length AT-SPI's EditableText.InsertText counts for `text`. The spec
+/// says UTF-8 bytes and GTK follows that. Qt's bridge passes the length to
+/// QString instead, so it counts UTF-16 code units and a byte length can
+/// read past the end of the string (inserting NULs or crashing the app).
+fn insert_length(toolkit: &str, text: &str) -> Result<i32, String> {
+    let count = if toolkit.eq_ignore_ascii_case("qt") {
+        text.encode_utf16().count()
+    } else {
+        text.len()
+    };
+    i32::try_from(count).map_err(|_| "bad_command: text too long".into())
+}
+
 pub struct DbusSource {
     conn: Connection,
 }
 
 impl DbusSource {
+    /// Whether the session bus has the accessibility bus launcher, running or
+    /// startable. Neither starts it nor turns accessibility on.
+    pub fn bus_available() -> Result<(), String> {
+        const NAME: &str = "org.a11y.Bus";
+        let session = Builder::session()
+            .map_err(e)?
+            .method_timeout(CALL_TIMEOUT)
+            .build()
+            .map_err(e)?;
+        const DBUS: &str = "org.freedesktop.DBus";
+        let running: bool = session
+            .call_method(
+                Some(DBUS),
+                "/org/freedesktop/DBus",
+                Some(DBUS),
+                "NameHasOwner",
+                &(NAME,),
+            )
+            .map_err(e)?
+            .body()
+            .deserialize()
+            .map_err(e)?;
+        let startable: Vec<String> = session
+            .call_method(
+                Some(DBUS),
+                "/org/freedesktop/DBus",
+                Some(DBUS),
+                "ListActivatableNames",
+                &(),
+            )
+            .map_err(e)?
+            .body()
+            .deserialize()
+            .map_err(e)?;
+        if running || startable.iter().any(|n| n == NAME) {
+            Ok(())
+        } else {
+            Err("no AT-SPI bus (install at-spi2-core)".into())
+        }
+    }
+
     /// Connect to the accessibility bus (its address comes from the session
     /// bus), turning toolkit accessibility on for apps that wait for it.
     /// Called only for Private mode (an element table of the bound target);
     /// full-screen sessions never connect, so they never switch it on.
     pub fn connect() -> Result<DbusSource, String> {
-        let session = Connection::session().map_err(e)?;
+        Self::connect_on(Builder::session().map_err(e)?)
+    }
+
+    fn connect_on(bus: Builder<'_>) -> Result<DbusSource, String> {
+        // Bound calls to the accessibility launcher as well as to apps.
+        let session = bus.method_timeout(CALL_TIMEOUT).build().map_err(e)?;
         // org.a11y.Status.IsEnabled = true: GTK4 and Qt only expose their
         // trees once an assistive technology is announced. Best effort.
         let _ = session.call_method(
@@ -62,7 +122,7 @@ impl DbusSource {
             .body()
             .deserialize()
             .map_err(e)?;
-        let conn = zbus::blocking::connection::Builder::address(address.as_str())
+        let conn = Builder::address(address.as_str())
             .map_err(e)?
             .method_timeout(CALL_TIMEOUT)
             .build()
@@ -203,12 +263,59 @@ impl Source for DbusSource {
         } else {
             self.prop(&o.bus, &o.path, TEXT, "CharacterCount").unwrap_or(0)
         };
-        let length = text.chars().count() as i32;
+        // ASCII has the same byte, character and UTF-16 count; skip the
+        // toolkit lookup unless the text can differ between toolkits.
+        let toolkit = if text.is_ascii() {
+            String::new()
+        } else {
+            self.prop::<String>(&o.bus, ROOT, APPLICATION, "ToolkitName")
+                .unwrap_or_default()
+        };
+        let length = insert_length(&toolkit, text)?;
         let ok: bool = self.call(&o.bus, &o.path, EDITABLE, "InsertText", &(position, text, length))?;
         if ok {
             Ok(())
         } else {
             Err("bad_command: the field refused the text".into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insert_length_uses_bytes_except_for_qt_utf16_units() {
+        // GTK and toolkits following the AT-SPI spec count UTF-8 bytes.
+        assert_eq!(insert_length("gtk", "Ada"), Ok(3));
+        assert_eq!(insert_length("gtk", "café"), Ok(5));
+        assert_eq!(insert_length("gtk", " 李明🙂"), Ok(11));
+        assert_eq!(insert_length("unknown", "café"), Ok(5));
+        // Qt's bridge counts UTF-16 code units (QString length).
+        assert_eq!(insert_length("Qt", "Ada"), Ok(3));
+        assert_eq!(insert_length("Qt", "café"), Ok(4));
+        assert_eq!(insert_length("Qt", " 李明🙂"), Ok(5));
+    }
+
+    #[test]
+    #[ignore = "starts a private dbus-daemon"]
+    fn an_unresponsive_launcher_cannot_block_discovery() {
+        let bus = crate::test_bus::TestBus::start();
+        // Hold the name without serving requests. Neither the best-effort
+        // IsEnabled change nor GetAddress will receive a reply.
+        let launcher = bus.connection().build().unwrap();
+        launcher.request_name("org.a11y.Bus").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let client = bus.connection();
+        std::thread::spawn(move || {
+            let result = DbusSource::connect_on(client).map(|_| ());
+            let _ = tx.send(result);
+        });
+        let err = rx
+            .recv_timeout(CALL_TIMEOUT * 3)
+            .expect("discovery stalled")
+            .unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
     }
 }

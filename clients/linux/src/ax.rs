@@ -53,7 +53,16 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         match action {
             AxAction::Press => self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press"),
             AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
-            AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| "ax-insert"),
+            // Qt's AT-SPI bridge answers EditableText.InsertText with true on
+            // objects that have no EditableText at all (KWrite's File menu
+            // item, a toolbar button): the text goes nowhere and the planner
+            // would be told it was typed. Only an object that lists
+            // EditableText gets the call.
+            AxAction::Insert(text) => match self.src.info(&found) {
+                Ok(info) if info.has("EditableText") => self.src.insert_text(&found, text).map(|_| "ax-insert"),
+                Ok(_) => Err("bad_command: that element does not take text; type into a text field".into()),
+                Err(_) => Err("stale_target".into()),
+            },
         }
     }
 }
@@ -89,6 +98,13 @@ mod tests {
                 ("insert hi".into(), obj(":1.5", "/name"))
             ]
         );
+        // A button has no EditableText: typing into it is refused, never
+        // reported as typed (Qt answers InsertText with true there).
+        assert_eq!(
+            ax.act(target, &go, &AxAction::Insert("hi".into())),
+            Err("bad_command: that element does not take text; type into a text field".into())
+        );
+        assert_eq!(ax.src.acted.len(), 3, "no InsertText call for the button");
         let mut moved = go.clone();
         moved.x += 5;
         assert_eq!(ax.act(target, &moved, &AxAction::Press), Err("stale_target".into()));
@@ -108,5 +124,29 @@ mod tests {
             ax.act(target, &pw, &AxAction::Insert("x".into())),
             Err("stale_target".into())
         );
+    }
+
+    #[test]
+    fn identical_buttons_on_different_paths_are_ambiguous() {
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let mut bus = FakeBus::fixture();
+        let other = obj(":1.5", "/other");
+        bus.nodes.insert(other.clone(), bus.nodes[&obj(":1.5", "/go")].clone());
+        bus.nodes.get_mut(&obj(":1.5", "/w")).unwrap().1.push(other);
+        let mut ax = AtspiAx::new(bus, Box::new(Alive(HashMap::from([(10, 7)]))));
+        let roots = ax.tree(target, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (table, _) = element_table(&roots, target, [400, 300]);
+        let buttons: Vec<_> = table.iter().filter(|e| e.title.as_deref() == Some("Go")).collect();
+        assert_eq!(buttons.len(), 2);
+        for action in [AxAction::Press, AxAction::Focus, AxAction::Insert("text".into())] {
+            assert_eq!(ax.act(target, buttons[1], &action), Err("stale_target".into()));
+        }
+        assert!(ax.src.acted.is_empty());
+
+        // The same object reachable twice is still one target.
+        *ax.src.nodes.get_mut(&obj(":1.5", "/w")).unwrap().1.last_mut().unwrap() = obj(":1.5", "/go");
+        ax.tree(target, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        assert_eq!(ax.act(target, buttons[1], &AxAction::Press), Ok("ax-press"));
+        assert_eq!(ax.src.acted, vec![("press".into(), obj(":1.5", "/go"))]);
     }
 }

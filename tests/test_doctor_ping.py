@@ -84,3 +84,18 @@ def test_only_selected_adapter_replaces_its_default(monkeypatch):
     assert cli._ping_specs(cfg) == ["claude:chosen", cli.DEFAULT_PING_MODELS["gemini"]]
     monkeypatch.delenv("TEST_A")
     assert cli._ping_specs(cfg) == [cli.DEFAULT_PING_MODELS["gemini"]]
+
+
+@pytest.mark.parametrize("session", ["wayland", "x11", "headless"])
+def test_linux_doctor_reports_session_without_mac_probes(doctor, monkeypatch, session):
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(cli, "_perm_checks", lambda: pytest.fail("unexpected permission probe"))
+    monkeypatch.setattr(cli, "app_selection", lambda: pytest.fail("unexpected Mac preferences lookup"))
+    monkeypatch.setenv("XDG_SESSION_TYPE", session)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    _, output = doctor()
+    expected = {"wayland": "Wayland", "x11": "X11", "headless": "no graphical session"}
+    assert f"Display: {expected[session]}" in output
+    assert "Freefall.app" not in output
+    assert "Quartz" not in output

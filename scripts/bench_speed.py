@@ -499,6 +499,7 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
         await event(
             "session.create",
             client="bench-speed",
+            platform="macos",  # FixtureSim supports raw scroll and Cmd+F in Background.
             displays=[],
             modes=["dry-run", "background"],
             mode="background",

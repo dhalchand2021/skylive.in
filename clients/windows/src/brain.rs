@@ -311,6 +311,15 @@ mod tests {
     }
 
     #[test]
+    fn port_zero_is_refused_before_looking_for_a_bundled_brain() {
+        let exe = Path::new("freefall-windows.exe");
+        let error = ensure_with("ws://127.0.0.1:0/v1/session", exe, Duration::ZERO, None)
+            .err()
+            .expect("port 0 cannot be used to reach the brain");
+        assert!(error.contains("port 0"), "{error}");
+    }
+
+    #[test]
     fn nothing_starts_outside_an_install_or_when_a_brain_listens() {
         let exe = Path::new("freefall-windows.exe");
         let addr = free_addr();

@@ -2,7 +2,14 @@
 
 Thanks for helping. A few rules keep this project safe to run on people's machines.
 
-## Setup
+## Linux development
+
+Follow the [Linux setup](README.md#install-on-linux), then run `make app-debug`, `make demo` and `make test`.
+For `make e2e-linux`, install xvfb, dbus-x11, python3-gi and gir1.2-gtk-3.0 on Ubuntu.
+The integration test creates an isolated virtual display and session bus.
+Use `make test-all` to include the shared Rust workspace.
+
+## Python setup
 
 ```bash
 uv venv --python 3.12 .venv

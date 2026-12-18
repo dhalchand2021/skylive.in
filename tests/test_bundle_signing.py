@@ -91,7 +91,9 @@ def test_a_bad_signing_mode_is_refused_before_anything_runs(tmp_path):
 def make_dry(target: str) -> str:
     if not shutil.which("make"):
         pytest.skip("needs make")
-    return subprocess.run(["make", "-n", target], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    return subprocess.run(
+        ["make", "-n", "OS=Darwin", target], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
 
 
 def test_make_app_is_stable_and_make_app_adhoc_undoes_it():

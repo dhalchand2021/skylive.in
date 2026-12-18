@@ -68,6 +68,10 @@ pub fn main() -> i32 {
             return 2;
         }
     };
+    if a.voice && !a.fake {
+        eprintln!("--voice requires a Linux recorder or --fake");
+        return 2;
+    }
     let print = |line: String| println!("{line}");
     let result = if a.fake {
         // --fake never starts a brain: it is the Start menu entry's check
@@ -144,6 +148,9 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
         owner_token,
+        // TODO(voice): WASAPI capture as an `audio::Mic` plugs in here; until
+        // then --voice says this client cannot record.
+        voice: None,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -155,6 +162,7 @@ fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<
         user_events: Box::new(Vec::new),
         consent: Some(Gate::terminal(a.yes)),
         owner_token,
+        voice: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }

@@ -7,18 +7,63 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/aryansondharva/freefall/actions/workflows/ci.yml"><img src="https://github.com/aryansondharva/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
-  <img src="https://img.shields.io/badge/Windows-preview-0078D4" alt="Windows preview">
-  <img src="https://img.shields.io/badge/Linux-preview-555555" alt="Linux preview">
+  <img src="https://img.shields.io/badge/Linux-X11%20%7C%20Wayland-555555" alt="Linux X11 and Wayland">
 </p>
 
-<p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
+Freefall runs on X11 and Wayland. Use the terminal or the optional GTK 4 window. The Linux client sends a screenshot and your typed or spoken request to a Python service called the brain. The brain can use a local model or a hosted provider. The client starts in dry-run mode.
 
-<p align="center">
-  <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
-</p>
+## Install on Linux
+
+**Arch Linux** · [Install and troubleshoot X11 or Wayland](docs/arch-linux.md) · [Review upstream Linux proposals](docs/linux-pulls.md) · [Search PRs by file](docs/linux-pulls.csv)
+
+Use Python 3.11 or newer with venv support (or uv), Make, a C compiler and Rust via [rustup](https://rustup.rs/). CI uses Rust 1.98.1. On Ubuntu 24.04, install the system dependencies with the following command.
+
+```bash
+sudo apt install git build-essential python3-venv pkg-config clang libclang-dev libpipewire-0.3-dev libportaudio2 at-spi2-core
+```
+
+After installing Rust, run these commands from a terminal.
+
+```bash
+git clone https://github.com/aryansondharva/freefall.git
+cd freefall
+make app
+make demo
+```
+
+The build creates `.venv` and `build/linux/freefall` inside this checkout. Keep them together. With the virtual environment activated, the same launcher is available as `freefall-linux`. Use this launcher for desktop tasks on Linux. The Python `freefall run` command uses platform-specific capture APIs for other systems. The demo uses simulated input and a scripted model. It needs no display or API key. Stop any separately running brain on port 8765 before the demo.
+
+## Use your desktop
+
+Run `build/linux/freefall --check` to inspect desktop capabilities without taking a screenshot. Run `make doctor` to check model configuration. Set the provider in the shell that launches Freefall. For example, with a vision model already installed and running in Ollama, substitute its exact name below.
+
+```bash
+export FREEFALL_PROVIDER='ollama:your-model-name'
+build/linux/freefall --text "Describe the active window"
+build/linux/freefall --private Firefox --text "Summarize this page"
+```
+
+For hosted models, set the corresponding key from [.env.example](.env.example). **Dry runs can still send screenshots to your provider.** Review the disclosure before agreeing. Full-screen capture is the default. Use `--private` to restrict capture to one app. Background actions require accessibility support and a working stop shortcut. See the [Linux backend guide](clients/README.md#linux-client) for details.
+
+- **X11** uses XTest and XInput2. Set `FREEFALL_PIPEWIRE=0 make app` for an X11-only build.
+- **Wayland** uses PipeWire and your desktop's portal. Install the matching portal backend for your desktop. The installer enables PipeWire when it detects Wayland or the development library. Use `FREEFALL_PIPEWIRE=1 make app` to force it.
+- **Connection check** runs with `make open` and no arguments. The client exits after checking the brain. The Mac menu bar, overlay and push-to-talk interface are specific to the Swift app.
+
+### Optional Linux input methods
+
+- **Voice** · Set `FREEFALL_STT` to your configured speech model and run `build/linux/freefall --voice`. Install `pw-record` or `parecord`. Speak when recording starts and press Enter to finish. The client streams microphone audio to the brain while recording.
+- **GTK window** · Install GTK 4 and PyGObject for the system Python, then run `build/linux/freefall prompt`. It uses your configured provider and asks about the full screen in dry-run mode. The window shows who receives screenshots before the first request.
+
+See the [Arch Linux guide](docs/arch-linux.md) for packages, stop shortcuts and an offline test.
+
+## Development
+
+Run `make app-debug` for a debug build, `make test` for Python and Linux client tests, or `make e2e-linux` for the Xvfb integration suite. See [Contributing](CONTRIBUTING.md) for prerequisites. On x86_64 Linux, `make appimage-linux` builds a standalone package in `.scratch/appimage/`.
+
+<details>
+<summary>Original cross-platform guide, including macOS and Windows instructions and upstream downloads</summary>
 
 Freefall is a voice and screen agent for Mac, Windows and Linux (Windows and Linux in preview) that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
@@ -579,3 +624,5 @@ make test                     # Python tests, then Swift tests (CI runs the same
 MIT. See [LICENSE](LICENSE).
 
 The optional pointer lane talks to [Dexter-1 0.8B](https://huggingface.co/SteelmanLabs/Dexter-1-0.8B) by Steelman Labs, whose model and [server code](https://github.com/Steelman-Labs/dexter) are licensed under Apache 2.0. Neither is bundled; you run the server yourself.
+
+</details>

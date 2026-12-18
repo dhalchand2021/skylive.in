@@ -18,6 +18,10 @@
 //!   Action, EditableText and Component.GrabFocus, never the pointer. Password
 //!   text is never read. Full-screen sessions do not touch AT-SPI at all.
 //!
+//! - Voice ([`mic`], `--voice`): the default input through `pw-record`
+//!   (PipeWire) or `parecord` (PulseAudio), 24 kHz mono PCM16 from the sound
+//!   server, until the user presses Enter; Esc twice drops the recording.
+//!
 //! `platform: "linux"` in session.create comes from the client name (core
 //! `platform_of`). User input reaches the session through the core runner's
 //! `RunHooks.user_events`; acting modes are refused without a working stop
@@ -27,11 +31,17 @@
 //! (pixels, ownership, paint tracking, the AT-SPI walk, key maps, event
 //! mapping, portal parsing) are pure and tested on any OS.
 
+#[cfg(all(test, target_os = "linux"))]
+mod test_bus;
+
 pub mod atspi;
 pub mod ax;
 pub mod display;
 pub mod input;
 pub mod keysyms;
+#[cfg(unix)]
+pub mod mic;
+pub mod modes;
 pub mod monitor;
 pub mod pixels;
 pub mod portal;
@@ -71,8 +81,13 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    let voice = if a.voice {
+        " and what your microphone hears while it records your request"
+    } else {
+        ""
+    };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "Freefall is sharing {what}{voice} with the brain at {} until this run ends. \
          Press Esc twice to stop everything (on Wayland: the stop shortcut you confirm).",
         a.brain
     )
@@ -148,7 +163,15 @@ pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), S
 
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+    // On Wayland, building the backends can open the screen-share dialog.
+    freefall_client_core::transport::loopback_addr(&a.brain)?;
+    // The tool is found before anything is shared; it records only once the
+    // runner starts it, after the session is up.
+    let voice = if a.voice { Some(real_voice()?) } else { None };
     let real = real_backends(a.mode, a.private.as_deref())?;
+    if a.voice && real.monitor.is_none() {
+        eprintln!("No stop shortcut available. Press Enter to finish recording or Ctrl+C to quit.");
+    }
     let monitor = require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -157,8 +180,20 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
         owner_token: None,
+        voice,
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
+}
+
+/// The microphone for `--voice`.
+#[cfg(unix)]
+fn real_voice() -> Result<runner::Voice, String> {
+    mic::voice()
+}
+
+#[cfg(not(unix))]
+fn real_voice() -> Result<runner::Voice, String> {
+    Err("--voice records on Linux only; use --fake here".into())
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and
@@ -171,6 +206,16 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--help"] || args == ["-h"] {
+        println!(
+            "{}\n{MAX_WIDTH_USAGE}\n       --check  report session support without capture",
+            runner::USAGE
+        );
+        return 0;
+    }
+    if args == ["--check"] {
+        return check();
+    }
     let (args, max_width) = match take_max_width(args) {
         Ok(split) => split,
         Err(e) => {
@@ -192,16 +237,33 @@ pub fn main() -> i32 {
         }
     };
     let print = |line: String| println!("{line}");
-    // A run without --text only checks the connection: it builds no screen
+    // A run without --text or --voice only checks the connection: it builds no screen
     // backend at all (on Wayland that would open the screen-share dialog and
     // a PipeWire stream), so the fake ones stand in and no frame is sent.
-    let result = if a.fake || a.text.is_none() {
+    let result = if a.fake || (a.text.is_none() && !a.voice) {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {
         run_real(&a, print)
     };
     runner::exit_code(result)
+}
+
+/// `--check`: print which modes this session can run and why the others
+/// can not. Starts no capture, binds no shortcut, turns nothing on.
+pub fn check() -> i32 {
+    #[cfg(target_os = "linux")]
+    {
+        for line in modes::report(&linux::facts()) {
+            println!("{line}");
+        }
+        0
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        eprintln!("--check runs on Linux only");
+        1
+    }
 }
 
 /// The Linux backends for this session.
@@ -313,7 +375,7 @@ mod linux {
                     Box::new(input::ElementsOnly)
                 };
                 // No bound stop shortcut means no monitor: acting modes are refused.
-                let (monitor, monitor_error) = match portal_dbus::start_shortcut_monitor(tx) {
+                let (monitor, monitor_error) = match portal_dbus::start_shortcut_monitor(tx, !mode.posts_nothing()) {
                     Ok(()) => (Some(monitor), None),
                     Err(err) => (None, Some(err)),
                 };
@@ -329,6 +391,103 @@ mod linux {
                     monitor_error,
                 })
             }
+        }
+    }
+
+    /// What `--check` reports. Only asks: no picker, no stream, no binding.
+    pub fn facts() -> modes::Facts {
+        let server = display::detect(&|k| std::env::var(k).ok());
+        let no_bridge = std::env::var("NO_AT_BRIDGE").is_ok_and(|v| v == "1");
+        let accessibility = atspi_dbus::DbusSource::bus_available().map(|()| modes::accessibility(no_bridge));
+        let all_fail = |why: String| modes::Facts {
+            server,
+            capture: Err(why.clone()),
+            private_capture: Err(why.clone()),
+            stop: Err(why.clone()),
+            accessibility: accessibility.clone(),
+            drive_input: Err(why),
+        };
+        match server {
+            DisplayServer::None => all_fail(modes::NO_SESSION.into()),
+            DisplayServer::X11 => match x11::X11::connect() {
+                Err(err) => all_fail(format!("can not open the X display: {err}")),
+                Ok(x) => modes::Facts {
+                    server,
+                    capture: Ok("X11 root window".into()),
+                    private_capture: match x.has_private_capture() {
+                        true => Ok("X Composite and Damage".into()),
+                        false => Err("the X server lacks Composite 0.4 or Damage 1.1".into()),
+                    },
+                    stop: match x.has_xinput2() {
+                        true => Ok("Esc twice (XInput2)".into()),
+                        false => Err("the X server lacks XInput 2".into()),
+                    },
+                    accessibility,
+                    drive_input: match x.has_xtest() {
+                        true => Ok("XTest".into()),
+                        false => Err("the X server lacks XTest".into()),
+                    },
+                },
+            },
+            // Register comes first on the connection, as in an acting run.
+            DisplayServer::Wayland => match portal_dbus::Portal::connect()
+                .map(|p| (app_id_accepted(&p), p))
+                .and_then(|(app_id, p)| p.reachable().map(|()| (app_id, p)))
+            {
+                Err(err) => all_fail(format!("can not reach the desktop portal: {err}")),
+                Ok((app_id, p)) => {
+                    let version = |iface: &str| p.property_u32(&format!("org.freedesktop.portal.{iface}"), "version");
+                    let lacks = |iface: &str| format!("the desktop portal has no {iface} interface");
+                    let sc_version = version("ScreenCast");
+                    let capture = match sc_version {
+                        None => Err(lacks("ScreenCast")),
+                        Some(_) if !cfg!(feature = "pipewire") => {
+                            Err("this build has no PipeWire support; rebuild with --features pipewire".into())
+                        }
+                        Some(v) => Ok(format!("ScreenCast portal v{v}, PipeWire")),
+                    };
+                    let sources = p.property_u32("org.freedesktop.portal.ScreenCast", "AvailableSourceTypes");
+                    modes::Facts {
+                        server,
+                        private_capture: match (&capture, sources) {
+                            (Err(why), _) => Err(why.clone()),
+                            // Before v3 the portal does not say which source was picked.
+                            (Ok(_), _) if sc_version < Some(3) => {
+                                Err("Private mode needs ScreenCast portal v3 or later".into())
+                            }
+                            (Ok(_), Some(s)) if s & portal::SOURCE_WINDOW != 0 => Ok("ScreenCast window source".into()),
+                            (Ok(_), _) => Err("the ScreenCast portal offers no window source".into()),
+                        },
+                        capture,
+                        stop: match version("GlobalShortcuts") {
+                            None => Err(lacks("GlobalShortcuts")),
+                            Some(v) => app_id.map(|()| {
+                                format!(
+                                    "GlobalShortcuts portal v{v} (an acting run binds the stop shortcut, and asks for one press when the desktop does not report its keys)"
+                                )
+                            }),
+                        },
+                        accessibility,
+                        drive_input: match version("RemoteDesktop") {
+                            None => Err(lacks("RemoteDesktop")),
+                            Some(v) => Ok(format!("RemoteDesktop portal v{v}")),
+                        },
+                    }
+                }
+            },
+        }
+    }
+
+    /// Whether the portal takes the app id an acting run registers. Old
+    /// portals have no Registry and need none.
+    fn app_id_accepted(p: &portal_dbus::Portal) -> Result<(), String> {
+        let id = monitor::app_id(std::env::var("FREEFALL_APP_ID").ok());
+        match p.register(&id) {
+            Err(why) if !why.contains("UnknownMethod") && !why.contains("UnknownInterface") => Err(format!(
+                "the desktop portal refused the app id {id} ({why}); install {id}.desktop \
+                 or set FREEFALL_APP_ID to the id of an installed .desktop file"
+            )),
+            _ => Ok(()),
         }
     }
 
@@ -427,6 +586,9 @@ mod tests {
         assert!(disclosure(&full).contains("full screen") && disclosure(&full).contains("Esc twice"));
         let private = runner::parse_args(&["--private".to_string(), "gedit".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of gedit"));
+        assert!(!disclosure(&full).contains("microphone"));
+        let voice = runner::parse_args(&["--voice".to_string()]).unwrap();
+        assert!(disclosure(&voice).contains("(display 1) and what your microphone hears"));
         assert_eq!(platform_of(CLIENT_NAME), Some("linux"));
         assert!(require_monitor(Mode::DryRun, None).is_ok());
         assert!(require_monitor(Mode::Guide, None).is_ok());
