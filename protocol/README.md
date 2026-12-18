@@ -68,7 +68,10 @@ and close code 4005 before a session exists.
   normalized name, compares durations by seconds, then accepts one unique
   substring; an ambiguous or missing match selects nothing and names the
   choices. Panels without the capability are never sent the line and are not
-  told about it in the prompt.
+  told about it in the prompt. A refusal before anything is chosen is
+  `select_failed`; a value that does not read back after an option was pressed
+  or set is `select_uncertain` (the action may have happened: look before
+  retrying, never tell the planner it did not run).
 - For push to talk, a client with a WebRTC VAD sends `input.audio.voiced`
   once it has confirmed speech in the recording arriving. The brain then
   transcribes it even when its own energy gate found it too quiet; without
