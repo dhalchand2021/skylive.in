@@ -5,6 +5,8 @@ No user input is synthesized; the hook is installed and immediately removed.
 from __future__ import annotations
 
 import sys
+import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -77,3 +79,126 @@ def test_hooks_install_and_stop_cleanly():
     finally:
         mon.stop()
     assert not mon._thread.is_alive()
+
+
+def test_stop_during_hook_setup_unwinds_without_pumping_messages(monkeypatch):
+    from freefall.act import interrupt_win as hook
+    from freefall.act.interrupt import UserInputMonitor
+    from freefall.safety.killswitch import KillSwitch
+
+    mon = UserInputMonitor(KillSwitch())
+    installed, unhooked, messages = [], [], []
+
+    class User32:
+        def PeekMessageW(self, *_args):
+            return 0
+
+        def SetWindowsHookExW(self, kind, *_args):
+            handle = len(installed) + 1
+            installed.append((kind, handle))
+            if handle == 1:
+                hook.stop_hook(mon)
+            return handle
+
+        def UnhookWindowsHookEx(self, handle):
+            unhooked.append(handle)
+            return 1
+
+        def CallNextHookEx(self, *_args):
+            return 0
+
+        def GetMessageW(self, *_args):
+            messages.append("called")
+            return 0
+
+    class Kernel32:
+        def GetModuleHandleW(self, _name):
+            return 1
+
+        def GetCurrentThreadId(self):
+            return 91
+
+    monkeypatch.setattr(hook, "_api", lambda: (User32(), Kernel32()))
+
+    hook.run_hook(mon)
+
+    assert installed and unhooked == [handle for _kind, handle in installed]
+    assert messages == []
+    assert getattr(mon, "_hook_thread_id", None) is None
+    assert mon._ready.is_set()
+
+
+def test_stop_hook_preserves_thread_id_for_retry_after_post_failure(monkeypatch):
+    from freefall.act import interrupt_win as hook
+
+    class FakeThread:
+        alive = True
+
+        def is_alive(self):
+            return self.alive
+
+        def join(self, timeout=None):
+            return None
+
+    thread = FakeThread()
+
+    class User32:
+        def __init__(self):
+            self.posts = []
+
+        def PostThreadMessageW(self, *args):
+            self.posts.append(args)
+            if len(self.posts) == 2:
+                thread.alive = False
+                return 1
+            return 0
+
+    user32 = User32()
+    monkeypatch.setattr(hook, "_api", lambda: (user32, object()))
+    mon = SimpleNamespace(
+        _hook_thread_id=73,
+        _thread=thread,
+        _stop_requested=threading.Event(),
+        _hook_lock=threading.Lock(),
+    )
+
+    hook.stop_hook(mon)
+    assert len(user32.posts) == 1
+    assert mon._hook_thread_id == 73
+
+    hook.stop_hook(mon)
+    assert len(user32.posts) == 2
+    assert mon._hook_thread_id is None
+
+
+def test_start_timeout_stops_a_late_hook_thread(monkeypatch):
+    import freefall.act.interrupt as interrupt
+    from freefall.act.interrupt import UserInputMonitor
+    from freefall.safety.killswitch import KillSwitch
+
+    entered, release, observed = threading.Event(), threading.Event(), []
+
+    def late_run_hook(monitor):
+        entered.set()
+        assert release.wait(3)
+        observed.append(monitor._stop_requested.is_set())
+
+    class TimedOutReady:
+        def wait(self, timeout):
+            return False
+
+        def set(self):
+            pass
+
+    monkeypatch.setattr("freefall.act.interrupt_win.run_hook", late_run_hook)
+    mon = UserInputMonitor(KillSwitch())
+    mon._ready = TimedOutReady()
+
+    mon.start()
+    assert entered.wait(2)
+    release.set()
+    mon._thread.join(2)
+
+    assert not mon._thread.is_alive()
+    assert observed == [True]
+    assert mon.error == "input monitor startup timed out"
