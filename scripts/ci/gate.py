@@ -59,7 +59,37 @@ MACHINE_PATH = re.compile(
 )
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z][\w.-]*")
 EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com)$")
+_EMAIL_LOCAL_CHAR = re.compile(r"[\w.+-]")
+_EMAIL_DOMAIN = re.compile(r"[\w-]+\.[A-Za-z][\w.-]*")
 SKIP_DIRS = ("docs/",)  # the website: generated from a template the export already scanned
+
+
+def _iter_emails(line: str):
+    """Yield the same Match objects as EMAIL.finditer(line) in linear time.
+
+    EMAIL's unanchored local-part (`[\\w.+-]+`) backtracks quadratically on long
+    word runs without `@` (public #1090). Scanning `@` positions, checking the
+    adjacent local character and domain first, and walking back at most to the
+    end of the previous match preserves exact non-overlapping semantics in O(N).
+    """
+    if "@" not in line:
+        return
+    pos = 0
+    n = len(line)
+    while pos < n:
+        at = line.find("@", pos)
+        if at < 0:
+            return
+        if at > pos and _EMAIL_LOCAL_CHAR.fullmatch(line[at - 1]) and _EMAIL_DOMAIN.match(line, at + 1):
+            start = at - 1
+            while start > pos and _EMAIL_LOCAL_CHAR.fullmatch(line[start - 1]):
+                start -= 1
+            m = EMAIL.match(line, start)
+            if m is not None:
+                yield m
+                pos = m.end()
+                continue
+        pos = at + 1
 
 
 def tracked_text_files(skip: tuple[str, ...] = SKIP_DIRS) -> list[Path]:
@@ -85,7 +115,7 @@ def leaks() -> list[str]:
         for i, line in enumerate(text.splitlines(), start=1):
             if MACHINE_PATH.search(line):
                 problems.append(f"{rel}:{i}: machine path: {line.strip()[:160]}")
-            for m in EMAIL.finditer(line):
+            for m in _iter_emails(line):
                 if not EMAIL_OK.search(m.group(0)):
                     problems.append(f"{rel}:{i}: email: {line.strip()[:160]}")
     return problems
