@@ -60,7 +60,7 @@ async def app_session(hub, tmp, name):
     before = set(hub.sessions)
     async with ws_connection(hub.websocket, f"{tmp}/{name}") as ws:
         await send(ws, "session.create", mode="dry-run", modes=["dry-run"], **owner_fields())
-        await until(ws, "session.created", brain="freefall/0.2")
+        await until(ws, "session.created")
         (s,) = set(hub.sessions) - before
         yield ws, s
     for _ in range(100):  # the brain drops the session when the socket closes

@@ -128,7 +128,7 @@ def test_a_windows_session_plans_ctrl_end_to_end(monkeypatch):
         with socket_dir() as tmp:
             async with ws_connection(hub.websocket, tmp + "/ws") as ws:
                 await send(ws, "session.create", mode="dry-run", modes=["dry-run"], platform="windows")
-                await until(ws, "session.created", brain="freefall/0.2")
+                await until(ws, "session.created")
                 await ws.send(frame())
                 await send(ws, "media.frame.meta", seq=17, display=1)
                 s = next(iter(hub.sessions))

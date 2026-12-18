@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import __version__, draw, instant
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -492,7 +492,7 @@ class Session:
         await self.emit(
             "session.created",
             session=self.id,
-            brain="freefall/0.2",
+            brain=f"freefall/{__version__}",
             provider=self.cfg.provider,
             decider=self.cfg.decider,
             # The app names every company these send data to in its disclosure,
