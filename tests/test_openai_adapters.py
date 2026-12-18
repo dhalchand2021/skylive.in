@@ -245,3 +245,23 @@ class AdapterTests(IsolatedAsyncioTestCase):
             stream = OpenAIResponses(api_key="fake-test-key").stream([Message("user", "Hello")])
             with self.assertRaisesRegex(ProviderError, "HTTP 503"):
                 await anext(stream)
+
+    async def test_responses_malformed_events_are_provider_errors(self):
+        payloads = (
+            b"data: {not-json}\n\n",
+            b"data: []\n\n",
+            b'data: {"delta":"missing type"}\n\n',
+            b'data: {"type":"response.output_text.delta"}\n\n',
+            b'data: {"type":"response.output_text.delta","delta":7}\n\n',
+            b'data: {"type":"response.completed"}\n\n',
+            b'data: {"type":"response.completed","response":{"usage":[]}}\n\n',
+        )
+        for payload in payloads:
+            class Stream(httpx.AsyncByteStream):
+                async def __aiter__(self, payload=payload):
+                    yield payload
+
+            with mock_http(lambda _, stream=Stream(): httpx.Response(200, stream=stream)):
+                stream = OpenAIResponses(api_key="test").stream([Message("user", "Hello")])
+                with self.assertRaises(ProviderError):
+                    await anext(stream)
