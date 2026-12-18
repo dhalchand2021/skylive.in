@@ -37,7 +37,10 @@ def run_arguments(request: dict):
     """Validate the UI request before constructing any live backend."""
     if not isinstance(request, dict) or request.get("type") != "start":
         raise ValueError("expected a start request")
-    for name in ("text", "provider", "decider", "stt", "live_provider", "speech_voice", "tts_voice", "pointer_tolerance"):
+    for name in (
+        "text", "provider", "decider", "stt", "live_provider", "speech_voice",
+        "tts_voice", "pointer_tolerance", "mode", "capture",
+    ):
         if name in request and (not isinstance(request[name], str) or len(request[name]) > 12000):
             raise ValueError(f"invalid {name}")
     for name in ("live", "voice", "drive_consent", "realtime", "speech", "keep_alive", "confirmations"):

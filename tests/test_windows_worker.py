@@ -20,6 +20,8 @@ def isolate_config(monkeypatch, tmp_path):
     {}, {"type": "start", "text": []}, {"type": "start", "text": "x", "live": "true"},
     {"type": "start", "text": "x", "display": -1},
     {"type": "start", "text": "x", "display": True},
+    {"type": "start", "text": "x", "mode": []},
+    {"type": "start", "text": "x", "capture": {}},
 ])
 def test_reject_invalid_request_before_any_backend_starts(payload):
     with pytest.raises(ValueError):
