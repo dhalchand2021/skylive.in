@@ -5,6 +5,7 @@ import importlib.util
 import io
 from pathlib import Path
 import queue
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -178,3 +179,58 @@ def test_smoke_distinguishes_task_republish_from_second_completed_turn(monkeypat
     assert result["ok"] is True
     assert result["tasks_completed"] == 2
     assert [command["type"] for command in commands] == ["start", "text", "shutdown"]
+
+
+def test_smoke_worker_demo_cleans_up_after_pipe_and_reap_failures(monkeypatch, tmp_path):
+    smoke = load_smoke()
+    cleanup = []
+
+    class Input:
+        def write(self, text):
+            cleanup.append("stdin.write")
+            raise BrokenPipeError("worker closed stdin")
+
+        def flush(self):
+            cleanup.append("stdin.flush")
+
+        def close(self):
+            cleanup.append("stdin.close")
+            raise BrokenPipeError("worker closed stdin")
+
+    class Output:
+        def __init__(self, name):
+            self.name = name
+
+        def __iter__(self):
+            return iter(())
+
+        def close(self):
+            cleanup.append(self.name + ".close")
+
+    class Process:
+        def __init__(self, *args, **kwargs):
+            self.stdin = Input()
+            self.stdout = Output("stdout")
+            self.stderr = Output("stderr")
+            self.returncode = None
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            cleanup.append("kill")
+            raise OSError("kill failed")
+
+        def wait(self, timeout=None):
+            cleanup.append("wait")
+            raise subprocess.TimeoutExpired("worker", timeout)
+
+    monkeypatch.setattr(smoke.subprocess, "Popen", Process)
+    result = smoke.worker_demo(tmp_path / "worker.exe", tmp_path, {}, 0.01)
+    assert result["ok"] is False
+    assert result["exit_code"] is None
+    assert any("stdin failed" in error for error in result["errors"])
+    assert "stdin.close" in cleanup
+    assert "kill" in cleanup
+    assert "wait" in cleanup
+    assert "stdout.close" in cleanup and "stderr.close" in cleanup

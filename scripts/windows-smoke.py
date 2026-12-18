@@ -78,6 +78,36 @@ def worker_demo(worker: Path, temporary: Path, env: dict, timeout: float) -> dic
                                encoding="utf-8", errors="replace", **hidden_options())
     inbox: queue.Queue = queue.Queue()
     errors: list[str] = []
+    stdin_closed = False
+
+    def record_error(message: str):
+        if message not in result["errors"]:
+            result["errors"].append(message)
+
+    def write_message(message: dict) -> bool:
+        try:
+            process.stdin.write(json.dumps(message) + "\n")
+            process.stdin.flush()
+        except (OSError, ValueError) as exc:
+            record_error(f"Worker stdin failed: {type(exc).__name__}: {exc}")
+            return False
+        return True
+
+    def close_stdin():
+        nonlocal stdin_closed
+        if stdin_closed:
+            return
+        stdin_closed = True
+        try:
+            process.stdin.close()
+        except (OSError, ValueError) as exc:
+            record_error(f"Worker stdin close failed: {type(exc).__name__}: {exc}")
+
+    def kill_process():
+        try:
+            process.kill()
+        except OSError as exc:
+            record_error(f"Worker kill failed: {type(exc).__name__}: {exc}")
 
     def read_stdout():
         for line in process.stdout:
@@ -94,10 +124,11 @@ def worker_demo(worker: Path, temporary: Path, env: dict, timeout: float) -> dic
     deadline = time.monotonic() + timeout
     ready = False
     completed_tasks: set[int] = set()
+    pipe_failed = False
     try:
-        process.stdin.write(json.dumps(request) + "\n")
-        process.stdin.flush()
-        while time.monotonic() < deadline:
+        wrote_start = write_message(request)
+        pipe_failed = not wrote_start
+        while wrote_start and time.monotonic() < deadline:
             try:
                 line = inbox.get(timeout=min(1, max(0.01, deadline - time.monotonic())))
             except queue.Empty:
@@ -125,32 +156,54 @@ def worker_demo(worker: Path, temporary: Path, env: dict, timeout: float) -> dic
                 if result["tasks_completed"] == 1:
                     # A second turn proves the v1 session stays alive and keeps its task database.
                     followup = {"type": "text", "text": "show me a second dry run"}
-                    process.stdin.write(json.dumps(followup) + "\n")
-                    process.stdin.flush()
+                    if not write_message(followup):
+                        pipe_failed = True
+                        break
                     result["input"].append(followup)
                 else:
                     shutdown = {"type": "shutdown"}
-                    process.stdin.write(json.dumps(shutdown) + "\n")
-                    process.stdin.flush()
-                    result["input"].append(shutdown)
+                    if write_message(shutdown):
+                        result["input"].append(shutdown)
+                    else:
+                        pipe_failed = True
                     break
         if result["tasks_completed"] < 2:
-            result["errors"].append("Two offline Demo turns did not finish before the deadline")
-        process.stdin.close()
+            record_error("Two offline Demo turns did not finish before the deadline")
+        close_stdin()
         try:
-            result["exit_code"] = process.wait(timeout=max(1, deadline - time.monotonic()))
+            wait_timeout = 1 if pipe_failed else max(1, deadline - time.monotonic())
+            result["exit_code"] = process.wait(timeout=wait_timeout)
         except subprocess.TimeoutExpired:
-            process.kill()
-            result["exit_code"] = process.wait(timeout=5)
-            result["errors"].append("Worker failed to exit after shutdown")
+            record_error("Worker failed to exit after shutdown")
+            kill_process()
+            try:
+                result["exit_code"] = process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                record_error("Worker did not exit after being killed")
+            except OSError as exc:
+                record_error(f"Worker wait failed: {type(exc).__name__}: {exc}")
+        except OSError as exc:
+            record_error(f"Worker wait failed: {type(exc).__name__}: {exc}")
     finally:
+        close_stdin()
         if process.poll() is None:
-            process.kill()
-            process.wait(timeout=5)
+            kill_process()
+            try:
+                result["exit_code"] = process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                record_error("Worker did not exit after being killed")
+            except OSError as exc:
+                record_error(f"Worker wait failed: {type(exc).__name__}: {exc}")
         for reader in readers:
-            reader.join(timeout=2)
-        process.stdout.close()
-        process.stderr.close()
+            try:
+                reader.join(timeout=2)
+            except RuntimeError as exc:
+                record_error(f"Worker reader join failed: {type(exc).__name__}: {exc}")
+        for name, stream in (("stdout", process.stdout), ("stderr", process.stderr)):
+            try:
+                stream.close()
+            except (OSError, ValueError) as exc:
+                record_error(f"Worker {name} close failed: {type(exc).__name__}: {exc}")
     result["stderr"] = "".join(errors)[-8000:]
     result["ready"] = ready
     result["ok"] = ready and result["tasks_completed"] >= 2 and result["exit_code"] == 0 and not result["errors"]
