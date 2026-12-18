@@ -84,3 +84,16 @@ def test_only_selected_adapter_replaces_its_default(monkeypatch):
     assert cli._ping_specs(cfg) == ["claude:chosen", cli.DEFAULT_PING_MODELS["gemini"]]
     monkeypatch.delenv("TEST_A")
     assert cli._ping_specs(cfg) == [cli.DEFAULT_PING_MODELS["gemini"]]
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected"),
+    [("win32", "this computer"), ("linux", "this computer"), ("darwin", "this Mac")],
+)
+def test_doctor_agent_clis_heading_uses_host_wording(doctor, monkeypatch, platform, expected):
+    from freefall import datadir
+
+    monkeypatch.setattr(cli.sys, "platform", platform)
+    monkeypatch.setattr(datadir, "report", lambda _d: ["ok"])
+    _, out = doctor()
+    assert f"Agent CLIs signed in on {expected} (their own status command only):" in out
