@@ -188,8 +188,14 @@ def model_dir(spec: str) -> Path:
 
 
 def other_copies() -> list[Path]:
-    """Model folders of another app that may hold the same files (Handy)."""
-    return [Path.home() / "Library/Application Support/com.pais.handy/models"] if sys.platform == "darwin" else []
+    """Look for bundled models before Handy's cache. install() verifies each file."""
+    if sys.platform != "darwin":
+        return []
+    handy = Path.home() / "Library/Application Support/com.pais.handy/models"
+    for app in Path(__file__).resolve().parents:
+        if app.suffix == ".app":
+            return [app / "Contents/Resources/SpeechModels", handy]
+    return [handy]
 
 
 def python_supported() -> bool:
@@ -253,6 +259,7 @@ def install(
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     total = sum(size for _, size, _ in model.files.values())
+    roots = other_copies() if copies is None else list(copies)
     done = 0
     client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
     try:
@@ -285,7 +292,7 @@ def install(
                     while chunk := f.read(CHUNK):
                         yield chunk
 
-            sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
+            sources = [target, *(d / model.folder / remote for d in roots)]
             try:
                 ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
                 if not ok:
