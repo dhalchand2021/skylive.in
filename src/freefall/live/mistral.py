@@ -4,7 +4,7 @@ Mistral has no realtime speech-to-speech API, so this backend is a cascade
 that looks like a realtime session from the outside (the same events and
 tools as Gemini Live or OpenAI Realtime, run by the same LiveAgent):
 
-  mic PCM -> energy VAD -> Voxtral transcription (mistral:voxtral-mini-latest)
+  mic PCM -> energy VAD -> Voxtral transcription (mistral:voxtral-small-transcribe-3)
           -> chat/completions with the newest screen frame and the live tools
           -> tool calls run by the LiveAgent; results go back to the model
           -> a plain text answer becomes a `say` call, shown on screen
@@ -51,7 +51,7 @@ DEFAULT_MODEL = "mistral-5-flash"
 # a second; at its default level Mistral 5 Flash once wrote its reasoning
 # into a tool call. mistral-medium answers without thinking unless asked.
 REASONING = {"mistral-large": "low", "mistral-5": "low"}
-STT_SPEC = "mistral:voxtral-mini-latest"
+STT_SPEC = "mistral:voxtral-small-transcribe-3"  # 40+ languages; audio/stt.py
 RATE = 24_000
 
 CASCADE_NOTE = """
