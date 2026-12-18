@@ -48,6 +48,23 @@ HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
+# Every property of $defs/ClientState in protocol/freefall-protocol.v1.json,
+# which is additionalProperties: false. Nothing validates an inbound event
+# against the schema at run time, so the brain keeps the declared keys itself:
+# Session.state is never pruned and is serialised into a planner hint on every
+# turn, so a client that sent anything else grew both without limit.
+CLIENT_STATE_KEYS = frozenset(
+    {
+        "ax_focus",
+        "drive_consent",
+        "frames_held",
+        "frames_held_since",
+        "frontmost_app",
+        "frontmost_bundle",
+        "held",
+        "pointer",
+    }
+)
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
@@ -825,7 +842,7 @@ class Session:
                 # The same for the front app's bundle id: a report without
                 # it (another app in front in Private mode) is unknown.
                 self.state.pop("frontmost_bundle", None)
-                self.state.update(d)
+                self.state.update({k: d[k] for k in CLIENT_STATE_KEYS if k in d})
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])
