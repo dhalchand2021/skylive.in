@@ -405,10 +405,10 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, force=False):
         if value in ("Paused", "Listening"):
             self.held.clear()
-        if value != self.status:
+        if force or value != self.status:
             self.status = value
             await self.emit("computer.label.updated", label=value)
 
@@ -664,7 +664,14 @@ class Session:
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
+                was_paused = self.status == "Paused"
                 await self.stop()
+                if was_paused:
+                    # The brain was already Paused, so stop()'s label was a no-op.
+                    # Say it anyway: this is the only sign that the recording was
+                    # heard and ended the turn, and the app must not keep it
+                    # waiting for a fallback that a later recording's error asks for.
+                    await self.label("Paused", force=True)
                 return
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user

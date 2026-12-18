@@ -377,3 +377,30 @@ def test_cloud_speech_names_openai_and_sends_the_audio_once(offline, monkeypatch
     wire(cfg, body, monkeypatch)
     assert posts == ["https://api.openai.com/v1/audio/transcriptions"]
     assert offline == []
+
+
+@pytest.mark.parametrize("lang", ["en", "fr"])
+def test_a_second_spoken_stop_while_already_paused_is_still_acknowledged(lang, offline, whisper, monkeypatch):  # noqa: F811
+    """Each spoken "stop" the brain heard ends with a Paused label, even when
+    its label was already Paused: the app only learns the recording was
+    answered from that label (the recording queue, public #1731)."""
+    as_brain_host(monkeypatch, "macos")
+    whisper.text = RECORDED[f"{lang}_stop"]
+
+    async def body(c, created, planner):
+        mark = len(c.events)
+        await c.speak(f"{lang}_stop")
+        await c.wait(paused, start=mark)
+        await c.settle()
+        first = sum(1 for e in c.events[mark:] if paused(e))
+        assert first == 1
+        # The brain is already Paused now: stop()'s label is unchanged.
+        mark = len(c.events)
+        await c.speak(f"{lang}_stop")
+        await c.wait(paused, start=mark)
+        await c.settle()
+        assert sum(1 for e in c.events[mark:] if paused(e)) == 1
+        assert planner.calls == [] and c.lines == []
+
+    wire(local(lang), body, monkeypatch)
+    assert offline == []
