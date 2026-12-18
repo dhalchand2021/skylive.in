@@ -1792,15 +1792,64 @@ def exit_with_app(stdin=None) -> None:
 
     stream = stdin or sys.stdin.buffer
 
+    def gone():
+        os.kill(os.getpid(), signal.SIGTERM)
+
     def watch():
         try:
             while stream.read(4096):
                 pass
         except (OSError, ValueError):
             pass
-        os.kill(os.getpid(), signal.SIGTERM)
+        gone()
 
-    threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
+    target = (_windows_pipe_watch(stream, gone) if os.name == "nt" else None) or watch
+    threading.Thread(target=target, name="exit-with-app", daemon=True).start()
+
+
+def _windows_pipe_watch(stream, gone):
+    """exit_with_app's watch for a pipe on Windows, or None if `stream` is not one.
+
+    A blocking read on a synchronous pipe stalls other threads that load a
+    DLL: importing numpy (the speech model's preload) hung forever, holding
+    the import lock, and with it every task of a brain the Windows client
+    started. So poll the pipe instead of reading it, and take only what it
+    holds."""
+    import ctypes
+    import msvcrt
+    import time
+
+    try:
+        fd = stream.fileno()
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(fd))
+    except (OSError, ValueError, AttributeError):
+        return None
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    file_type_pipe = 3
+    if kernel32.GetFileType(handle) != file_type_pipe:
+        return None
+
+    def watch(keep=stream):
+        # `keep`: the stream owns fd and handle; if it were collected, the
+        # handle would close (or be reused by another pipe) under this loop.
+        waiting = ctypes.c_ulong()
+        # PeekNamedPipe fails (ERROR_BROKEN_PIPE) once the app's end closes.
+        while kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(waiting), None):
+            if not waiting.value:
+                time.sleep(0.25)
+                continue
+            try:
+                if not os.read(fd, waiting.value):
+                    break
+            except OSError:
+                break
+        else:
+            error_broken_pipe = 109
+            if (code := ctypes.get_last_error()) != error_broken_pipe:
+                print(f"note: exiting: watching the app's pipe failed (Windows error {code})", file=sys.stderr)
+        gone()
+
+    return watch
 
 
 def cmd_serve(args):

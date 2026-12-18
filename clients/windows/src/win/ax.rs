@@ -16,6 +16,7 @@
 use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
+use freefall_client_core::protocol::brain::AxFocus;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
@@ -228,6 +229,54 @@ impl Accessibility for WinAx {
         }
         let start = probe::memo_start_time();
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+    }
+
+    /// The control background keys go to (`input::focus_window`: the
+    /// target's focus, caret or only text box): its control type and name,
+    /// read live from that one window. Never its value.
+    fn focus(&mut self, target: TargetBinding) -> Result<Option<AxFocus>, String> {
+        let Ok(h) = super::input::focus_window(target) else {
+            return Ok(None);
+        };
+        // SAFETY: a UIA read of one window that belongs to the target.
+        unsafe {
+            let e = self.uia.ElementFromHandle(h).map_err(err("focus element"))?;
+            if e.CurrentProcessId().map_err(err("focus pid"))? as u32 != target.pid {
+                return Ok(None);
+            }
+            let control = e.CurrentControlType().map_err(err("focus control type"))?.0;
+            let name = e.CurrentName().map_err(err("focus name"))?.to_string();
+            let password = e.CurrentIsPassword().map_err(err("focus password"))?.as_bool();
+            Ok(Some(uia::focus_report(control, &name, password)))
+        }
+    }
+
+    /// Full screen: the focused control of the app in front (UI Automation's
+    /// focused element, only when it belongs to the foreground window's
+    /// process), by `focus`'s rules. Nothing for Freefall's own window or an
+    /// app Windows shields from our input (run as administrator): Drive
+    /// refuses to type there anyway.
+    fn focus_front(&mut self) -> Result<Option<AxFocus>, String> {
+        // SAFETY: plain reads of the foreground window.
+        let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        if front.0.is_null() || super::input::ours(front) || super::input::shielded(front) {
+            return Ok(None);
+        }
+        let Some(pid) = probe::window_pid(front) else {
+            return Ok(None);
+        };
+        // SAFETY: a UIA read of the focused element; its process is checked
+        // against the foreground window's before anything is reported.
+        unsafe {
+            let e = self.uia.GetFocusedElement().map_err(err("focused element"))?;
+            if e.CurrentProcessId().map_err(err("focus pid"))? as u32 != pid {
+                return Ok(None);
+            }
+            let control = e.CurrentControlType().map_err(err("focus control type"))?.0;
+            let name = e.CurrentName().map_err(err("focus name"))?.to_string();
+            let password = e.CurrentIsPassword().map_err(err("focus password"))?.as_bool();
+            Ok(Some(uia::focus_report(control, &name, password)))
+        }
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {

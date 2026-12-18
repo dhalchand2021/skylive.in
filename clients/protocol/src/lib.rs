@@ -272,6 +272,10 @@ pub struct ClientState {
     pub pointer: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// What Space or Return would press in the target: role and name, never
+    /// a value. Absent when it cannot be named (the gate then asks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_focus: Option<brain::AxFocus>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

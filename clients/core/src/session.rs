@@ -53,6 +53,9 @@ impl ClientConfig {
 }
 
 /// `start` with an owner token, when the brain did not prove it holds it.
+/// Starts the log line of a stop the brain could not be told about.
+pub const BRAIN_NOT_TOLD: &str = "stopped, but the brain was not told: ";
+
 pub const NOT_OURS: &str = "brain not verified: the program at the brain's address did not prove it is the brain \
      this launch started, so nothing was sent. Another program may hold the port; close Freefall and start it again";
 
@@ -84,6 +87,11 @@ fn another_freefall(error: String) -> String {
 
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
+
+/// Asks the user about a `confirm.request` and returns their answer: true
+/// only for an explicit yes. It may block (the session waits for the reply,
+/// as the brain does); running out of time is a no, as on macOS.
+pub type Confirmer = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -127,6 +135,11 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    /// Push-to-talk chunks have their own sequence; frame seqs stay strict.
+    audio_seq: u32,
+    /// The last `client.state` named a focus (so a later one without it
+    /// must be sent, or the brain would keep trusting the old one).
+    focus_reported: bool,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -144,6 +157,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Asks the user about confirmations; without one, `cfg.confirm` answers.
+    confirmer: Option<Confirmer>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -164,6 +179,8 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
+            focus_reported: false,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -175,6 +192,7 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirmer: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -289,6 +307,26 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    /// One push-to-talk chunk: PCM16 little endian, 24 kHz mono (media kind 2).
+    /// The brain keeps it until [`Client::end_audio`].
+    pub fn send_audio(&mut self, pcm16_le: &[u8]) -> Result<(), String> {
+        if pcm16_le.len() % 2 != 0 {
+            return Err("PCM16 audio needs an even number of bytes".into());
+        }
+        if self.stopped {
+            return Ok(());
+        }
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        self.t
+            .send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm16_le))
+    }
+
+    /// The talk keys were let go: the brain transcribes what it got and
+    /// starts the task, or answers with an `error` (no speech, no key).
+    pub fn end_audio(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
@@ -347,8 +385,44 @@ impl<T: Transport> Client<T> {
         }
         if let Some(target) = self.binding() {
             self.send_table(target, seq, plan.region, size)?;
+            self.report_focus(Some(target))?;
+        } else if self.cfg.mode == Mode::Drive {
+            // Full screen: the front app's focus, so the gate need not ask
+            // before every typed space. Only Drive acts without a bound app.
+            self.report_focus(None)?;
         }
         Ok(true)
+    }
+
+    /// `client.state` with the target's focus (`None`: full screen, the front
+    /// app's), after each frame: the gate reads it to know what a typed space
+    /// or line break would press. `after_cmd` is the last command finished
+    /// before the read, so the brain drops a report that a later
+    /// focus-moving line may have made stale.
+    fn report_focus(&mut self, target: Option<TargetBinding>) -> Result<(), String> {
+        let after_cmd = self.results.last().map(|r| r.cmd_id.clone());
+        let read = match target {
+            Some(target) => self.b.ax.focus(target),
+            None => self.b.ax.focus_front(),
+        };
+        // A failed read names nothing; the gate then asks, as before.
+        let ax_focus = read.ok().flatten().map(|mut f| {
+            f.after_cmd = after_cmd;
+            f
+        });
+        // Backends that cannot name focus (Linux, the fakes) send nothing new.
+        if ax_focus.is_none() && !self.focus_reported {
+            return Ok(());
+        }
+        self.focus_reported = ax_focus.is_some();
+        let state = ClientState {
+            held: self.b.input.held(),
+            frontmost_app: privacy::frontmost_for_wire(self.b.input.frontmost(), &self.cfg.scope),
+            pointer: self.b.input.pointer().unwrap_or(Point { x: 0.0, y: 0.0 }),
+            drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus,
+        };
+        self.send(ev::CLIENT_STATE, &state)
     }
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
@@ -427,7 +501,12 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                // Never after Esc twice; otherwise the user, or the policy.
+                let approved = !self.stopped
+                    && match self.confirmer.as_mut() {
+                        Some(ask) => ask(r),
+                        None => self.cfg.confirm == ConfirmPolicy::Approve,
+                    };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -487,7 +566,21 @@ impl<T: Transport> Client<T> {
             self.finished.push(result);
             self.queue.pop_front();
         }
-        self.send_results()
+        let reported = self.send_results();
+        self.after_stop(reported)
+    }
+
+    /// A send's outcome, except that once the user stopped the run (input
+    /// already let go), a brain that cannot be told (hung, gone) is logged,
+    /// not an error: the run ends as the user's stop.
+    fn after_stop(&mut self, sent: Result<(), String>) -> Result<(), String> {
+        match sent {
+            Err(e) if self.stopped => {
+                self.log.push(format!("{BRAIN_NOT_TOLD}{e}"));
+                Ok(())
+            }
+            other => other,
+        }
     }
 
     fn send_results(&mut self) -> Result<(), String> {
@@ -611,6 +704,11 @@ impl<T: Transport> Client<T> {
         self.monitor = Some(monitor);
     }
 
+    /// Ask the user about confirmations instead of answering from the policy.
+    pub fn set_confirmer(&mut self, confirmer: Confirmer) {
+        self.confirmer = Some(confirmer);
+    }
+
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
@@ -619,14 +717,22 @@ impl<T: Transport> Client<T> {
             None => return Ok(Decision::Ignore),
         };
         let mut strongest = Decision::Ignore;
+        let mut failed = None;
+        // Every event counts: a takeover the brain could not be told about
+        // must not hide an Esc twice in the same poll (the Stop button sends
+        // both Escs at once).
         for e in events {
-            match self.on_user_event(e)? {
-                Decision::KillAll => strongest = Decision::KillAll,
-                Decision::Interrupt if strongest == Decision::Ignore => strongest = Decision::Interrupt,
-                _ => {}
+            match self.on_user_event(e) {
+                Ok(Decision::KillAll) => strongest = Decision::KillAll,
+                Ok(Decision::Interrupt) if strongest == Decision::Ignore => strongest = Decision::Interrupt,
+                Ok(_) => {}
+                Err(e) => failed = failed.or(Some(e)),
             }
         }
-        Ok(strongest)
+        match failed {
+            Some(e) if strongest != Decision::KillAll => Err(e),
+            _ => Ok(strongest),
+        }
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
@@ -726,6 +832,10 @@ impl<T: Transport> Client<T> {
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        if self.stopped {
+            // Already stopped and let go: nothing more to tell the brain.
+            return Ok(Decision::Ignore);
+        }
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
@@ -751,8 +861,11 @@ impl<T: Transport> Client<T> {
             cmd_ids,
             released,
         };
-        self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
+        // Both, even when the first fails: send_results also keeps the
+        // interrupted commands' results for the run's report.
+        let nacked = self.send(ev::INPUT_NACK, &nack);
+        let reported = self.send_results();
+        self.after_stop(nacked.and(reported))?;
         Ok(d)
     }
 
@@ -769,6 +882,7 @@ impl<T: Transport> Client<T> {
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus: None,
         };
         self.send(ev::CLIENT_STATE, &state)
     }

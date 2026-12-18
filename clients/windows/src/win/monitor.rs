@@ -24,15 +24,25 @@ static SINK: OnceLock<Mutex<Option<Sender<UserEvent>>>> = OnceLock::new();
 static LOST: AtomicBool = AtomicBool::new(false);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
-fn now() -> f64 {
+/// The clock every user event is stamped with (seconds since first use).
+pub fn now() -> f64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
-/// Key or button presses and scrolls by the user (not the agent's own
-/// tagged input), counted on the hook thread. Drive mode reads it between
+/// Key or button presses, scrolls and deliberate mouse movements by the user
+/// (not the agent's own tagged input), counted on the hook thread. Drive mode reads it between
 /// typed characters to stop a long line at once (`keys::TypingWatch`); the
 /// events still go to the session, which decides Esc twice or a takeover.
 static USER_INPUT: AtomicU64 = AtomicU64::new(0);
+
+/// Esc presses by the user (not the agent's), counted on the hook thread.
+/// The tray's confirmation prompt reads it: while the session waits for the
+/// answer it reads no input, so Esc there answers no at once.
+static ESCAPES: AtomicU64 = AtomicU64::new(0);
+
+pub fn escape_count() -> u64 {
+    ESCAPES.load(Ordering::SeqCst)
+}
 
 /// The user-input count; `u64::MAX` once the hooks are lost (Esc twice can
 /// no longer be seen, so typing stops).
@@ -43,11 +53,21 @@ pub fn user_input_count() -> u64 {
     USER_INPUT.load(Ordering::SeqCst)
 }
 
+thread_local! {
+    // The hook thread's own: forward runs only there.
+    static MOVES: std::cell::RefCell<hooks::MoveBurst> = std::cell::RefCell::new(hooks::MoveBurst::default());
+}
+
 fn forward(e: Option<UserEvent>) {
     if let Some(e) = &e
-        && hooks::counts_as_user_input(e)
+        && (hooks::counts_as_user_input(e) || MOVES.with(|m| m.borrow_mut().observe(e)))
     {
         USER_INPUT.fetch_add(1, Ordering::SeqCst);
+    }
+    if let Some(e) = &e
+        && hooks::is_user_escape(e)
+    {
+        ESCAPES.fetch_add(1, Ordering::SeqCst);
     }
     if let (Some(e), Some(sink)) = (e, SINK.get())
         && let Ok(guard) = sink.lock()

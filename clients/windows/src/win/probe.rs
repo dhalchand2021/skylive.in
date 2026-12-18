@@ -7,9 +7,13 @@ use std::ffi::c_void;
 use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    TokenIntegrityLevel,
+};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
@@ -62,6 +66,47 @@ pub fn start_time(pid: u32) -> Option<u64> {
     unsafe { GetProcessTimes(p.0, &mut created, &mut exited, &mut kernel, &mut user) }.ok()?;
     let t = winlist::filetime(created.dwLowDateTime, created.dwHighDateTime);
     (t != 0).then_some(t)
+}
+
+/// A process's mandatory integrity level, as its RID (0x2000 medium, 0x3000
+/// high: an app run as administrator). None when it cannot be read.
+pub fn integrity(pid: u32) -> Option<u32> {
+    let p = open(pid)?;
+    let mut token = HANDLE::default();
+    // SAFETY: query access to the token of a process handle we own; the
+    // token handle is owned (and closed) by Process below.
+    unsafe { OpenProcessToken(p.0, TOKEN_QUERY, &mut token) }.ok()?;
+    let token = Process(token);
+    // u64s: aligned for TOKEN_MANDATORY_LABEL, which holds a pointer.
+    let mut buf = [0u64; 16];
+    let mut need = 0u32;
+    // SAFETY: buf is writable for its full size in bytes.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast::<c_void>()),
+            std::mem::size_of_val(&buf) as u32,
+            &mut need,
+        )
+    }
+    .ok()?;
+    // SAFETY: GetTokenInformation filled buf with a TOKEN_MANDATORY_LABEL
+    // whose SID points into buf, which outlives these reads.
+    unsafe {
+        let label = &*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let sid = label.Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        (count > 0).then(|| *GetSidSubAuthority(sid, u32::from(count) - 1))
+    }
+}
+
+/// The process that owns window `h`, if any.
+pub fn window_pid(h: HWND) -> Option<u32> {
+    let mut pid = 0u32;
+    // SAFETY: a plain query; a stale handle yields 0.
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
 }
 
 /// [`start_time`] remembered per pid for one read (a tree has thousands of
@@ -215,6 +260,14 @@ impl ProcessProbe for WinProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_own_integrity_level_reads() {
+        let level = integrity(std::process::id());
+        // Low (0x1000) through system (0x4000); a test run is medium or high.
+        assert!(level.is_some_and(|l| (0x1000..=0x4000).contains(&l)), "{level:x?}");
+        assert_eq!(integrity(0), None, "no process");
+    }
 
     #[test]
     fn a_live_process_has_a_stable_start_time_and_an_exited_one_has_none() {

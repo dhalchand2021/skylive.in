@@ -154,6 +154,7 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
+        confirm: None,
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
         owner_token: None,

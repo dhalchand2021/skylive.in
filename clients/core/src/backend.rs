@@ -3,7 +3,8 @@
 
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::brain::AxFocus;
+use crate::protocol::{AxElement, DisplayInfo, Mode, Point};
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -48,6 +49,19 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// What Space or Return would press in the target now (`client.state`
+    /// `ax_focus`): role and name, never a value. None when it cannot be
+    /// named; the safety gate then asks before typing a space or a line break.
+    fn focus(&mut self, _target: TargetBinding) -> Result<Option<AxFocus>, String> {
+        Ok(None)
+    }
+    /// [`focus`](Self::focus) for a full-screen session (no bound app): the
+    /// focused control of the app in front, by the same rules (role and
+    /// name, never a value; a password field only says so). None when it
+    /// cannot be named, or the front app is one input would not reach.
+    fn focus_front(&mut self) -> Result<Option<AxFocus>, String> {
+        Ok(None)
+    }
 }
 
 pub trait Input {
@@ -66,6 +80,15 @@ pub trait Input {
     /// "user holds a modifier" check, and lets go of them in `release_all`.
     fn held(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// The pointer in global points, for `client.state`. None: not known.
+    fn pointer(&self) -> Option<Point> {
+        None
+    }
+    /// The app instance in front, for `client.state` `frontmost_app` (sent
+    /// only when it is the target). None: not known.
+    fn frontmost(&self) -> Option<TargetBinding> {
+        None
     }
     /// Let go of everything the agent holds; returns what was released. The
     /// session calls it on Esc twice, user takeover, a failed post, `release

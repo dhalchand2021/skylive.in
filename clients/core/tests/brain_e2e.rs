@@ -272,6 +272,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
             polls += 1;
             if polls == 2 { vec![esc(1.0), esc(1.3)] } else { vec![] }
         }),
+        confirm: None,
     };
     let out = freefall_client_core::runner::run_with("freefall-test/0.1", &a, fakes::backends(None).0, hooks).unwrap();
     assert!(out.iter().any(|l| l == "stopped: Esc pressed twice"), "{out:?}");
@@ -321,6 +322,58 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
     assert!(posted.iter().all(|(m, _)| *m == Mode::Background));
     assert!(h.ax_reads.borrow().iter().all(|r| *r == APP));
     assert!(!c.log.iter().any(|l| l.starts_with("brain error")), "{:?}", c.log);
+}
+
+/// Push to talk against the real brain (its fake speech-to-text hears
+/// "search" in any sound): a voice run streams 40 ms chunks, ends the
+/// utterance, and reports what was heard or why nothing started.
+#[test]
+fn push_to_talk_with_the_real_brain() {
+    use freefall_client_core::runner::{MicRead, parse_args, run_voice_with_output};
+
+    let Some(b) = brain() else { return };
+    let a = parse_args(&[
+        "--fake".into(),
+        "--brain".into(),
+        b.url.clone(),
+        "--seconds".into(),
+        "20".into(),
+    ])
+    .unwrap();
+    // Half a second at 24 kHz, PCM16 little endian: a 440 Hz tone or silence.
+    let utterance = |loud: bool| -> Vec<MicRead> {
+        let samples: Vec<u8> = (0..12_000)
+            .flat_map(|i| {
+                let s = if loud {
+                    (8000.0 * (i as f64 * 440.0 * std::f64::consts::TAU / 24_000.0).sin()) as i16
+                } else {
+                    0
+                };
+                s.to_le_bytes()
+            })
+            .collect();
+        let mut reads: Vec<MicRead> = samples.chunks(1920).map(|c| MicRead::Chunk(c.to_vec())).collect();
+        reads.push(MicRead::Released);
+        reads
+    };
+    let talk = |reads: Vec<MicRead>| {
+        let mut reads = reads.into_iter();
+        let mut out = Vec::new();
+        let r = run_voice_with_output(
+            "freefall-test/0.1",
+            &a,
+            fakes::backends(None).0,
+            freefall_client_core::runner::RunHooks::fake(),
+            || reads.next().unwrap_or(MicRead::Waiting),
+            |l| out.push(l),
+        );
+        (r, out)
+    };
+    let (r, out) = talk(utterance(true));
+    assert!(out.iter().any(|l| l == "heard: search"), "{r:?} {out:?}");
+    assert_eq!(r, Ok(()), "{out:?}");
+    let (r, out) = talk(utterance(false));
+    assert_eq!(r, Err("No speech heard".into()), "{out:?}");
 }
 
 #[test]

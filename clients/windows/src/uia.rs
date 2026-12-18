@@ -6,6 +6,7 @@
 use freefall_client_core::backend::AxAction;
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
+use freefall_client_core::protocol::brain::AxFocus;
 
 /// UIA_*ControlTypeId values.
 pub mod control {
@@ -309,8 +310,46 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
     })
 }
 
+/// The `client.state` focus report for the control background keys go to:
+/// its role and name, never its text. A password field says only that.
+/// Names are cut to 120 characters, like element titles.
+pub fn focus_report(control_type: i32, name: &str, is_password: bool) -> AxFocus {
+    if is_password {
+        return AxFocus {
+            role: "securefield".into(),
+            title: "password".into(),
+            context: None,
+            after_cmd: None,
+        };
+    }
+    AxFocus {
+        role: role(control_type).into(),
+        title: name.trim().chars().take(120).collect(),
+        context: None,
+        after_cmd: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn focus_reports_name_the_control_and_never_a_password() {
+        let notepad = focus_report(control::DOCUMENT, " Text editor ", false);
+        assert_eq!(
+            (notepad.role.as_str(), notepad.title.as_str()),
+            ("document", "Text editor")
+        );
+        let field = focus_report(control::EDIT, "Search", false);
+        assert_eq!(field.role, "field");
+        let secret = focus_report(control::EDIT, "Bank PIN 1234", true);
+        assert_eq!(
+            (secret.role.as_str(), secret.title.as_str()),
+            ("securefield", "password")
+        );
+        assert_eq!(focus_report(control::EDIT, &"x".repeat(300), false).title.len(), 120);
+    }
+
     use super::*;
     use freefall_client_core::privacy::element_table;
 

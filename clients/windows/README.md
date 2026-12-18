@@ -33,6 +33,83 @@ is done, when you stopped it with Esc twice, or when there was no `--text`
 first or the run failed (no brain, for one), with the reason on stderr; 2 for bad arguments, including a blank
 `--text`. The Linux client (`freefall-linux`) shares this runner.
 
+## Tray app (preview)
+
+`freefall-tray` puts Freefall in the notification area.
+
+**Push to talk.** Hold **Ctrl+Shift+Space** anywhere, say what you want, and
+let go. While the keys are down the default microphone records (WASAPI
+shared mode, asked for 24 kHz mono PCM16 directly, so nothing is resampled
+here) and 40 ms chunks stream to the brain; letting go sends
+`input.audio.end`, the brain transcribes it with the speech-to-text it is
+set up with and runs the request like typed text. The log shows what was
+heard, or why nothing started (no speech heard, no speech-to-text key), and
+compares seconds recorded with seconds held. The Ask window shows over other
+apps without taking focus from the one you are talking about. If Windows
+blocks the microphone, the log says which setting to turn on.
+
+**Typing.** A tap of the shortcut (under 300 ms), or a click on the tray
+icon, opens the Ask window: type a request, pick Dry-run, Background or
+Guide, optionally name one app for Private mode (its executable name, e.g.
+`notepad`), and press Enter. Spoken requests use the same mode and app.
+
+Each request runs one session with the same backends as `freefall-windows`,
+and its lines go to the window's log. Esc twice or the Stop button stops a
+task. Closing the window keeps Freefall in the tray; right-click the icon to
+quit. A second launch opens the first one's window.
+
+The Ask window is excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so
+it never appears in a frame sent to the brain. The MSI does not ship
+`freefall-tray` yet.
+
+**Its own brain.** When nothing listens at the brain address, the tray
+starts a brain itself, the way `freefall-windows` does (`src/brain.rs`): with
+the MSI's bundled Python (`brain\python\python.exe` one folder above `bin\`),
+or, for a source build, the Python named in `FREEFALL_PYTHON` (a venv with
+the brain installed). It gets a fresh owner token, runs without a window, and
+lives until you quit the tray, so the speech model loads once; if it dies,
+the next request starts a new one, and the log shows its output. Its planner,
+safety check and speech model come from your brain config
+(`~/.config/freefall/config.toml` or `FREEFALL_*` variables), since it
+starts with `--only-named-hosted`. Such a brain serves only this tray. A
+brain someone else runs at the address (`freefall serve`) is used as it is,
+unverified.
+
+**Consent.** Before the first screen frame of a run, the tray asks in a
+Yes / No box who receives your screen (the brain, and any model service it
+names), as `freefall-windows` asks in its terminal. A yes is kept in
+`~/.freefall/client-consent.json` and asked again only when the recipients
+change. With the brain it started, the log says "brain verified"; with
+another one, "brain not verified".
+
+**Drive (preview).** The fourth mode moves your real mouse and types with
+your keyboard. The first time you pick it in a run, Freefall asks "Let
+Freefall drive?"; No puts the mode back to Dry-run, and the answer is never
+saved. While a Drive task runs, the Ask window hides (open it from the tray
+icon); moving the mouse or typing yourself takes over, and Esc twice stops
+everything and lets go of any key Freefall holds. Drive never clicks or types
+into Freefall's own window, and with a Private app it stays inside that app.
+The brain must allow it too. The brain the tray started does, because the
+tray proves it is its owner; no config file is needed. A brain someone else
+runs grants Drive only with `drive_allowed = true` in its config, which lets
+any local client that asks get Drive, so use that only while you want Drive. `freefall-windows` (the command line) still refuses Drive.
+
+**Confirmations.** When the safety gate asks before a step (sending,
+deleting, paying, a password, or typing a space when it cannot tell what has
+focus), the Ask window shows it over other apps, without taking focus:
+"Allow this step? ..." with Allow and No and a countdown. No answer in 10 s
+is a no, as on macOS. Allow ignores clicks in its first 0.7 s and has no
+keyboard shortcut, so a stray click or typed-ahead key never approves a step;
+Stop answers no, and so does Esc (Esc twice also stops the task). `freefall-windows` (no UI) still denies every confirmation.
+The brain asks only for steps that act: Dry-run never asks. Drive mode is not offered until the consent
+flow exists. The decisions are in `src/tray.rs` (tested on any OS), the Win32
+side in `src/win/tray.rs` and `src/win/mic.rs`; the voice session is
+`runner::run_voice_with_output` in the core, tested against the real brain.
+
+```powershell
+cargo run --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-tray
+```
+
 If every build script fails on Windows with `LNK1104: cannot open file
 ...build_script_build-*.exe`, the checkout path is too long: files under
 `clients\target` add about 130 characters, and the linker cannot open paths

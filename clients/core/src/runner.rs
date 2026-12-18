@@ -19,7 +19,7 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
+use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, Confirmer, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +33,9 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// The user agreed to Drive in the app's own consent dialog (the tray).
+    /// No command-line flag sets it: the headless client never drives.
+    pub drive_consent: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -44,6 +47,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        drive_consent: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -60,14 +64,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
+    // The command line never drives: only an app with a consent dialog sets
+    // Args::drive_consent (the Windows tray does). The drive fixes from the
+    // #55 review have run on a real Windows desktop (the tray): Esc twice,
+    // takeover while typing, held keys released, points refused outside the
+    // Private target, a SendInput cut short by a UAC secure desktop, and
+    // input refused before it goes to an app run as administrator (UIPI
+    // drops it while SendInput reports it sent). TODO(drive): release on
+    // exit is tested only with fakes (any user action to quit is a takeover
+    // first).
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
@@ -167,6 +172,9 @@ pub struct RunHooks {
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
     pub owner_token: Option<String>,
+    /// Asks the user about confirmations (the tray's Allow / No). None: a
+    /// client without UI, which denies them.
+    pub confirm: Option<Confirmer>,
 }
 
 impl RunHooks {
@@ -178,6 +186,7 @@ impl RunHooks {
             user_events: Box::new(Vec::new),
             consent: None,
             owner_token: None,
+            confirm: None,
         }
     }
 }
@@ -202,14 +211,59 @@ pub fn run_with_output(
     client_name: &str,
     a: &Args,
     backends: Backends,
+    hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_request(client_name, a, backends, hooks, None::<fn() -> MicRead>, output)
+}
+
+/// What the microphone has for a push-to-talk run.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MicRead {
+    /// PCM16 little endian, 24 kHz mono, 20-40 ms.
+    Chunk(Vec<u8>),
+    /// Nothing new yet; the talk keys are still held.
+    Waiting,
+    /// The talk keys were let go and every chunk was handed over.
+    Released,
+    /// The microphone failed; nothing more comes.
+    Failed(String),
+}
+
+/// A push-to-talk run: connect, stream the microphone while the talk keys
+/// are held, then let the brain transcribe it and run the task as for typed
+/// text. `a.text` is ignored. An `error` from the brain before any task
+/// (no speech heard, no speech-to-text key, still transcribing) ends the run
+/// with its message, instead of waiting out `a.seconds`.
+pub fn run_voice_with_output(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    hooks: RunHooks,
+    mic: impl FnMut() -> MicRead,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_request(client_name, a, backends, hooks, Some(mic), output)
+}
+
+/// One run: the typed `a.text`, or with `mic`, what the user says.
+fn run_request(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
     mut hooks: RunHooks,
+    mic: Option<impl FnMut() -> MicRead>,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
-    if a.text.is_some() && a.seconds == 0 {
+    if (a.text.is_some() || mic.is_some()) && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
+    if a.mode == Mode::Drive && !a.drive_consent {
+        return Err("drive mode needs the user's consent in the app".into());
+    }
     let mut cfg = ClientConfig::new(client_name);
+    cfg.drive_consent = a.mode == Mode::Drive && a.drive_consent;
     // A brain this launch started proves its token before anything is sent
     // (Session::start fails otherwise); any other brain is named unverified.
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
@@ -236,6 +290,9 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(ask) = hooks.confirm.take() {
+        c.set_confirmer(ask);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
@@ -248,10 +305,10 @@ pub fn run_with_output(
     // Start menu check) only checks the connection and sends no frame. The
     // binaries give such a run the fake backends, so no screen backend (on
     // Wayland, the screen-share dialog) is even opened.
-    let Some(text) = &a.text else {
+    if mic.is_none() && a.text.is_none() {
         output(NO_SCREEN_SENT.into());
         return Ok(());
-    };
+    }
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
         // A brain on another machine receives the screen itself.
@@ -268,9 +325,26 @@ pub fn run_with_output(
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
     }
-    c.send_text(text)?;
-    let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let outcome = match (mic, &a.text) {
+        (Some(mic), _) => stream_audio(&mut c, mic).and_then(|ended| {
+            if !ended {
+                return Ok(()); // Esc twice while talking: nothing was sent to transcribe
+            }
+            let start = Instant::now();
+            wait_for_task_with(
+                &mut c,
+                Duration::from_secs(a.seconds),
+                || start.elapsed(),
+                true,
+                &mut output,
+            )
+        }),
+        (None, Some(text)) => c.send_text(text).and_then(|()| {
+            let start = Instant::now();
+            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+        }),
+        (None, None) => Ok(()),
+    };
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -322,6 +396,30 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
         .collect()
 }
 
+/// Hand the microphone's chunks to the brain until the talk keys are let
+/// go, then end the utterance. Ok(false) when the user pressed Esc twice
+/// first: the brain gets no `input.audio.end` and transcribes nothing.
+fn stream_audio<T: Transport>(c: &mut Client<T>, mut mic: impl FnMut() -> MicRead) -> Result<bool, String> {
+    loop {
+        c.poll_user()?;
+        if c.stopped() {
+            return Ok(false);
+        }
+        match mic() {
+            MicRead::Chunk(pcm) => c.send_audio(&pcm)?,
+            // Keep reading the brain while the user talks.
+            MicRead::Waiting => {
+                c.pump(Duration::from_millis(10))?;
+            }
+            MicRead::Released => {
+                c.end_audio()?;
+                return Ok(true);
+            }
+            MicRead::Failed(e) => return Err(format!("microphone: {e}")),
+        }
+    }
+}
+
 /// Answer the brain until the task ends. `Ok` when it is done or the user
 /// pressed Esc twice (their own stop, reported as a line); an error when the
 /// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
@@ -329,9 +427,23 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
+    elapsed: impl FnMut() -> Duration,
+) -> Result<(), String> {
+    wait_for_task_with(c, budget, elapsed, false, &mut |_| {})
+}
+
+/// [`wait_for_task`]; with `voice`, the first task's title is what the brain
+/// heard (printed as "heard: ..."), and an error or a spoken "stop" before
+/// any task ends the run at once.
+fn wait_for_task_with<T: Transport>(
+    c: &mut Client<T>,
+    budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    voice: bool,
+    output: &mut impl FnMut(String),
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    let mut task_seen = false;
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -346,11 +458,23 @@ fn wait_for_task<T: Transport>(
             return Ok(()); // Esc twice while a batch ran
         }
         match event {
-            Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
-                "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
-                _ => {}
-            },
+            Some(BrainEvent::Error(e)) if voice && !task_seen => return Err(e.message),
+            // A spoken "stop": the brain stops whatever ran and starts nothing.
+            Some(BrainEvent::Label(l)) if voice && !task_seen && l.label == "Paused" => {
+                output("heard: stop".into());
+                return Ok(());
+            }
+            Some(BrainEvent::TaskUpdated(t)) => {
+                if voice && !task_seen {
+                    output(format!("heard: {}", t.title));
+                }
+                task_seen = true;
+                match t.state.as_str() {
+                    "done" => return Ok(()),
+                    "stopped" => return Err("task stopped".into()),
+                    _ => {}
+                }
+            }
             // The brain refused the request before any task existed: no task
             // will ever end, so stop now with its words instead of waiting
             // out --seconds and saying "timed out".
@@ -777,5 +901,121 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+    }
+
+    fn voice_client() -> (Client<crate::transport::MemTransport>, crate::transport::MemTransport) {
+        let (transport, brain) = crate::transport::mem_pair();
+        let (backends, _h) = fakes::backends(None);
+        (Client::new(ClientConfig::new("test"), transport, backends), brain)
+    }
+
+    #[test]
+    fn voice_streams_chunks_in_order_then_ends_the_utterance() {
+        use crate::media::{self, MediaKind};
+        use crate::transport::Incoming;
+
+        let (mut c, mut brain) = voice_client();
+        let mut reads = vec![
+            MicRead::Chunk(vec![1, 0, 2, 0]),
+            MicRead::Waiting,
+            MicRead::Chunk(vec![3, 0]),
+            MicRead::Released,
+        ]
+        .into_iter();
+        assert_eq!(stream_audio(&mut c, || reads.next().unwrap()), Ok(true));
+        let mut got = Vec::new();
+        while let Some(m) = brain.recv(Duration::ZERO).unwrap() {
+            got.push(m);
+        }
+        let audio: Vec<_> = got
+            .iter()
+            .filter_map(|m| match m {
+                Incoming::Binary(b) => Some(media::decode(b).map(|(k, _, seq, p)| (k, seq, p.to_vec())).unwrap()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            audio,
+            vec![
+                (MediaKind::AudioIn, 1, vec![1, 0, 2, 0]),
+                (MediaKind::AudioIn, 2, vec![3, 0])
+            ]
+        );
+        let Some(Incoming::Text(end)) = got.last() else {
+            panic!("the utterance ends with an event: {got:?}")
+        };
+        let end: serde_json::Value = serde_json::from_str(end).unwrap();
+        assert_eq!(end["type"], "input.audio.end");
+        assert_eq!(end["data"], serde_json::json!({}), "the schema allows no fields");
+    }
+
+    #[test]
+    fn voice_refuses_odd_pcm_and_reports_a_failed_mic() {
+        let (mut c, _brain) = voice_client();
+        let mut odd = vec![MicRead::Chunk(vec![1, 2, 3])].into_iter();
+        assert!(stream_audio(&mut c, || odd.next().unwrap()).is_err());
+        let (mut c, _brain) = voice_client();
+        let mut failed = vec![MicRead::Failed("access denied".into())].into_iter();
+        assert_eq!(
+            stream_audio(&mut c, || failed.next().unwrap()),
+            Err("microphone: access denied".into())
+        );
+    }
+
+    #[test]
+    fn esc_twice_while_talking_sends_nothing_to_transcribe() {
+        use crate::safety::{UserEvent, UserEventKind};
+
+        let (mut c, mut brain) = voice_client();
+        let esc = UserEvent {
+            kind: UserEventKind::KeyDown { escape: true },
+            tag: 0,
+            t: 1.0,
+        };
+        let mut once = Some(vec![esc, esc]);
+        c.set_user_monitor(Box::new(move || once.take().unwrap_or_default()));
+        assert_eq!(stream_audio(&mut c, || MicRead::Chunk(vec![0, 0])), Ok(false));
+        // The stop itself is reported; no audio and no input.audio.end go out.
+        while let Some(m) = brain.recv(Duration::ZERO).unwrap() {
+            match m {
+                crate::transport::Incoming::Text(t) => assert!(!t.contains("input.audio.end"), "{t}"),
+                other => panic!("nothing but events after Esc twice: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_voice_run_says_what_was_heard_or_why_nothing_started() {
+        use crate::protocol::{encode, ev};
+        use serde_json::json;
+
+        let run = |event: &str, data: serde_json::Value| {
+            let (mut c, mut brain) = voice_client();
+            brain.send_text(encode(event, Some("s_1"), 0.0, 1, &data)).unwrap();
+            let mut lines = Vec::new();
+            let mut clock = [0, 0].into_iter().map(Duration::from_secs);
+            let budget = Duration::from_secs(5);
+            let r = wait_for_task_with(&mut c, budget, || clock.next().unwrap_or(budget), true, &mut |l| {
+                lines.push(l)
+            });
+            (r, lines)
+        };
+        let task = json!({"task_id": 1, "state": "done", "title": "scroll down"});
+        assert_eq!(
+            run(ev::TASK_UPDATED, task),
+            (Ok(()), vec!["heard: scroll down".to_string()])
+        );
+        let none = json!({"code": "audio", "message": "No speech heard"});
+        assert_eq!(run(ev::ERROR, none), (Err("No speech heard".into()), vec![]));
+        let stop = json!({"label": "Paused"});
+        assert_eq!(run(ev::LABEL_UPDATED, stop), (Ok(()), vec!["heard: stop".to_string()]));
+    }
+
+    #[test]
+    fn drive_without_the_apps_consent_is_refused_before_anything_connects() {
+        let mut a = parse_args(&s(&["--brain", "ws://127.0.0.1:9/v1/session", "--text", "go"])).unwrap();
+        a.mode = Mode::Drive;
+        let err = run_with("t/0", &a, crate::fakes::backends(None).0, RunHooks::fake()).unwrap_err();
+        assert!(err.contains("consent"), "{err}");
     }
 }

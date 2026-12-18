@@ -14,14 +14,17 @@ use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    EnumChildWindows, GUITHREADINFO, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+    GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
+use windows::core::BOOL;
 
 use super::{monitor, probe};
 use crate::background::{self, Msg};
@@ -42,6 +45,14 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 }
 
 /// The window is the bound instance's (same pid, same start time).
+/// A window of this process (the tray's Ask window): Drive never clicks or
+/// types into Freefall itself. The planner cannot see it (it is excluded
+/// from capture), so a click planned "under" it would land on its buttons.
+pub(super) fn ours(h: HWND) -> bool {
+    // SAFETY: a plain read.
+    !h.0.is_null() && probe::pid_of(h) == unsafe { GetCurrentProcessId() }
+}
+
 fn owned_by(h: HWND, target: TargetBinding) -> bool {
     !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
 }
@@ -50,7 +61,7 @@ fn owned_by(h: HWND, target: TargetBinding) -> bool {
 /// that is null (the app is in the background, so Windows reports no
 /// focus), the caret's window, then the thread's active window, then the
 /// topmost window. Each candidate must belong to the target.
-fn focus_window(target: TargetBinding) -> Result<HWND, String> {
+pub(crate) fn focus_window(target: TargetBinding) -> Result<HWND, String> {
     let windows = probe::windows();
     let top = winlist::paint_order(&windows, target)
         .last()
@@ -70,12 +81,42 @@ fn focus_window(target: TargetBinding) -> Result<HWND, String> {
         } else {
             [0; 3]
         };
+        // No focus and no caret (the app is in the background): its only
+        // text box, before the active or top-level window, which drop
+        // typed characters in apps like Windows 11 Notepad.
+        let candidates = match candidates {
+            [0, 0, active] => [winlist::only_text_box(&text_children(top)).unwrap_or(0), 0, active],
+            c => c,
+        };
         let h = probe::hwnd(winlist::first_window(&candidates, top.0 as isize));
         if !owned_by(h, target) {
             return Err("off_target_window".into());
         }
         Ok(h)
     }
+}
+
+/// The visible child windows of `top` with their class names.
+fn text_children(top: HWND) -> Vec<(isize, String)> {
+    unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
+        // SAFETY: `out` is the Vec passed below, alive for the whole enumeration.
+        let out = unsafe { &mut *(out.0 as *mut Vec<(isize, String)>) };
+        // SAFETY: plain queries on a child window.
+        unsafe {
+            if IsWindowVisible(h).as_bool() {
+                let mut name = [0u16; 64];
+                let n = GetClassNameW(h, &mut name).max(0) as usize;
+                out.push((h.0 as isize, String::from_utf16_lossy(&name[..n])));
+            }
+        }
+        BOOL(1)
+    }
+    let mut out: Vec<(isize, String)> = Vec::new();
+    // SAFETY: the callback only writes to `out`, which outlives the call.
+    unsafe {
+        let _ = EnumChildWindows(Some(top), Some(each), LPARAM(&mut out as *mut _ as isize));
+    }
+    out
 }
 
 fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
@@ -209,6 +250,18 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
     }
 }
 
+/// Whether Windows' UIPI shields window `h` from our input (its app runs
+/// at a higher integrity level: as administrator). No window: no.
+pub(super) fn shielded(h: HWND) -> bool {
+    static OURS: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    if h.0.is_null() {
+        return false;
+    }
+    // SAFETY: a plain read of our own process id.
+    let ours = *OURS.get_or_init(|| probe::integrity(unsafe { GetCurrentProcessId() }));
+    keys::shielded_by_uipi(ours, probe::window_pid(h).and_then(probe::integrity))
+}
+
 impl WinInput {
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
         // SAFETY: GetAsyncKeyState only reads key state.
@@ -216,6 +269,44 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
+        {
+            let mut cursor = POINT::default();
+            // SAFETY: plain reads; results are checked before use.
+            let (cursor, front) = unsafe {
+                let _ = GetCursorPos(&mut cursor);
+                (cursor, GetForegroundWindow())
+            };
+            // SAFETY: a plain query.
+            let not_ours = |x: f64, y: f64| {
+                !ours(unsafe {
+                    WindowFromPoint(POINT {
+                        x: x.floor() as i32,
+                        y: y.floor() as i32,
+                    })
+                })
+            };
+            keys::require_on_target(events, (cursor.x as f64, cursor.y as f64), &not_ours, !ours(front))
+                .map_err(|_| "off_target_window: that is Freefall's own window".to_string())?;
+            // Windows would drop input to an app above us (one run as
+            // administrator) while SendInput reports it sent: refuse the
+            // step before anything goes out, never acknowledge it as done.
+            let open_to_us = |x: f64, y: f64| {
+                // SAFETY: a plain query.
+                !shielded(unsafe {
+                    WindowFromPoint(POINT {
+                        x: x.floor() as i32,
+                        y: y.floor() as i32,
+                    })
+                })
+            };
+            keys::require_on_target(
+                events,
+                (cursor.x as f64, cursor.y as f64),
+                &open_to_us,
+                !shielded(front),
+            )
+            .map_err(|_| keys::UIPI_REFUSED.to_string())?;
+        }
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
@@ -255,7 +346,10 @@ impl WinInput {
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
         // SAFETY: a plain read.
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
-        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
+        let on_target = |w: isize| {
+            let h = HWND(w as *mut _);
+            !ours(h) && !shielded(h) && target.is_none_or(|t| owned_by(h, t))
+        };
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         let driven = keys::drive(
             events,
@@ -278,6 +372,30 @@ impl WinInput {
 impl Input for WinInput {
     fn name(&self) -> &'static str {
         "win32"
+    }
+
+    fn pointer(&self) -> Option<freefall_client_core::protocol::Point> {
+        let mut p = POINT::default();
+        // SAFETY: writes the cursor position into `p`.
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        // Per-monitor DPI aware: physical pixels, which are this client's points.
+        Some(freefall_client_core::protocol::Point {
+            x: p.x as f64,
+            y: p.y as f64,
+        })
+    }
+
+    fn frontmost(&self) -> Option<TargetBinding> {
+        // SAFETY: plain queries on the foreground window.
+        let h = unsafe { GetForegroundWindow() };
+        if h.0.is_null() {
+            return None;
+        }
+        let pid = probe::pid_of(h);
+        Some(TargetBinding {
+            pid,
+            start_time: probe::start_time(pid)?,
+        })
     }
 
     fn post(

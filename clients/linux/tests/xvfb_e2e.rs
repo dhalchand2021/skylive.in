@@ -223,6 +223,7 @@ fn xvfb_end_to_end() {
             private: Some("freefall-fixture".into()),
             fake: false,
             seconds: 20,
+            drive_consent: false,
             yes: false,
         };
         assert!(real.monitor.is_some(), "the XInput2 monitor started");
@@ -230,6 +231,7 @@ fn xvfb_end_to_end() {
         let hooks = RunHooks {
             target: real.target.unwrap_or(FAKE_TARGET),
             user_events: freefall_linux::user_monitor(monitor),
+            confirm: None,
             // Xvfb: a virtual screen, nothing of this computer.
             consent: None,
             owner_token: None,

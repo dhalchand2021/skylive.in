@@ -361,6 +361,24 @@ pub fn require_on_target(
     Ok(())
 }
 
+/// Whether Windows' UIPI drops our injected input to a process at level
+/// `theirs` while SendInput still reports it sent (live: an Enter for a
+/// Notepad run as administrator came back ok and never arrived): a higher
+/// integrity level than `ours`. A level that cannot be read counts as
+/// higher; when ours cannot be read, nothing is refused on this ground.
+pub fn shielded_by_uipi(ours: Option<u32>, theirs: Option<u32>) -> bool {
+    match (ours, theirs) {
+        (Some(ours), Some(theirs)) => theirs > ours,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// The error for a step Windows would silently drop (see [`shielded_by_uipi`]).
+pub const UIPI_REFUSED: &str = "blocked_by_windows: that window belongs to an app running at a higher level than \
+    Freefall (as administrator), and Windows silently drops Freefall's input to it. Run that app normally, \
+    or leave it out of the task";
+
 /// Drive mode, pure. Plans every event's records first (an unknown key
 /// refuses the whole batch before anything is sent), then sends them in
 /// SendInput batches split at sleeps. `send` returns how many records
@@ -1363,6 +1381,30 @@ mod tests {
             .is_err()
         );
         assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn input_to_an_app_above_us_is_refused_not_reported_as_sent() {
+        const MEDIUM: u32 = 0x2000;
+        const HIGH: u32 = 0x3000;
+        assert!(
+            shielded_by_uipi(Some(MEDIUM), Some(HIGH)),
+            "an app run as administrator"
+        );
+        assert!(!shielded_by_uipi(Some(MEDIUM), Some(MEDIUM)));
+        assert!(
+            !shielded_by_uipi(Some(HIGH), Some(HIGH)),
+            "Freefall itself run as administrator"
+        );
+        assert!(
+            !shielded_by_uipi(Some(MEDIUM), Some(0x1000)),
+            "a low-level app takes our input"
+        );
+        assert!(shielded_by_uipi(Some(MEDIUM), None), "unreadable counts as above us");
+        assert!(
+            !shielded_by_uipi(None, Some(HIGH)),
+            "no level of our own: no refusal on this ground"
+        );
     }
 
     #[test]

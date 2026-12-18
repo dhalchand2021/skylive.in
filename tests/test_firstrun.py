@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
 
@@ -229,6 +231,30 @@ def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
     assert not fired.wait(0.2)  # the app is still there
     os.close(w)  # the app went away
     assert fired.wait(2)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the hang is Windows' synchronous pipes")
+def test_watching_stdin_does_not_stall_a_dll_load_on_windows():
+    # A blocking read on the stdin pipe made importing numpy (the speech
+    # model's preload) hang forever in a brain the Windows client started.
+    pytest.importorskip("numpy")
+    import subprocess
+    import threading
+
+    code = (
+        "import time; from freefall.cli import exit_with_app; exit_with_app(); time.sleep(0.3); "
+        "import numpy; print('loaded', flush=True)"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    watchdog = threading.Timer(60, proc.kill)  # a hang fails the test, not the run
+    watchdog.start()
+    try:
+        assert proc.stdout.readline().strip() == "loaded"
+        proc.stdin.close()  # the app went away: the brain exits
+        proc.wait(timeout=10)
+    finally:
+        watchdog.cancel()
+        proc.kill()
 
 
 def test_serve_parser_accepts_provider_flags():

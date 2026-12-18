@@ -5,11 +5,20 @@ pub mod ax;
 pub mod capture;
 pub mod input;
 pub mod jpeg;
+pub mod mic;
 pub mod monitor;
 pub mod probe;
+pub mod tray;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use freefall_client_core::backend::Backends;
+use freefall_client_core::consent::Gate;
 use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::protocol::Mode;
+use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use freefall_client_core::session::Confirmer;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -52,4 +61,63 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
     })
+}
+
+/// One run with the real backends and the low-level hooks: what
+/// `freefall-windows` and each typed tray request do. `stop` set from another
+/// thread is Esc twice from the user (the tray's Stop button).
+pub fn run(
+    a: &Args,
+    stop: Arc<AtomicBool>,
+    confirm: Option<Confirmer>,
+    consent: Option<Gate>,
+    owner_token: Option<String>,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    let (backends, hooks) = setup(a, stop, confirm, consent, owner_token)?;
+    runner::run_with_output(crate::CLIENT_NAME, a, backends, hooks, output)
+}
+
+/// [`run`] for push to talk: `mic` streams the microphone until the talk
+/// keys are let go (see `runner::run_voice_with_output`).
+pub fn run_voice(
+    a: &Args,
+    stop: Arc<AtomicBool>,
+    confirm: Option<Confirmer>,
+    consent: Option<Gate>,
+    owner_token: Option<String>,
+    mic: impl FnMut() -> runner::MicRead,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    let (backends, hooks) = setup(a, stop, confirm, consent, owner_token)?;
+    runner::run_voice_with_output(crate::CLIENT_NAME, a, backends, hooks, mic, output)
+}
+
+fn setup(
+    a: &Args,
+    stop: Arc<AtomicBool>,
+    confirm: Option<Confirmer>,
+    consent: Option<Gate>,
+    owner_token: Option<String>,
+) -> Result<(Backends, RunHooks), String> {
+    init()?;
+    let target = a.private.as_deref().map(find_target).transpose()?;
+    let backends = backends(target, a.mode == Mode::Background)?;
+    let monitor = monitor::Monitor::start()?;
+    let hooks = RunHooks {
+        // Unused without --private (full screen binds nothing).
+        target: target.unwrap_or(FAKE_TARGET),
+        // The session owns the monitor; the hooks come off when it ends.
+        user_events: Box::new(move || {
+            let mut events = monitor.drain();
+            if stop.swap(false, Ordering::SeqCst) {
+                events.extend(crate::tray::stop_events(monitor::now()));
+            }
+            events
+        }),
+        consent,
+        owner_token,
+        confirm,
+    };
+    Ok((backends, hooks))
 }

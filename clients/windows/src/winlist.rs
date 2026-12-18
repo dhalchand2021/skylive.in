@@ -178,6 +178,24 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
 }
 
+/// With no focus or caret reported (the app is in the background), the
+/// app's only visible text box among its child windows (`(hwnd, class)`):
+/// Edit, any RichEdit (Windows 11 Notepad's RichEditD2DPT) or Scintilla.
+/// None when there is no such child, or more than one: then nothing guesses
+/// which field the keys are for. The top-level window ignores typed
+/// characters in these apps, so the keys would otherwise be lost.
+pub fn only_text_box(children: &[(isize, String)]) -> Option<isize> {
+    let is_text = |class: &str| {
+        let c = class.to_ascii_lowercase();
+        c == "edit" || c.starts_with("richedit") || c == "scintilla"
+    };
+    let mut boxes = children.iter().filter(|(_, class)| is_text(class));
+    match (boxes.next(), boxes.next()) {
+        (Some((h, _)), None) => Some(*h),
+        _ => None,
+    }
+}
+
 /// `--private NAME`: the executable's file stem, case-insensitive
 /// (`notepad`, `Notepad.exe` and a full path all match notepad.exe).
 pub fn exe_matches(image_path: &str, name: &str) -> bool {
@@ -634,6 +652,26 @@ mod tests {
         );
         assert_eq!(first_window(&[0, 0, 9], 1), 9);
         assert_eq!(first_window(&[0, 0, 0], 1), 1, "the topmost window last");
+    }
+
+    #[test]
+    fn background_keys_find_the_only_text_box() {
+        let kids = |v: &[(isize, &str)]| v.iter().map(|(h, c)| (*h, c.to_string())).collect::<Vec<_>>();
+        // Windows 11 Notepad: one RichEditD2DPT among WinUI bridge windows.
+        let notepad = kids(&[
+            (1, "Microsoft.UI.Content.DesktopChildSiteBridge"),
+            (2, "InputSiteWindowClass"),
+            (3, "NotepadTextBox"),
+            (4, "RichEditD2DPT"),
+        ]);
+        assert_eq!(only_text_box(&notepad), Some(4));
+        assert_eq!(only_text_box(&kids(&[(5, "Edit")])), Some(5), "classic Notepad");
+        assert_eq!(
+            only_text_box(&kids(&[(6, "Edit"), (7, "Edit")])),
+            None,
+            "two fields: no guess"
+        );
+        assert_eq!(only_text_box(&kids(&[(8, "Button")])), None);
     }
 
     #[test]

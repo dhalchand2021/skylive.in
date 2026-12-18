@@ -646,6 +646,44 @@ fn escape_twice_releases_what_the_agent_holds() {
 }
 
 #[test]
+fn escape_twice_still_stops_and_lets_go_when_the_brain_cannot_be_told() {
+    // A hung or vanished brain: the user's own stop must not end as an error.
+    let (mut c, mut brain, h) = drive_session();
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "hold control")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    drop(brain);
+    // The first Esc is a takeover (the agent holds a key): it lets go, and
+    // telling the gone brain fails like any send.
+    assert!(c.on_user_event(esc(1.0)).is_err());
+    assert!(h.held.borrow().is_empty());
+    assert_eq!(c.on_user_event(esc(1.3)).unwrap(), Decision::KillAll);
+    assert!(c.stopped());
+    assert!(
+        c.log
+            .iter()
+            .any(|l| l.starts_with("stopped, but the brain was not told")),
+        "{:?}",
+        c.log
+    );
+}
+
+#[test]
+fn the_stop_buttons_two_escs_stop_the_run_even_when_the_brain_is_gone() {
+    // Stop sends both Escs in one poll. The first is a takeover the gone brain
+    // cannot be told about; it must not hide the second, which stops the run.
+    let (mut c, mut brain, h) = drive_session();
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "hold shift")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    drop(brain);
+    c.set_user_monitor(monitor(vec![vec![esc(1.0), esc(1.2)]]));
+    assert_eq!(c.poll_user().unwrap(), Decision::KillAll);
+    assert!(c.stopped());
+    assert!(h.held.borrow().is_empty());
+    // Stopped: later events tell the brain nothing more.
+    assert_eq!(c.on_user_event(esc(2.0)).unwrap(), Decision::Ignore);
+}
+
+#[test]
 fn a_stop_mid_drag_lets_go_where_the_button_went_down() {
     // Esc twice, a takeover or exit while the agent drags: letting go over
     // whatever the pointer was dragged onto would fire it.
@@ -1041,4 +1079,167 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+/// An accessibility backend that names a focus (as UI Automation does on
+/// Windows) and has no elements.
+struct FocusAx(Option<brain::AxFocus>);
+
+impl freefall_client_core::backend::Accessibility for FocusAx {
+    fn tree(&mut self, _: TargetBinding, _: [f64; 4], _: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        Ok(Vec::new())
+    }
+    fn act(&mut self, _: TargetBinding, _: &AxElement, _: &AxAction) -> Result<&'static str, String> {
+        Err("not in this test".into())
+    }
+    fn focus(&mut self, _: TargetBinding) -> Result<Option<brain::AxFocus>, String> {
+        Ok(self.0.clone())
+    }
+    fn focus_front(&mut self) -> Result<Option<brain::AxFocus>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+#[test]
+fn full_screen_drive_frames_carry_the_front_apps_focus_and_other_modes_none() {
+    let focus_states = |mode: Mode| {
+        let (client_end, brain_end) = mem_pair();
+        let (mut backends, _h) = fakes::backends(None);
+        backends.ax = Box::new(FocusAx(Some(brain::AxFocus {
+            role: "document".into(),
+            title: "Text editor".into(),
+            context: None,
+            after_cmd: None,
+        })));
+        let mut cfg = ClientConfig::new("freefall-test/0.1");
+        cfg.mode = mode;
+        cfg.drive_consent = mode == Mode::Drive;
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut c = Client::new(cfg, client_end, backends);
+        c.start(Duration::from_secs(1)).unwrap();
+        brain.expect("session.create");
+        assert!(c.capture_once().unwrap());
+        drain(&mut brain)
+            .into_iter()
+            .filter(|(k, _)| k == "client.state")
+            .map(|(_, d)| d["ax_focus"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        focus_states(Mode::Drive),
+        [json!({"role": "document", "title": "Text editor"})],
+        "full-screen Drive names the front app's focus"
+    );
+    assert!(
+        focus_states(Mode::DryRun).is_empty(),
+        "nothing acts in full-screen dry-run"
+    );
+}
+
+/// Every event the client sends until it goes quiet.
+fn drain(brain: &mut Brain) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    while let Some(m) = brain.0.recv(Duration::from_millis(20)).unwrap() {
+        if let Incoming::Text(t) = m {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            out.push((v["type"].as_str().unwrap().to_string(), v["data"].clone()));
+        }
+    }
+    out
+}
+
+#[test]
+fn private_frames_carry_the_targets_focus_for_the_safety_gate() {
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, _h) = fakes::backends(Some(APP));
+    let editor = brain::AxFocus {
+        role: "document".into(),
+        title: "Text editor".into(),
+        context: None,
+        after_cmd: None,
+    };
+    backends.ax = Box::new(FocusAx(Some(editor)));
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Background;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: APP,
+        name: "FixtureApp".into(),
+    };
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+
+    assert!(c.capture_once().unwrap());
+    let states: Vec<Value> = drain(&mut brain)
+        .into_iter()
+        .filter(|(k, _)| k == "client.state")
+        .map(|(_, d)| d)
+        .collect();
+    assert_eq!(states.len(), 1, "one report per frame: {states:?}");
+    assert_eq!(
+        states[0]["ax_focus"],
+        json!({"role": "document", "title": "Text editor"})
+    );
+    assert_eq!(
+        states[0]["frontmost_app"],
+        Value::Null,
+        "the fake input knows no front app"
+    );
+
+    // After a command, the report names it, so the brain can tell it is fresh.
+    command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c_000000000001", "line": "wait 0", "frame_seq": 1}]),
+    );
+    assert!(c.capture_once().unwrap());
+    let state = drain(&mut brain)
+        .into_iter()
+        .find(|(k, _)| k == "client.state")
+        .unwrap()
+        .1;
+    assert_eq!(state["ax_focus"]["after_cmd"], json!("c_000000000001"));
+}
+
+#[test]
+fn a_confirmer_answers_for_the_user_and_never_after_escape_twice() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (mut c, mut brain, _h) = session(Mode::Background, true);
+    let asked = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = asked.clone();
+    // The user says yes to the first question and no to the second.
+    let mut answers = vec![true, false].into_iter();
+    c.set_confirmer(Box::new(move |r: &ConfirmRequest| {
+        seen.borrow_mut().push(r.summary.clone());
+        answers.next().unwrap_or(true)
+    }));
+    let ask = |brain: &mut Brain, c: &mut Client<MemTransport>, id: &str| {
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": id, "cmd_id": null, "summary": format!("press return ({id})"), "countdown_s": 60}),
+        );
+        c.pump(T).unwrap();
+        brain.expect("confirm.reply")["approved"].clone()
+    };
+    assert_eq!(ask(&mut brain, &mut c, "k1"), json!(true));
+    assert_eq!(ask(&mut brain, &mut c, "k2"), json!(false));
+
+    // Esc twice: every later confirmation is a no, and the user is not asked.
+    let esc = UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t: 1.0,
+    };
+    let mut once = Some(vec![esc, esc]);
+    c.set_user_monitor(Box::new(move || once.take().unwrap_or_default()));
+    assert_eq!(c.poll_user().unwrap(), Decision::KillAll);
+    while !brain.idle() {} // the stop's own events
+    assert_eq!(ask(&mut brain, &mut c, "k3"), json!(false));
+    assert_eq!(*asked.borrow(), vec!["press return (k1)", "press return (k2)"]);
 }

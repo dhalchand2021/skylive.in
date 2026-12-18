@@ -23,6 +23,8 @@ use freefall_client_core::owner::{self, Place};
 /// How long a brain may take to listen. Its first start can be slow while
 /// Windows scans the files; the Start menu entry waits as long.
 pub const START_WAIT: Duration = Duration::from_secs(60);
+/// [`StartedBrain::start_until`]'s error when it was cancelled.
+pub const CANCELLED: &str = "stopped while the brain was starting";
 /// The most brain output lines kept for an error (the last ones).
 const KEEP_LINES: usize = 200;
 
@@ -73,7 +75,18 @@ pub struct StartedBrain {
 impl StartedBrain {
     /// Start `cmd` and wait up to `wait` for it to listen at `addr`. The
     /// error says why it did not, with what the brain printed.
-    pub fn start(mut cmd: Command, addr: SocketAddr, wait: Duration) -> Result<Self, String> {
+    pub fn start(cmd: Command, addr: SocketAddr, wait: Duration) -> Result<Self, String> {
+        Self::start_until(cmd, addr, wait, &|| false)
+    }
+
+    /// [`start`](Self::start) that gives up, and stops the brain, as soon as
+    /// `cancelled` says so (the tray's Stop while the brain loads).
+    pub fn start_until(
+        mut cmd: Command,
+        addr: SocketAddr,
+        wait: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -106,6 +119,10 @@ impl StartedBrain {
             }
             if listening(addr) {
                 return Ok(brain);
+            }
+            if cancelled() {
+                brain.stop();
+                return Err(CANCELLED.into());
             }
             if start.elapsed() >= wait {
                 brain.stop();
@@ -378,6 +395,17 @@ mod tests {
             "{err}"
         );
         assert!(err.contains("\nbrain: brain python: test"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_start_stops_the_brain_at_once() {
+        let start = Instant::now();
+        let err = StartedBrain::start_until(sh("exec sleep 30"), free_addr(), START_WAIT, &|| true)
+            .err()
+            .unwrap();
+        assert_eq!(err, CANCELLED);
+        assert!(start.elapsed() < Duration::from_secs(10), "stopped, not waited out");
     }
 
     #[cfg(unix)]
