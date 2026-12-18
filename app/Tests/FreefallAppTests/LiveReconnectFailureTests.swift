@@ -1,7 +1,7 @@
 import Foundation
-import FreefallClient
 import Testing
 @testable import FreefallApp
+@testable import FreefallClient
 @testable import FreefallCore
 
 /// Follow-up to the #435 port: a mode change reconnects Live, and if the
@@ -88,4 +88,36 @@ import Testing
     state.wire(s2)
     s2.events.connected(SessionCreated(session: "s2"))
     #expect(state.pendingText.isEmpty && state.draft.isEmpty)
+}
+
+/// Two Asks queued while still connecting, then a mode switch: neither may
+/// run under the new mode and neither may be lost — the earliest returns to
+/// the draft, the second stays mode-locked in the queue (#1837 review).
+@MainActor @Test func twoQueuedAsksFromAnotherModeLoseNeither() {
+    let state = onboardingState()
+    state.quietSessions = true  // typed asks skip the permission preflight
+    state.recordReadiness = { _ in }
+    state.provider = "Local"
+    state.model = "qwen2.5vl:7b"
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+    state.driveConsent = true
+    state.mode = .dryRun
+    state.status = .connecting  // connecting: asks queue instead of calling connect()
+
+    state.ask("open Notes")    // A
+    state.ask("scroll down")   // B — both stamped Dry run
+    #expect(state.pendingText.map(\.text) == ["open Notes", "scroll down"])
+
+    state.mode = .drive        // the switch before the session opened
+    let s = ClientSession(config: SessionConfig())
+    var sent = 0
+    s.connection.sentTap = { if $0.type == EventType.inputTextAppend { sent += 1 } }
+    state.session = s
+    state.wire(s)
+    s.events.connected(SessionCreated(session: "s1"))
+
+    #expect(sent == 0)  // neither ran under Drive
+    #expect(state.draft == "open Notes")            // A editable again
+    #expect(state.pendingText.map(\.text) == ["scroll down"])  // B mode-locked
+    #expect(state.pendingText.first?.mode == InputMode.dryRun.rawValue)
 }

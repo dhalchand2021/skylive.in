@@ -990,10 +990,11 @@ final class AppState: ObservableObject {
                     held.append(p)
                 }
             }
-            // Queued under another mode: back to the Ask field to be
-            // resubmitted deliberately — never auto-run stronger (#1837).
-            if let last = held.last {
-                if self.draft.isEmpty { self.draft = last.text } else { self.pendingText.append(contentsOf: held) }
+            // Queued under another mode: the earliest returns to the Ask
+            // field to be resubmitted deliberately, the rest stay queued
+            // mode-locked — never auto-run stronger (#1837).
+            for p in held {
+                if self.draft.isEmpty && self.pendingText.isEmpty { self.draft = p.text } else { self.pendingText.append(p) }
             }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
