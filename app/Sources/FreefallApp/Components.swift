@@ -32,6 +32,7 @@ struct Keycap: View {
 
 /// Dry-run | Background | Drive | Guide, styled like the mock (white selected segment on a sunken track).
 struct ModeSegments: View {
+    var language: InterfaceLanguage = .english
     @Binding var mode: InputMode
     var driveAllowed: Bool
     var body: some View {
@@ -39,7 +40,7 @@ struct ModeSegments: View {
             ForEach(InputMode.allCases, id: \.self) { m in
                 let disabled = m == .drive && !driveAllowed
                 Button { if !disabled { mode = m } } label: {
-                    Text(m.title)
+                    Text(language.text(m.title))
                         .font(.system(size: 12, weight: mode == m ? .semibold : .regular))
                         .foregroundStyle(disabled ? P.ink3 : P.ink)
                         .frame(maxWidth: .infinity)
@@ -53,8 +54,8 @@ struct ModeSegments: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
-                .accessibilityLabel(m.title)
+                .help(disabled ? "Turn on Allow Drive mode in Settings first" : language.text(m.note))
+                .accessibilityLabel(language.text(m.title))
                 .accessibilityAddTraits(mode == m ? .isSelected : [])
             }
         }
