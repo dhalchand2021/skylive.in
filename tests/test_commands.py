@@ -90,3 +90,43 @@ def test_code_fences_and_flush():
     out = parse_all(text)
     assert [c.verb for c in out] == ["click", "press", "done"]
     assert [c.index for c in out] == [0, 1, 2]
+
+
+def test_a_second_command_on_the_same_line_is_rejected():
+    # Only the first command used to run while logs showed the whole line.
+    for line in (
+        "move 100 200 click 300 400",
+        "double 1 2 3",
+        "click 300 400 click 10 20",
+        "drag 1 2 3 4 press return",
+        "scroll 1 2 0 300 wait 500",
+        "inspect 1 2 30 40 50",
+        "copy 1 2 30 40 click 1 2",
+        "wait 500 click 10 20",
+        "press enter tab",
+        "press command shift t",
+        "hold shift click 10 20",
+        "release all press return",
+        "hold mouse left move 10 20",
+        'type "hello" press enter',
+        'done "summary";',
+        'task add "x" press return',
+    ):
+        p = parse_line(line)
+        assert isinstance(p, Rejected), line
+        assert "one command per line" in p.reason, (line, p.reason)
+    # Documented and lenient forms still parse.
+    assert cmd("press cmd+shift+t").args == {"keys": ["cmd", "shift", "t"]}
+    assert cmd("press cmd + l").args == {"keys": ["cmd", "l"]}
+    assert cmd("click 5 6 right x2").args["count"] == 2
+    assert cmd("wait 500 ms").args == {"ms": 500}
+    assert cmd("hold mouse right").args["button"] == "right"
+    assert cmd("say 'it's fine'").args == {"text": "it's fine"}
+    assert cmd("say don't stop").args == {"text": "don't stop"}
+    assert cmd('type: "x"').args == {"text": "x"}
+    assert cmd(r'type "say \"hi\" now"').args == {"text": 'say "hi" now'}
+    assert parse_line("Press Enter to submit the form") is None
+    assert isinstance(parse_line("Move 100 200 click 300 400"), Rejected)
+    assert isinstance(parse_line("Wait 500 click 10 20"), Rejected)
+    assert cmd("Press Enter").args == {"keys": ["return"]}
+    assert parse_line('Type "x" into the box') is None

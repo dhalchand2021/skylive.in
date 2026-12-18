@@ -261,6 +261,24 @@ fn unterminated_quote(text: &str) -> bool {
     true
 }
 
+/// `_text_after_quote`: a quote that closes before the end of the text
+/// (`"hello" press enter`).
+fn text_after_quote(text: &str) -> bool {
+    let s = strip(text);
+    let c: Vec<char> = s.chars().collect();
+    !c.is_empty() && (c[0] == '"' || c[0] == '\'') && !unterminated_quote(s) && c[c.len() - 1] != c[0]
+}
+
+/// `_extra`: why a line that goes on after a complete command is refused.
+fn extra(tokens: &[&str]) -> String {
+    format!(
+        "unexpected {} after the command; write one command per line",
+        repr(&tokens.join(" "))
+    )
+}
+
+const EXTRA_QUOTED: &str = "text after the closing quote; write one command per line";
+
 fn clean(line: &str) -> String {
     let s: String = line
         .chars()
@@ -538,6 +556,9 @@ pub fn parse_line(
         if unterminated_quote(&rest) {
             return bad("unterminated quoted string".into());
         }
+        if text_after_quote(&rest) {
+            return bad(EXTRA_QUOTED.into());
+        }
         let t = unquote(&rest);
         if verb == "type" && t.is_empty() {
             return bad("type needs text".into());
@@ -566,6 +587,15 @@ pub fn parse_line(
     let tokens: Vec<&str> = r.sep.split(&rest).into_iter().filter(|t| !t.is_empty()).collect();
     let first_is_num = tokens.first().is_some_and(|t| starts_with_num(t));
     let cmd = |verb: &str, a: Map<String, Value>| Some(Parsed::Command(Command::new(verb, a, raw, index)));
+    // "Press Enter to submit the form" is prose, like "Type the query...";
+    // a line with numbers ("Move 10 20 click 30 40") is a command.
+    let more = |t: &[&str]| {
+        if ["press", "hold", "release"].contains(&verb.as_str()) && first_upper(&verb_word) {
+            None
+        } else {
+            bad(extra(t))
+        }
+    };
 
     match verb.as_str() {
         "move" | "double" => {
@@ -576,6 +606,9 @@ pub fn parse_line(
                     None
                 };
             };
+            if tokens.len() > 2 {
+                return more(&tokens[2..]);
+            }
             if !bounds.contains(xy[0], xy[1]) {
                 return bad(format!("point {},{} outside screenshot", xy[0], xy[1]));
             }
@@ -598,12 +631,15 @@ pub fn parse_line(
                 "left".to_string()
             };
             let mut count = 1;
-            for t in &tokens[2..] {
+            for (i, t) in tokens.iter().enumerate().skip(2) {
                 let tl = lower(t);
                 if ["left", "right", "middle"].contains(&tl.as_str()) {
                     button = tl;
                 } else if r.click_count.is_full(&tl) {
                     count = text::int(suffix(&tl, 1)).unwrap_or(0);
+                } else if VERBS.contains(&alias(&tl).as_str()) || draw::is_draw_verb(&alias(&tl)) {
+                    let first = tokens.iter().position(|x| x == t).unwrap_or(i);
+                    return more(&tokens[first..]);
                 } else {
                     return bad(format!("unknown click option {}", repr(t)));
                 }
@@ -620,6 +656,9 @@ pub fn parse_line(
             let Some(v) = nums(&tokens, 4) else {
                 return bad("drag needs X1 Y1 X2 Y2".into());
             };
+            if tokens.len() > 4 {
+                return more(&tokens[4..]);
+            }
             if !(bounds.contains(v[0], v[1]) && bounds.contains(v[2], v[3])) {
                 return bad("drag point outside screenshot".into());
             }
@@ -629,6 +668,9 @@ pub fn parse_line(
             let Some(v) = nums(&tokens, 4) else {
                 return bad("scroll needs X Y DX DY".into());
             };
+            if tokens.len() > 4 {
+                return more(&tokens[4..]);
+            }
             if !bounds.contains(v[0], v[1]) {
                 return bad("scroll point outside screenshot".into());
             }
@@ -638,6 +680,9 @@ pub fn parse_line(
             let Some(v) = nums(&tokens, 4) else {
                 return bad("inspect needs X Y W H".into());
             };
+            if tokens.len() > 4 {
+                return more(&tokens[4..]);
+            }
             if v[2] <= 0 || v[3] <= 0 {
                 return bad("inspect needs positive W H".into());
             }
@@ -647,6 +692,9 @@ pub fn parse_line(
             let Some(v) = nums(&tokens, 4) else {
                 return bad("copy needs X Y W H".into());
             };
+            if tokens.len() > 4 {
+                return more(&tokens[4..]);
+            }
             if v[2] < MIN_COPY_PX || v[3] < MIN_COPY_PX {
                 return bad(format!("copy needs W and H of at least {MIN_COPY_PX}"));
             }
@@ -665,6 +713,7 @@ pub fn parse_line(
                 parse_combo(tokens[0], windows_keys)
             };
             match combo {
+                Some(_) if !rest.contains('+') && tokens.len() > 1 => more(&tokens[1..]),
                 Some(keys) => cmd("press", args! {"keys" => keys}),
                 None => bad(format!("unknown key in {}", repr(&rest))),
             }
@@ -678,9 +727,16 @@ pub fn parse_line(
                 if !["left", "right", "middle"].contains(&button.as_str()) {
                     return bad(format!("unknown mouse button {}", repr(tokens[1])));
                 }
+                if tokens.len() > 2 {
+                    return more(&tokens[2..]);
+                }
                 return cmd(&verb, args! {"key" => "mouse", "button" => button, "modifier" => false});
             }
-            match normalize_key(tokens[0], windows_keys) {
+            let key = normalize_key(tokens[0], windows_keys);
+            if tokens.len() > 1 && (key.is_some() || lower(tokens[0]) == "all") {
+                return more(&tokens[1..]);
+            }
+            match key {
                 Some(key) => {
                     let m = is_modifier(&key);
                     cmd(&verb, args! {"key" => key, "modifier" => m})
@@ -693,6 +749,9 @@ pub fn parse_line(
             let Some(v) = nums(&tokens, 1) else {
                 return bad("wait needs MS".into());
             };
+            if tokens.len() > 1 && !(tokens.len() == 2 && lower(tokens[1]) == "ms") {
+                return more(&tokens[1..]);
+            }
             if !(0..=MAX_WAIT_MS).contains(&v[0]) {
                 return bad(format!("wait must be 0-{MAX_WAIT_MS} ms"));
             }
@@ -704,6 +763,9 @@ pub fn parse_line(
             if sub == "add" {
                 if unterminated_quote(tail) {
                     return bad("unterminated quoted string".into());
+                }
+                if text_after_quote(tail) {
+                    return bad(EXTRA_QUOTED.into());
                 }
                 let t = unquote(tail);
                 if t.is_empty() {
