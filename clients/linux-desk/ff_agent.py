@@ -14,13 +14,18 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import os
 import re
 import tempfile
+import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import ff_gate
+import ff_llm
 from ff_desktop import DesktopError, combo_keysyms, is_assistant, is_terminal
 
 FRAME_WIDTH = 1280
@@ -32,6 +37,7 @@ ACTIONS = {
     "key",
     "scroll",
     "drag",
+    "draw",
     "move",
     "open",
     "wait",
@@ -40,49 +46,78 @@ ACTIONS = {
     "fail",
 }
 TERMINAL_STATUS = {"done", "ask", "fail"}
-MAX_BATCH = 6
+MAX_BATCH = 12
 
 AGENT_PROMPT = """You operate a Linux GNOME desktop with mouse and keyboard to finish the user's task.
 Each turn you get the task, what you did so far, the open windows and a fresh screenshot WIDTHxHEIGHT given below.
 Coordinates are pixels in THAT screenshot: x from the left edge, y from the top. Click the CENTER of the element.
 
-Reply with JSON {"screen": "...", "actions": [ ... ]}. "screen" FIRST: in under 30 words, what the screenshot
+Reply with JSON {"screen": "...", "actions": [ ... ]}. "screen" FIRST: in under 15 words, what the screenshot
 shows that matters now (which window/dialog is in front, what is selected or filled in, what changed since your
-last step). Then "actions": usually ONE action, or a short batch (max 6) only when you are sure of every
-step without looking again, e.g. click a field, type, press enter. Each action is one of:
-  {"action":"click","x":X,"y":Y,"target":"Save button"}  also "double_click", "right_click"; ALWAYS name
-                                            the target (its visible label/role) so the click can be checked
+last step). On a task with several parts also "progress": what is finished and what is left, it is your only memory.
+Only when the user just said something to you, or the task asks you to tell things as you go: "say", one short
+spoken sentence to the user. Then "actions": EVERYTHING you can already be
+sure of, in one go (up to 12): each look costs the user 5 seconds. A whole visible form (click the first field, type,
+key tab, type ...), save with name, several strokes. Stop the batch where you must see the result first (a menu, dialog or page
+that opens somewhere unknown). Each action is one of:
+  {"action":"click","target":"Save button","x":X,"y":Y}  also "double_click", "right_click"; ALWAYS name
+                                            the target (its visible label/role) so the click can be checked.
+                                            "hold":"ctrl" or "shift" to select several items
   {"action":"type","text":"..."}            types into the focused field; "\\n" presses Enter
   {"action":"key","keys":"ctrl+s"}          shortcuts: ctrl+l, ctrl+t, enter, esc, tab, alt+left, ctrl+a ...
   {"action":"scroll","x":X,"y":Y,"amount":N} N>0 scrolls down, N<0 up, in wheel notches (3-10 typical)
   {"action":"drag","x1":X,"y1":Y,"x2":X,"y2":Y}
-  {"action":"open","app":"firefox"}         launch or focus an app by name
+  {"action":"draw","points":[X,Y,X,Y,...],"curve":true}  one stroke with the mouse held down through all points;
+                                            curve true = a round line through them (a circle: 8 points, first = last)
+  {"action":"open","app":"firefox"}         launch or focus an app by name; also opens a file or folder by its full path
+                                            ("/home/u/Documents/a.txt") and a web page by its address: the fastest way in
   {"action":"wait","ms":800}                when something is still loading
-  {"action":"done","summary":"what is now true on screen"}
-  {"action":"ask","question":"..."}         STOP and ask before sending a message/email/post, buying or paying,
-                                            deleting anything, or entering passwords; also when the task is unclear
+  {"action":"done","summary":"..."}          the result for the user in one short spoken sentence, nothing about the screen
+  {"action":"ask","question":"..."}         STOP and ask: only when something the task did NOT ask for would be sent,
+                                            posted, bought, paid, deleted or signed in to, or it cannot be understood
   {"action":"fail","reason":"..."}          only after real attempts, say what blocks you
+If a short video comes before the screenshot, it shows what happened since your last look: read messages that came
+and went there (errors, "saved", warnings). The screenshot after it is NOW; take coordinates only from that.
+What the user says while you work outranks the task: follow the newest wish, keep the parts that still hold.
 Rules:
 - Look at the screenshot before acting; never assume a click worked: the next screenshot shows the result.
 - Prefer keyboard shortcuts and typing (ctrl+l then a URL in browsers, a search box) over many clicks.
-- Before typing, make sure the right field is focused (click it first).
-- If the screen did not change after your action, try something different, do not repeat it.
+- Before typing, make sure the right field is focused (click it first). A new empty document and the Name field of a
+  save dialog already have the keyboard: type at once, no click.
+- If the screen did not change after your action, try it once more at most (a new page can miss the first click), then
+  something different.
 - Say done only when the screenshot SHOWS the task finished (file saved, page loaded, message visible).
 - Never type into a terminal. Never close or touch windows the task does not need.
+- A task about a file or folder: open THAT path directly, never the Files app first. A value already in a field: click
+  it, ctrl+a, type the new one, tab.
 - To start an app use the open action (never the overview or app grid). It reports the window that appeared.
 - One task at a time per window: finish every part the task names (e.g. SAVE after editing) before done.
 GNOME know-how:
 - Text Editor: ctrl+n new document, ctrl+h find and replace (the find field already has the keyboard, do NOT click
   it: in one batch ctrl+h, ctrl+a, type the find text, tab, ctrl+a, type the new text; look, then click
   "Replace All"), ctrl+s save, ctrl+shift+s save as. An unsaved document shows a dot or * in its title.
-- Save dialogs: the Name field is at the top and already selected: ctrl+a, type the name, press enter. The dialog
-  usually opens in the home folder already; only if the task names ANOTHER folder, click that folder first (a
-  click on an item that is already selected changes nothing - that is not an error). If asked to replace, confirm.
-- Files: type a file's name to select it, F2 renames the selection (ctrl+a, type the new name, enter),
-  ctrl+shift+n makes a new folder (type its name, enter), ctrl+l types a path.
+- Save and open dialogs: never click through folders. The Name field already has the keyboard: in one batch ctrl+a and
+  type the FULL path, e.g. "/home/u/Documents/list.txt\\n" (the home folder is given below; saving a new document:
+  ctrl+s, ctrl+a, the path in ONE batch). If asked to replace an existing file, confirm.
+- Files: type a file's name to select it, F2 renames the selection: one batch f2, ctrl+a, full new name, enter;
+  ctrl+shift+n makes a new folder (type its name, enter), ctrl+l types a path. Several files at once: ctrl+s selects
+  by pattern ("invoice*", enter), or click with hold ctrl. Move them: ctrl+x, open the other folder, ctrl+v.
+- Web forms: click only the FIRST field, then go on with tab, all in one batch: type, tab, type, tab ... Clicking from
+  field to field loses text, because an open suggestion or dropdown list swallows the next click. A dropdown reached
+  with tab: type the option's name, then tab. A checkbox reached with tab: key space. Look at the filled form before you
+  send it.
 - Firefox: ctrl+l focuses the address bar; type a URL or search words and press enter. Close first-run popups.
 - Icon without a label and not sure which it is? "move" onto it and look: a tooltip with its name appears.
-- Drawing / paint apps: pick a tool in the left toolbar, then DRAG on the white canvas to draw; ctrl+s saves.
+- Drawing (paint app): it starts ready, with the Shape tool set to "free shape, filled". NEVER open "Shape options".
+  Stay with the Shape tool for roof, walls, sun, every solid part: one draw action around its outline (last point =
+  first point) gives a SOLID shape in the current colour, at once, no wait after it. Corners straight: no curve. Round
+  (sun, head, wheel): 8 points on the circle with curve true. The Pencil tool only draws thin lines: arms, rays, window
+  bars, as the last parts.
+  Colour: click the first colour square at the bottom left, click a colour in the palette, press key esc (a click beside
+  the palette does not close it well): one batch once you know where the palette is. Give parts that touch different
+  colours. Plan first, in "progress": every part with its colour, place and size, background and big
+  parts first, parts that belong together touching, the rest spread out with space between; fill the canvas. One batch
+  per colour: colour, then all its strokes. ctrl+z undoes a bad stroke.
 - Calculator: type the expression and press enter; the result shows at the top. Never click its number keys.
 - If the task describes a slow way (press this key, then that button) and typing or a shortcut gives the same
   result, use the fast way: the result counts, not the route."""
@@ -90,36 +125,50 @@ GNOME know-how:
 
 _NUM = {"type": "number"}
 _STR = {"type": "string"}
+
+
+def _shape(kinds: str, need: dict, may: dict | None = None) -> dict:
+    return {
+        "type": "object",
+        "properties": {"action": {"type": "string", "enum": kinds.split()}, **need, **(may or {})},
+        "required": ["action", *need],
+        "additionalProperties": False,
+    }
+
+
 STEP_SCHEMA = {
     "type": "object",
     "properties": {
-        "screen": {"type": "string", "maxLength": 300},
+        "screen": {"type": "string", "maxLength": 160},
+        "progress": {"type": "string", "maxLength": 400},
+        "say": {"type": "string", "maxLength": 200},
         "actions": {
             "type": "array",
             "minItems": 1,
             "maxItems": MAX_BATCH,
             "items": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": sorted(ACTIONS)},
-                    "target": _STR,
-                    "x": _NUM,
-                    "y": _NUM,
-                    "x1": _NUM,
-                    "y1": _NUM,
-                    "x2": _NUM,
-                    "y2": _NUM,
-                    "amount": _NUM,
-                    "count": _NUM,
-                    "ms": _NUM,
-                    "text": _STR,
-                    "keys": _STR,
-                    "app": _STR,
-                    "summary": _STR,
-                    "question": _STR,
-                    "reason": _STR,
-                },
-                "required": ["action"],
+                "anyOf": [
+                    _shape(
+                        "click double_click right_click",
+                        {"target": _STR, "x": _NUM, "y": _NUM},
+                        {"count": _NUM, "hold": {"type": "string", "enum": ["ctrl", "shift", "alt", "ctrl+shift"]}},
+                    ),
+                    _shape("type", {"text": _STR}),
+                    _shape("key", {"keys": _STR}),
+                    _shape("open", {"app": _STR}),
+                    _shape("scroll", {"x": _NUM, "y": _NUM, "amount": _NUM}),
+                    _shape("move", {"x": _NUM, "y": _NUM}),
+                    _shape("drag", {"x1": _NUM, "y1": _NUM, "x2": _NUM, "y2": _NUM}),
+                    _shape(
+                        "draw",
+                        {"points": {"type": "array", "items": _NUM, "minItems": 4, "maxItems": 80}},
+                        {"curve": {"type": "boolean"}},
+                    ),
+                    _shape("wait", {"ms": _NUM}),
+                    _shape("done", {"summary": _STR}),
+                    _shape("ask", {"question": _STR}),
+                    _shape("fail", {"reason": _STR}),
+                ]
             },
         },
     },
@@ -158,15 +207,57 @@ def _thumb(img) -> bytes:
 
 def changed(a: bytes, b: bytes, level: int = 24, pixels: int = 6) -> bool:
     """More than `pixels` thumbnail pixels moved by more than `level` (a blinking caret is ~3)."""
+    if a == b:
+        return False
     if len(a) != len(b):
         return True
-    n = 0
-    for x, y in zip(a, b):
-        if abs(x - y) > level:
-            n += 1
-            if n > pixels:
-                return True
-    return False
+    from PIL import Image, ImageChops
+
+    diff = ImageChops.difference(Image.frombytes("L", (len(a), 1), a), Image.frombytes("L", (len(b), 1), b))
+    return sum(diff.histogram()[level + 1 :]) > pixels
+
+
+def step_key(acts: list[dict]) -> str:
+    """The same step again: clicks count as equal when they land close together."""
+    return json.dumps(
+        [
+            {
+                k: (
+                    round(float(v) / DEAD_RADIUS)
+                    if k in ("x", "y", "x1", "y1", "x2", "y2") and isinstance(v, (int, float))
+                    else v
+                )
+                for k, v in a.items()
+                if k not in ("reason", "target")
+            }
+            for a in acts
+        ],
+        sort_keys=True,
+    )
+
+
+def smooth(points: list, every: float = 6.0) -> list:
+    """A round line through all points (Catmull-Rom), closed if it ends where it began."""
+    if len(points) < 3:
+        return points
+    ring = points[0] == points[-1]
+    around = [points[-2] if ring else points[0], *points, points[1] if ring else points[-1]]
+    out = [points[0]]
+    for a, b, c, d in zip(around, around[1:], around[2:], around[3:]):
+        n = max(1, round(math.dist(b, c) / every))
+        for t in (i / n for i in range(1, n)):
+            out.append(
+                tuple(
+                    round(
+                        0.5
+                        * (2 * q + (r - p) * t + (2 * p - 5 * q + 4 * r - s) * t * t + (3 * q - p - 3 * r + s) * t**3),
+                        1,
+                    )
+                    for p, q, r, s in zip(a, b, c, d)
+                )
+            )
+        out.append(c)
+    return out
 
 
 ALIASES = {
@@ -207,11 +298,11 @@ def normalize(a: dict) -> dict:
     return a
 
 
-def parse_screen(text: str) -> str:
+def parse_field(text: str, name: str = "screen") -> str:
     try:
         raw = (text or "").strip()
         obj, _ = json.JSONDecoder().raw_decode(raw[raw.find("{") :])
-        return str(obj.get("screen") or "")[:300] if isinstance(obj, dict) else ""
+        return str(obj.get(name) or "")[:400] if isinstance(obj, dict) else ""
     except ValueError:
         return ""
 
@@ -235,35 +326,45 @@ def parse_actions(text: str) -> list[dict]:
     return acts
 
 
-def http_chat(cfg: dict):
-    """chat(messages) -> text, against any OpenAI-compatible vision model."""
-    import urllib.request
+def http_chat(cfg: dict, cancel=lambda: False):
+    """chat(messages) -> text, against any OpenAI-compatible vision model. Interrupted when cancel()."""
 
     def chat(messages: list, temperature: float = 0.0, schema: dict | None = None, think: bool = False) -> str:
+        think = think and bool(cfg.get("thinking", False))  # off in the settings = off, however hard the step is
         body = {
             "model": cfg["chat_model"],
             "messages": messages,
-            "max_tokens": 2500 if think else int(cfg.get("agent_max_tokens", 600)),
+            "max_tokens": 2500 if think else int(cfg.get("agent_max_tokens", 1500)),
             "temperature": temperature,
             "chat_template_kwargs": {"enable_thinking": think, "thinking": think},
         }
         if schema:  # vLLM structured output: the reply is valid JSON of this shape, never prose
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "reply", "schema": schema}}
-        req = urllib.request.Request(cfg["chat_url"], json.dumps(body).encode(), {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=float(cfg.get("chat_timeout_seconds", 90))) as resp:
-            data = json.load(resp)
-        return ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        return ff_llm.complete(cfg["chat_url"], body, idle=float(cfg.get("chat_timeout_seconds", 90)), cancel=cancel)[
+            "content"
+        ]
 
     return chat
 
 
 CLICKS = {"click", "double_click", "right_click"}
+TERMINALS = re.compile(r"\b(terminal|konsole|xterm|ptyxis|bash|shell|console)\b", re.I)
+HOLD = {"ctrl": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9}
+LATE = 2.5  # s more for a screen that shows nothing yet: a page that loads, an app that starts
+CLOSING = 0.7  # s from Enter or a click until a dialog it closes is gone (filmed: 0.52-0.55 in GTK 3 and 4)
 KEY_PAUSE = 0.3  # s between a click/shortcut and typing: it may have opened the window or field to type in
+CIRCLES = 3  # the same step on the same screen this often: say so; twice this often: stop
+CLIP_FRAMES, CLIP_WIDTH = 8, 640  # what happened since the last look; a still frame alone misses what came and went
 DEAD_RADIUS = 25  # frame px: a "new" click this close to a dead one is the same click
 
 
-def is_dead(a: dict, dead: list[dict]) -> bool:
-    """True if this action already ran on the current screen and changed nothing."""
+def is_dead(a: dict, steps: list[list[dict]]) -> bool:
+    """True if this action ran in two steps on the current screen and changed nothing. Once is no proof: a fresh web page
+    or window swallows its first click (a benchmark run)."""
+    return sum(_in_step(a, step) for step in steps) >= 2
+
+
+def _in_step(a: dict, dead: list[dict]) -> bool:
     kind = a["action"]
     for d in dead:
         if kind in CLICKS and d["action"] in CLICKS:
@@ -285,6 +386,30 @@ def is_dead(a: dict, dead: list[dict]) -> bool:
     return False
 
 
+def changed_files(since: float, home: Path | None = None, most: int = 8, budget: float = 0.15) -> list[str]:
+    """Files under the home folder written, renamed or moved since then, newest first: what the disk says, not the screen."""
+    home = home or Path.home()
+    found, todo, end = [], [(str(home), 0)], time.monotonic() + budget
+    while todo and time.monotonic() < end:
+        folder, depth = todo.pop(0)
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for e in entries:
+            if e.name.startswith((".", "snap")) or e.is_symlink():
+                continue
+            try:
+                if e.is_dir():
+                    if depth < 3 and e.name != "node_modules":
+                        todo.append((e.path, depth + 1))
+                elif (at := e.stat().st_ctime) >= since:
+                    found.append((at, "~" + e.path[len(str(home)) :]))
+            except OSError:
+                continue
+    return [name for _at, name in sorted(found, reverse=True)[:most]]
+
+
 class Agent:
     def __init__(
         self,
@@ -293,8 +418,8 @@ class Agent:
         sleep=time.sleep,
         clock=time.monotonic,
         open_app=None,
-        max_steps: int = 40,
-        max_seconds: float = 300.0,
+        max_steps: int | None = None,
+        max_seconds: float | None = None,
         settle_max: float = 1.5,
         on_step=None,
         verify: bool = True,
@@ -303,6 +428,12 @@ class Agent:
         hold=None,
         should_stop=None,
         gate=None,
+        inbox=None,
+        on_say=None,
+        clip: bool = False,
+        film_every: float = 0.0,
+        background: str = "",
+        late: float = LATE,
     ):
         self.call, self.chat, self.sleep, self.clock = call, chat, sleep, clock
         self.open_app = open_app
@@ -319,6 +450,16 @@ class Agent:
         self.geo: dict | None = None
         self.last_act: float | None = None
         self.last_kind = ""
+        self.inbox, self.said, self.on_say = inbox or ff_llm.Inbox(), [], on_say  # what the user says meanwhile
+        self.clip, self.film_every = clip, film_every
+        self.late = late
+        self.shape_told = False
+        self.may_close = False  # the last action was Enter or a click: a dialog may be about to close
+        self.began = time.time()
+        self.background = background  # the conversation before this task
+        self.progress = ""  # the model's own note: what is finished, what is left
+        self._film: list[tuple[bytes, str]] = []  # (thumbnail, small JPEG) of every change since the last decision
+        self._camera_lock = threading.Lock()
 
     # ---- seeing ----------------------------------------------------------------------------------------
     def grab(self) -> Frame:
@@ -336,6 +477,8 @@ class Agent:
         except OSError:
             pass
         digest = _thumb(img)
+        if self.clip:
+            self._keep(img, digest)
         full = img
         if img.width > FRAME_WIDTH:
             img = img.resize((FRAME_WIDTH, round(img.height * FRAME_WIDTH / img.width)), Image.LANCZOS)
@@ -351,14 +494,59 @@ class Agent:
             full=full,
         )
 
+    def _keep(self, img, digest: bytes) -> None:
+        with self._camera_lock:
+            if self._film and not changed(self._film[-1][0], digest):
+                return
+            from PIL import Image
+
+            buf = io.BytesIO()
+            img.convert("RGB").resize((CLIP_WIDTH, round(img.height * CLIP_WIDTH / img.width)), Image.BILINEAR).save(
+                buf, "JPEG", quality=75
+            )
+            self._film.append((digest, base64.b64encode(buf.getvalue()).decode()))
+            if len(self._film) > 8 * CLIP_FRAMES:
+                self._film = self._film[::2] + self._film[-1:]
+
+    def film(self) -> None:
+        """One more look for the clip."""
+        shot = f"{self.shot}.film.png"
+        if self.call("Screenshot", shot):
+            from PIL import Image
+
+            with open(shot, "rb") as fh:
+                img = Image.open(io.BytesIO(fh.read()))
+                img.load()
+            os.unlink(shot)
+            self._keep(img, _thumb(img))
+
+    def _roll(self, over: threading.Event) -> None:
+        while not over.wait(self.film_every):
+            try:
+                self.film()
+            except (DesktopError, OSError):
+                pass  # the loop itself notices when the desktop is gone
+
+    def _clip(self) -> str:
+        """The film since the last decision as one video, "" when nothing happened."""
+        with self._camera_lock:
+            shots, self._film = [jpg for _, jpg in self._film], self._film[-1:]
+        if not self.clip or len(shots) < 2:
+            return ""
+        if len(shots) > CLIP_FRAMES:
+            shots = [shots[round(i * (len(shots) - 1) / (CLIP_FRAMES - 1))] for i in range(CLIP_FRAMES)]
+        return "data:video/jpeg;base64," + ",".join(shots)
+
     def settle(self, frame: Frame) -> Frame:
         """Watch the screen (~8 fps) until two frames in a row match or settle_max passes: the model decides
-        on the finished result of its action, never on a half-drawn one."""
+        on the finished result of its action, never on a half-drawn one. After Enter or a click a dialog stands still
+        for a moment before it closes, so a quiet screen counts only once that has passed."""
+        quiet_from = (self.last_act or 0.0) + (CLOSING if self.may_close else 0.0)
         deadline = self.clock() + self.settle_max
         while self.clock() < deadline:
             self.sleep(0.12)
             nxt = self.grab()
-            if not changed(frame.digest, nxt.digest):
+            if not changed(frame.digest, nxt.digest) and self.clock() >= quiet_from:
                 return nxt
             frame = nxt
         return frame
@@ -371,16 +559,40 @@ class Agent:
             return []
         return [w for w in wins if not is_assistant(w)] if isinstance(wins, list) else []
 
-    def _wait_window(self, before: set) -> dict | None:
-        """An app counts as open when its window exists (a launched process alone proves nothing)."""
-        deadline = self.clock() + self.open_wait
+    def _wait_window(self, before: list, what: str) -> tuple[str, dict | None]:
+        """An app counts as open when its window exists (a launched process alone proves nothing). One that was already
+        there comes to the front, or shows the new page or file in its title."""
+        ids, looks = (
+            {w.get("id") for w in before},
+            {(w.get("id"), w.get("title"), bool(w.get("focus"))) for w in before},
+        )
+        there = re.sub(r"[^a-z]", "", what.lower())
+
+        def here(w):
+            return bool(there) and (
+                there in (n := re.sub(r"[^a-z]", "", str(w.get("app_name")).lower())) or bool(n) and n in there
+            )
+
+        started, raised = self.clock(), False
         while True:
-            new = [w for w in self._wins() if w.get("id") not in before]
+            wins = self._wins()
+            new = [w for w in wins if w.get("id") not in ids]
             if new:
-                return next((w for w in new if w.get("focus")), new[0])
-            if self.clock() >= deadline:
-                return None
-            self.sleep(0.3)
+                return "window appeared", next((w for w in new if w.get("focus")), new[0])
+            front = next((w for w in wins if w.get("focus")), None)
+            if front and (front.get("id"), front.get("title"), True) not in looks:
+                return "now in front", front
+            waited = self.clock() - started
+            behind = next((w for w in wins if not w.get("focus") and here(w)), None)
+            if behind and waited >= 1.0 and not raised:  # some apps only say "is ready" and stay behind
+                raised = True
+                self.call("Activate", behind["id"])
+                continue
+            if front and here(front) and waited >= min(2.0, self.open_wait):
+                return "it was already open, in front", front
+            if waited >= self.open_wait:
+                return "", None
+            self.sleep(0.2)
 
     def _focused(self) -> dict | None:
         wins = self.call("List")
@@ -398,7 +610,7 @@ class Agent:
     def _refined(self, frame: Frame, a: dict, x: float, y: float) -> tuple[float, float]:
         """Zoomed second look: crop 640x360 full-res pixels around the point, show it 2x, ask for the target again.
         Fixes the small misses (a link 140 px off) that cost whole steps. Keeps the point if not found."""
-        target = str(a.get("target") or a.get("text") or "").strip()  # under the schema it sometimes uses "text"
+        target = str(a.get("target") or a.get("text") or a.get("summary") or a.get("reason") or "").strip()
         full = frame.full
         if not (self.refine and target and full is not None):
             return x, y
@@ -467,7 +679,7 @@ class Agent:
                 raise AgentError(
                     "keyboard focus is on the FreeFall window itself: click the field you want to type in first"
                 )
-        if self.gate is not None and kind in ("type", "key", "drag", *CLICKS):
+        if self.gate is not None and kind in ("type", "key", "drag", "draw", *CLICKS):
             self.gate.check(a, self._focused(), self.task)
         if (
             kind in ("type", "key")
@@ -478,12 +690,28 @@ class Agent:
             if left > 0:
                 self.sleep(left)
         if kind in ("click", "double_click", "right_click"):
+            if (
+                "shape options" in str(a.get("target")).lower()
+                and not self.shape_told
+                and "drawing" in str((self._focused() or {}).get("wm_class")).lower()
+            ):
+                self.shape_told = True
+                raise AgentError(
+                    "not needed: a free, filled shape is already set. Use the draw action on the canvas now; other "
+                    "settings there break it"
+                )
             x, y = self._refined(frame, a, *self._xy(frame, a))
             button = (
                 3 if kind == "right_click" or a.get("button") == "right" else 2 if a.get("button") == "middle" else 1
             )
             count = 2 if kind == "double_click" else max(1, min(3, int(a.get("count") or 1)))
-            self.call("Click", x, y, button, count)
+            held = [k for k in str(a.get("hold") or "").lower().replace(" ", "").split("+") if k]
+            if any(k not in HOLD for k in held):
+                raise AgentError(f"hold can be ctrl, shift or alt, not {a.get('hold')}")
+            if held:
+                self.call("ClickHolding", x, y, button, count, [HOLD[k] for k in held])
+            else:
+                self.call("Click", x, y, button, count)
             result = f"{kind} at ({a['x']},{a['y']})"
         elif kind == "move":
             x, y = self._xy(frame, a)
@@ -513,23 +741,41 @@ class Agent:
             x2, y2 = self._xy(frame, a, "x2", "y2")
             self.call("Drag", x1, y1, x2, y2)
             result = "dragged"
+        elif kind == "draw":
+            flat = a.get("points")
+            if not isinstance(flat, list) or len(flat) < 4 or len(flat) % 2:
+                raise AgentError("draw needs points [x1, y1, x2, y2, ...], at least two")
+            line = [self._xy(frame, {"action": "draw", "x": x, "y": y}) for x, y in zip(flat[::2], flat[1::2])]
+            self.call("Path", smooth(line) if a.get("curve") else line)
+            result = f"drew a line through {len(line)} points"
         elif kind == "open":
             if not self.open_app:
                 raise AgentError("open is not available")
-            before = {w.get("id") for w in self._wins()}
+            if TERMINALS.search(str(a.get("app") or "")) and not TERMINALS.search(self.task):
+                raise AgentError(
+                    "I work without a terminal. A file: open it by its full path. Sums: the Calculator, or do them yourself"
+                )
+            before = self._wins()
             out = self.open_app(str(a.get("app") or ""))
             if not out.get("ok"):
                 raise AgentError(str(out.get("error") or "could not open it"))
-            win = self._wait_window(before)
+            how, win = self._wait_window(before, str(a.get("app") or ""))
             if win is None:
                 raise AgentError(f"launched {a.get('app')} but no new window appeared within {self.open_wait:.0f} s")
-            result = f"window appeared: {win.get('app_name') or win.get('wm_class')} - {win.get('title')}"
+            result = f"{how}: {win.get('app_name') or win.get('wm_class')} - {win.get('title')}"
         elif kind == "wait":
             self.sleep(max(0, min(5000, int(a.get("ms") or 800))) / 1000)
             result = "waited"
         else:
             raise AgentError(f"cannot act on {kind}")
         self.last_act, self.last_kind = self.clock(), kind
+        self.may_close = (
+            kind in CLICKS
+            or kind == "type"
+            and str(a.get("text")).endswith("\n")
+            or kind == "key"
+            and str(a.get("keys")).lower().split("+")[-1].strip() in ("enter", "return", "kp_enter")
+        )
         return result
 
     # ---- the loop --------------------------------------------------------------------------------------
@@ -546,14 +792,33 @@ class Agent:
             or "none"
         )
 
+    def _dialog_line(self, home: str) -> str:
+        """No normal window has the keyboard although one is open: a dialog has it. Said right when it matters, the
+        short way to save gets used; the same words in the system prompt alone were ignored (a benchmark run)."""
+        wins = [w for w in self._wins() if not w.get("minimized")]
+        if not wins or any(w.get("focus") for w in wins):
+            return ""
+        return (
+            "A dialog has the keyboard now. If it asks for a file name, finish it in THIS step: key ctrl+a, then type the full "
+            f'path ending in \\n, like "{home}/Documents/name.txt\\n". No click into the Name field, on folders or on Save.\n'
+        )
+
+    def _files_line(self) -> str:
+        return ", ".join(changed_files(self.began)) or "none"
+
     def _messages(self, task: str, frame: Frame, history: list[str], note: str) -> list:
         home = os.path.expanduser("~").rstrip("/")
+        clip = self._clip()
         text = (
-            f"TASK: {task}\nScreenshot: {frame.width}x{frame.height}.\n"
+            (f"EARLIER, only to know what the task refers to:\n{self.background}\n" if self.background else "")
+            + f"TASK: {self._whole(task)}\nScreenshot: {frame.width}x{frame.height}.\n"
             f'The home folder is {home}: a dialog or file list showing "{os.path.basename(home)}" IS the home folder.\n'
             f"Open windows (* = focused): {self._windows_line()}\n"
+            f"Files saved, renamed or moved on disk since you began (this is certain): {self._files_line()}\n"
+            f"{self._dialog_line(home)}"
             f"Done so far:\n"
             + ("\n".join(history[-12:]) or "(nothing yet)")
+            + (f"\nPROGRESS you noted: {self.progress}" if self.progress else "")
             + (f"\nRESULT OF LAST STEP: {note}" if note else "")
             + "\nNext JSON:"
         )
@@ -561,15 +826,27 @@ class Agent:
             {"role": "system", "content": AGENT_PROMPT},
             {
                 "role": "user",
-                "content": [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": frame.url}}],
+                "content": [
+                    {"type": "text", "text": text},
+                    *([{"type": "video_url", "video_url": {"url": clip}}] if clip else []),
+                    {"type": "image_url", "image_url": {"url": frame.url}},
+                ],
             },
         ]
 
-    def _check_done(self, task: str, frame: Frame, claim: str) -> str:
+    def _whole(self, task: str) -> str:
+        """The task and everything the user added while it ran."""
+        return task + "".join(f'\nTHE USER SAID WHILE YOU WORK: "{t}"' for t in self.said)
+
+    def _check_done(self, task: str, frame: Frame, claim: str, history: list[str]) -> str:
         """Independent look at the newest frame before accepting done. Returns what is missing ('' = ok)."""
         text = (
-            f"TASK: {task}\nThe agent claims it is finished: {claim}\nLook ONLY at this screenshot. Is every part "
-            "of the task visibly complete (e.g. saved files show no unsaved marker, the page/result is shown)? "
+            f"TASK: {self._whole(task)}\nThe agent claims it is finished: {claim}\nIts last steps:\n"
+            + "\n".join(history[-6:])
+            + f"\nOpen windows (* = focused): {self._windows_line()}\nFiles saved, renamed or moved on disk since it began "
+            f"(this is certain): {self._files_line()}\nLook at this screenshot and these steps. Is every part "
+            "of the task complete? Not complete: an unsaved marker in a title, a dialog still open, an error, a part nobody did. "
+            "What was done earlier and is not on screen any more counts as done. "
             'Reply only JSON {"complete": true|false, "missing": "what is not done yet"}.'
         )
         try:
@@ -613,7 +890,17 @@ class Agent:
         return held
 
     def run(self, task: str) -> dict:
+        over = threading.Event()
+        if self.clip and self.film_every:
+            threading.Thread(target=self._roll, args=(over,), daemon=True).start()
+        try:
+            return self._run(task)
+        finally:
+            over.set()
+
+    def _run(self, task: str) -> dict:
         started = self.clock()
+        self.began = time.time()
         self.task = task
         history: list[str] = []
         note = ""
@@ -621,9 +908,11 @@ class Agent:
         rejected = 0
         stuck = 0
         dead = 0
-        dead_acts: list[dict] = []
+        dead_acts: list[list[dict]] = []
         last_sig = None
         steps = 0
+        offline = 0
+        seen_before: Counter = Counter()  # (screen, step) pairs: the same pair again and again is a circle
         try:
             frame = self.grab()
         except DesktopError as exc:
@@ -635,11 +924,18 @@ class Agent:
                 dead, stuck, dead_acts = 0, 0, []
             if self.should_stop():
                 return self._finish("stopped", "you pressed stop", steps, started, history)
-            if steps >= self.max_steps:
+            for words in self.inbox.take():
+                self.said.append(words)
+                self.task = self._whole(task)
+                history.append(f'the user said: "{words}"')
+                note = f'The user just said: "{words}". Follow that now'
+                dead, stuck, rejected, dead_acts = 0, 0, 0, []
+                seen_before.clear()
+            if self.max_steps is not None and steps >= self.max_steps:
                 return self._finish(
                     "step_limit", f"stopped after {steps} steps without finishing", steps, started, history
                 )
-            if self.clock() - started > self.max_seconds:
+            if self.max_seconds is not None and self.clock() - started > self.max_seconds:
                 return self._finish("timeout", f"stopped after {self.max_seconds:.0f} s", steps, started, history)
             try:
                 # temperature 0 + the same screen = the same answer: after a step that changed nothing,
@@ -647,11 +943,19 @@ class Agent:
                 temp = 0.0 if dead == 0 and stuck == 0 and bad_replies == 0 else min(0.7, 0.3 + 0.1 * (dead + stuck))
                 # fast answers while it goes well; after two dead steps it is worth ~5 s of thinking
                 extra = {"think": True} if dead >= 2 and bad_replies == 0 else {}
+                asked = self.clock()
                 reply = self.chat(
                     self._messages(task, frame, history, note), temperature=temp, schema=STEP_SCHEMA, **extra
                 )
+                thought = self.clock() - asked
                 acts = parse_actions(reply)
-                seen = parse_screen(reply)
+                seen = parse_field(reply)[:300]
+                self.progress = parse_field(reply, "progress") or self.progress
+                if self.on_say and parse_field(reply, "say"):
+                    self.on_say(parse_field(reply, "say"))
+                offline = 0
+            except ff_llm.Interrupted:
+                continue  # the user spoke or pressed stop: look again with that in mind
             except (ValueError, json.JSONDecodeError) as exc:
                 bad_replies += 1
                 if bad_replies >= 3:
@@ -665,14 +969,25 @@ class Agent:
                 note = f"your reply was not valid ({exc}); answer with ONE JSON object"
                 continue
             except OSError as exc:
-                return self._finish("model_error", f"the model is unreachable: {exc}", steps, started, history)
+                if self.clip and getattr(exc, "status", 0) == 400:
+                    self.clip = False  # this model takes no video: pictures only from here on
+                    continue
+                offline += 1
+                if offline > 3 or 400 <= getattr(exc, "status", 0) < 500:
+                    return self._finish("model_error", f"the model is unreachable: {exc}", steps, started, history)
+                self.sleep(2.0**offline)  # it may just be restarting
+                frame = self.grab()
+                continue
             bad_replies = 0
             if self.should_stop() or (self.hold is not None and self.hold()):
                 continue  # decided on a screen the user is changing right now: drop it, wait, look again
             steps += 1
             first = acts[0]
             if first["action"] == "done" and self.verify and rejected < 2:
-                missing = self._check_done(task, frame, str(first.get("summary") or ""))
+                try:
+                    missing = self._check_done(task, frame, str(first.get("summary") or ""), history)
+                except ff_llm.Interrupted:
+                    continue
                 if missing:
                     rejected += 1
                     note = f"NOT DONE yet, a check of the screen says: {missing}. Finish it."
@@ -690,7 +1005,7 @@ class Agent:
             if blocked is not None:
                 dead += 1
                 note = (
-                    f"BLOCKED: {json.dumps(blocked)[:160]} already ran on this same screen and changed nothing, so I did "
+                    f"BLOCKED: {json.dumps(blocked)[:160]} already ran twice on this same screen and changed nothing, so I did "
                     "not run it again. Choose a DIFFERENT action: the keyboard (enter, tab, a shortcut), another element, "
                     "or check what the screen is really showing"
                 )
@@ -699,15 +1014,25 @@ class Agent:
                     return self._finish(
                         "stuck", "every action I tried changed nothing, so I stopped", steps, started, history
                     )
+                before, frame = frame, self.settle(self.grab())
+                if changed(before.digest, frame.digest):  # it only took longer than expected
+                    dead, stuck, dead_acts, note = (
+                        0,
+                        0,
+                        [],
+                        "the screen has changed meanwhile: go on from what it shows NOW",
+                    )
                 continue
             before = frame
             results, refused = [], False
             try:
                 for a in acts:
-                    if a["action"] in TERMINAL_STATUS:
+                    if a["action"] in TERMINAL_STATUS or self.inbox.pending() or self.should_stop():
                         break
                     results.append(self.act(frame, a))
                 note_err = ""
+            except ff_llm.Interrupted:
+                note_err = "the user spoke, the rest of that step was not done"
             except ff_gate.Declined as exc:
                 return self._finish("ask", f"I did not do this without a yes: {exc}", steps, started, history)
             except (AgentError, ff_gate.Denied) as exc:
@@ -716,6 +1041,16 @@ class Agent:
                 return self._finish("unavailable", str(exc), steps, started, history)
             self.sleep(0.15)
             frame = self.settle(self.grab())
+            late = self.clock() + self.late
+            while (
+                not changed(before.digest, frame.digest)
+                and not note_err
+                and self.clock() < late
+                and any(x["action"] in CLICKS | {"key", "type", "open"} for x in acts)
+                and not self.inbox.pending()
+            ):
+                self.sleep(0.25)
+                frame = self.grab()
             moved = changed(before.digest, frame.digest)
             sig = json.dumps(acts, sort_keys=True)
             stuck = stuck + 1 if (not moved and sig == last_sig) or note_err and sig == last_sig else 0
@@ -726,7 +1061,7 @@ class Agent:
             elif not only_wait:
                 # what the gate refused never ran, so it may come again (with a name, say)
                 tried = acts[: len(results)] if refused else acts
-                dead_acts.extend(x for x in tried if x["action"] in CLICKS | {"key", "type", "open"})
+                dead_acts.append([x for x in tried if x["action"] in CLICKS | {"key", "type", "open"}])
             last_sig = sig
             summary = ", ".join(results) or "nothing"
             note = (
@@ -739,6 +1074,14 @@ class Agent:
                     ". That step already ran: continue from what the screenshot shows NOW "
                     "(repeat it only if the screenshot proves it is needed again)"
                 )
+            again = (hash(before.digest), step_key(acts))
+            seen_before[again] += 1
+            if seen_before[again] >= CIRCLES:
+                note += (
+                    f". You are going in circles: this same step on this same screen ran {seen_before[again]} times. "
+                    "Think about what keeps undoing it and take a really different way"
+                )
+                dead = max(dead, 2)  # think before the next step
             if dead >= 2:
                 note += (
                     f". WARNING: your last {dead} actions changed nothing on screen. Do NOT click near there again: "
@@ -746,7 +1089,11 @@ class Agent:
                 )
             history.append(f"{steps}. saw: {seen[:160]} | did: {json.dumps(acts)[:260]} -> {note[:200]}")
             if self.on_step:
-                self.on_step({"step": steps, "saw": seen, "actions": acts, "result": note[:160]})
+                self.on_step(
+                    {"step": steps, "saw": seen, "actions": acts, "result": note[:160], "thought_s": round(thought, 2)}
+                )
+            if seen_before[again] >= 2 * CIRCLES:
+                return self._finish("stuck", "I kept going in circles, so I stopped", steps, started, history)
             if stuck >= 3 or dead >= 5:
                 return self._finish(
                     "stuck", "the same action kept doing nothing, so I stopped", steps, started, history

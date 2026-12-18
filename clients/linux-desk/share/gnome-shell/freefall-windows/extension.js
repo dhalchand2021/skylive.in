@@ -20,8 +20,10 @@ const IFACE = `<node><interface name="org.freefall.Windows">
   <method name="Geometry"><arg type="s" direction="out" name="json"/></method>
   <method name="Screenshot"><arg type="s" direction="in" name="path"/><arg type="b" direction="out" name="ok"/></method>
   <method name="Click"><arg type="d" direction="in" name="x"/><arg type="d" direction="in" name="y"/><arg type="u" direction="in" name="button"/><arg type="u" direction="in" name="count"/><arg type="b" direction="out" name="ok"/></method>
+  <method name="ClickHolding"><arg type="d" direction="in" name="x"/><arg type="d" direction="in" name="y"/><arg type="u" direction="in" name="button"/><arg type="u" direction="in" name="count"/><arg type="au" direction="in" name="held"/><arg type="b" direction="out" name="ok"/></method>
   <method name="Move"><arg type="d" direction="in" name="x"/><arg type="d" direction="in" name="y"/><arg type="b" direction="out" name="ok"/></method>
   <method name="Drag"><arg type="d" direction="in" name="x1"/><arg type="d" direction="in" name="y1"/><arg type="d" direction="in" name="x2"/><arg type="d" direction="in" name="y2"/><arg type="b" direction="out" name="ok"/></method>
+  <method name="Path"><arg type="a(dd)" direction="in" name="points"/><arg type="b" direction="out" name="ok"/></method>
   <method name="Scroll"><arg type="d" direction="in" name="x"/><arg type="d" direction="in" name="y"/><arg type="i" direction="in" name="steps"/><arg type="b" direction="out" name="ok"/></method>
   <method name="TypeText"><arg type="s" direction="in" name="text"/><arg type="b" direction="out" name="ok"/></method>
   <method name="Keys"><arg type="au" direction="in" name="keyvals"/><arg type="b" direction="out" name="ok"/></method>
@@ -47,7 +49,7 @@ const sleep = ms => new Promise(r => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms,
 }));
 
 let devices = null;
-function dev() {
+function dev(at = global.get_pointer()) {
     if (!devices) {
         const seat = Clutter.get_default_backend().get_default_seat();
         devices = {
@@ -56,7 +58,7 @@ function dev() {
             made: now(),
         };
         // a new device loses part of its first event (measured first motion x=0, first key dropped)
-        const [x, y] = global.get_pointer();
+        const [x, y] = at;
         devices.ptr.notify_absolute_motion(now(), x, y);
         devices.ptr.notify_absolute_motion(now(), x, y);
         devices.ptr.notify_button(now(), 8, Clutter.ButtonState.PRESSED); // side button: does nothing
@@ -119,7 +121,7 @@ class Api {
             }
             return true;
         }, '(b)');
-        this.ClickAsync = asyncMethod(async (x, y, button, count) => {
+        const click = async (x, y, button, count) => {
             const {ptr} = dev();
             const b = BUTTONS[button] ?? Clutter.BUTTON_PRIMARY;
             await withOverlayHidden(async () => {
@@ -132,6 +134,18 @@ class Api {
                 }
             });
             return true;
+        };
+        this.ClickAsync = asyncMethod(click, '(b)');
+        // ctrl+click, shift+click: the keys are let go whatever happens
+        this.ClickHoldingAsync = asyncMethod(async (x, y, button, count, held) => {
+            const kbd = await keyboard();
+            held.forEach(k => kbd.notify_keyval(now(), k, Clutter.KeyState.PRESSED));
+            try {
+                await sleep(30);
+                return await click(x, y, button, count);
+            } finally {
+                held.reverse().forEach(k => kbd.notify_keyval(now(), k, Clutter.KeyState.RELEASED));
+            }
         }, '(b)');
         this.DragAsync = asyncMethod(async (x1, y1, x2, y2) => {
             const {ptr} = dev();
@@ -145,6 +159,30 @@ class Api {
                 }
                 await sleep(30);
                 ptr.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+            });
+            return true;
+        }, '(b)');
+        // one stroke through all points, button held: short steps, so a paint app sees a line and not a few jumps
+        this.PathAsync = asyncMethod(async points => {
+            const {ptr} = dev();
+            await withOverlayHidden(async () => {
+                let [x, y] = points[0];
+                ptr.notify_absolute_motion(now(), x, y);
+                await sleep(30);
+                ptr.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+                try {
+                    for (const [tx, ty] of points.slice(1)) {
+                        const steps = Math.max(1, Math.ceil(Math.hypot(tx - x, ty - y) / 12));
+                        for (let i = 1; i <= steps; i++) {
+                            await sleep(5);
+                            ptr.notify_absolute_motion(now(), x + (tx - x) * i / steps, y + (ty - y) * i / steps);
+                        }
+                        [x, y] = [tx, ty];
+                    }
+                    await sleep(30);
+                } finally {
+                    ptr.notify_button(now(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+                }
             });
             return true;
         }, '(b)');
@@ -250,7 +288,7 @@ class Api {
     }
 
     Version() {
-        return 3;
+        return 4;
     }
 }
 
@@ -293,12 +331,22 @@ function parkOverlay(w) {
     w.move_frame(true, wa.x + wa.width - r.width - MARGIN, wa.y + wa.height - r.height - MARGIN);
 }
 
+// FreeFall's own small desktop: an app gets all of it, so nothing half hidden lies around to mis-click.
+// Small tools (calculator) and dialogs keep their size.
+function useWholeDesk(w) {
+    if (w.get_window_type() === Meta.WindowType.NORMAL && !w.get_transient_for() && w.can_maximize() &&
+        w.get_frame_rect().width >= 600)
+        w.maximize();
+}
+
 export default class FreeFallWindows extends Extension {
     enable() {
         this._created = global.display.connect('window-created', (_d, w) => {
             const id = w.connect('shown', () => {
                 w.disconnect(id);
                 keepPinned(w);
+                if (this._desk)
+                    useWholeDesk(w);
                 // the first frame has its real size only after layout settles
                 GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
                     parkOverlay(w);
@@ -316,6 +364,11 @@ export default class FreeFallWindows extends Extension {
             }
             if (Main.overview.visible)
                 Main.overview.hide();
+            // No hardware here: an app that starts before our mouse and keyboard exist loses the first click or letters
+            // (first click lost in 4 of 4 fresh desktops). Parked in the middle, away from the hot corner.
+            const {width, height} = Main.layoutManager.primaryMonitor;
+            dev([width / 2, height / 2]);
+            this._desk = true;
         }
         this._dbus = Gio.DBusExportedObject.wrapJSObject(IFACE, new Api());
         this._dbus.export(Gio.DBus.session, OBJ_PATH);

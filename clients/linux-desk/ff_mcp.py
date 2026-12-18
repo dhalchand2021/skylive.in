@@ -22,6 +22,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import queue
 import socket
 import subprocess
 import sys
@@ -131,9 +132,7 @@ class AssistantHost:
         self.history: list = []
 
     def ready(self) -> None:
-        import ff_vdesk
-
-        if self._agent is None or not ff_vdesk.VirtualDesk().running():
+        if self._agent is None or not self.app.desk_current():  # it may have been restarted since the last call
             import ff_agent
             import ff_desktop
             import ff_gate
@@ -312,13 +311,40 @@ class Server:
     def __init__(self, host, seat: Seat, out, who: str = "an agent"):
         self.host, self.seat, self.out, self.who = host, seat, out, who
         self._write = threading.Lock()
+        self._jobs: queue.Queue = queue.Queue()  # tool calls, one after the other; everything else is answered at once
+        self._cancelled: set = set()
+        self._running = None  # id of the call that runs now
+        self._gone = False
 
     def send(self, msg: dict) -> None:
         with self._write:
             self.out.write(json.dumps({"jsonrpc": "2.0", **msg}) + "\n")
             self.out.flush()
 
+    def called_off(self) -> bool:
+        """The client cancelled this call, or went away."""
+        return self._gone or self._running in self._cancelled
+
+    def _work(self) -> None:
+        for msg in iter(self._jobs.get, None):
+            self._running = msg["id"]
+            if msg["id"] in self._cancelled:
+                continue
+            reply = self.answer(msg["method"], msg.get("params") or {})
+            if msg["id"] not in self._cancelled:
+                self.send({"id": msg["id"], **reply})
+
     def serve(self, lines) -> None:
+        worker = threading.Thread(target=self._work, daemon=True)
+        worker.start()
+        try:
+            self._read(lines)
+        finally:
+            self._gone = True
+            self._jobs.put(None)
+            worker.join(60)
+
+    def _read(self, lines) -> None:
         for line in lines:
             if not line.strip():
                 continue
@@ -327,7 +353,13 @@ class Server:
             except ValueError:
                 self.send({"id": None, "error": {"code": -32700, "message": "not JSON"}})
                 continue
-            if isinstance(msg, dict) and "id" in msg and "method" in msg:
+            if not isinstance(msg, dict) or "method" not in msg:
+                continue
+            if msg["method"] == "notifications/cancelled":
+                self._cancelled.add((msg.get("params") or {}).get("requestId"))
+            elif msg["method"] == "tools/call" and "id" in msg:
+                self._jobs.put(msg)
+            elif "id" in msg:
                 self.send({"id": msg["id"], **self.answer(msg["method"], msg.get("params") or {})})
 
     def answer(self, method: str, params: dict) -> dict:
@@ -382,9 +414,9 @@ class Server:
                         }
                     )
 
-            with self.seat.take(f"{self.who}: {text}"):
+            with self.seat.take(f"{self.who}: {text}", give_up=self.called_off):
                 self.host.ready()
-                out = self.host.task(text, progress, self.seat.stopped, self.seat.held)
+                out = self.host.task(text, progress, lambda: self.called_off() or self.seat.stopped(), self.seat.held)
                 tools = out.get("tools") or []
                 return not tools or bool(tools[-1].get("ok")), [_text(out["reply"]), *self._picture()]
         if name == "freefall_see":

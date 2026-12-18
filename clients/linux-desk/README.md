@@ -54,6 +54,7 @@ about 4 MB. That includes text you asked it to type, so do not dictate passwords
 |---|---|
 | `freefall-assistant.py` | the window: chat, voice, live picture, tool choice |
 | `ff_agent.py` | the loop: screenshot, decide, act, look again |
+| `ff_llm.py` | talks to the model; an answer can be broken off the moment you speak or press stop |
 | `ff_gate.py` | puts `freefall.safety.SafetyGate` in front of every action |
 | `ff_vdesk.py` | starts the second desktop, streams it, maps clicks from the picture |
 | `ff_desktop.py` | window list, focus, pointer and keys over D-Bus |
@@ -61,6 +62,18 @@ about 4 MB. That includes text you asked it to type, so do not dictate passwords
 | `ff_mcp.py` | `freefall-agent`: the connection for other agents |
 | `ff_voice.py`, `bin/ffs-say`, `bin/ffs-hear` | local speech out (Kokoro, else eSpeak) and microphone in |
 | `share/gnome-shell/freefall-windows` | the GNOME extension: Wayland gives normal apps no window list or input |
+
+## While it works
+
+You can type or speak at any time. What you say steers the running job ("make it
+blue instead"), a question is answered, and "stop" ends it at once. There is no
+step limit: a job ends when it is finished, when you stop it, or when the agent
+sees that it is going in circles and says so.
+
+Before each decision the model gets a screenshot and, with `"video": true` (the
+default), a short clip of what happened since the last one, so it can read a
+message that came and went. Set it to false for a model that takes no video.
+`"thinking": true` lets a thinking model think longer when it is stuck.
 
 ## Website logins
 
@@ -121,6 +134,11 @@ The same from a shell: `freefall-agent do "make a folder named invoices"`.
   the window. No answer in 60 seconds is a no. A click the model does not name is
   refused, and if the gate is not installed, the client refuses to act. The one
   way around it is the optional `web_cmd` above, which is off.
+- Opening an app, an existing file or an http(s) address is not asked about: the
+  gate checks input, and this is none. A page address can carry text, so a page
+  that tricks the model could make it open one. While it works
+  the screen it opens a terminal only if your request mentions one, and it never
+  types into it.
 - An agent connected over MCP has nobody at the window to ask, so whatever needs
   a yes is not done, and the agent is told so.
 - Stop: Esc twice in the window, the stop button, or a click into the picture.
@@ -144,7 +162,8 @@ The same from a shell: `freefall-agent do "make a folder named invoices"`.
   model that names a button wrongly can get past the name check.
 - Esc twice works while FreeFall's window has the keyboard, not system-wide.
 - Icon-only toolbars are its weak spot: without labels the model often picks the
-  wrong tool.
+  wrong tool. The second desktop therefore starts the Drawing app with labels on
+  and a filled free shape selected.
 - The gate cannot see which field has the keyboard, so it asks for some harmless
   Returns too, such as renaming a file.
 - Tested on Ubuntu 26.04 with GNOME 50 only.

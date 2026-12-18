@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import os
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -77,6 +81,51 @@ class VoiceTests(unittest.TestCase):
             say.main()
             self.assertTrue(made)
             self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_cut_off_means_silence_and_no_leftovers(self):
+        """SIGTERM while it plays: the player ends with it and the sound file is gone."""
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            for name, body in {
+                "espeak-ng": 'while [ "$1" != -w ]; do shift; done; cp "$SAY_WAV" "$2"',
+                "ffmpeg": 'for a; do :; done; cp "$SAY_WAV" "$a"',
+                "wpctl": "echo id 1, type x",
+                "pw-play": f"echo $$ > {tmp}/player; exec sleep 30",
+            }.items():
+                (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+                (bin_dir / name).chmod(0o755)
+            import wave
+
+            with wave.open(f"{tmp}/in.wav", "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                w.writeframes(b"\1\0" * 160000)
+            (Path(tmp) / "t").mkdir()
+            env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "TMPDIR": f"{tmp}/t",
+                "SAY_WAV": f"{tmp}/in.wav",
+            }
+            proc = subprocess.Popen(
+                [sys.executable, str(APP / "bin/ffs-say"), "--voice", "en-us", "hello"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            end = time.monotonic() + 10
+            while (
+                not ((player := Path(tmp) / "player").exists() and player.read_text().strip())
+                and time.monotonic() < end
+            ):
+                time.sleep(0.02)
+            pid = int(player.read_text())
+            proc.terminate()
+            self.assertNotEqual(proc.wait(timeout=5), 0)
+            self.assertFalse(Path(f"/proc/{pid}").exists())
+            self.assertEqual(list((Path(tmp) / "t").iterdir()), [])
 
 
 if __name__ == "__main__":

@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import difflib
+import functools
 import json
 import math
 import os
@@ -137,23 +139,72 @@ def spoken_words(text: str) -> str:
     return words.strip()
 
 
+def say_command(cfg: dict, text: str) -> list:
+    return [
+        cfg["say_bin"],
+        "--voice",
+        str(cfg.get("say_voice", "bf_emma")),
+        "--speed",
+        str(int(cfg.get("say_speed", 170))),
+        text,
+    ]
+
+
 def speak(cfg: dict, text: str) -> subprocess.CompletedProcess:
     if not text.strip():
         raise RuntimeError("nothing to say")
-    return subprocess.run(
-        [
-            cfg["say_bin"],
-            "--voice",
-            str(cfg.get("say_voice", "bf_emma")),
-            "--speed",
-            str(int(cfg.get("say_speed", 170))),
-            text,
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
+    return subprocess.run(say_command(cfg, text), check=False, capture_output=True, text=True, timeout=300)
+
+
+class Voice:
+    """Says one sentence after another; hush() is silence at once (the user spoke, typed or pressed stop)."""
+
+    def __init__(self, cfg: dict, on_status=lambda _text: None):
+        self.cfg, self.on_status = cfg, on_status
+        self._lines: collections.deque = collections.deque()
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._busy = False
+
+    def say(self, text: str) -> None:
+        if not text.strip():
+            return
+        with self._lock:
+            self._lines.append(text)
+            if self._busy:
+                return
+            self._busy = True
+        threading.Thread(target=self._speak_all, daemon=True).start()
+
+    def hush(self) -> None:
+        with self._lock:
+            self._lines.clear()
+            if self._proc is not None and self._proc.poll() is None:
+                self._proc.terminate()
+
+    def _speak_all(self) -> None:
+        while True:
+            with self._lock:
+                if not self._lines:
+                    self._busy = False
+                    break
+                text = self._lines.popleft()
+                try:
+                    proc = self._proc = subprocess.Popen(
+                        say_command(self.cfg, text),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    )
+                except OSError as exc:
+                    journal_write("error", {"stage": "speak", "detail": str(exc)})
+                    self.on_status(f"speech error: {exc}")
+                    continue
+            detail = (proc.communicate()[0] or "").strip()
+            journal_write("speak", {"returncode": proc.returncode, "chars": len(text), "detail": detail})
+            if proc.returncode not in (0, 143, -signal.SIGTERM):
+                self.on_status(f"speech error: {detail or proc.returncode}"[:90])
 
 
 def widget_label(widget: object) -> str:
@@ -215,6 +266,7 @@ window.ff-overlay, window.ff-overlay.background {{ background-color: transparent
 .ff-panel .ff-picture {{ border-radius: 8px; border: 2px solid rgba(255, 255, 255, 0.12); background-color: #000000; }}
 .ff-panel .ff-picture:focus {{ border-color: #e95420; }}
 .ff-panel .ff-title {{ font-size: 11px; font-weight: bold; color: #ffffff; opacity: 0.85; }}
+.ff-panel .ff-listening {{ background-color: rgba(233, 84, 32, 0.85); }}
 .ff-panel .ff-status {{ font-size: 10px; color: #ffffff; opacity: 0.65; }}
 """
 
@@ -384,7 +436,11 @@ def resolve_app(query: str, index: list) -> list:
         if alias_id in by_id:
             rest = [a for a in resolve_app_scored(q, index) if a.app_id.lower() != alias_id]
             return [by_id[alias_id], *rest]
-    return resolve_app_scored(q, index)
+    hits = resolve_app_scored(q, index)
+    plain = re.sub(r"^(org )?gnome\s*", "", re.sub(r"[-._]", " ", query.strip().lower())).strip()
+    if not hits and plain and norm(plain) != q:  # "gnome-paint": a guess after the pattern of real names
+        return resolve_app(plain, index)
+    return hits
 
 
 def resolve_app_scored(q: str, index: list) -> list:
@@ -402,6 +458,19 @@ def use_desk(env: dict | None, required: bool = False) -> None:
     required with no env = it should have one but it is down: every tool refuses, none uses the real desktop."""
     _DESK["env"], _DESK["required"] = env, required or env is not None
     _DESKTOP.clear()
+
+
+def same_desk(env: dict | None) -> bool:
+    """False when FreeFall's desktop ended or was restarted since start_desk(): it has a new bus address every time."""
+    mine = _DESK["env"]
+    return bool(mine and env and mine.get("DBUS_SESSION_BUS_ADDRESS") == env.get("DBUS_SESSION_BUS_ADDRESS"))
+
+
+def desk_current() -> bool:
+    import ff_vdesk
+
+    desk = ff_vdesk.VirtualDesk()
+    return same_desk(desk.env()) and desk.running()
 
 
 def on_desk(environ: bytes) -> bool:
@@ -563,6 +632,7 @@ _DESKTOP: dict = {}
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ff_desktop  # noqa: E402
 import ff_gate  # noqa: E402
+import ff_llm  # noqa: E402
 
 AGENT_MIN_VERSION = 3  # extension v3 = screenshots + pointer + typing
 DEFAULT_CHAT_URL = "http://127.0.0.1:8000/v1/chat/completions"
@@ -596,6 +666,30 @@ def gate_refuses(ctx: dict, app: str | None, *actions: dict) -> dict | None:
     return None
 
 
+def spoken_to(ctx: dict):
+    """True as soon as the user says something or presses stop: whatever the model is answering is then out of date."""
+    inbox, stopped = ctx.get("inbox"), ctx.get("should_stop") or (lambda: False)
+    return lambda: bool(stopped() or (inbox is not None and inbox.pending()))
+
+
+def so_far(history: list, turns: int = 4, chars: int = 300) -> str:
+    """The last turns in short, so that "make it bigger" means something to the screen agent."""
+    return "\n".join(
+        f"{'user' if m['role'] == 'user' else 'you'}: {' '.join(str(m['content']).split())[:chars]}"
+        for m in history[-2 * turns :]
+    )
+
+
+def open_anything(what: str, ctx: dict) -> dict:
+    """An app by name, a file or folder by path, a page by address."""
+    what = what.strip()
+    if what.startswith(("/", "~")):
+        return tool_open_path({"path": what}, ctx)
+    if re.match(r"(https?://|www\.)\S+$|[\w-]+(\.[\w-]+)*\.[a-z]{2,}/\S*$", what, re.I):
+        return tool_open_url({"url": what}, ctx)
+    return tool_open_app({"name": what}, ctx)
+
+
 def tool_computer(args: dict, ctx: dict) -> dict:
     """The see, decide, act loop (ff_agent): any app, verified on screen. Needs extension v3 (one re-login)."""
     task = str(args.get("task", "")).strip()
@@ -614,12 +708,23 @@ def tool_computer(args: dict, ctx: dict) -> dict:
 
     cfg = ctx.get("cfg") or {}
     agent_cls = ctx.get("agent_cls") or ff_agent.Agent
+    video = bool(cfg.get("video", True))
     agent = agent_cls(
         call=call,
         chat=ff_agent.http_chat(
-            {"chat_url": cfg.get("chat_url", DEFAULT_CHAT_URL), "chat_model": cfg.get("chat_model", "")}
+            {
+                "chat_url": cfg.get("chat_url", DEFAULT_CHAT_URL),
+                "chat_model": cfg.get("chat_model", ""),
+                "thinking": bool(cfg.get("thinking", False)),
+            },
+            cancel=spoken_to(ctx),
         ),
-        open_app=lambda name: tool_open_app({"name": name}, ctx),
+        inbox=ctx.get("inbox"),
+        on_say=ctx.get("say"),
+        background=so_far(ctx.get("history") or []),
+        clip=video,
+        film_every=0.25 if video else 0.0,
+        open_app=lambda what: open_anything(what, ctx),
         on_step=ctx.get("progress"),
         hold=ctx.get("hold") or ((lambda: False) if _DESK["env"] is not None else None),
         should_stop=ctx.get("should_stop"),
@@ -1019,88 +1124,6 @@ def tool_media(args: dict, _ctx: dict) -> dict:
     }
 
 
-SVG_NS = "http://www.w3.org/2000/svg"
-SVG_DROP_TAGS = {"script", "foreignObject", "image", "use", "iframe", "object", "embed", "audio", "video", "a"}
-SVG_MAX_BYTES = 200_000
-
-
-def sanitize_svg(svg: str) -> str:
-    """Only drawing primitives survive: no scripts, no event handlers, no external or file references."""
-    import xml.etree.ElementTree as ET
-
-    if not svg or len(svg.encode()) > SVG_MAX_BYTES:
-        raise ValueError("picture must be 1 byte to 200 KB of SVG")
-    try:
-        root = ET.fromstring(svg.strip())
-    except ET.ParseError as exc:
-        raise ValueError(f"not valid SVG: {exc}") from exc
-    if root.tag.rsplit("}", 1)[-1] != "svg":
-        raise ValueError("not an SVG picture")
-
-    def local(tag: str) -> str:
-        return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
-
-    def clean(el) -> None:
-        for child in list(el):
-            if local(child.tag) in SVG_DROP_TAGS:
-                el.remove(child)
-            else:
-                clean(child)
-        for attr in list(el.attrib):
-            name, value = local(attr).lower(), el.attrib[attr]
-            if name.startswith("on") or name == "href" or "url(" in value and "url(#" not in value:
-                del el.attrib[attr]
-
-    clean(root)
-    root.attrib.setdefault("width", "800")
-    root.attrib.setdefault("height", "600")
-    ET.register_namespace("", SVG_NS)
-    return ET.tostring(root, encoding="unicode")
-
-
-def render_svg(svg_path: str, png_path: str) -> tuple[bool, str]:
-    try:
-        done = subprocess.run(
-            ["rsvg-convert", "--background-color=white", "-o", png_path, svg_path],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-    except FileNotFoundError:
-        return False, "rsvg-convert is not installed (apt install librsvg2-bin)"
-    return done.returncode == 0, (done.stderr or "").strip()[:200]
-
-
-PAINT_APPS = ["com.github.maoschanz.drawing.desktop", "org.gnome.Loupe.desktop"]
-
-
-def tool_draw_picture(args: dict, ctx: dict, out_dir: Path | None = None, render=render_svg, launch=None) -> dict:
-    try:
-        svg = sanitize_svg(str(args.get("svg", "")))
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    slug = re.sub(r"[^a-z0-9]+", "-", str(args.get("name") or "picture").lower()).strip("-")[:40] or "picture"
-    folder = out_dir or Path.home() / "Pictures" / "FreeFall"
-    folder.mkdir(parents=True, exist_ok=True)
-    stem = folder / f"{slug}-{time.strftime('%Y%m%d-%H%M%S')}"
-    svg_path, png_path = stem.with_suffix(".svg"), stem.with_suffix(".png")
-    svg_path.write_text(svg, encoding="utf-8")
-    ok, detail = render(str(svg_path), str(png_path))
-    if not ok or not png_path.exists() or png_path.stat().st_size == 0:
-        return {"ok": False, "error": f"could not render the picture: {detail or 'no output'}"}
-    app_id = next((a for a in PAINT_APPS if any(e.app_id == a for e in ctx.get("index") or [])), PAINT_APPS[0])
-    launch = launch or (lambda argv: spawn_detached(argv, timeout=10))
-    opened, why = launch(["gtk-launch", app_id, str(png_path)])
-    return {
-        "ok": True,
-        "png": str(png_path),
-        "svg": str(svg_path),
-        "opened_in": app_id if opened else None,
-        **({} if opened else {"note": f"saved, but opening it failed: {why}"}),
-    }
-
-
 def fn(name: str, desc: str, props: dict, required: list) -> dict:
     return {
         "type": "function",
@@ -1122,14 +1145,6 @@ TOOLS = [
     ),
     fn("focus_app", "Bring a running app to the front.", {"name": S}, ["name"]),
     fn("list_running_apps", "List desktop apps that are running now.", {}, []),
-    fn(
-        "draw_picture",
-        "Draw a picture (a drawing, sketch, diagram, logo, scene) and open it in the paint app. "
-        "Write the whole picture as one complete SVG document (simple shapes: circle, rect, line, polyline, polygon, path, "
-        "ellipse, text; solid colors; viewBox 0 0 800 600 with a white background rect). name: 2-5 words.",
-        {"svg": S, "name": S},
-        ["svg", "name"],
-    ),
     fn("list_windows", "List open windows with their titles (what is on screen).", {}, []),
     fn(
         "type_text",
@@ -1169,7 +1184,7 @@ TOOLS = [
     fn(
         "computer",
         "Do ANY task on the screen in ANY app, like a person at the keyboard and mouse: menus, buttons, forms, "
-        "dialogs, settings, websites, saving files, multi-step work across apps. It sees the screen, clicks, types and checks "
+        "dialogs, settings, websites, saving files, drawing with the mouse, multi-step work across apps. It sees the screen, clicks, types and checks "
         "the result itself. task: the user's request in full, with every detail (names, text, where to save). Use it whenever no "
         "single direct tool does the whole job.",
         {"task": S},
@@ -1184,7 +1199,6 @@ HANDLERS = {
     "list_windows": tool_list_windows,
     "type_text": tool_type_text,
     "press_keys": tool_press_keys,
-    "draw_picture": lambda args, ctx: tool_draw_picture(args, ctx),
     "close_app": tool_close_app,
     "open_url": tool_open_url,
     "web_search": tool_web_search,
@@ -1241,23 +1255,28 @@ def run_once(cfg: dict, texts: list, speak_reply: bool) -> int:
     return 0
 
 
-def chat_once(cfg: dict, messages: list, tools: list, tool_choice: str) -> dict:
+def chat_once(cfg: dict, messages: list, tools: list, tool_choice: str, cancel=lambda: False, sleep=None) -> dict:
+    """One model decision. A model that is restarting is waited for; ff_llm.Interrupted when cancel()."""
     payload = {
         "model": cfg["chat_model"],
         "messages": messages,
-        "max_tokens": int(cfg.get("action_max_tokens", cfg["max_tokens"])),  # a drawing's SVG needs room
+        "max_tokens": int(cfg.get("action_max_tokens", cfg["max_tokens"])),
         "temperature": float(cfg.get("action_temperature", 0.0)),
-        "chat_template_kwargs": {"thinking": bool(cfg["thinking"])},
+        "chat_template_kwargs": {"enable_thinking": bool(cfg["thinking"]), "thinking": bool(cfg["thinking"])},
         "tools": tools,
         "tool_choice": tool_choice,
     }
-    status, data = http_json(cfg["chat_url"], payload, float(cfg["chat_timeout_seconds"]))
-    if status != 200:
-        detail = data.get("error")
-        if isinstance(detail, dict):
-            detail = detail.get("message")
-        raise RuntimeError(str(detail or f"HTTP {status}"))
-    return ((data.get("choices") or [{}])[0].get("message")) or {}
+    sleep = sleep or (lambda seconds: ff_llm.nap(seconds, cancel))
+    for pause in (2, 4, 8, None):
+        try:
+            return ff_llm.complete(
+                cfg["chat_url"], payload, idle=float(cfg.get("chat_timeout_seconds", 90)), cancel=cancel
+            )
+        except OSError as exc:
+            if pause is None or isinstance(exc, TimeoutError) or 400 <= getattr(exc, "status", 0) < 500:
+                raise
+            sleep(pause)
+    raise AssertionError("unreachable")
 
 
 FAILURE_WORDS = re.compile(
@@ -1277,7 +1296,7 @@ _GUI_ONLY = re.compile(
     r"|put (the |that )?(answer|result))\b",
     re.I,
 )
-_NOT_COMPUTER = re.compile(r"\b(draw|paint|sketch|doodle)\b", re.I)
+_DRAW = re.compile(r"\b(draw|paint|sketch|doodle)\s+((me|us)\s+)?(an?|some|my|the|two|three|four|five|another)\b", re.I)
 
 
 _SWITCH = re.compile(r"^\s*(?:please\s+)?switch (?:over )?to (?:the )?(?P<app>[\w .+-]{2,40}?)[.!]?\s*$", re.I)
@@ -1292,11 +1311,11 @@ def route_computer(text: str) -> dict | None:
     """Deterministic: multi-step or screen-only requests go to the computer agent whole (the model
     split them into open_url/open_path and then claimed clicks and renames it never made)."""
     t = (text or "").strip()
-    if not t or _NOT_COMPUTER.search(t):
+    if not t:
         return None
     verbs = re.findall(rf"\b({_VERBS})\b", t, re.I)
     joined = re.search(r"\b(and|then|after that|and then)\b", t, re.I)
-    if _GUI_ONLY.search(t) or (joined and len(verbs) >= 2):
+    if _GUI_ONLY.search(t) or _DRAW.search(t) or (joined and len(verbs) >= 2):
         return {"name": "computer", "args": {"task": t}}
     return None
 
@@ -1306,9 +1325,9 @@ _CLAIMS = {
     r"click(ed)?": {"computer"},
     r"renamed": {"computer"},
     r"(filled|submitted)": {"computer"},
-    r"saved": {"computer", "press_keys", "draw_picture"},
+    r"saved": {"computer", "press_keys"},
     r"typed": {"type_text", "computer"},
-    r"(created|made) (a |the )?(new )?(folder|file)": {"computer", "draw_picture"},
+    r"(created|made) (a |the )?(new )?(folder|file)": {"computer"},
     r"(switched|turned) (on|off)|enabled|disabled": {"computer", "set_volume", "media"},
     r"(changed|set) (the |your )?(wallpaper|background|setting)": {"computer"},
     r"(all|both|\w+) (of them )?(are|is|were|was) (now )?closed|(i|i've|i have) closed|^(all |everything )?closed": {
@@ -1322,7 +1341,6 @@ _CLAIMS = {
         "open_path",
         "web_search",
         "focus_app",
-        "draw_picture",
         "computer",
     },
     r"deleted|removed|uninstalled|is now installed|(i|i've|i have) (installed|sent|downloaded|moved|copied)": {
@@ -1471,62 +1489,100 @@ def system_prompt(cfg: dict) -> str:
     )
 
 
-def run_turn(
-    cfg: dict, history: list, text: str, chat=chat_once, dispatch=dispatch_tool, ctx: dict | None = None, on_tool=None
-) -> dict:
-    """One user request: model <-> tools until a text answer or max_steps."""
-    ctx = dict(ctx or {})
-    ctx["user_text"] = text
-    ctx.setdefault("cfg", cfg)
-    refused = refusal(text)
-    if refused:
+def interject(text: str, inbox: ff_llm.Inbox, stop, say) -> str:
+    """Something the user says while FreeFall works: it stops, is refused, or steers the work at once."""
+    if ff_llm.means_stop(text):
+        stop()
+        return "stop"
+    if refusal(text):
         journal_write("refused", {"text": text})
-        return {"reply": refused, "tools": []}
-    quick = fast_path(text) or route_switch(text) or route_computer(text)
-    if quick:
-        result = dispatch(quick["name"], quick["args"], ctx)
-        row = {
-            "name": quick["name"],
-            "args": quick["args"],
-            "ok": bool(result.get("ok")),
-            "result": result,
-            "fast": True,
-        }
-        journal_write(
-            "tool", {"name": row["name"], "args": row["args"], "ok": row["ok"], "result": result, "fast": True}
-        )
+        say(REFUSAL)
+        return "refused"
+    inbox.put(text)
+    return "steer"
+
+
+def run_turn(
+    cfg: dict, history: list, text: str, chat=None, dispatch=dispatch_tool, ctx: dict | None = None, on_tool=None
+) -> dict:
+    """One user request, and whatever the user says while it runs, until everything has an answer. There is no step limit.
+
+    ctx: inbox (ff_llm.Inbox: what the user says meanwhile), should_stop, say (a sentence for the user before the work is over)."""
+    ctx = dict(ctx or {})
+    ctx.setdefault("cfg", cfg)
+    inbox, stopped = ctx.get("inbox") or ff_llm.Inbox(), ctx.get("should_stop") or (lambda: False)
+    chat = chat or functools.partial(chat_once, cancel=spoken_to(ctx))
+    say = ctx.get("say") or (lambda _text: None)
+    history, tools_run = list(history), []
+    while True:
+        ctx.update(user_text=text, history=history)
+        out = answer_one(cfg, history, text, chat, dispatch, ctx, on_tool, inbox, stopped, say)
+        tools_run += out["tools"]
+        if stopped():
+            return {"reply": "Stopped.", "tools": tools_run}
+        later = inbox.take()
+        if not later:
+            return {"reply": out["reply"], "tools": tools_run}
+        say(out["reply"])  # the user spoke just as this was answered: the user's words are the next request
+        history += [{"role": "user", "content": text}, {"role": "assistant", "content": out["reply"]}]
+        text = " ".join(later)
+
+
+def direct_reply(quick: dict, result: dict) -> str:
+    """The answer to a request that went straight to one tool, without the model."""
+    failed = str(result.get("error") or "unknown error")[:160]
+    if quick["name"] == "computer":
+        if result.get("needs_confirmation"):
+            return str(result.get("summary") or "Should I go ahead?")
+        if result.get("ok"):
+            return str(result.get("summary") or "Done.")[:300]
+        failed = str(result.get("summary") or failed)[:200]
+    elif result.get("ok"):
+        if quick["name"] == "focus_app":
+            return f"{result.get('app') or quick['args']['name']} is in front."
+        return f"Pressed {quick['args']['keys']} in {result.get('app') or 'the window you were using'}."
+    return f"That did not work: {failed}."
+
+
+SAME_FAILING, SAME_WORKING = 3, 30  # identical calls in one request before it has to end with an answer
+
+
+def answer_one(cfg: dict, history: list, text: str, chat, dispatch, ctx: dict, on_tool, inbox, stopped, say) -> dict:
+    """Model <-> tools until the model answers in words."""
+    tools_run: list = []
+
+    def run(name: str, args: dict, **more) -> dict:
+        result = dispatch(name, args, ctx)
+        row = {"name": name, "args": args, "ok": bool(result.get("ok")), "result": result, **more}
+        tools_run.append(row)
+        journal_write("tool", row)
         if on_tool:
             on_tool(row)
-        if quick["name"] == "focus_app":
-            if row["ok"]:
-                return {"reply": f"{result.get('app') or quick['args']['name']} is in front.", "tools": [row]}
-            return {"reply": f"That did not work: {str(result.get('error') or 'unknown error')[:160]}.", "tools": [row]}
-        if quick["name"] == "computer":
-            if result.get("needs_confirmation"):
-                return {"reply": str(result.get("summary") or "Should I go ahead?"), "tools": [row]}
-            if row["ok"]:
-                return {"reply": str(result.get("summary") or "Done.")[:300], "tools": [row]}
-            return {
-                "reply": f"That did not work: {str(result.get('summary') or result.get('error') or 'unknown error')[:200]}.",
-                "tools": [row],
-            }
-        if row["ok"]:
-            where = result.get("app") or "the window you were using"
-            return {"reply": f"Pressed {quick['args']['keys']} in {where}.", "tools": [row]}
-        return {"reply": f"That did not work: {str(result.get('error') or 'unknown error')[:160]}.", "tools": [row]}
+        return result
+
+    if refusal(text):
+        journal_write("refused", {"text": text})
+        return {"reply": REFUSAL, "tools": []}
+    quick = fast_path(text) or route_switch(text) or route_computer(text)
+    if quick:
+        return {"reply": direct_reply(quick, run(quick["name"], quick["args"], fast=True)), "tools": tools_run}
     messages = [{"role": "system", "content": system_prompt(cfg)}]
     messages.extend(history[-int(cfg.get("history_max_turns", 12)) * 2 :])
     messages.append({"role": "user", "content": text})
-    tools_run: list = []
     nudged = False
-    max_steps = int(cfg.get("max_steps", 6))
-    for _step in range(max_steps + 1):
-        choice = "auto" if len(tools_run) < max_steps else "none"
-        message = chat(cfg, messages, TOOLS, choice)
-        calls = message.get("tool_calls") or [] if choice == "auto" else []
+    same: collections.Counter = collections.Counter()
+    while not stopped():
+        messages += [{"role": "user", "content": words} for words in inbox.take()]
+        over = any(n >= (SAME_WORKING if ok else SAME_FAILING) for (_call, ok), n in same.items())
+        try:
+            message = chat(cfg, messages, TOOLS, "none" if over else "auto")
+        except ff_llm.Interrupted:
+            continue  # the user spoke or pressed stop: decide again with that in mind
+        words = (message.get("content") or "").strip()
+        calls = [] if over else message.get("tool_calls") or []
         if not calls:
-            reply = check_claims(honest_reply((message.get("content") or "").strip(), tools_run), tools_run)
-            if reply == NOTHING_DONE and not nudged and choice == "auto":
+            reply = check_claims(honest_reply(words, tools_run), tools_run)
+            if reply == NOTHING_DONE and not nudged and not over:
                 nudged = True  # it claimed an action it never did: one chance to really do it
                 messages.append({"role": "assistant", "content": message.get("content")})
                 messages.append(
@@ -1538,6 +1594,8 @@ def run_turn(
                 )
                 continue
             return {"reply": reply, "tools": tools_run}
+        if words and check_claims(words, tools_run) == words:
+            say(words)
         messages.append({"role": "assistant", "content": message.get("content"), "tool_calls": calls})
         for call in calls:
             func = call.get("function") or {}
@@ -1545,23 +1603,28 @@ def run_turn(
             try:
                 args = json.loads(func.get("arguments") or "{}")
             except json.JSONDecodeError:
-                args = {}
-            if len(tools_run) >= max_steps:
-                result = {"ok": False, "error": "step limit reached"}
+                func["arguments"] = "{}"  # the server reads these again with the next request
+                args = None
+            if stopped() or inbox.pending():
+                result = {"ok": False, "error": "not done: the user said something first"}
+            elif args is None:
+                result = {"ok": False, "error": "that call was cut off, nothing was done: do it in smaller parts"}
             else:
-                result = dispatch(name, args, ctx)
-            row = {"name": name, "args": args, "ok": bool(result.get("ok")), "result": result}
-            tools_run.append(row)
-            journal_write("tool", {"name": name, "args": args, "ok": row["ok"], "result": result})
-            if on_tool:
-                on_tool(row)
-            if result.get("declined"):
-                return {
-                    "reply": f"I left that alone, because I got no yes: {str(result['declined'])[:200]}.",
-                    "tools": tools_run,
-                }
+                result = run(name, args)
+                again = (f"{name} {json.dumps(args, sort_keys=True)}", bool(result.get("ok")))
+                same[again] += 1
+                if result.get("declined"):
+                    return {
+                        "reply": f"I left that alone, because I got no yes: {str(result['declined'])[:200]}.",
+                        "tools": tools_run,
+                    }
+                if not again[1] and same[again] >= SAME_FAILING - 1:
+                    result = {
+                        **result,
+                        "note": "this exact call failed before: do something different, or say what is in the way",
+                    }
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": json.dumps(result)})
-    return {"reply": "I hit my step limit before finishing.", "tools": tools_run}
+    return {"reply": "Stopped.", "tools": tools_run}
 
 
 TOOL_LINES = {  # name: (what it did, what it could not do, argument to name)
@@ -1573,7 +1636,6 @@ TOOL_LINES = {  # name: (what it did, what it could not do, argument to name)
     "open_path": ("Opened", "open", "path"),
     "type_text": ("Typed the text", "type the text", ""),
     "press_keys": ("Pressed", "press", "keys"),
-    "draw_picture": ("Drew", "draw", "name"),
     "set_volume": ("Set the volume to", "set the volume to", "level"),
     "media": ("Media:", "do media", "action"),
 }
@@ -1625,6 +1687,9 @@ def edit_line(text: str, cursor: int, key: str, char: str, sel: tuple | None = N
     return text[:start] + char + text[end:], start + len(char)
 
 
+MIC_HELP = "no microphone: switch your headset on and connect it in Bluetooth settings"
+
+
 def trace_enabled() -> bool:
     return os.environ.get("FREEFALL_ASSISTANT_TRACE", "").strip() not in ("", "0")
 
@@ -1637,7 +1702,9 @@ def build_ui(cfg: dict) -> int:
     from gi.repository import Gdk, GLib, Gtk
 
     history: list[dict] = []
-    state = {"busy": False}
+    state = {"busy": False, "mic": False}
+    inbox = ff_llm.Inbox()  # what the user says while it works
+    voice = Voice(cfg, on_status=lambda text: GLib.idle_add(set_status, text))
     line = {"text": "", "cursor": 0, "rendering": False}
     question_row = question_label = None
     transcript = transcript_scroll = entry = input_box = placeholder = send_button = mic_button = None
@@ -1666,10 +1733,33 @@ def build_ui(cfg: dict) -> int:
         status_label.set_text(text)
 
     def set_busy(busy: bool, text: str) -> None:
+        """Only a note of what goes on: the user can type, speak and press everything at any time."""
         state["busy"] = busy
-        for widget in (send_button, mic_button, entry):
-            widget.set_sensitive(not busy)
         set_status(text)
+
+    def tell(text: str) -> None:
+        """A sentence for the user, shown and spoken, while the work goes on (any thread)."""
+
+        def show() -> bool:
+            append("assistant", text)
+            if speak_switch.get_active():
+                voice.say(text)
+            return False
+
+        GLib.idle_add(show)
+
+    def heard_or_typed(text: str) -> None:
+        """What the user says is a new request, or steers the one that is running."""
+        voice.hush()
+        if not state["busy"]:
+            run_chat(text)
+            return
+        append("user", text)
+        history.append({"role": "user", "content": text})
+        done = interject(text, inbox, stop_all, tell)
+        journal_write("user", {"text": text, "while_working": done})
+        if done == "steer":
+            set_status("got it")
 
     def clear_line() -> None:
         line["text"] = ""
@@ -1726,11 +1816,16 @@ def build_ui(cfg: dict) -> int:
         return True
 
     # --- actions ------------------------------------------------------------
-    def run_chat(text: str) -> None:
+    def run_chat(text: str, shown: bool = False) -> None:
         desk_ui["stop"] = False
-        append("user", text)
-        history.append({"role": "user", "content": text})
-        journal_write("user", {"text": text})
+        before = list(history)
+        if shown:  # the user said it while the last request was ending
+            while before and before[-1]["role"] == "user":
+                before.pop()
+        else:
+            append("user", text)
+            history.append({"role": "user", "content": text})
+            journal_write("user", {"text": text})
         set_busy(True, "working")
 
         def worker() -> None:
@@ -1745,10 +1840,8 @@ def build_ui(cfg: dict) -> int:
 
             try:
                 if desk_on:
-                    import ff_vdesk
-
-                    with desk_lock:  # still starting: wait for it. Crashed or ended: bring it back.
-                        if _DESK["env"] is None or not ff_vdesk.VirtualDesk().running():
+                    with desk_lock:  # still starting: wait for it. Crashed, ended or restarted: bring it back.
+                        if not desk_current():
                             open_desk()
                 turn = (
                     seat.take(
@@ -1762,24 +1855,28 @@ def build_ui(cfg: dict) -> int:
                 with turn:
                     result = run_turn(
                         cfg,
-                        history[:-1],
+                        before,
                         text,
                         on_tool=on_tool,
                         ctx={
                             "index": app_index(),
                             "progress": show_step,
                             "confirm": question,
-                            **({"hold": desk_held, "should_stop": lambda: desk_ui["stop"]} if desk_on else {}),
+                            "inbox": inbox,
+                            "say": tell,
+                            "should_stop": lambda: desk_ui["stop"],
+                            **({"hold": desk_held} if desk_on else {}),
                         },
                     )
             except Exception as exc:  # noqa: BLE001
                 error = f"{type(exc).__name__}: {exc}"
 
             def finish() -> bool:
+                later = inbox.take()  # said in the last instant
                 if error:
-                    history.pop()
                     journal_write("error", {"stage": "chat", "detail": error})
-                    set_busy(False, f"error: {error}")
+                    insert_text(f"That did not work: {error[:200]}\n\n")
+                    set_busy(False, f"error: {error}"[:90])
                     return False
                 reply = result["reply"]
                 if not reply:
@@ -1803,31 +1900,15 @@ def build_ui(cfg: dict) -> int:
                     },
                 )
                 set_busy(False, "ready")
-                if spoken:
-                    set_status("speaking")
-                    threading.Thread(target=say_aloud, args=(reply,), daemon=True).start()
+                if later and not desk_ui["stop"]:
+                    run_chat(" ".join(later), shown=True)
+                elif spoken and not state["mic"]:
+                    voice.say(reply)
                 return False
 
             GLib.idle_add(finish)
 
         threading.Thread(target=worker, daemon=True).start()
-
-    def say_aloud(text: str) -> None:
-        try:
-            done = speak(cfg, text)
-        except Exception as exc:  # noqa: BLE001
-            journal_write("error", {"stage": "speak", "detail": str(exc)})
-            GLib.idle_add(set_status, f"speech error: {exc}")
-            return
-        detail = (done.stdout or done.stderr or "").strip()
-        journal_write(
-            "speak",
-            {"returncode": int(done.returncode), "chars": len(text), "detail": detail},
-        )
-        if int(done.returncode) != 0:
-            GLib.idle_add(set_status, f"speech error: exit {done.returncode}")
-            return
-        GLib.idle_add(set_status, "ready")
 
     def focused_widget() -> object:
         """Focused widget in our window: the focus-widget property, else the legacy get_focus()."""
@@ -1857,53 +1938,50 @@ def build_ui(cfg: dict) -> int:
         return "none" if widget is None else widget_label(widget)
 
     def on_send(*_a) -> bool:
-        if state["busy"]:
-            return True
         text = line["text"].strip()
         if not text:
             set_status("nothing typed")
             return True
         clear_line()
-        run_chat(text)
+        heard_or_typed(text)
         return True
 
     def on_mic(*_a) -> bool:
-        if state["busy"]:
+        if state["mic"]:
             return True
-        set_busy(True, "listening, speak now")
+        voice.hush()  # the user talks now, and the microphone must not hear FreeFall
+        state["mic"] = True
+        mic_button.add_css_class("ff-listening")
+        set_status("listening, speak now")
+
+        def over(text: str, heard: str = "") -> bool:
+            state["mic"] = False
+            mic_button.remove_css_class("ff-listening")
+            set_status(text[:90])
+            if heard:
+                heard_or_typed(heard)
+            return False
 
         def worker() -> None:
-            with tempfile.TemporaryDirectory(prefix="freefall-mic-") as tmp:
-                wav = Path(tmp) / "take.wav"
-                try:
+            stage = "mic"
+            try:
+                with tempfile.TemporaryDirectory(prefix="freefall-mic-") as tmp:
+                    wav = Path(tmp) / "take.wav"
                     done = record(cfg, wav)
-                except Exception as exc:  # noqa: BLE001
-                    journal_write("error", {"stage": "mic", "detail": str(exc)})
-                    GLib.idle_add(set_busy, False, f"mic error: {exc}")
-                    return
-                size = wav.stat().st_size if wav.exists() else 0
-                if done.returncode == 3:
-                    GLib.idle_add(set_busy, False, "mic heard nothing")
-                    return
-                if done.returncode != 0:
-                    reason = (done.stderr or done.stdout or "").strip() or f"exit {done.returncode}"
-                    journal_write("error", {"stage": "mic", "detail": reason})
-                    GLib.idle_add(set_busy, False, f"mic error: {reason}")
-                    return
-                GLib.idle_add(set_status, "transcribing")
-                try:
+                    if done.returncode == 3:
+                        GLib.idle_add(over, "I heard nothing")
+                        return
+                    if done.returncode != 0:
+                        raise RuntimeError((done.stderr or done.stdout or "").strip() or f"exit {done.returncode}")
+                    stage = "stt"
+                    if state["mic"]:
+                        GLib.idle_add(set_status, "transcribing")
                     heard = transcribe(cfg, wav)
-                except Exception as exc:  # noqa: BLE001
-                    journal_write("error", {"stage": "stt", "detail": str(exc)})
-                    GLib.idle_add(set_busy, False, f"stt error: {exc}")
-                    return
-            if not heard:
-                journal_write("heard", {"text": "", "wav_bytes": size})
-                GLib.idle_add(set_busy, False, "stt returned no text")
-                return
-            journal_write("heard", {"text": heard, "wav_bytes": size})
-            GLib.idle_add(set_busy, False, f"heard: {heard}")
-            GLib.idle_add(run_chat, heard)
+                    journal_write("heard", {"text": heard, "wav_bytes": wav.stat().st_size})
+                GLib.idle_add(over, f"heard: {heard}" if heard else "I heard no words", heard)
+            except Exception as exc:  # noqa: BLE001
+                journal_write("error", {"stage": stage, "detail": str(exc)})
+                GLib.idle_add(over, MIC_HELP if "no microphone" in str(exc) else f"{stage} error: {exc}")
 
         threading.Thread(target=worker, daemon=True).start()
         return True
@@ -1934,6 +2012,8 @@ def build_ui(cfg: dict) -> int:
         "big": False,
         "close_asked": 0.0,
         "agent": False,
+        "healed": 0.0,
+        "dead": False,
     }
 
     desk_lock = threading.Lock()
@@ -1961,12 +2041,27 @@ def build_ui(cfg: dict) -> int:
             desk_ui["agent"] = bool(user)
         return True
 
+    def heal_desk() -> bool:
+        """The user's desktop picture lives all day: a desktop that ended or restarted, or a dead picture, comes back by itself."""
+        import ff_vdesk
+
+        stream = desk_ui["stream"]
+        if stream is None or desk_lock.locked() or time.monotonic() - desk_ui["healed"] < 15:
+            return True
+        if desk_ui["dead"] or stream.bus.is_closed() or not same_desk(ff_vdesk.VirtualDesk().env()):
+            desk_ui["healed"] = time.monotonic()
+            journal_write("desk", {"healing": True})
+            threading.Thread(target=first_open, daemon=True).start()
+        return True
+
     if desk_on:
         GLib.timeout_add(1000, show_agent)
+        GLib.timeout_add(1000, heal_desk)
 
     def show_step(step: dict) -> None:
         journal_write("step", {k: step.get(k) for k in ("step", "saw", "actions", "result")})
-        GLib.idle_add(set_status, f"step {step['step']}: {step.get('saw') or ''}"[:90])
+        if not state["mic"]:
+            GLib.idle_add(set_status, f"step {step['step']}: {step.get('saw') or ''}"[:90])
 
     def desk_held() -> bool:
         """The user clicked or typed in the picture within the last 2.5 s: FreeFall waits."""
@@ -2063,6 +2158,14 @@ def build_ui(cfg: dict) -> int:
             desk_ui["size"] = got["size"]
             if desk_ui["pipeline"] is not None:
                 desk_ui["pipeline"].set_state(Gst.State.NULL)
+            if desk_ui["stream"] is not None:
+                desk_ui["stream"].close()
+
+            desk_ui["dead"] = False
+
+            def picture_died(_bus, message) -> None:
+                journal_write("desk", {"picture": str(message.parse_error()[0])[:200]})
+                desk_ui["dead"] = True  # heal_desk() brings it back
 
             def on_node(node: int) -> None:
                 pipe = Gst.parse_launch(
@@ -2070,6 +2173,9 @@ def build_ui(cfg: dict) -> int:
                     "! videoconvert ! gtk4paintablesink name=sink sync=false"
                 )
                 desk_ui["picture"].set_paintable(pipe.get_by_name("sink").get_property("paintable"))
+                watch = pipe.get_bus()
+                watch.add_signal_watch()
+                watch.connect("message::error", picture_died)
                 pipe.set_state(Gst.State.PLAYING)
                 desk_ui["pipeline"] = pipe
                 set_status("ready")
@@ -2105,15 +2211,18 @@ def build_ui(cfg: dict) -> int:
         import ff_vdesk
 
         desk_ui["stop"] = True
+        desk_ui["healed"] = math.inf  # ended on purpose
+        voice.hush()
         ff_vdesk.VirtualDesk().stop()
         window.destroy()
 
     def stop_all(*_a) -> None:
+        voice.hush()
         desk_ui["stop"] = True
         question.answer(False)
         if desk_on:
             seat.request_stop()
-        set_status("stopping")
+        set_status("stopping" if state["busy"] else "ready")
 
     def show_question(text: str | None) -> None:
         def update() -> bool:
@@ -2179,6 +2288,8 @@ def build_ui(cfg: dict) -> int:
             on = speak_switch.get_active()
             speak_switch.set_icon_name("audio-volume-high-symbolic" if on else "audio-volume-muted-symbolic")
             speak_switch.set_tooltip_text("Speak replies: on" if on else "Speak replies: off")
+            if not on:
+                voice.hush()
 
         speak_switch.connect("toggled", speak_icon)
         speak_icon()

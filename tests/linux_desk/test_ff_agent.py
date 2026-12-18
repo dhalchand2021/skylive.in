@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import functools
 import io
 import json
 import sys
+import os
+import tempfile
+import time
 import unittest
+from unittest import mock
 import unittest.mock
 from pathlib import Path
 
@@ -15,12 +20,23 @@ from PIL import Image  # noqa: E402
 
 import ff_agent  # noqa: E402
 import ff_desktop  # noqa: E402
+import ff_llm  # noqa: E402
 
 
-def png(color: str = "white", size=(1920, 1080)) -> bytes:
+@functools.lru_cache(maxsize=None)
+def png(color="white", size=(1920, 1080)) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", size, color).save(buf, "PNG")
     return buf.getvalue()
+
+
+def setUpModule():
+    """An empty home: the agent lists what changed there before every decision."""
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    env = mock.patch.dict(os.environ, {"HOME": tmp.name})
+    env.start()
+    unittest.addModuleCleanup(env.stop)
 
 
 class FakeDesktop:
@@ -83,6 +99,7 @@ def agent(desk, chat, **kw):
     kw.setdefault("verify", False)
     kw.setdefault("open_wait", 0.0)
     kw.setdefault("refine", False)
+    kw.setdefault("late", 0.0)
     return ff_agent.Agent(call=desk.call, chat=chat, sleep=lambda s: None, **kw)
 
 
@@ -132,9 +149,9 @@ class ParseTests(unittest.TestCase):
         out = ff_agent.parse_actions('{"actions":[{"action":"click","x":1,"y":2},{"action":"type","text":"hi"}]}')
         self.assertEqual(["click", "type"], [a["action"] for a in out])
 
-    def test_batch_capped_at_six(self):
+    def test_batch_is_capped(self):
         many = {"actions": [{"action": "key", "keys": "tab"}] * 20}
-        self.assertEqual(6, len(ff_agent.parse_actions(json.dumps(many))))
+        self.assertEqual(ff_agent.MAX_BATCH, len(ff_agent.parse_actions(json.dumps(many))))
 
     def test_garbage_raises(self):
         with self.assertRaises(ValueError):
@@ -188,6 +205,29 @@ class LoopTests(unittest.TestCase):
         self.assertIn(("Drag", 0.0, 0.0, 960.0, 540.0), desk.calls)
         self.assertEqual(["drawing"], opened)
         self.assertLess(names.index("TypeText"), names.index("Keys"))
+
+    def test_draw_follows_every_point_in_one_stroke(self):
+        desk = FakeDesktop(frames=[png("white"), png("gray")])
+        chat = scripted({"action": "draw", "points": [0, 0, 640, 0, 640, 360]}, {"action": "done", "summary": "ok"})
+        agent(desk, chat).run("draw a corner")
+        self.assertIn(("Path", [(0.0, 0.0), (960.0, 0.0), (960.0, 540.0)]), desk.calls)
+
+    def test_a_curve_is_round_and_passes_through_its_points(self):
+        ring = [(100, 50), (135, 65), (150, 100), (135, 135), (100, 150), (65, 135), (50, 100), (65, 65), (100, 50)]
+        path = ff_agent.smooth(ring)
+        for point in ring:
+            self.assertIn(point, path)
+        far = [abs(((x - 100) ** 2 + (y - 100) ** 2) ** 0.5 - 50) for x, y in path]
+        self.assertLess(max(far), 1.5, "eight points of a circle must give a circle")
+        self.assertEqual(ff_agent.smooth([(0, 0), (9, 9)]), [(0, 0), (9, 9)])
+
+    def test_bad_points_are_told_not_drawn(self):
+        for points in (None, [1, 2], [1, 2, 3], [1, 2, "x", 4], [10, 10, 5000, 10]):
+            desk = FakeDesktop(frames=[png("white")])
+            chat = scripted({"action": "draw", "points": points}, {"action": "done", "summary": "ok"})
+            agent(desk, chat).run("t")
+            self.assertNotIn("Path", [c[0] for c in desk.calls], points)
+            self.assertIn("ERROR", chat.seen[1][-1]["content"][0]["text"])
 
     def test_done_ask_fail_statuses(self):
         for reply, status, ok in (
@@ -308,6 +348,45 @@ class AccuracyTests(unittest.TestCase):
         out = agent(desk, chat, verify=True).run("t")
         self.assertTrue(out["ok"], out)
 
+    def test_open_of_an_app_that_is_already_there_does_not_wait_or_fail(self):
+        """A single-instance app makes no second window: 12 s lost and an error, though it was right in front."""
+        desk, now = FakeDesktop(), [0.0]
+        a = ff_agent.Agent(
+            call=desk.call,
+            chat=None,
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+            clock=lambda: now[0],
+            open_app=lambda n: {"ok": True},
+            refine=False,
+        )
+        self.assertIn("already open", a.act(a.grab(), {"action": "open", "app": "text editor"}))
+        self.assertLess(now[0], 4)
+
+    def test_open_of_a_page_in_a_running_browser_is_seen_by_its_title(self):
+        desk, now = (
+            FakeDesktop(
+                windows=[{"id": "1", "title": "Old page", "app_name": "Chrome", "wm_class": "chrome", "focus": True}]
+            ),
+            [0.0],
+        )
+
+        def wait(s):
+            now[0] += s
+            if now[0] > 1:
+                desk.wins = [{**desk.wins[0], "title": "Shop"}]
+
+        a = ff_agent.Agent(
+            call=desk.call, chat=None, sleep=wait, clock=lambda: now[0], open_app=lambda n: {"ok": True}, refine=False
+        )
+        self.assertIn("Shop", a.act(a.grab(), {"action": "open", "app": "http://shop.test/"}))
+        self.assertLess(now[0], 3)
+
+    def test_a_step_tells_how_long_it_thought(self):
+        seen = []
+        chat = scripted({"action": "key", "keys": "tab"}, {"action": "done", "summary": "x"})
+        agent(FakeDesktop(), chat, on_step=seen.append).run("t")
+        self.assertGreaterEqual(seen[0]["thought_s"], 0)
+
     def test_open_waits_for_a_window_and_reports_it(self):
         desk = FakeDesktop(frames=[png("white"), png("gray")], windows=[])
 
@@ -326,6 +405,243 @@ class AccuracyTests(unittest.TestCase):
         agent(desk, chat, open_app=lambda n: {"ok": True}, open_wait=0.0).run("t")
         second = " ".join(p.get("text", "") for p in chat.seen[1][-1]["content"] if p["type"] == "text")
         self.assertIn("no new window", second)
+
+
+class SlowScreenTests(unittest.TestCase):
+    """a benchmark run: a page that loaded 3 s later was never seen; five blocked steps in a row on the old picture."""
+
+    def test_a_late_change_is_waited_for(self):
+        desk, now = FakeDesktop(frames=[png("white")]), [0.0]
+
+        def sleep(s):
+            now[0] += s
+            if now[0] > 1.5:
+                desk.frames = [png("black")]
+
+        chat = scripted({"action": "key", "keys": "enter"}, {"action": "done", "summary": "x"})
+        ff_agent.Agent(
+            call=desk.call, chat=chat, sleep=sleep, clock=lambda: now[0], settle_max=0.3, verify=False, refine=False
+        ).run("t")
+        self.assertIn("the screen changed", chat.seen[1][-1]["content"][0]["text"])
+
+    def test_a_blocked_repeat_looks_at_the_screen_again(self):
+        desk = FakeDesktop(frames=[png("white")])
+        click = {"action": "click", "target": "Go", "x": 10, "y": 10}
+        chat = scripted(click, click, click, click, {"action": "done", "summary": "x"})
+        answer = lambda m, **kw: (len(chat.seen) == 2 and setattr(desk, "frames", [png("black")])) or chat(m, **kw)  # noqa: E731
+        out = agent(desk, answer).run("t")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(3, len([c for c in desk.calls if c[0] == "Click"]), "on the new screen the click counts again")
+
+
+class ClosingDialogTests(unittest.TestCase):
+    """A save dialog stands still for 0.5 s after Enter and then closes. The picture taken before that
+    made the model press Save again, on whatever was there by then."""
+
+    def look_after(self, act):
+        desk, now, done = FakeDesktop(frames=[png("white")]), [0.0], []
+
+        def call(method, *args):
+            if method in ("TypeText", "Keys", "Click"):
+                done.append(now[0])
+            if done and now[0] >= done[0] + 0.55:
+                desk.frames = [png("black")]
+            elif done:
+                desk.frames = [png("gray")]
+            return desk.call(method, *args)
+
+        a = ff_agent.Agent(
+            call=call,
+            chat=scripted(act, {"action": "done", "summary": "x"}),
+            clock=lambda: now[0],
+            verify=False,
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+            refine=False,
+        )
+        looks, settle = [], a.settle
+        a.settle = lambda f: looks.append(settle(f)) or looks[-1]
+        a.run("t")
+        return looks[0].digest == ff_agent.Agent(call=FakeDesktop([png("black")]).call, chat=None).grab().digest, now[0]
+
+    def test_after_enter_or_a_click_the_closing_dialog_is_waited_for(self):
+        for act in (
+            {"action": "type", "text": "/home/a/b.txt\n"},
+            {"action": "key", "keys": "enter"},
+            {"action": "click", "target": "Save", "x": 5, "y": 5},
+        ):
+            self.assertTrue(self.look_after(act)[0], act)
+
+    def test_plain_typing_does_not_wait(self):
+        self.assertLess(self.look_after({"action": "type", "text": "abc"})[1], 0.6)
+
+
+class ShortWayTests(unittest.TestCase):
+    """Steps a benchmark run wasted."""
+
+    TXT = {"id": "1", "title": "a.txt", "app_name": "Text Editor", "wm_class": "gnome-text-editor", "focus": False}
+    FOX = {"id": "2", "title": "Shop", "app_name": "Firefox", "wm_class": "firefox", "focus": True}
+
+    def text(self, desk):
+        chat = scripted({"action": "done", "summary": "x"})
+        agent(desk, chat).run("t")
+        return chat.seen[0][-1]["content"][0]["text"]
+
+    def test_open_brings_a_window_behind_another_to_the_front(self):
+        desk, now = FakeDesktop(windows=[dict(self.TXT), dict(self.FOX)]), [0.0]
+
+        def call(method, *args):
+            if method == "Activate":
+                for w in desk.wins:
+                    w["focus"] = w["id"] == args[0]
+            return desk.call(method, *args)
+
+        a = ff_agent.Agent(
+            call=call,
+            chat=None,
+            clock=lambda: now[0],
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+            open_app=lambda n: {"ok": True},
+            open_wait=12.0,
+        )
+        self.assertIn("Text Editor", a.act(a.grab(), {"action": "open", "app": "Text Editor"}))
+        self.assertIn(("Activate", "1"), desk.calls)
+        self.assertLess(now[0], 3.0)
+
+    def test_a_dialog_in_front_brings_the_one_step_way_to_save(self):
+        with mock.patch.dict(os.environ, {"HOME": "/srv/zed"}):
+            self.assertIn('"/srv/zed/Documents/', self.text(FakeDesktop(windows=[dict(self.TXT)])))
+            self.assertNotIn("dialog has the keyboard", self.text(FakeDesktop(windows=[dict(self.FOX)])))
+            self.assertNotIn("dialog has the keyboard", self.text(FakeDesktop(windows=[])))
+            self.assertNotIn(
+                "dialog has the keyboard", self.text(FakeDesktop(windows=[dict(self.TXT, minimized=True)]))
+            )
+
+    def test_a_terminal_is_only_opened_when_the_task_wants_one(self):
+        opened = []
+        a = agent(FakeDesktop(), None, open_app=lambda n: opened.append(n) or {"ok": True})
+        a.task = "add up the amounts in expenses.txt"
+        with self.assertRaisesRegex(ff_agent.AgentError, "full path"):
+            a.act(a.grab(), {"action": "open", "app": "gnome-terminal"})
+        self.assertEqual(opened, [])
+        a.task = "open the terminal"
+        with self.assertRaisesRegex(ff_agent.AgentError, "no new window"):
+            a.act(a.grab(), {"action": "open", "app": "gnome-terminal"})
+        self.assertEqual(opened, ["gnome-terminal"])
+
+    def test_the_paint_apps_shape_menu_is_refused_once(self):
+        desk = FakeDesktop(
+            windows=[
+                {
+                    "id": "3",
+                    "title": "Unsaved file",
+                    "app_name": "Drawing",
+                    "focus": True,
+                    "wm_class": "com.github.maoschanz.drawing",
+                }
+            ]
+        )
+        a = agent(desk, None)
+        menu = {"action": "click", "target": "Shape options dropdown", "x": 373, "y": 697}
+        with self.assertRaisesRegex(ff_agent.AgentError, "already set"):
+            a.act(a.grab(), menu)
+        a.act(a.grab(), menu)  # insisting is allowed: the task may really want another shape
+        self.assertEqual(1, len([c for c in desk.calls if c[0] == "Click"]))
+
+
+class HeldKeyTests(unittest.TestCase):
+    def test_ctrl_and_shift_clicks(self):
+        desk = FakeDesktop()
+        a = agent(desk, None)
+        a.act(a.grab(), {"action": "click", "target": "b.pdf", "x": 640, "y": 360, "hold": "ctrl+shift"})
+        self.assertIn(("ClickHolding", 960.0, 540.0, 1, 1, [0xFFE3, 0xFFE1]), desk.calls)
+        for bad in ("super", "a", "ctrl+alt+delete"):
+            with self.assertRaises(ff_agent.AgentError):
+                a.act(a.grab(), {"action": "click", "target": "b", "x": 1, "y": 1, "hold": bad})
+
+
+class CheckKnowsWhatWasDoneTests(unittest.TestCase):
+    def test_the_final_check_sees_the_windows_and_the_last_steps(self):
+        chat = scripted(
+            {"action": "key", "keys": "ctrl+s"},
+            {"action": "done", "summary": "saved"},
+            {"complete": True, "missing": ""},
+        )
+        agent(FakeDesktop(), chat, verify=True).run("save it")
+        shown = chat.seen[2][0]["content"][0]["text"]
+        self.assertIn("ctrl+s", shown)
+        self.assertIn("Text Editor: Untitled", shown)
+
+
+class FilesOnDiskTests(unittest.TestCase):
+    """a benchmark run: it read "notes-2026.txt.txt" off the screen and spent 20 steps on a file that was right."""
+
+    def test_only_what_changed_since_the_start_newest_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "Documents/deep").mkdir(parents=True)
+            (home / ".cache").mkdir()
+            (home / "old.txt").write_text("x")
+            time.sleep(0.05)
+            since = time.time()
+            time.sleep(0.05)
+            (home / "Documents/notes.txt").write_text("x")
+            (home / ".cache/noise").write_text("x")
+            time.sleep(0.05)
+            (home / "old.txt").rename(home / "Documents/deep/new name.txt")
+            self.assertEqual(
+                ff_agent.changed_files(since, home), ["~/Documents/deep/new name.txt", "~/Documents/notes.txt"]
+            )
+            self.assertEqual(ff_agent.changed_files(time.time() + 1, home), [])
+
+    def test_a_huge_home_costs_next_to_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for n in range(40):
+                (Path(tmp) / f"d{n}").mkdir()
+                for m in range(200):
+                    (Path(tmp) / f"d{n}/f{m}").touch()
+            began = time.perf_counter()
+            ff_agent.changed_files(0, Path(tmp))
+            self.assertLess(time.perf_counter() - began, 0.3)
+
+    def test_the_model_and_the_final_check_both_see_them(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
+            desk = FakeDesktop()
+            chat = scripted(
+                {"action": "key", "keys": "ctrl+s"},
+                {"action": "done", "summary": "saved"},
+                {"complete": True, "missing": ""},
+            )
+            agent(desk, lambda m, **kw: ((Path(tmp) / "list.txt").write_text("x"), chat(m, **kw))[1], verify=True).run(
+                "save it as list.txt"
+            )
+            for shown in (chat.seen[1][-1]["content"][0]["text"], chat.seen[2][0]["content"][0]["text"]):
+                self.assertIn("~/list.txt", shown)
+
+
+class ActionShapeTests(unittest.TestCase):
+    """a benchmark run: the label of a click landed in "summary" or "reason", so nobody looked twice and it missed."""
+
+    def shapes(self):
+        return {
+            kind: shape
+            for shape in ff_agent.STEP_SCHEMA["properties"]["actions"]["items"]["anyOf"]
+            for kind in shape["properties"]["action"]["enum"]
+        }
+
+    def test_every_action_has_one_shape_with_all_it_needs(self):
+        shapes = self.shapes()
+        self.assertEqual(set(shapes), ff_agent.ACTIONS)
+        for kind in ff_agent.CLICKS:
+            self.assertEqual(shapes[kind]["required"], ["action", "target", "x", "y"])
+        for shape in shapes.values():
+            self.assertFalse(shape["additionalProperties"])
+            self.assertLessEqual(set(shape["required"]), set(shape["properties"]))
+
+    def test_a_label_in_the_wrong_field_is_still_looked_up(self):
+        chat = scripted({"found": True, "x": 100, "y": 100})
+        a = agent(FakeDesktop(), chat, refine=True)
+        a.act(a.grab(), {"action": "click", "x": 100, "y": 100, "summary": "Documents folder"})
+        self.assertIn("Documents folder", chat.seen[0][0]["content"][0]["text"])
 
 
 class GroundingTests(unittest.TestCase):
@@ -413,15 +729,12 @@ class SchemaTests(unittest.TestCase):
         for kw in chat.kw:
             self.assertIn("schema", kw)
             self.assertEqual("object", kw["schema"]["type"])
-        step_schema = chat.kw[0]["schema"]
-        enum = step_schema["properties"]["actions"]["items"]["properties"]["action"]["enum"]
-        self.assertIn("click", enum)
-        self.assertIn("done", enum)
+        self.assertIs(chat.kw[0]["schema"], ff_agent.STEP_SCHEMA)
 
 
 class ObservationTests(unittest.TestCase):
     def test_schema_requires_screen_description_first(self):
-        self.assertEqual(["screen", "actions"], list(ff_agent.STEP_SCHEMA["properties"])[:2])
+        self.assertEqual(["screen", "progress", "say", "actions"], list(ff_agent.STEP_SCHEMA["properties"]))
         self.assertIn("screen", ff_agent.STEP_SCHEMA["required"])
 
     def test_screen_description_is_kept_in_history(self):
@@ -436,21 +749,30 @@ class ObservationTests(unittest.TestCase):
 
 
 class DeadActionTests(unittest.TestCase):
-    def test_a_click_that_changed_nothing_is_never_resent(self):
+    def test_a_click_that_changed_nothing_gets_one_more_try_then_never_again(self):
+        """a benchmark run: a fresh web page swallowed the first click and the right second one was blocked."""
         desk = FakeDesktop(frames=[png("white")])
         home = {"action": "click", "x": 377, "y": 299, "target": "Home"}
         chat = scripted(
             {"screen": "s", "actions": [home]},
             {"screen": "s", "actions": [dict(home, x=380)]},  # same spot, drifted 3 px
+            {"screen": "s", "actions": [dict(home, x=378)]},
             {"screen": "s", "actions": [{"action": "key", "keys": "enter"}]},
             {"screen": "s", "actions": [{"action": "fail", "reason": "x"}]},
         )
         agent(desk, chat).run("t")
         clicks = [c for c in desk.calls if c[0] == "Click"]
-        self.assertEqual(1, len(clicks))
-        third = " ".join(p.get("text", "") for p in chat.seen[2][-1]["content"] if p["type"] == "text")
-        self.assertIn("BLOCKED", third)
+        self.assertEqual(2, len(clicks))
+        fourth = " ".join(p.get("text", "") for p in chat.seen[3][-1]["content"] if p["type"] == "text")
+        self.assertIn("BLOCKED", fourth)
         self.assertIn(("Keys", [0xFF0D]), desk.calls)
+
+    def test_the_same_key_twice_in_one_step_counts_as_one_try(self):
+        desk = FakeDesktop(frames=[png("white")])
+        tabs = {"screen": "s", "actions": [{"action": "key", "keys": "tab"}, {"action": "key", "keys": "tab"}]}
+        chat = scripted(tabs, tabs, {"screen": "s", "actions": [{"action": "fail", "reason": "x"}]})
+        agent(desk, chat).run("t")
+        self.assertEqual(4, len([c for c in desk.calls if c[0] == "Keys"]))
 
     def test_a_click_elsewhere_is_allowed(self):
         desk = FakeDesktop(frames=[png("white")])
@@ -546,6 +868,155 @@ class OwnerInPictureTests(unittest.TestCase):
     def test_stop_button(self):
         out = agent(FakeDesktop(), scripted(), should_stop=lambda: True).run("t")
         self.assertEqual("stopped", out["status"])
+
+
+class TalkingMeanwhileTests(unittest.TestCase):
+    """The user may speak at any moment: it steers the running task, at once."""
+
+    def text_of(self, messages):
+        return " ".join(p.get("text", "") for p in messages[-1]["content"] if p["type"] == "text")
+
+    def test_what_the_user_says_reaches_the_next_decision(self):
+        desk, box = FakeDesktop(), ff_llm.Inbox()
+        box.put("use blue instead")
+        chat = scripted({"screen": "s", "actions": [{"action": "done", "summary": "ok"}]})
+        out = agent(desk, chat, inbox=box).run("draw a house")
+        self.assertEqual(out["status"], "done")
+        self.assertIn("draw a house", self.text_of(chat.seen[0]))
+        self.assertIn("use blue instead", self.text_of(chat.seen[0]))
+
+    def test_a_decision_made_before_it_is_dropped_and_the_loop_goes_on(self):
+        desk, box = FakeDesktop(), ff_llm.Inbox()
+        replies = iter([ff_llm.Interrupted(), {"screen": "s", "actions": [{"action": "done", "summary": "ok"}]}])
+
+        def chat(messages, **kw):
+            got = next(replies)
+            if isinstance(got, Exception):
+                box.put("not that one")
+                raise got
+            self.assertIn("not that one", self.text_of(messages))
+            return json.dumps(got)
+
+        out = agent(desk, chat, inbox=box).run("t")
+        self.assertEqual((out["status"], out["steps"]), ("done", 1))
+
+    def test_the_rest_of_a_batch_is_not_done_after_the_user_spoke(self):
+        box = ff_llm.Inbox()
+
+        class Desk(FakeDesktop):
+            def call(self, method, *args):
+                if method == "Click":
+                    box.put("wait, the other one")
+                return super().call(method, *args)
+
+        desk = Desk()
+        chat = scripted(
+            {"screen": "s", "actions": [{"action": "click", "x": 5, "y": 5}, {"action": "type", "text": "wrong"}]},
+            {"screen": "s", "actions": [{"action": "done", "summary": "ok"}]},
+        )
+        agent(desk, chat, inbox=box).run("t")
+        self.assertFalse([c for c in desk.calls if c[0] == "TypeText"])
+
+    def test_stop_while_the_model_thinks_ends_it(self):
+        stop = []
+
+        def chat(messages, **kw):
+            stop.append(1)
+            raise ff_llm.Interrupted
+
+        out = agent(FakeDesktop(), chat, should_stop=lambda: bool(stop)).run("t")
+        self.assertEqual(out["status"], "stopped")
+
+    def test_it_can_say_something_while_it_works(self):
+        said = []
+        chat = scripted(
+            {"screen": "s", "say": "Blue it is.", "actions": [{"action": "key", "keys": "tab"}]},
+            {"screen": "s", "actions": [{"action": "done", "summary": "ok"}]},
+        )
+        agent(FakeDesktop(), chat, on_say=said.append).run("t")
+        self.assertEqual(said, ["Blue it is."])
+
+
+class NoStepLimitTests(unittest.TestCase):
+    def test_a_long_task_is_never_cut_off(self):
+        desk = FakeDesktop(frames=[png(c, (320, 180)) for c in ("white", "gray") * 400])
+        chat = scripted(
+            *[{"screen": "s", "actions": [{"action": "type", "text": f"line {i}"}]} for i in range(150)],
+            {"screen": "s", "actions": [{"action": "done", "summary": "all 150"}]},
+        )
+        out = agent(desk, chat).run("t")
+        self.assertEqual((out["status"], out["steps"]), ("done", 151))
+
+    def test_going_round_in_circles_gets_a_hint_then_an_honest_end(self):
+        """Each step changes the screen, but the same two steps on the same two screens come back for ever."""
+        desk = FakeDesktop(frames=[png(c, (320, 180)) for c in ("white", "gray") * 400])
+        a, b = {"action": "click", "x": 100, "y": 100}, {"action": "key", "keys": "esc"}
+        chat = scripted(*[{"screen": "s", "actions": [a if i % 2 == 0 else b]} for i in range(200)])
+        out = agent(desk, chat).run("t")
+        self.assertEqual(out["status"], "stuck")
+        self.assertLess(out["steps"], 40)
+        self.assertTrue(
+            any(
+                "circles" in self_text
+                for self_text in (
+                    " ".join(p.get("text", "") for p in m[-1]["content"] if p["type"] == "text") for m in chat.seen
+                )
+            )
+        )
+
+
+class ClipTests(unittest.TestCase):
+    """The model sees a short clip of what happened since its last look, not only how it ended."""
+
+    def video(self, messages):
+        return [p["video_url"]["url"] for p in messages[-1]["content"] if p["type"] == "video_url"]
+
+    def test_a_message_that_came_and_went_is_in_the_clip(self):
+        a = agent(FakeDesktop(frames=[png("white"), png("red"), png("white")]), None, clip=True)
+        frame = a.grab()
+        a.film()
+        a.film()
+        got = self.video(a._messages("t", frame, [], ""))
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0].startswith("data:video/jpeg;base64,"))
+        self.assertEqual(len(got[0].split(",")) - 1, 3)
+
+    def test_nothing_happened_means_no_clip(self):
+        a = agent(FakeDesktop(), None, clip=True)
+        frame = a.grab()
+        for _ in range(5):
+            a.film()
+        self.assertEqual(self.video(a._messages("t", frame, [], "")), [])
+
+    def test_long_films_are_thinned_out_but_keep_both_ends(self):
+        shots = [png(((i % 2) * 150 + i * 3,) * 3) for i in range(30)]
+        a = agent(FakeDesktop(frames=[*shots, shots[-1]]), None, clip=True)
+        frame = a.grab()
+        for _ in range(29):
+            a.film()
+        self.assertEqual(len(self.video(a._messages("t", frame, [], ""))[0].split(",")) - 1, ff_agent.CLIP_FRAMES)
+
+    def test_a_model_without_video_still_works(self):
+        """The server refuses the clip once: go on with pictures, do not ask again."""
+        desk = FakeDesktop(frames=[png(c) for c in ("white", "red") * 50])
+        sent = []
+
+        def chat(messages, **kw):
+            sent.append(bool(self.video(messages)))
+            if sent[-1]:
+                raise ff_llm.ModelError(400, "video is not supported")
+            return json.dumps(
+                {
+                    "screen": "s",
+                    "actions": [
+                        {"action": "key", "keys": "tab"} if len(sent) < 5 else {"action": "done", "summary": "ok"}
+                    ],
+                }
+            )
+
+        out = agent(desk, chat, clip=True).run("t")
+        self.assertEqual(out["status"], "done")
+        self.assertLessEqual(sent.count(True), 1)
 
 
 if __name__ == "__main__":

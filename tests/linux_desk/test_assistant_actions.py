@@ -71,6 +71,20 @@ class ResolveTests(unittest.TestCase):
     def test_no_match_gives_nothing(self):
         self.assertEqual(ffa.resolve_app("photoshop", INDEX), [])
 
+    def test_a_guessed_gnome_name_still_finds_the_app(self):
+        """a benchmark run: the model asks for "gnome-paint", a program that does not exist; "paint" would have worked."""
+        for guess, plain in (
+            ("gnome-calculator", "calculator"),
+            ("gnome-firefox", "firefox"),
+            ("org.gnome.firefox", "firefox"),
+        ):
+            self.assertEqual(
+                [a.app_id for a in ffa.resolve_app(guess, INDEX)][:1],
+                [a.app_id for a in ffa.resolve_app(plain, INDEX)][:1],
+            )
+        self.assertEqual(ffa.resolve_app("gnome-photoshop", INDEX), [])
+        self.assertEqual(ffa.resolve_app("gnome", []), [])
+
 
 class DisplayNameTests(unittest.TestCase):
     def test_installer_named_entry(self):
@@ -280,39 +294,11 @@ class LoopTests(unittest.TestCase):
             return {"ok": True, "volume": "0.30"}
 
         result = ffa.run_turn(
-            {"system_prompt": "x", "max_steps": 6},
-            [],
-            "set volume to 30",
-            chat=fake_chat,
-            dispatch=fake_dispatch,
-            ctx={},
+            {"system_prompt": "x"}, [], "set volume to 30", chat=fake_chat, dispatch=fake_dispatch, ctx={}
         )
         self.assertEqual(ran, [("set_volume", {"level": "30"})])
         self.assertEqual(result["reply"], "Volume is at 30 percent.")
         self.assertEqual(result["tools"][0]["ok"], True)
-
-    def test_loop_step_cap(self):
-        def always_tool(cfg, messages, tools, tool_choice):
-            if tool_choice == "none":
-                return {"role": "assistant", "content": "I stopped."}
-            return {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {"id": "c", "type": "function", "function": {"name": "list_running_apps", "arguments": "{}"}}
-                ],
-            }
-
-        result = ffa.run_turn(
-            {"system_prompt": "x", "max_steps": 3},
-            [],
-            "loop",
-            chat=always_tool,
-            dispatch=lambda n, a, c: {"ok": True},
-            ctx={},
-        )
-        self.assertEqual(len(result["tools"]), 3)
-        self.assertEqual(result["reply"], "I stopped.")
 
 
 # ---- real window control + keyboard + honesty -----------------------------------
@@ -527,7 +513,7 @@ class HonestyTests(unittest.TestCase):
             return {"content": "All closed."}
 
         out = ffa.run_turn(
-            {"system_prompt": "x", "max_steps": 3},
+            {"system_prompt": "x"},
             [],
             "figure it out yourself",
             chat=chat,
@@ -553,12 +539,7 @@ class HonestyTests(unittest.TestCase):
 
         no = {"ok": False, "needs_confirmation": True, "declined": "Close Calculator"}
         out = ffa.run_turn(
-            {"system_prompt": "x", "max_steps": 3},
-            [],
-            "close everything",
-            chat=chat,
-            dispatch=lambda n, a, c: no,
-            ctx={},
+            {"system_prompt": "x"}, [], "close everything", chat=chat, dispatch=lambda n, a, c: no, ctx={}
         )
         self.assertEqual(out["reply"], "I left that alone, because I got no yes: Close Calculator.")
         self.assertEqual(len(calls), 1)
@@ -579,7 +560,7 @@ class HonestyTests(unittest.TestCase):
             return {"content": "Spotify is open."}
 
         result = ffa.run_turn(
-            {"system_prompt": "x", "max_steps": 3},
+            {"system_prompt": "x"},
             [],
             "open spotify",
             chat=chat,
@@ -601,7 +582,7 @@ class HonestyTests(unittest.TestCase):
             return {"content": "I couldn't find Spotify."}
 
         result = ffa.run_turn(
-            {"system_prompt": "x", "max_steps": 3},
+            {"system_prompt": "x"},
             [],
             "open spotify",
             chat=chat,
@@ -648,7 +629,7 @@ class RoundTwoTests(unittest.TestCase):
             }
 
         result = ffa.run_turn(
-            {"system_prompt": "x", "max_steps": 2},
+            {"system_prompt": "x"},
             [],
             "type hi",
             chat=chat,
@@ -749,9 +730,7 @@ class ToolLineTests(unittest.TestCase):
 
     def test_one_short_plain_line(self):
         t = ffa.tool_line
-        self.assertEqual(
-            t(self.row("draw_picture", {"name": "tiger bike", "svg": "<svg " + "x" * 5000})), "Drew tiger bike"
-        )
+        self.assertEqual(t(self.row("type_text", {"text": "x" * 5000})), "Typed the text")
         self.assertEqual(t(self.row("open_app", {"name": "files"}, app="Files")), "Opened Files")
         self.assertEqual(t(self.row("open_url", {"url": "https://a.com/long?q=1"})), "Opened a.com")
         self.assertEqual(t(self.row("press_keys", {"keys": "ctrl+s"})), "Pressed ctrl+s")
@@ -816,54 +795,6 @@ class OverlayTests(unittest.TestCase):
 class RoundThreeTests(unittest.TestCase):
     """Drawing failed three times: no draw tool, an invented home folder,
     and a failed FreeFall run reported as done."""
-
-    SUN = (
-        '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300">'
-        '<circle cx="320" cy="70" r="40" fill="gold"/><line x1="100" y1="120" x2="100" y2="220" stroke="black"/></svg>'
-    )
-
-    def test_draw_picture_writes_svg_and_png_and_opens_paint(self):
-        with tempfile.TemporaryDirectory() as d:
-            rendered, launched = [], []
-
-            def render(svg_path, png_path):
-                rendered.append(svg_path)
-                Path(png_path).write_bytes(b"\x89PNG fake")
-                return True, ""
-
-            out = ffa.tool_draw_picture(
-                {"svg": self.SUN, "name": "sun and stick figure"},
-                {"index": INDEX},
-                out_dir=Path(d),
-                render=render,
-                launch=lambda argv: launched.append(argv) or (True, ""),
-            )
-            self.assertTrue(out["ok"], out)
-            self.assertTrue(out["png"].endswith(".png") and Path(out["png"]).exists())
-            self.assertIn("sun-and-stick-figure", out["png"])
-            self.assertEqual(1, len(launched))
-            self.assertEqual(out["png"], launched[0][-1])
-
-    def test_draw_picture_strips_script_and_external_refs(self):
-        bad = (
-            '<svg xmlns="http://www.w3.org/2000/svg" onload="x()"><script>alert(1)</script>'
-            '<image href="file:///etc/shadow"/><circle r="5" onclick="y()"/></svg>'
-        )
-        clean = ffa.sanitize_svg(bad)
-        self.assertNotIn("script", clean)
-        self.assertNotIn("shadow", clean)
-        self.assertNotIn("onload", clean)
-        self.assertNotIn("onclick", clean)
-        self.assertIn("circle", clean)
-
-    def test_draw_picture_rejects_non_svg(self):
-        with self.assertRaises(ValueError):
-            ffa.sanitize_svg("<html><body>hi</body></html>")
-        with self.assertRaises(ValueError):
-            ffa.sanitize_svg("not xml at all")
-
-    def test_draw_tool_offered(self):
-        self.assertIn("draw_picture", {t["function"]["name"] for t in ffa.TOOLS})
 
     def test_invented_home_is_mapped_to_real_home(self):
         fake = "/home/" + "someone/stickfigure.svg"
@@ -1073,7 +1004,6 @@ class RoutingAndClaimsTests(unittest.TestCase):
             "play music",
             "search the web for cats",
             "open my downloads folder",
-            "draw a cat and a sun",
             "what time is it",
             "close spotify",
             "set volume to 40",

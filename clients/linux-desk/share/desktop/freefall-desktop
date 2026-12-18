@@ -43,7 +43,7 @@ if [ "${1:-}" != inner ]; then
   unset DISPLAY WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS DESKTOP_STARTUP_ID XDG_ACTIVATION_TOKEN INVOCATION_ID NOTIFY_SOCKET
   export XDG_RUNTIME_DIR=$DESK DCONF_PROFILE=$DESK/cfg/dconf-profile
   export PIPEWIRE_RUNTIME_DIR=$REAL_RUNTIME PULSE_SERVER=unix:$REAL_RUNTIME/pulse/native
-  export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME FREEFALL_DESK=1
+  export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME FREEFALL_DESK=1 MOZ_CRASHREPORTER_DISABLE=1
   export XDG_DATA_DIRS=$DESK:/usr/share/ubuntu:/usr/share/gnome:/usr/local/share:/usr/share:/var/lib/snapd/desktop
   exec dbus-run-session -- "$0" inner
 fi
@@ -54,6 +54,16 @@ gsettings set org.gnome.desktop.interface enable-animations false
 gsettings set org.gnome.desktop.interface enable-hot-corners false
 gsettings set org.gnome.desktop.session idle-delay 0
 gsettings set org.gnome.desktop.screensaver lock-enabled false
+# the paint app: names beside the tools, and a free filled shape ready to draw
+if gsettings list-schemas | grep -qx com.github.maoschanz.drawing; then
+  gsettings set com.github.maoschanz.drawing show-labels true
+  gsettings set com.github.maoschanz.drawing last-active-tool shape
+  gsettings set com.github.maoschanz.drawing last-version "$(dpkg-query -W -f '${Version}' drawing | sed 's/-.*//')"  # no welcome question
+  gsettings set com.github.maoschanz.drawing.tools-options last-active-shape freeshape
+  gsettings set com.github.maoschanz.drawing.tools-options last-shape-filling filled
+  gsettings set com.github.maoschanz.drawing direct-color-edit true
+  gsettings set com.github.maoschanz.drawing disabled-tools "['brush', 'color_select', 'points', 'picker']"
+fi
 umask 077
 dbus-update-activation-environment WAYLAND_DISPLAY=wayland-7 XDG_RUNTIME_DIR DCONF_PROFILE XDG_DATA_DIRS FREEFALL_DESK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
 ( for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wayland-7" ] && break; sleep 0.1; done

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -90,6 +91,8 @@ def play(path, duration_ms):
         process.kill()
         stdout, stderr = process.communicate()
     finally:
+        if process.poll() is None:  # cut off (SIGTERM): silence now
+            process.kill()
         process.wait()
     if timed_out:
         fail(f"pw-play exceeded {timeout:.1f}s", 4)
@@ -213,6 +216,7 @@ def main():
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_a: sys.exit(143))  # through the finally blocks: stop the player, remove the files
     try:
         raise SystemExit(main())
     except subprocess.TimeoutExpired:

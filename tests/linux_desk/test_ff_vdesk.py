@@ -83,6 +83,9 @@ class LauncherTests(unittest.TestCase):
 
     SRC = (Path(__file__).resolve().parents[2] / "clients/linux-desk" / "share/desktop/freefall-desktop").read_text()
 
+    def test_no_crash_reporter_greets_after_a_restart(self):
+        self.assertIn("MOZ_CRASHREPORTER_DISABLE=1", self.SRC)
+
     def test_both_chrome_launchers_are_replaced(self):
         self.assertIn("google-chrome.desktop com.google.Chrome.desktop", self.SRC)
         self.assertIn("ff_chrome.py", self.SRC)

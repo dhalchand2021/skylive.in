@@ -57,6 +57,7 @@ class GateTests(unittest.TestCase):
             {"action": "click", "x": 5, "y": 5, "text": "Learn more link"},
             {"action": "scroll", "x": 1, "y": 1, "amount": 3},
             {"action": "drag", "x1": 1, "y1": 1, "x2": 9, "y2": 9},
+            {"action": "draw", "points": [1, 1, 9, 9]},
         )
         self.assertEqual(self.asked, [])
 

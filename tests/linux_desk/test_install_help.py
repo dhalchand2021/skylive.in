@@ -21,6 +21,34 @@ class HelpTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0)
         self.assertIn("install-assistant.sh [--src DIR]", done.stdout)
 
+    def test_every_module_is_installed(self):
+        """A module the installer does not know means an app that cannot start (nearly shipped with ff_llm.py)."""
+        line = next(x for x in SCRIPT.read_text().splitlines() if x.startswith("for module in "))
+        wanted = subprocess.run(
+            ["bash", "-c", f'SRC="{SCRIPT.parent}"; {line} echo "${{module##*/}}"; done'],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+        self.assertEqual(sorted(wanted), sorted(p.name for p in SCRIPT.parent.glob("ff_*.py")))
+
+    def test_a_fresh_computer_gets_what_is_missing_and_nothing_else(self):
+        """A fresh laptop had no paint app, no live picture plugin, no venv for the voice."""
+        source = SCRIPT.read_text()
+        body = source[source.index("need_packages() {") :]
+        body = body[: body.index("\n}\n") + 3]
+        probe = """
+        gst-inspect-1.0() { false; }; drawing() { true; }; python3() { case "$*" in *ensurepip*) false;; *) true;; esac; }
+        apt-get() { echo "apt-get $*"; }; fail() { echo "FAIL $*"; exit 1; }
+        """
+        out = subprocess.run(
+            ["bash", "-c", probe + body + "need_packages"], capture_output=True, text=True, check=False
+        ).stdout
+        self.assertIn("gstreamer1.0-gtk4", out)
+        self.assertIn("python3-venv", out)
+        self.assertNotIn("drawing", out)
+        self.assertNotIn("python3-pil", out)
+
 
 if __name__ == "__main__":
     unittest.main()

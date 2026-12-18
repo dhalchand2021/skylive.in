@@ -117,7 +117,7 @@ class Gate:
                 [{"role": "button", "title": name}],
                 f'Click "{name}" in {app}',
             )
-        elif kind == "drag":
+        elif kind in ("drag", "draw"):
             yield self.command("drag", {}, "drag"), [], f"Drag in {app}"
         elif kind == "type":
             text = str(a.get("text") or "")

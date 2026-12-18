@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import os
+import queue
 import sys
 import tempfile
 import threading
@@ -132,7 +133,83 @@ class ProtocolTests(unittest.TestCase):
         self.assertNotIn("freefall_web", {t["name"] for t in out[0]["result"]["tools"]})
 
 
+class Pipe:
+    """stdin of the server: lines arrive when the client sends them."""
+
+    def __init__(self):
+        self.lines = queue.Queue()
+
+    def send(self, msg):
+        self.lines.put(json.dumps(msg) + "\n")
+
+    def __iter__(self):
+        return iter(self.lines.get, None)
+
+
+class LongTask(FakeHost):
+    def __init__(self):
+        super().__init__()
+        self.started, self.ended = threading.Event(), None
+
+    def task(self, text, progress, should_stop, hold):
+        self.started.set()
+        end = time.monotonic() + 10
+        while not should_stop() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.ended = "stopped" if should_stop() else "ran on"
+        return {"reply": "Stopped.", "tools": []}
+
+
+class CancelTests(unittest.TestCase):
+    """A planner that changes its mind or goes away must not leave FreeFall working on."""
+
+    def setUp(self):
+        self.host, self.pipe, self.out = LongTask(), Pipe(), io.StringIO()
+        server = ff_mcp.Server(self.host, ff_mcp.Seat(tempfile.mkdtemp()), self.out)
+        self.thread = threading.Thread(target=server.serve, args=(self.pipe,), daemon=True)
+        self.thread.start()
+        self.pipe.send({**call("freefall_task", {"task": "long"}), "id": 7})
+        self.assertTrue(self.host.started.wait(5))
+
+    def sent(self):
+        return [json.loads(line) for line in self.out.getvalue().splitlines()]
+
+    def test_other_messages_are_answered_meanwhile_and_cancel_stops_the_task(self):
+        self.pipe.send({"jsonrpc": "2.0", "id": 8, "method": "ping"})
+        end = time.monotonic() + 5
+        while not self.sent() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual([m["id"] for m in self.sent()], [8])
+        self.pipe.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7}})
+        self.pipe.send({**call("freefall_see"), "id": 9})
+        self.pipe.lines.put(None)
+        self.thread.join(5)
+        self.assertEqual(self.host.ended, "stopped")
+        self.assertEqual([m["id"] for m in self.sent()], [8, 9])  # a cancelled request gets no answer
+
+    def test_the_client_going_away_stops_the_task(self):
+        self.pipe.lines.put(None)
+        self.thread.join(5)
+        self.assertEqual(self.host.ended, "stopped")
+
+
 class AssistantHostTests(unittest.TestCase):
+    def test_a_restarted_desktop_gets_a_new_connection(self):
+        host = ff_mcp.AssistantHost()
+        started = []
+        with (
+            mock.patch.object(host.app, "start_desk", lambda: started.append(1)),
+            mock.patch("ff_desktop.gio_bus_call", lambda env: None),
+            mock.patch.object(host.app, "session_env", lambda: {}),
+            mock.patch.object(host.app, "desk_current", lambda: len(started) == 1),
+        ):
+            host.ready()
+            host.ready()
+            self.assertEqual(len(started), 1)
+            with mock.patch.object(host.app, "desk_current", lambda: False):
+                host.ready()
+            self.assertEqual(len(started), 2)
+
     def test_agent_steps_are_in_the_journal(self):
         """an agent's task ran 3 minutes and nothing said what it was doing."""
         host = ff_mcp.AssistantHost()

@@ -55,6 +55,17 @@ install_file() {
 
 fail() { echo "install-assistant: FAIL $*" >&2; exit 1; }
 
+need_packages() {  # only what this computer does not have yet
+  local want=()
+  gst-inspect-1.0 gtk4paintablesink >/dev/null 2>&1 || want+=(gstreamer1.0-plugins-base-apps gstreamer1.0-gtk4)
+  gst-inspect-1.0 pipewiresrc >/dev/null 2>&1 || want+=(gstreamer1.0-pipewire)
+  python3 -c "import PIL" >/dev/null 2>&1 || want+=(python3-pil)
+  python3 -c "import ensurepip" >/dev/null 2>&1 || want+=(python3-venv)   # for the natural voice
+  command -v drawing >/dev/null 2>&1 || want+=(drawing)                    # the paint app FreeFall draws in
+  [ ${#want[@]} -eq 0 ] && return 0
+  apt-get install -y -q "${want[@]}" || fail "packages: ${want[*]}"
+}
+
 for need in freefall-assistant.py assistant.json bin/freefall-assistant \
             share/applications/freefall-assistant.desktop; do
   [ -f "$SRC/$need" ] || fail "source tree incomplete: $SRC/$need"
@@ -63,23 +74,20 @@ done
 mkdir_owned "$APP_HOME" || fail "cannot create $APP_HOME"
 install_file "$SRC/freefall-assistant.py" "$APP_HOME/freefall-assistant.py" || fail "copy app"
 install_file "$SRC/assistant.json" "$APP_HOME/assistant.json" || fail "copy config"
-install_file "$SRC/ff_desktop.py" "$APP_HOME/ff_desktop.py" || fail "copy ff_desktop"
-install_file "$SRC/ff_agent.py" "$APP_HOME/ff_agent.py" || fail "copy ff_agent"
-install_file "$SRC/ff_gate.py" "$APP_HOME/ff_gate.py" || fail "copy ff_gate"
+for module in "$SRC"/ff_*.py; do
+  install_file "$module" "$APP_HOME/${module##*/}" || fail "copy ${module##*/}"
+done
 # The project's safety gate, from the checkout this installer sits in. Without it FreeFall refuses to act
 # (unless safety_gate is false in assistant.json).
 if [ -f "$SRC/../../src/freefall/safety/gate.py" ]; then
   rm -rf "$APP_HOME/brain"; mkdir -p "$APP_HOME/brain"
   cp -r "$SRC/../../src/freefall" "$APP_HOME/brain/" || fail "copy the safety gate"
 fi
-install_file "$SRC/ff_vdesk.py" "$APP_HOME/ff_vdesk.py" || fail "copy ff_vdesk"
-install_file "$SRC/ff_chrome.py" "$APP_HOME/ff_chrome.py" || fail "copy ff_chrome"
-install_file "$SRC/ff_mcp.py" "$APP_HOME/ff_mcp.py" || fail "copy ff_mcp"
 install_file "$SRC/bin/freefall-agent" "$BIN_DIR/freefall-agent" || fail "copy freefall-agent"
 chmod 0755 "$BIN_DIR/freefall-agent"
 install_file "$SRC/share/desktop/freefall-desktop" /usr/local/lib/freefall-desktop || fail "copy freefall-desktop"
 chmod 0755 /usr/local/lib/freefall-desktop
-gst-inspect-1.0 gtk4paintablesink >/dev/null 2>&1 || apt-get install -y -q gstreamer1.0-gtk4 gstreamer1.0-pipewire >/dev/null || fail "live picture packages"
+need_packages
 install_file "$SRC/bin/freefall-assistant" "$BIN_DIR/freefall-assistant" || fail "copy launcher"
 chmod 0755 "$BIN_DIR/freefall-assistant" || fail "chmod launcher"
 CREATED+=("X	$BIN_DIR/freefall-assistant")
@@ -115,12 +123,8 @@ for dep in espeak-ng pw-play pw-record; do
     || echo "install-assistant: WARN $dep absent from PATH; speech and microphone need it" >&2
 done
 
-install_file "$SRC/ff_voice.py" "$APP_HOME/ff_voice.py" || fail "copy ff_voice"
-
 python3 -m py_compile "$APP_HOME/freefall-assistant.py" || fail "py_compile"
-python3 -m py_compile "$APP_HOME/ff_desktop.py" || fail "py_compile ff_desktop"
 python3 -m py_compile "$APP_HOME"/ff_*.py || fail "py_compile ff modules"
-python3 -c "import PIL" 2>/dev/null || apt-get install -y -q python3-pil >/dev/null || fail "python3-pil (screen frames)"
 
 # Desktop control : the FreeFall Windows shell extension + the ydotoold user service,
 # installed for the desktop user (never root). A new extension loads at that user's next login.
@@ -140,8 +144,13 @@ if [ "$DESK_USER" != root ] && [ -d "$SRC/share/gnome-shell/freefall-windows" ];
   as_user install -m 0644 "$SRC/share/systemd/freefall-desktop.service" \
     "$DESK_HOME/.config/systemd/user/freefall-desktop.service" || fail "copy desktop unit"
   as_user systemctl --user daemon-reload || true
-  as_user systemctl --user enable --now freefall-ydotoold.service \
-    || echo "install-assistant: WARN freefall-ydotoold did not start (is ydotool installed?)" >&2
+  # someone else's ydotoold may already hold the socket: two of them only fight over it
+  if [ -S "/run/user/$DESK_UID/.ydotool_socket" ] && ! as_user systemctl --user is-active --quiet freefall-ydotoold.service; then
+    echo "install-assistant: a ydotoold is already running, using that one"
+  else
+    as_user systemctl --user enable --now freefall-ydotoold.service \
+      || echo "install-assistant: WARN freefall-ydotoold did not start (is ydotool installed?)" >&2
+  fi
   as_user gsettings set org.gnome.shell disable-user-extensions false || true
   enabled=$(as_user gsettings get org.gnome.shell enabled-extensions 2>/dev/null || echo "@as []")
   case $enabled in
