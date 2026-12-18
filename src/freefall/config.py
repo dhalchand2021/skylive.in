@@ -464,9 +464,19 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
             cfg.named.add(key)
 
 
+_BOOL_TRUE = frozenset({"1", "true", "yes", "on"})
+_BOOL_FALSE = frozenset({"0", "false", "no", "off"})
+
+
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        norm = raw.strip().lower()
+        if norm in _BOOL_TRUE:
+            return True
+        if norm in _BOOL_FALSE:
+            return False
+        name = env or "value"
+        raise ConfigError(f"{name} must be a boolean (true/false/1/0/yes/no/on/off), got {raw!r}")
     if isinstance(current, int):
         try:
             return int(raw)
