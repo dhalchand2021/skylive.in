@@ -186,26 +186,37 @@ pub fn read_user_config() -> Option<String> {
 /// `vendor` under `[base_urls]` in the brain's TOML config, also written as
 /// `base_urls.<vendor> = "..."` or `base_urls = { <vendor> = "..." }` at the
 /// top level. Not a full TOML parser, only the shapes an address is written
-/// in, like the Mac app's `Disclosure.configValue`; CRLF line ends and a `#`
-/// inside a quoted value are read as the brain's `tomllib` reads them.
+/// in, like the Mac app's `Disclosure.configValue`; CRLF line ends, a `#`
+/// inside a quoted value, a leading UTF-8 BOM and the `base-urls` spelling
+/// are read as the brain reads them (`tomllib` on utf-8-sig, then `_apply`).
 pub fn config_base_url(vendor: &str, text: &str) -> Option<String> {
+    // The brain decodes the file as utf-8-sig: Windows PowerShell 5.1 starts
+    // a file it writes with -Encoding UTF8 with a BOM.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut section = String::new();
     for raw in text.lines() {
         let line = strip_comment(raw).trim();
         if line.starts_with('[') {
-            section = dotted_key(line.trim_matches(|c: char| c == '[' || c == ']' || c.is_whitespace()));
+            section = top_level(dotted_key(
+                line.trim_matches(|c: char| c == '[' || c == ']' || c.is_whitespace()),
+            ));
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
         let key = dotted_key(key);
+        // A key under [base_urls] is a vendor id, kept as written
+        // (openai-compatible); only a top-level key is normalized.
+        let top = if section.is_empty() {
+            top_level(key.clone())
+        } else {
+            String::new()
+        };
         let value = value.trim();
-        let found = if (section == "base_urls" && key == vendor)
-            || (section.is_empty() && key == format!("base_urls.{vendor}"))
-        {
+        let found = if (section == "base_urls" && key == vendor) || top == format!("base_urls.{vendor}") {
             Some(unquote(value))
-        } else if section.is_empty() && key == "base_urls" && value.starts_with('{') {
+        } else if top == "base_urls" && value.starts_with('{') {
             inline_value(value, vendor)
         } else {
             None
@@ -233,6 +244,16 @@ fn strip_comment(line: &str) -> &str {
         }
     }
     line
+}
+
+/// A top-level key as the brain's `_apply` reads it: `-` in its first part
+/// is `_`, so `base-urls` is `base_urls`. The rest of a dotted key (the
+/// vendor) stays as written.
+fn top_level(key: String) -> String {
+    match key.split_once('.') {
+        Some((first, rest)) => format!("{}.{rest}", first.replace('-', "_")),
+        None => key.replace('-', "_"),
+    }
 }
 
 /// `a . "b"` as `a.b`: a TOML key with its parts unquoted.
@@ -460,6 +481,49 @@ mod tests {
         assert_eq!(
             config_base_url("ollama", "[base_urls]\nollama = \"http://gw.lan/v1#x\" # note\n").as_deref(),
             Some("http://gw.lan/v1#x")
+        );
+    }
+
+    #[test]
+    fn a_file_powershell_wrote_with_a_bom_is_read() {
+        // Set-Content -Encoding UTF8 in Windows PowerShell 5.1 starts the file
+        // with a BOM; the brain reads it as utf-8-sig (#2123 review).
+        let url = Some("https://ollama.com/v1".to_string());
+        for text in [
+            "\u{feff}[base_urls]\nollama = \"https://ollama.com/v1\"\n",
+            "\u{feff}[base_urls]\r\nollama = \"https://ollama.com/v1\"\r\n",
+            "\u{feff}base_urls.ollama = \"https://ollama.com/v1\"\r\n",
+        ] {
+            assert_eq!(config_base_url("ollama", text), url, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_base_urls_table_may_be_spelled_with_a_hyphen() {
+        // The brain's _apply reads a top-level `base-urls` as `base_urls`;
+        // a vendor id keeps its hyphen (#2123 review).
+        let url = Some("https://gateway.example.invalid/v1".to_string());
+        for text in [
+            "[base-urls]\nollama = \"https://gateway.example.invalid/v1\"\n",
+            "base-urls.ollama = \"https://gateway.example.invalid/v1\"\n",
+            "base-urls = { ollama = \"https://gateway.example.invalid/v1\" }\n",
+        ] {
+            assert_eq!(config_base_url("ollama", text), url, "{text:?}");
+        }
+        assert_eq!(
+            config_base_url(
+                "openai-compatible",
+                "[base-urls]\nopenai-compatible = \"http://gw.lan:8000/v1\"\n"
+            )
+            .as_deref(),
+            Some("http://gw.lan:8000/v1")
+        );
+        assert_eq!(
+            config_base_url(
+                "openai-compatible",
+                "[base_urls]\nopenai_compatible = \"http://gw.lan/v1\"\n"
+            ),
+            None
         );
     }
 
