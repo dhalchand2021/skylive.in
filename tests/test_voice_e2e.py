@@ -74,6 +74,18 @@ def test_noise_tags_are_not_a_request():
 
 
 @pytest.mark.parametrize(
+    "request_text",
+    [
+        "Type the formula (2 + 3) * 4",
+        "Open the file named Draft [2026].txt",
+        "Type the expression 2 * x * 4",
+    ],
+)
+def test_transcript_keeps_delimited_request_text(request_text):
+    assert clean_transcript(f"[BLANK_AUDIO] {request_text} (coughing)") == request_text
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "Stop.",
