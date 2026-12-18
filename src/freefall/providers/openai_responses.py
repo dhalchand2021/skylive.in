@@ -116,6 +116,7 @@ class OpenAIResponses:
         except httpx.HTTPError as exc:
             raise ProviderError(f"OpenAI Responses: {type(exc).__name__}") from None
 
+
 def _event_reason(event: dict) -> str:
     """Return a scrubbed reason for a failed stream, or an empty string."""
     err = event.get("error")
