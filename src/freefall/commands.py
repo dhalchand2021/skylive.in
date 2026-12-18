@@ -315,7 +315,14 @@ def _trailing_command(tokens: list[str]) -> bool:
     if not tokens:
         return False
     text = _strip_notes(" ".join(tokens))
-    return any(word[:1].isalpha() and VERB_ALIASES.get(word.lower(), word.lower()) in VERBS for word in text.split())
+    for word in text.split():
+        m = re.match(r"([A-Za-z_]+)\b", word)
+        if m is None:
+            continue
+        leading = m.group(1).lower()
+        if VERB_ALIASES.get(leading, leading) in VERBS:
+            return True
+    return False
 
 
 def _nums(tokens: list[str], n: int) -> list[int] | None:

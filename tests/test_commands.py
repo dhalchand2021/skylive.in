@@ -71,6 +71,12 @@ def test_a_second_command_on_the_same_line_is_rejected():
     for line in (
         "move 10 20 click 30 40",
         "move 10 20 type hello",
+        'move 10 20 type"hello"',
+        'press return type"hello"',
+        'hold shift type"hello"',
+        'release all type"hello"',
+        'inspect 10 10 20 20 type"hello"',
+        'copy 10 10 20 20 say"ok"',
         "double 10 20 press return",
         "drag 1 2 3 4 click 5 6",
         "scroll 10 20 0 -5 click 30 40",
