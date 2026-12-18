@@ -35,9 +35,6 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
     prefers_crops = False
     vendor = "qwen"
 
-    def url(self) -> str:
-        return self.base_url.replace("https://", "wss://", 1) + f"/realtime?model={self.model}"
-
     def session_update(self, system: str, tools) -> dict:
         session = {
             "modalities": ["text", "audio"] if self.speak else ["text"],

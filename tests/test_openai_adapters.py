@@ -238,6 +238,7 @@ class AdapterTests(IsolatedAsyncioTestCase):
             ).stream([Message("user", "Hello")])
             self.assertEqual([part async for part in stream], [])
         self.assertTrue(connect.call_args.args[0].startswith("ws://127.0.0.1:8080/v1/realtime?"))
+        self.assertIsNone(connect.call_args.kwargs.get("ssl"))
 
     async def test_responses_http_error_matches_provider_contract(self):
         with mock_http(lambda _: httpx.Response(503, json={"error": "service unavailable"})):

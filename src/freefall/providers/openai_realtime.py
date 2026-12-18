@@ -50,9 +50,14 @@ class OpenAIRealtime:
             + "/realtime?"
             + urlencode({"model": self.model})
         )
+        ssl_context = (
+            ssl.create_default_context(cafile=certifi.where())
+            if websocket_base.startswith("wss://")
+            else None
+        )
         async with connect(
             url,
-            ssl=ssl.create_default_context(cafile=certifi.where()),
+            ssl=ssl_context,
             additional_headers={"Authorization": f"Bearer {key}"},
         ) as ws:
             self.timing.mark_headers()

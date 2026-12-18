@@ -119,6 +119,26 @@ def test_openai_session_update_has_tools_and_vad():
     assert b.prefers_crops and b.max_fps <= 1
 
 
+def test_openai_http_base_url_uses_ws_without_tls(monkeypatch):
+    cm = AsyncMock()
+    ws = AsyncMock()
+    cm.__aenter__.return_value = ws
+    connect_mock = Mock(return_value=cm)
+    monkeypatch.setattr("freefall.live.openai.connect", connect_mock)
+
+    async def run():
+        backend = OpenAIRealtimeBackend(
+            api_key="k", base_url="http://127.0.0.1:8080/v1"
+        )
+        assert backend.url().startswith("ws://127.0.0.1:8080/v1/realtime?")
+        await backend.connect("sys", [])
+        await backend.close()
+
+    asyncio.run(run())
+    assert connect_mock.call_args.args[0].startswith("ws://127.0.0.1:8080/v1/realtime?")
+    assert connect_mock.call_args.kwargs.get("ssl") is None
+
+
 @pytest.mark.parametrize(("limit", "expected"), [(1, "FFFFF"), (2, "FCFFC"), (3, "FCCFC")])
 def test_openai_crops_keep_a_full_screen_in_context(limit, expected):
     from freefall.live.agent import LiveAgent

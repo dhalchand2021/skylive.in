@@ -81,7 +81,13 @@ class OpenAIRealtimeBackend:
         self._last_audio = 0
 
     def url(self) -> str:
-        return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
+        if self.base_url.startswith("https://"):
+            prefix = "wss://" + self.base_url[len("https://"):]
+        elif self.base_url.startswith("http://"):
+            prefix = "ws://" + self.base_url[len("http://"):]
+        else:
+            raise ProviderError("Realtime base URL must use HTTP or HTTPS")
+        return prefix + "/realtime?" + urlencode({"model": self.model})
 
     def session_update(self, system: str, tools: Sequence[ToolSpec]) -> dict:
         audio_in: dict[str, Any] = {
@@ -115,9 +121,15 @@ class OpenAIRealtimeBackend:
         await self._drop_socket()
         if self._closed or self._conn_id != conn_id:
             raise ProviderError("Realtime WebSocket was closed while connecting")
+        url = self.url()
+        ssl_context = (
+            ssl.create_default_context(cafile=certifi.where())
+            if url.startswith("wss://")
+            else None
+        )
         cm = connect(
-            self.url(),
-            ssl=ssl.create_default_context(cafile=certifi.where()),
+            url,
+            ssl=ssl_context,
             additional_headers={"Authorization": f"Bearer {self._key}"},
             max_size=16 << 20,
         )
