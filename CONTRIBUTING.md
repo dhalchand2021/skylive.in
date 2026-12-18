@@ -80,6 +80,28 @@ changes, so every change goes through the same steps:
   cannot tell what it would press. Quitting an app or closing a window or
   tab asks even with confirmations off. Details: [SECURITY.md](SECURITY.md).
 
+## What happens to your pull request
+
+Each step is cheaper than the next, so the slow steps only see pull requests
+that passed the quick ones:
+
+1. **The template is filled in.** "What and why" and "How it was tested" are
+   required. An empty section gets a reminder, then the pull request is closed
+   after 7 days.
+2. **You show it.** For anything a user sees or does: a screenshot, a short
+   video or the exact steps to see it.
+3. **CI is green.**
+4. **It applies to main.** A conflict gets a reminder to rebase, then the pull
+   request is closed after 14 days. A change that is already in main is closed
+   with thanks. A likely duplicate waits for a maintainer.
+5. **The checklist holds** (`pr-checklist`, `scripts/ci/pr_checklist.py`): a
+   new dependency is pinned exactly and says why, and nothing listens beyond
+   loopback. New hosts, telemetry, changes to the safety code and new
+   subprocesses are flagged to be read line by line.
+6. **It is tested with others.** Maintainers test passing pull requests
+   together in batches, on Linux, Windows and macOS.
+7. **A maintainer reviews it** and ports it as described above.
+
 ## Rules
 
 1. **Tests stay offline.** No network, no real screen injection. Use `providers/fake.py`, `decide/fake.py`, `httpx.MockTransport` and synthetic frames.
