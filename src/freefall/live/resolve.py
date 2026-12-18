@@ -283,13 +283,10 @@ def _match_ax(
     tied = [c for s, c in scored if s >= cutoff]
     # A position like "second result" can itself be a row's label. Do not
     # filter out the other rows just because the spelling happens to match.
-    if ordinal is not None and _counts_numbered_results(target, tied):
-        for c in tied:
-            names = _visible_names(c)
-            # A fuzzy hit like "Delete result" is not a row in the list.
-            if not names or not all(_result_label(name) for name in names):
-                return Ambiguous(target)
-    elif len(tied) > 1:
+    count_rows = _counts_numbered_results(target, tied) if ordinal is not None else False
+    if isinstance(count_rows, Ambiguous):
+        return count_rows
+    if not count_rows and len(tied) > 1:
         # Check all visible names before availability or ordinal counting.
         # A disabled Save must never redirect to an enabled Save As.
         requested = set(content) or set(toks).difference(ROLE_WORDS, ORDINALS, {"a", "an", "the"})
@@ -330,8 +327,8 @@ def _match_ax(
     return group[i], best
 
 
-def _counts_numbered_results(target: str, tied: list[dict]) -> bool:
-    """Keep explicit names and qualifiers intact, including non-ASCII words."""
+def _counts_numbered_results(target: str, tied: list[dict]) -> bool | Ambiguous:
+    """Keep literal name ranking unless a position is also a row label."""
     phrase = " ".join(target.casefold().split()).rstrip(".!?")
     query = re.fullmatch(
         r"(?:please )?(?:(?:click|tap|press) )?(?:the )?([a-z0-9]+) results?"
@@ -340,7 +337,21 @@ def _counts_numbered_results(target: str, tied: list[dict]) -> bool:
     )
     if not query or query[1] not in ORDINALS:
         return False
-    return len(tied) == 1 or any(_ordinal_prefix(name.split()[0]) for c in tied for name in _visible_names(c))
+
+    names = [_visible_names(c) for c in tied]
+    labels = {name for group in names for name in group}
+    prefixed = any(_ordinal_prefix(name.split()[0]) for name in labels)
+    numbered = any(re.fullmatch(r"results?\s+[0-9]+[.!?]*", name) for name in labels)
+    one_point = all(_has_box(c) for c in tied) and len({_center(c) for c in tied}) == 1
+    if prefixed or numbered or one_point or len(tied) == 1:
+        # A fuzzy hit like "Delete result" is not a row, even if several
+        # accessibility records describe the same button.
+        if not all(names) or not all(_result_label(name) for name in labels):
+            return Ambiguous(target)
+        # Counting must not collapse e.g. "Result" and "Result!" into one name.
+        if prefixed and len({name.rstrip(".!?") for name in labels}) < len(labels):
+            return Ambiguous(target)
+    return prefixed
 
 
 def _ordinal_prefix(word: str) -> bool:

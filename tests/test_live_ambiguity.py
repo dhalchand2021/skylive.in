@@ -214,6 +214,32 @@ def test_a_numbered_result_list_can_mix_words_digits_and_numeric_suffixes():
     assert match_ax("last result", rows)[0] is rows[-1]
 
 
+@pytest.mark.parametrize(
+    "query,controls",
+    [
+        ("first result", [button("Delete result"), button("Delete result")]),
+        ("2nd result", [button("Result 1"), button("Delete result", y=80)]),
+        ("last result", [button("Result 1"), button("Result 2", y=50), button("Delete result", y=80)]),
+        ("first result!", [button("Result"), button("Result!", y=50, enabled=False), button("Third result", y=80)]),
+    ],
+)
+def test_duplicate_or_numbered_controls_cannot_authorize_a_different_result(query, controls):
+    async def run():
+        agent = make_agent(controls)
+        assert (await agent.tool_act(f'click @"{query}"'))["clarify"]
+        agent.s.live_act.assert_not_awaited()
+        agent.resolver.grounder.locate.assert_not_awaited()
+        assert not agent.decider.calls
+
+    asyncio.run(run())
+
+
+def test_a_numeric_suffix_does_not_override_an_unavailable_literal_label():
+    controls = [button("Result"), button("Result!", y=50, enabled=False), button("Result 3", y=80)]
+    assert match_ax("first result!", controls) is None
+    assert match_ax("first result", controls)[0] is controls[0]
+
+
 def test_positional_words_inside_an_explicit_name_still_identify_the_control():
     rows = [button("Result"), button("First result", y=80)]
     for query in ('button named "First result"', "button called First result"):
