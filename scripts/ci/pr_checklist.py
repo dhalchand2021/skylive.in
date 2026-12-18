@@ -24,6 +24,8 @@ Flags (exit 0, a warning and "read by hand" in the job summary):
                       fields, input injection or the privacy filters
   dry-run             a dry run default set to False
   subprocess          new code that starts another program
+  os-input            code that posts clicks or keys to the OS outside the input
+                      backends, where the gate and the stop check come first
 
 Tests, fixtures and docs are skipped where a rule says so; comments too.
 `check(diff_text, body)` is the pure part, for other tools. Manifests need
@@ -660,13 +662,52 @@ PRODUCT = ("src/", "clients/", "app/")
 SUBPROCESS = {
     ".py": re.compile(
         r"\bsubprocess\.(?:run|Popen|call|check_call|check_output|getoutput|getstatusoutput)\b|"
-        r"\bos\.(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)\s*\(|"
+        r"\bos\.(?:system|popen|startfile|exec\w*|spawn\w*|posix_spawn\w*)\s*\(|"
         r"\basyncio\.create_subprocess_(?:exec|shell)\b|\bpty\.spawn\b|\bshell\s*=\s*True\b"
     ),
-    ".rs": re.compile(r"\bCommand::new\s*\(|\bprocess::Command\b"),
-    ".swift": re.compile(r"\bProcess\s*\(\s*\)|\bNSTask\b|\bposix_spawn\b"),
+    # Command::new with one argument is std's; the protocol's Command::new(verb, args, raw, index)
+    # is a line for the gate, not a process.
+    ".rs": re.compile(
+        r"\bCommand::new\s*\(\s*(?:[^,()\s]|\([^()]*\))(?:[^,()]|\([^()]*\))*\)|\bprocess::Command\b|"
+        r"\b(?:CreateProcess\w*|ShellExecute\w*|WinExec)\s*\(|\blibc::(?:fork|system|popen|posix_spawnp?|exec\w*)\s*\("
+    ),
+    ".swift": re.compile(
+        r"\bProcess\s*\(\s*\)|\bProcess\.run\b|\bNSTask\b|\bposix_spawnp?\b|(?<![.\w])(?:system|popen|execv\w*)\s*\(|"
+        r"\bfork\(\)|\b(?:NSAppleScript|NSUserScriptTask|NSUserAppleScriptTask|OSAScript)\b|"
+        r"\bNSWorkspace\.shared\.open\s*\(|\.(?:openApplication|launchApplication)\s*\("
+    ),
     ".js": re.compile(r"\bchild_process\b"),
     ".ts": re.compile(r"\bchild_process\b"),
+}
+
+
+# Input reaches the OS from the input backends only, behind the gate and the stop check
+# (CONTRIBUTING.md, rule 2). Posting it from anywhere else is read by hand. Not PostMessageW
+# or SendMessageW: a window sends those to itself all the time.
+INPUT_BACKENDS = (
+    "src/freefall/act/",
+    "clients/windows/src/win/input.rs",  # SendInput, PostMessageW
+    "clients/windows/src/win/ax.rs",  # UI Automation
+    "clients/linux/src/x11.rs",  # XTest
+    "clients/linux/src/portal_dbus.rs",  # the RemoteDesktop portal
+    "clients/linux/src/atspi_dbus.rs",  # AT-SPI actions
+    "app/Sources/FreefallClient/EventPoster.swift",  # CGEvent post
+    "app/Sources/FreefallClient/AX.swift",  # AX press and set value
+)
+_INPUT_APIS = (
+    r"\b(?:CGEventPost|CGEventPostToPid|CGWarpMouseCursorPosition|CGDisplayMoveCursorToPoint|IOHIDPostEvent|"
+    r"SendInput|keybd_event|mouse_event|SetCursorPos|AXUIElementPerformAction)\s*\(|"
+    # Not input: asking a browser to build its accessibility tree (SecureFieldMask.swift).
+    r"\bAXUIElementSetAttributeValue\s*\((?![^,]*,\s*(?:manualAccessibility|\"AXManualAccessibility\"))"
+)
+OS_INPUT = {
+    ".py": re.compile(_INPUT_APIS + r"|^\s*(?:import|from)\s+(?:pyautogui|pynput|keyboard|mouse)\b"),
+    ".rs": re.compile(
+        _INPUT_APIS + r"|\.(?:xtest_fake_input|warp_pointer)\s*\(|"
+        r"\b(?:enigo|uinput|evdev|rdev|autopilot|inputbot|mouse_rs)::\w|"
+        r"\"(?:Notify(?:Pointer|Keyboard|Touch)\w*|DoAction|InsertText|SetTextContents)\""
+    ),
+    ".swift": re.compile(_INPUT_APIS + r"|\.post\(tap:|\.postToPid\(|\btapPostEvent\("),
 }
 
 
@@ -679,12 +720,16 @@ def read_by_hand(fd: FileDiff) -> list[Finding]:
     if fd.binary or not is_code(fd.path) or suffix in SHELL_EXT:
         return out
     sub = SUBPROCESS.get(suffix)
+    posts = None if fd.path.startswith(INPUT_BACKENDS) else OS_INPUT.get(suffix)
     for ln in fd.lines:
         text = code_part(fd.path, ln.text) if ln.kind == "+" else ""
         if fd.path.startswith(PRODUCT) and DRY_RUN_OFF.search(text):
             out.append(Finding(FLAG, "dry-run", fd.path, ln.new_no, "a dry run default set to False"))
         if sub is not None and sub.search(text) and not ASSERTION.search(text):
             out.append(Finding(FLAG, "subprocess", fd.path, ln.new_no, "starts another program"))
+        if posts is not None and fd.path.startswith(PRODUCT) and posts.search(text) and not ASSERTION.search(text):
+            msg = "posts input to the OS outside the input backends (the gate and the stop check come first there)"
+            out.append(Finding(FLAG, "os-input", fd.path, ln.new_no, msg))
     return out
 
 

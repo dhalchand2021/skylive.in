@@ -321,6 +321,77 @@ def test_dry_run_off_and_subprocess(pc):
     assert rules(rust) == [("subprocess", "flag", 1)]
 
 
+@pytest.mark.parametrize(
+    ("path", "line"),
+    [
+        ("clients/linux/src/x.rs", 'let o = Command::new("xdotool").output()?;'),
+        ("clients/windows/tests/e2e.rs", 'let c = Command::new(env!("CARGO_BIN_EXE_freefall-windows")).spawn();'),
+        ("clients/windows/src/x.rs", "unsafe { ShellExecuteW(hwnd, verb, file, None, None, SW_SHOW) };"),
+        ("app/Sources/FreefallApp/X.swift", "let script = NSAppleScript(source: text)"),
+        ("app/Sources/FreefallApp/X.swift", "NSWorkspace.shared.open(url)"),
+        ("src/freefall/x.py", "os.startfile(path)"),
+    ],
+)
+def test_subprocess_hits(pc, path, line):
+    found = rules(pc.check(added(path, line + "\n"), body=""))
+    assert found == ([] if path.startswith("clients/windows/tests/") else [("subprocess", "flag", 1)])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "let c = Command::new(verb, a, raw, index);",  # the protocol's Command: a line for the gate
+        "Command::new(&cmd.verb, a, &cmd.raw, cmd.index)",
+        'assert!(StartedBrain::start(Command::new("freefall-no-such-python")).is_err());',
+    ],
+)
+def test_subprocess_near_misses(pc, line):
+    assert pc.check(added("clients/brain/lines/src/x.rs", line + "\n"), body="") == []
+
+
+def test_swift_system_font_is_not_a_process(pc):
+    line = "Image(systemName: icon).font(.system(size: 11, weight: .semibold))\n"
+    assert pc.check(added("app/Sources/FreefallApp/X.swift", line), body="") == []
+    assert rules(pc.check(added("app/Sources/FreefallApp/X.swift", "let rc = system(cmd)\n"), body="")) == [
+        ("subprocess", "flag", 1)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "line"),
+    [
+        ("src/freefall/x.py", "Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)"),
+        ("src/freefall/x.py", "import pyautogui"),
+        ("clients/windows/src/ui/x.rs", "unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };"),
+        ("clients/linux/src/x.rs", "let mut e = enigo::Enigo::new(&settings)?;"),
+        ("clients/linux/src/x.rs", 'proxy.call("NotifyPointerMotion", &(session, dx, dy))?;'),
+        ("app/Sources/FreefallApp/X.swift", "event.post(tap: .cghidEventTap)"),
+        ("app/Sources/FreefallApp/X.swift", "AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, v)"),
+    ],
+)
+def test_os_input_outside_the_backends(pc, path, line):
+    assert rules(pc.check(added(path, line + "\n"), body="")) == [("os-input", "flag", 1)]
+
+
+@pytest.mark.parametrize(
+    ("path", "line"),
+    [
+        ("src/freefall/act/quartz.py", "Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)"),  # the backend itself
+        ("clients/windows/src/win/input.rs", "unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };"),
+        ("app/Sources/FreefallClient/EventPoster.swift", "event.post(tap: .cghidEventTap)"),
+        (
+            "app/Sources/FreefallApp/X.swift",
+            'AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, v)',
+        ),
+        ("tests/test_x.py", "import pyautogui"),
+        ("src/freefall/x.py", "import keyboard_layouts"),
+        ("clients/windows/src/win/gui/app.rs", "let _ = PostMessageW(Some(hwnd), WM_APP_EVENT, WPARAM(0), LPARAM(0));"),
+    ],
+)
+def test_os_input_near_misses(pc, path, line):
+    assert [f for f in pc.check(added(path, line + "\n"), body="") if f.rule == "os-input"] == []
+
+
 def test_a_huge_one_line_file_stays_fast(pc):
     import time
 

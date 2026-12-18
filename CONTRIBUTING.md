@@ -96,8 +96,9 @@ that passed the quick ones:
    with thanks. A likely duplicate waits for a maintainer.
 5. **The checklist holds** (`pr-checklist`, `scripts/ci/pr_checklist.py`): a
    new dependency is pinned exactly and says why, and nothing listens beyond
-   loopback. New hosts, telemetry, changes to the safety code and new
-   subprocesses are flagged to be read line by line.
+   loopback. New hosts, telemetry, changes to the safety code, input posted
+   outside the input backends and new subprocesses are flagged to be read
+   line by line.
 6. **It is tested with others.** Maintainers test passing pull requests
    together in batches, on Linux, Windows and macOS.
 7. **A maintainer reviews it** and ports it as described above.
