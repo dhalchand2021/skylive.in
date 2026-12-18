@@ -129,7 +129,15 @@ public final class BuddyModel: ObservableObject {
 
     public func setLabel(_ label: String, detail: String? = nil) {
         let s = BuddyState(label: label)
-        set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
+        let text: String
+        if s == .working {
+            text = String((detail ?? s.word).prefix(28))
+        } else if s == .idle {
+            text = ""
+        } else {
+            text = s.word
+        }
+        set(state: s, text: text)
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
@@ -138,7 +146,7 @@ public final class BuddyModel: ObservableObject {
         labelText = text ?? s.word
         if changed {
             lastStateChange = Self.now
-            Announcer.shared.announce("Freefall is \(labelText.isEmpty ? "idle" : labelText)")
+            Announcer.shared.announce(L10n.f("state.announce", labelText.isEmpty ? L10n.t("state.idle_spoken") : labelText))
         }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
@@ -191,8 +199,8 @@ public final class BuddyModel: ObservableObject {
 
     public func requestConfirm(id: String, summary: String, countdown: Double) {
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
-        set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        set(state: .waiting, text: BuddyState.waiting.word)
+        Announcer.shared.announce(L10n.f("overlay.confirm.a11y", summary.lowercased(), Int(countdown)), high: true)
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the

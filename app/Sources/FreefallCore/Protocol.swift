@@ -158,16 +158,18 @@ public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
     public let size: String
     public let note: String
 
-    public static let all: [LocalSpeechModel] = [
-        .init(id: "parakeet:v3", name: "Parakeet v3", size: "670 MB",
-              note: "Recommended. Accurate and quick, 25 European languages."),
-        .init(id: "canary:180m-flash", name: "Canary 180M Flash", size: "580 MB",
-              note: "Fastest, but misses more words. English, French, German or Spanish. Uses your Mac's language by default."),
-        .init(id: "whisper:small", name: "Whisper Small", size: "250 MB",
-              note: "Smallest, 99 languages. About 2 s a sentence on an Intel Mac; weak on single words."),
-        .init(id: "whisper:turbo", name: "Whisper Turbo", size: "1.1 GB",
-              note: "Accurate, 99 languages. Slow without a recent Mac: about 10 s a sentence on Intel. Uses up to 4 GB of memory."),
-    ]
+    public static var all: [LocalSpeechModel] {
+        [
+            .init(id: "parakeet:v3", name: "Parakeet v3", size: "670 MB",
+                  note: L10n.t("speech.model.parakeet.note")),
+            .init(id: "canary:180m-flash", name: "Canary 180M Flash", size: "580 MB",
+                  note: L10n.t("speech.model.canary.note")),
+            .init(id: "whisper:small", name: "Whisper Small", size: "250 MB",
+                  note: L10n.t("speech.model.whisper_small.note")),
+            .init(id: "whisper:turbo", name: "Whisper Turbo", size: "1.1 GB",
+                  note: L10n.t("speech.model.whisper_turbo.note")),
+        ]
+    }
 
     /// The saved choice, or nil (cloud) when it names no model here.
     public static func named(_ id: String?) -> LocalSpeechModel? { all.first { $0.id == id } }

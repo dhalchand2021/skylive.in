@@ -282,9 +282,8 @@ public enum BrainLaunch {
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let local = provider(named: "Local")
         let name = m.isEmpty ? local.defaultModel : m
-        let size = name == local.defaultModel ? " (a 3.3 GB download)" : ""
-        return "Ollama on this Mac. No key, no cloud. Install Ollama, then run ollama pull \(name) once in "
-            + "Terminal\(size). Freefall never downloads it for you."
+        let size = name == local.defaultModel ? L10n.t("brain.local_pull_size") : ""
+        return L10n.f("brain.local_pull_hint", name, size)
     }
 
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
@@ -372,12 +371,17 @@ public enum BrainLaunch {
         public static let localSTT = "whisper-local"
         public static let localURL = "http://127.0.0.1:8178/v1"
 
-        /// Shown in Settings > Voice; English names, codes as Whisper takes them.
-        public static let languages: [(code: String, name: String)] = [
-            ("", "Detect automatically"), ("en", "English"), ("es", "Spanish"), ("fr", "French"),
-            ("de", "German"), ("pt", "Portuguese (Brazil)"), ("ar", "Arabic"), ("hi", "Hindi"),
-            ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"), ("ru", "Russian"),
-        ]
+        /// Shown in Settings > Voice; localized names, codes as Whisper takes them.
+        public static var languages: [(code: String, name: String)] {
+            [
+                ("", L10n.t("voice.lang.auto")), ("en", L10n.t("voice.lang.en")),
+                ("es", L10n.t("voice.lang.es")), ("fr", L10n.t("voice.lang.fr")),
+                ("de", L10n.t("voice.lang.de")), ("pt", L10n.t("voice.lang.pt")),
+                ("ar", L10n.t("voice.lang.ar")), ("hi", L10n.t("voice.lang.hi")),
+                ("zh", L10n.t("voice.lang.zh")), ("ja", L10n.t("voice.lang.ja")),
+                ("ko", L10n.t("voice.lang.ko")), ("ru", L10n.t("voice.lang.ru")),
+            ]
+        }
 
         /// Extra `serve` arguments. Only known codes pass, so a stored value
         /// can never inject another flag.

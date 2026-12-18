@@ -1,4 +1,5 @@
 import AppKit
+import FreefallCore
 import SwiftUI
 
 /// The Drop: a circle (r 9, centre 16,16 in a 28 pt box) with a tangent point
@@ -140,6 +141,7 @@ struct ShimmerBand: View {
 
 /// Capsule under the buddy: state dot, word, stop button.
 public struct LabelPill: View {
+    @Environment(\.appLanguage) private var lang
     public let state: BuddyState
     public let text: String
     public var time: Double = 0
@@ -165,7 +167,7 @@ public struct LabelPill: View {
                 .frame(width: 18, height: 18)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Stop task")
+            .accessibilityLabel(L10n.t("overlay.stop_task_a11y", language: lang))
         }
         .padding(.leading, 10)
         .padding(.trailing, 4)
@@ -173,7 +175,7 @@ public struct LabelPill: View {
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Freefall, \(text)")
+        .accessibilityLabel(L10n.f("overlay.label_a11y", language: lang, text))
     }
 
     @ViewBuilder var labelText: some View {
@@ -195,6 +197,7 @@ public struct LabelPill: View {
 
 /// Countdown ring + summary + Cancel / Now. Replaces the label pill.
 public struct ConfirmPill: View {
+    @Environment(\.appLanguage) private var lang
     public let summary: String
     public let remaining: Double
     public let total: Double
@@ -225,14 +228,15 @@ public struct ConfirmPill: View {
             }
             .frame(width: 22, height: 22)
             Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            Text(L10n.f("overlay.confirm.in_seconds", language: lang, secs))
+                .font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
-            Button("Cancel", action: onCancel)
+            Button(L10n.t("common.cancel", language: lang), action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
                 .keyboardShortcut(.cancelAction)
             // No Return shortcut: a Return still on its way from the agent's
             // own typed line must never approve. Esc still cancels.
-            Button("Now") { onApprove(Self.buttonSource()) }
+            Button(L10n.t("overlay.confirm.now", language: lang)) { onApprove(Self.buttonSource()) }
                 .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
         }
         .padding(.leading, 6)
@@ -241,9 +245,9 @@ public struct ConfirmPill: View {
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Freefall wants to \(summary.lowercased()) in \(secs) seconds")
-        .accessibilityAction(named: "Cancel", onCancel)
-        .accessibilityAction(named: "Do it now") { onApprove(.accessibility) }
+        .accessibilityLabel(L10n.f("overlay.confirm.a11y", language: lang, summary.lowercased(), secs))
+        .accessibilityAction(named: L10n.t("common.cancel", language: lang), onCancel)
+        .accessibilityAction(named: L10n.t("overlay.confirm.action_now", language: lang)) { onApprove(.accessibility) }
     }
 
     /// A click, or a key on the focused button (full keyboard access).

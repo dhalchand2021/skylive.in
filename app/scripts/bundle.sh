@@ -118,6 +118,10 @@ make_app() {
     # The benchmark's model picks (best overall, best value, best local per
     # provider), read by the app for its defaults and the Models page.
     cp ../src/freefall/model_picks.json "$app/Contents/Resources/model_picks.json"
+    # UI string catalogs and localized InfoPlist permission prompts.
+    for lproj in Resources/Localizations/*.lproj; do
+      [ -d "$lproj" ] && cp -R "$lproj" "$app/Contents/Resources/"
+    done
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then
@@ -141,6 +145,9 @@ else
 fi
 
 plutil -lint "$OUT/Freefall.app/Contents/Info.plist" "$OUT/FixtureApp.app/Contents/Info.plist" >/dev/null
+for strings in "$OUT/Freefall.app/Contents/Resources/"*.lproj/*.strings; do
+  [ -f "$strings" ] && plutil -lint "$strings" >/dev/null
+done
 echo "==> done: $OUT/Freefall.app $OUT/FixtureApp.app $OUT/freefall-client"
 if [ -z "$SIGN_ID" ]; then
   echo "    signing: ad hoc. Each rebuild drops macOS permissions (Screen Recording, Accessibility, Microphone)."
