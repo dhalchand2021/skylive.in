@@ -46,3 +46,15 @@ import Testing
     #expect(size.width > 120 && size.width < 600)
     #expect(size.height >= 28 && size.height <= 60)
 }
+
+@MainActor
+@Test func buildMainMenuCanBeCalledRepeatedlyOnLiveLanguageSwitch() {
+    let updateItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
+    let first = AppDelegate.buildMainMenu(updateItem: updateItem, updates: nil)
+    #expect(updateItem.menu === first.items.first?.submenu)
+    // Rebuilding the main menu on a live language switch must detach updateItem first
+    // instead of throwing NSInternalInconsistencyException.
+    let second = AppDelegate.buildMainMenu(updateItem: updateItem, updates: nil)
+    #expect(updateItem.menu === second.items.first?.submenu)
+    #expect(first.items.first?.submenu?.items.contains(updateItem) == false)
+}

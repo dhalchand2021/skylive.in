@@ -37,10 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
     /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
     /// nothing sends them to the focused field, so a key could not be pasted.
-    func installMenu() {
+    static func buildMainMenu(updateItem: NSMenuItem, updates: UpdateController?) -> NSMenu {
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
+        updateItem.menu?.removeItem(updateItem)
         updateItem.title = updates?.menuTitle ?? L10n.t("update.menu.check")
         updateItem.target = updates
         updateItem.action = #selector(UpdateController.menuAction)
@@ -60,13 +61,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         edit.addItem(withTitle: L10n.t("menu.select_all"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         main.addItem(editItem)
-        NSApp.mainMenu = main
+        return main
+    }
+
+    func installMenu() {
+        NSApp.mainMenu = Self.buildMainMenu(updateItem: updateItem, updates: updates)
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         state.syncGlobalLanguage = true
+        L10n.setLanguage(state.appLanguage)
         state.languageChanged = { [weak self] in self?.refreshLanguage() }
-        state.applyLanguage()
         // Apps a crashed or killed run asked for their accessibility tree go back first.
         try? FileManager.default.createDirectory(at: UpdateController.profile, withIntermediateDirectories: true)
         SecureFieldMask.manualStateFile = UpdateController.profile.appendingPathComponent("manual-accessibility.json")
