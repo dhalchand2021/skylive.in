@@ -96,6 +96,29 @@ def test_fallbacks_stay_with_the_same_company():
         assert all(a.startswith("gemini-") for a in alts)  # Google only
 
 
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        ("gemini-live:models/gemini-live-1", ("gemini-live:gemini-4-live",)),
+        ("gemini:models/gemini-live-1", ("gemini-live:gemini-4-live",)),
+        ("gemini-live:", ("gemini-live:gemini-4-live",)),
+        ("gemini-live", ("gemini-live:gemini-4-live",)),
+        ("gemini:", ("gemini-live:gemini-4-live",)),
+        ("gemini", ("gemini-live:gemini-4-live",)),
+        ("gemini-duplex:models/gemini-live-duplex-1", ("gemini-live:gemini-live-1", "gemini-live:gemini-4-live")),
+        ("gemini-duplex:", ("gemini-live:gemini-live-1", "gemini-live:gemini-4-live")),
+        ("gemini-duplex", ("gemini-live:gemini-live-1", "gemini-live:gemini-4-live")),
+        ("gemini-live:models/", ()),
+        ("gemini-live:models/gemini-4-live", ()),
+        ("openai-realtime:models/gpt-realtime-2.1", ()),
+    ],
+)
+def test_fallbacks_normalize_gemini_models_prefix_and_defaults(spec, expected):
+    # Public #1734: backends default empty model names and strip `models/`, so
+    # fallback lookup must normalize the same spellings.
+    assert fallbacks(spec) == expected
+
+
 def test_make_backend_builds_the_duplex_backend_and_needs_a_key(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", KEY)
     b = make_backend("gemini-duplex:gemini-live-duplex-1", Config(), silence_ms=300)
