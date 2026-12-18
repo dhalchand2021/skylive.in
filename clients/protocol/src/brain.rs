@@ -282,6 +282,40 @@ pub struct AxResult {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct WindowInfo {
+    pub app: String,
+    pub title: String,
+    pub display_id: u32,
+    pub on_screen: bool,
+    pub width_pt: f64,
+    pub height_pt: f64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureResult {
+    pub query_id: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_space: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displays: Option<Vec<Display>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<WindowInfo>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct MemorySet {
     pub text: String,
 }
@@ -381,6 +415,7 @@ pub enum ClientEvent {
     LiveStop,
     AxResult(AxResult),
     AxElements(AxElements),
+    CaptureResult(CaptureResult),
     MemorySet(MemorySet),
     RoutinesSet(RoutinesSet),
     AnswerInsert(AnswerInsert),
@@ -419,6 +454,7 @@ impl ClientEvent {
             ev::LIVE_STOP => d::<Empty>(kind, data).map(|_| ClientEvent::LiveStop)?,
             ev::AX_RESULT => ClientEvent::AxResult(d(kind, data)?),
             ev::AX_ELEMENTS => ClientEvent::AxElements(d(kind, data)?),
+            ev::CAPTURE_RESULT => ClientEvent::CaptureResult(d(kind, data)?),
             ev::MEMORY_SET => ClientEvent::MemorySet(d(kind, data)?),
             ev::ROUTINES_SET => ClientEvent::RoutinesSet(d(kind, data)?),
             ev::ANSWER_INSERT => ClientEvent::AnswerInsert(d(kind, data)?),
@@ -446,6 +482,7 @@ impl ClientEvent {
             ClientEvent::LiveStop => ev::LIVE_STOP,
             ClientEvent::AxResult(_) => ev::AX_RESULT,
             ClientEvent::AxElements(_) => ev::AX_ELEMENTS,
+            ClientEvent::CaptureResult(_) => ev::CAPTURE_RESULT,
             ClientEvent::MemorySet(_) => ev::MEMORY_SET,
             ClientEvent::RoutinesSet(_) => ev::ROUTINES_SET,
             ClientEvent::AnswerInsert(_) => ev::ANSWER_INSERT,
@@ -593,6 +630,25 @@ pub struct LiveActivity {
     pub active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureListQuery {
+    pub query_id: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureSet {
+    pub query_id: String,
+    pub capture_mode: Capture,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_title: Option<String>,
 }
 
 /// One brain envelope as JSON text: brain frames always carry id, session and ts.

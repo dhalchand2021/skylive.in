@@ -53,6 +53,10 @@ import Testing
         "LiveTranscript": { _ = try JSONDecoder().decode(LiveTranscript.self, from: $0) },
         "LiveActivity": { _ = try JSONDecoder().decode(LiveActivity.self, from: $0) },
         "AXQuery": { _ = try JSONDecoder().decode(AXQuery.self, from: $0) },
+        "WindowInfo": { _ = try JSONDecoder().decode(WindowInfo.self, from: $0) },
+        "CaptureListQuery": { _ = try JSONDecoder().decode(CaptureListQuery.self, from: $0) },
+        "CaptureSet": { _ = try JSONDecoder().decode(CaptureSet.self, from: $0) },
+        "CaptureResult": { _ = try JSONDecoder().decode(CaptureResult.self, from: $0) },
     ]
 
     @Test func everySpecExampleDecodesIntoItsSwiftType() throws {
@@ -97,5 +101,10 @@ import Testing
         #expect(try keys(el).isSubset(of: known("AXElement")))
         #expect(try keys(CommandResult(cmdID: "c", ok: true, at: 1, error: "x", observed: [:])).isSubset(of: known("CommandResult")))
         #expect(try keys(InputNack(scope: .escape, cmdIDs: [], released: [])).isSubset(of: known("InputNack")))
+        let win = WindowInfo(app: "Google Chrome", title: "Docs", displayID: 5, onScreen: false, widthPt: 1440, heightPt: 900)
+        #expect(try keys(win).isSubset(of: known("WindowInfo")))
+        let capRes = CaptureResult(queryID: "cap_1", ok: true, captureMode: "app", targetApp: "Google Chrome",
+                                   displayID: 5, offSpace: true, windowTitle: "Docs", displays: [], windows: [win])
+        #expect(try keys(capRes).isSubset(of: known("CaptureResult")))
     }
 }

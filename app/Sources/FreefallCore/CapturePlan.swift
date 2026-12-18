@@ -34,18 +34,100 @@ public enum CaptureSource: String, Equatable, Sendable {
     case display
     /// Only the target app's windows, at their screen positions.
     case targetApp = "target-app"
+    /// Single window of the target app on another Space (`desktopIndependentWindow`).
+    case targetWindow = "target-window"
     /// Capture nothing.
     case refuse
 
-    public static func choose(mode: CaptureMode, targetApp: String?, appCapturable: Bool) -> CaptureSource {
+    public static func choose(mode: CaptureMode, targetApp: String?, appCapturable: Bool,
+                              offSpaceWindow: Bool = false) -> CaptureSource {
         switch mode {
         case .screen:
             return .display
         case .app:
-            // Fail closed: no app named, or none on screen, means no frames.
-            guard targetApp != nil, appCapturable else { return .refuse }
-            return .targetApp
+            // Fail closed: no app named, or neither on-screen nor off-Space window, means no frames.
+            guard targetApp != nil else { return .refuse }
+            if appCapturable { return .targetApp }
+            if offSpaceWindow { return .targetWindow }
+            return .refuse
         }
+    }
+
+    /// One window candidate for cross-Space single-window selection.
+    public struct WindowCandidate: Equatable, Sendable {
+        public var id: UInt32
+        public var pid: Int32
+        public var onScreen: Bool
+        public var layer: Int
+        public var width: Double
+        public var height: Double
+        public var title: String
+        public init(id: UInt32, pid: Int32, onScreen: Bool, layer: Int, width: Double, height: Double, title: String) {
+            self.id = id
+            self.pid = pid
+            self.onScreen = onScreen
+            self.layer = layer
+            self.width = width
+            self.height = height
+            self.title = title
+        }
+    }
+
+    /// Pick the best normal window of `pid` (even when `onScreen == false`, i.e. another Space).
+    /// Excludes tiny utility strips (<100 pt). When `titleQuery` is set, matches substring
+    /// case-insensitively first; otherwise prefers titled windows, then largest area.
+    public static func pickWindow(pid: Int32, windows: [WindowCandidate], titleQuery: String? = nil) -> UInt32? {
+        let normal = windows.filter { $0.pid == pid && $0.layer == 0 && $0.width >= 100 && $0.height >= 100 }
+        guard !normal.isEmpty else { return nil }
+        let query = titleQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let pool: [WindowCandidate]
+        if !query.isEmpty {
+            let matched = normal.filter { $0.title.localizedCaseInsensitiveContains(query) }
+            pool = matched.isEmpty ? normal : matched
+        } else {
+            pool = normal
+        }
+        return pool.max { a, b in
+            let aTitled = !a.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let bTitled = !b.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if aTitled != bTitled { return !aTitled && bTitled }
+            return (a.width * a.height) < (b.width * b.height)
+        }?.id
+    }
+
+    /// Geometry for a single-window capture (`desktopIndependentWindow`).
+    /// For macOS full-screen windows (e.g. Chrome/Electron whose content window
+    /// sits below a 20–160 pt full-screen toolbar strip while spanning the display
+    /// width to its bottom edge), ScreenCaptureKit composites the full display
+    /// height including the toolbar; return `host` so frame aspect and click
+    /// mapping match the captured pixels 1:1.
+    public static func singleWindowGeometry(windowFrame w: (x: Double, y: Double, w: Double, h: Double),
+                                            host: DisplayGeometry) -> DisplayGeometry {
+        let topInset = w.y - host.y
+        let fullWidth = abs(w.x - host.x) <= 1.0 && abs(w.w - host.widthPt) <= 1.0
+        let touchesBottom = abs((w.y + w.h) - (host.y + host.heightPt)) <= 1.0
+        if fullWidth && touchesBottom && topInset >= 16.0 && topInset <= 160.0 {
+            return host
+        }
+        return DisplayGeometry(id: host.id, x: w.x, y: w.y, widthPt: w.w, heightPt: w.h, scale: host.scale)
+    }
+
+    /// When ScreenCaptureKit composites an off-Space full-screen window together
+    /// with a child toolbar parked at the main display origin `(0, 0)`, the stream
+    /// surface becomes wider or taller than `window` (producing black L-shaped
+    /// padding). Returns the canvas-local `sourceRect` isolating `window`, or nil
+    /// when the surface already matches `window`.
+    public static func independentSurfaceCrop(window: DisplayGeometry, surfaceW: Double, surfaceH: Double)
+        -> (x: Double, y: Double, w: Double, h: Double)?
+    {
+        let extraW = surfaceW - window.widthPt
+        let extraH = surfaceH - window.heightPt
+        guard extraW > 20.0 || extraH > 20.0 else { return nil }
+        let localX = extraW > 20.0 ? max(0.0, window.x) : 0.0
+        let localY = extraH > 20.0 ? max(0.0, window.y) : 0.0
+        guard localX + window.widthPt <= surfaceW + 8.0,
+              localY + window.heightPt <= surfaceH + 8.0 else { return nil }
+        return (localX, localY, window.widthPt, window.heightPt)
     }
 
     /// One window as ScreenCaptureKit lists it.

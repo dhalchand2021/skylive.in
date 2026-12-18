@@ -170,4 +170,59 @@ import Testing
         // Every mask rect stays inside the cropped frame.
         for r in rects { #expect(r[0] >= 0 && r[1] >= 0 && r[0] + r[2] <= 872 && r[1] + r[3] <= 576) }
     }
+
+    @Test func offSpaceWindowFallbackRespectsPrivateModeAndPicksBestWindow() {
+        // Off-Space fallback activates only in Private mode with a named target app.
+        #expect(CaptureSource.choose(mode: .app, targetApp: "Google Chrome", appCapturable: false, offSpaceWindow: true) == .targetWindow)
+        #expect(CaptureSource.choose(mode: .app, targetApp: "Google Chrome", appCapturable: true, offSpaceWindow: true) == .targetApp)
+        #expect(CaptureSource.choose(mode: .app, targetApp: nil, appCapturable: false, offSpaceWindow: true) == .refuse)
+        #expect(CaptureSource.choose(mode: .screen, targetApp: "Google Chrome", appCapturable: false, offSpaceWindow: true) == .display)
+
+        let pid: Int32 = 1234
+        let windows = [
+            // Another process's huge window: ignored.
+            CaptureSource.WindowCandidate(id: 1, pid: 9999, onScreen: true, layer: 0, width: 2560, height: 1440, title: "Project Docs"),
+            // Overlay layer: ignored.
+            CaptureSource.WindowCandidate(id: 2, pid: pid, onScreen: false, layer: 25, width: 1200, height: 900, title: "Project Docs"),
+            // Tiny utility strip (<100 pt): ignored.
+            CaptureSource.WindowCandidate(id: 3, pid: pid, onScreen: false, layer: 0, width: 1512, height: 60, title: ""),
+            // Untitled large window: loses to titled windows.
+            CaptureSource.WindowCandidate(id: 4, pid: pid, onScreen: false, layer: 0, width: 2560, height: 1400, title: ""),
+            // Titled normal window (smaller).
+            CaptureSource.WindowCandidate(id: 5, pid: pid, onScreen: false, layer: 0, width: 1512, height: 861, title: "Editor"),
+            // Titled normal window (larger).
+            CaptureSource.WindowCandidate(id: 6, pid: pid, onScreen: false, layer: 0, width: 2560, height: 1352, title: "Project Docs - Browser"),
+        ]
+        // Default: largest titled normal window of `pid`.
+        #expect(CaptureSource.pickWindow(pid: pid, windows: windows, titleQuery: nil) == 6)
+        // Substring query selects the matching window even when smaller.
+        #expect(CaptureSource.pickWindow(pid: pid, windows: windows, titleQuery: "editor") == 5)
+        // Missing match falls back to best titled window of `pid`.
+        #expect(CaptureSource.pickWindow(pid: pid, windows: windows, titleQuery: "nonexistent") == 6)
+        // No normal windows of `pid`: nil.
+        #expect(CaptureSource.pickWindow(pid: 7777, windows: windows, titleQuery: nil) == nil)
+    }
+
+    @Test func singleWindowGeometryAndSurfaceCropHandleFullscreenOffSpaceWindows() {
+        let secondary = DisplayGeometry(id: 5, x: 1512, y: 0, widthPt: 1920, heightPt: 1080, scale: 2)
+        // macOS full-screen Chrome window sits 88 pt below display top and spans to bottom edge.
+        let fs = CaptureSource.singleWindowGeometry(windowFrame: (1512, 88, 1920, 992), host: secondary)
+        #expect(fs == secondary)
+
+        // Normal floating window keeps its exact bounds.
+        let floating = CaptureSource.singleWindowGeometry(windowFrame: (1600, 120, 1100, 760), host: secondary)
+        #expect(floating == DisplayGeometry(id: 5, x: 1600, y: 120, widthPt: 1100, heightPt: 760, scale: 2))
+
+        // Surface matching window needs no crop.
+        #expect(CaptureSource.independentSurfaceCrop(window: secondary, surfaceW: 1920, surfaceH: 1080) == nil)
+
+        // Off-Space full-screen window on right-hand display (+1512) with parked toolbar at x=0 -> surface 3432x1080.
+        let rightCrop = CaptureSource.independentSurfaceCrop(window: secondary, surfaceW: 3432, surfaceH: 1080)
+        #expect(rightCrop != nil && rightCrop! == (1512, 0, 1920, 1080))
+
+        // Off-Space full-screen window on left-hand display (-1920) with parked toolbar at x=0 -> surface 3840x1080.
+        let leftDisp = DisplayGeometry(id: 3, x: -1920, y: 0, widthPt: 1920, heightPt: 1080, scale: 2)
+        let leftCrop = CaptureSource.independentSurfaceCrop(window: leftDisp, surfaceW: 3840, surfaceH: 1080)
+        #expect(leftCrop != nil && leftCrop! == (0, 0, 1920, 1080))
+    }
 }

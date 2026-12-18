@@ -19,6 +19,7 @@ from ..config import load_config
 from ..server import Session, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
+CaptureMode = Literal["screen", "app"]
 
 
 class LocalHTTP(FastMCP):
@@ -202,6 +203,32 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     async def freefall_set_mode(mode: Mode) -> dict:
         """Select a supported input mode while idle. Only the app can grant drive consent."""
         return await bridge.call("set_mode", mode=mode)
+
+    @m.tool()
+    async def freefall_list_displays() -> dict:
+        """List active displays, shareable windows (including windows on inactive Spaces),
+        and the current capture target (capture_mode, target_app, display_id, off_space)."""
+        return await bridge.call("list_displays")
+
+    @m.tool()
+    async def freefall_set_capture(
+        capture_mode: CaptureMode,
+        target_app: str | None = None,
+        display_id: int | None = None,
+        window_title: str | None = None,
+    ) -> dict:
+        """Switch capture target while idle without dropping the session.
+        Use capture_mode='screen' (optionally with display_id) to capture a full display,
+        or capture_mode='app' with target_app (and optional window_title substring) for
+        Private-mode app/window capture (works even when the window lives on another Space).
+        Requires mcp_capture_control = true in ~/.config/freefall/config.toml."""
+        return await bridge.call(
+            "set_capture",
+            capture_mode=capture_mode,
+            target_app=target_app,
+            display_id=display_id,
+            window_title=window_title,
+        )
 
     return m
 

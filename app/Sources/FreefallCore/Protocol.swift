@@ -18,6 +18,7 @@ public enum EventType {
     public static let liveStop = "live.stop"
     public static let axResult = "ax.result"
     public static let axElements = "ax.elements"
+    public static let captureResult = "capture.result"
     /// The user's local memory as short planner context ("" = none).
     public static let memorySet = "memory.set"
     public static let routinesSet = "routines.set"
@@ -30,6 +31,8 @@ public enum EventType {
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
     public static let axQuery = "ax.query"
+    public static let captureList = "capture.list"
+    public static let captureSet = "capture.set"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"
     public static let commands = "computer.commands"
@@ -245,6 +248,62 @@ public struct LiveActivity: Codable, Equatable, Sendable {
 public struct AXQuery: Codable, Equatable, Sendable {
     public var query_id: String
     public var app: String?
+}
+
+public struct WindowInfo: Codable, Equatable, Sendable {
+    public var app: String
+    public var title: String
+    public var display_id: UInt32
+    public var on_screen: Bool
+    public var width_pt: Double
+    public var height_pt: Double
+    public init(app: String, title: String, displayID: UInt32, onScreen: Bool, widthPt: Double, heightPt: Double) {
+        self.app = app
+        self.title = title
+        self.display_id = displayID
+        self.on_screen = onScreen
+        self.width_pt = widthPt
+        self.height_pt = heightPt
+    }
+}
+
+public struct CaptureListQuery: Codable, Equatable, Sendable {
+    public var query_id: String
+}
+
+public struct CaptureSet: Codable, Equatable, Sendable {
+    public var query_id: String
+    public var capture_mode: String
+    public var target_app: String?
+    public var display_id: UInt32?
+    public var window_title: String?
+}
+
+public struct CaptureResult: Codable, Equatable, Sendable {
+    public var query_id: String
+    public var ok: Bool
+    public var error: String?
+    public var capture_mode: String?
+    public var target_app: String?
+    public var display_id: UInt32?
+    public var off_space: Bool?
+    public var window_title: String?
+    public var displays: [DisplayInfo]?
+    public var windows: [WindowInfo]?
+    public init(queryID: String, ok: Bool, error: String? = nil, captureMode: String? = nil, targetApp: String? = nil,
+                displayID: UInt32? = nil, offSpace: Bool? = nil, windowTitle: String? = nil,
+                displays: [DisplayInfo]? = nil, windows: [WindowInfo]? = nil) {
+        self.query_id = queryID
+        self.ok = ok
+        self.error = error
+        self.capture_mode = captureMode
+        self.target_app = targetApp
+        self.display_id = displayID
+        self.off_space = offSpace
+        self.window_title = windowTitle
+        self.displays = displays
+        self.windows = windows
+    }
 }
 
 /// One actionable element, frame in screenshot pixels of the latest frame.
@@ -709,7 +768,7 @@ public enum Freefall {
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
+    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out", "capture.control"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import FreefallCore
+import ScreenCaptureKit
 
 public struct SessionConfig {
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
@@ -110,13 +111,15 @@ public struct SessionEvents {
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
+    /// Capture target switched dynamically in this session (capture.set).
+    public var captureChanged: (CaptureMode, String?, UInt32?) -> Void = { _, _, _ in }
     public init() {}
 }
 
 /// The client half of PROTOCOL.md: streams frames up, runs commands down,
 /// acknowledges every line, NACKs on user input, releases held input on stop.
 public final class ClientSession {
-    public let config: SessionConfig
+    public var config: SessionConfig
     /// Pill timeout, copied from `config` so Settings can change it on the
     /// session that is already open.
     public var confirmCountdown: Double
@@ -398,17 +401,20 @@ public final class ClientSession {
     /// the numbering: the brain refuses a frame whose seq is not above the
     /// last one it has.
     func newCapturer() -> ScreenCapturer {
+        weak var ref: ScreenCapturer?
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
             DispatchQueue.main.async {
-                self?.noteScreenFrame()
-                self?.sendFrame(f)
+                guard let self, let ref, self.capturer === ref else { return }
+                self.noteScreenFrame()
+                self.sendFrame(f)
             }
         }
+        ref = c
         c.seq = max(c.seq, lastFrameSeq)
         return c
     }
 
-    func startCapture() {
+    func makeWiredCapturer() -> ScreenCapturer {
         let c = newCapturer()
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
@@ -424,6 +430,11 @@ public final class ClientSession {
                 }
             }
         }
+        return c
+    }
+
+    func startCapture() {
+        let c = makeWiredCapturer()
         capturer = c
         capturing = true
         Task {
@@ -465,6 +476,11 @@ public final class ClientSession {
     var capturing = false
     var appObservers: [NSObjectProtocol] = []
 
+    func clearAppObservers() {
+        appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        appObservers.removeAll()
+    }
+
     /// Private mode: when the target app launches (or relaunches) after the
     /// session started, or the user switches Space, try capture again. Each
     /// start() binds to the new process instance (pid + start time) from scratch.
@@ -489,8 +505,11 @@ public final class ClientSession {
         var o = config.capture
         if o.targetApp == nil { o.targetApp = config.targetApp }
         o.mode = config.captureMode
-        // Screen mode: the display the user is working on (the pointer's).
-        if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
+        // Screen mode: the display the user is working on (the pointer's),
+        // unless a specific display was requested via capture.set.
+        if o.mode == .screen, !o.explicitDisplay, let d = Displays.containing(Displays.pointer) {
+            o.displayID = d.id
+        }
         return o
     }
 
@@ -643,6 +662,195 @@ public final class ClientSession {
     public func stopLive() {
         send(EventType.liveStop, [String: String]())
         voice.flush()
+    }
+
+    static let ignoredWindowApps: Set<String> = [
+        "Window Server", "Dock", "Wallpaper", "Control Center", "Notification Center",
+    ]
+
+    static func shareableWindows() async -> [WindowInfo] {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let mainID = CGMainDisplayID()
+        var out: [WindowInfo] = []
+        if let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) {
+            for w in content.windows {
+                guard w.windowLayer == 0,
+                      let app = w.owningApplication,
+                      app.processID != ownPID,
+                      !app.applicationName.isEmpty,
+                      !ignoredWindowApps.contains(app.applicationName),
+                      w.frame.width >= 100, w.frame.height >= 100 else { continue }
+                let disp = ScreenCapturer.displayForFrame(w.frame, fallback: mainID)
+                out.append(WindowInfo(
+                    app: app.applicationName,
+                    title: w.title ?? "",
+                    displayID: disp.id,
+                    onScreen: w.isOnScreen,
+                    widthPt: Double(w.frame.width),
+                    heightPt: Double(w.frame.height)
+                ))
+            }
+        } else if let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            for w in list {
+                guard (w[kCGWindowLayer as String] as? Int) == 0,
+                      let pid = (w[kCGWindowOwnerPID as String] as? Int).map(pid_t.init),
+                      pid != ownPID,
+                      let appName = w[kCGWindowOwnerName as String] as? String,
+                      !appName.isEmpty, !ignoredWindowApps.contains(appName),
+                      let b = w[kCGWindowBounds as String] as? NSDictionary,
+                      let rect = CGRect(dictionaryRepresentation: b as CFDictionary),
+                      rect.width >= 100, rect.height >= 100 else { continue }
+                let disp = ScreenCapturer.displayForFrame(rect, fallback: mainID)
+                out.append(WindowInfo(
+                    app: appName,
+                    title: (w[kCGWindowName as String] as? String) ?? "",
+                    displayID: disp.id,
+                    onScreen: (w[kCGWindowIsOnscreen as String] as? Bool) ?? false,
+                    widthPt: Double(rect.width),
+                    heightPt: Double(rect.height)
+                ))
+            }
+        }
+        out.sort { a, b in
+            if a.on_screen != b.on_screen { return a.on_screen && !b.on_screen }
+            let cmp = a.app.localizedCaseInsensitiveCompare(b.app)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return (a.width_pt * a.height_pt) > (b.width_pt * b.height_pt)
+        }
+        return Array(out.prefix(60))
+    }
+
+    func answerCaptureList(_ q: CaptureListQuery) {
+        Task { [weak self] in
+            let windows = await Self.shareableWindows()
+            await MainActor.run {
+                guard let self, !self.stopped else { return }
+                let displays = Displays.all().map(Displays.info)
+                self.send(EventType.captureResult, CaptureResult(
+                    queryID: q.query_id,
+                    ok: true,
+                    captureMode: self.config.captureMode.rawValue,
+                    targetApp: self.config.targetApp,
+                    displayID: self.capturer?.activeDisplayID ?? self.config.capture.displayID,
+                    offSpace: self.capturer?.independentWindowID != nil,
+                    windowTitle: self.capturer?.independentWindowTitle,
+                    displays: displays,
+                    windows: windows
+                ))
+            }
+        }
+    }
+
+    func applyExecutorTarget() {
+        let target = config.targetApp
+        let restrict = config.captureMode.restrictsClicks(targetApp: target)
+        work.sync {
+            executor.targetApp = target
+            executor.restrictClicksToTarget = restrict
+            simulation.targetApp = target
+        }
+    }
+
+    func answerCaptureSet(_ req: CaptureSet) {
+        guard !stopped else { return }
+        guard config.captureEnabled else {
+            send(EventType.captureResult, CaptureResult(queryID: req.query_id, ok: false, error: "capture is disabled for this session"))
+            return
+        }
+        guard let newMode = CaptureMode(rawValue: req.capture_mode) else {
+            send(EventType.captureResult, CaptureResult(queryID: req.query_id, ok: false, error: "invalid capture_mode: \(req.capture_mode)"))
+            return
+        }
+        let cleanedTarget = req.target_app?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newTarget = (newMode == .app && !(cleanedTarget?.isEmpty ?? true)) ? cleanedTarget : nil
+        let cleanedTitle = req.window_title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newWindowTitle = (newMode == .app && !(cleanedTitle?.isEmpty ?? true)) ? cleanedTitle : nil
+        if newMode == .app && newTarget == nil {
+            send(EventType.captureResult, CaptureResult(queryID: req.query_id, ok: false, error: "target_app is required for app capture mode"))
+            return
+        }
+        if newMode == .screen, let dispID = req.display_id, !Displays.all().contains(where: { $0.id == dispID }) {
+            send(EventType.captureResult, CaptureResult(queryID: req.query_id, ok: false, error: "unknown display_id \(dispID)"))
+            return
+        }
+
+        let previousConfig = config
+        capturer?.stop()
+        capturer = nil
+        capturing = false
+
+        config.captureMode = newMode
+        config.targetApp = newTarget
+        config.capture.mode = newMode
+        config.capture.targetApp = newTarget
+        config.capture.targetWindowTitle = newWindowTitle
+        if newMode == .screen {
+            if let dispID = req.display_id {
+                config.capture.displayID = dispID
+                config.capture.explicitDisplay = true
+            } else {
+                config.capture.explicitDisplay = false
+            }
+        } else {
+            config.capture.explicitDisplay = false
+            if let dispID = req.display_id { config.capture.displayID = dispID }
+        }
+        applyExecutorTarget()
+
+        let c = makeWiredCapturer()
+        capturer = c
+        capturing = true
+        frames.removeAll()
+        latest = nil
+        lastCaptureFailure = nil
+        lastTable = nil
+        tables = ElementTableStore<AXNode>()
+
+        Task { [weak self] in
+            do {
+                try await c.start()
+                await MainActor.run {
+                    guard let self, !self.stopped, self.capturer === c else { return }
+                    if self.config.isPrivate {
+                        self.watchTargetApp()
+                    } else {
+                        self.clearAppObservers()
+                    }
+                    self.lastState = nil
+                    self.publishState(force: true)
+                    self.events.captureChanged(self.config.captureMode, self.config.targetApp, c.activeDisplayID)
+                    self.events.log("capture switched: mode=\(self.config.captureMode.rawValue) target=\(self.config.targetApp ?? "-") display=\(c.activeDisplayID) off_space=\(c.independentWindowID != nil)")
+                    self.send(EventType.captureResult, CaptureResult(
+                        queryID: req.query_id,
+                        ok: true,
+                        captureMode: self.config.captureMode.rawValue,
+                        targetApp: self.config.targetApp,
+                        displayID: c.activeDisplayID,
+                        offSpace: c.independentWindowID != nil,
+                        windowTitle: c.independentWindowTitle,
+                        displays: Displays.all().map(Displays.info)
+                    ))
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self, !self.stopped, self.capturer === c else { return }
+                    c.stop()
+                    self.config = previousConfig
+                    self.applyExecutorTarget()
+                    self.startCapture()
+                    self.send(EventType.captureResult, CaptureResult(
+                        queryID: req.query_id,
+                        ok: false,
+                        error: error.localizedDescription,
+                        captureMode: self.config.captureMode.rawValue,
+                        targetApp: self.config.targetApp,
+                        displayID: self.capturer?.activeDisplayID ?? self.config.capture.displayID,
+                        offSpace: self.capturer?.independentWindowID != nil,
+                        windowTitle: self.capturer?.independentWindowTitle
+                    ))
+                }
+            }
+        }
     }
 
     func answerAX(_ q: AXQuery) {
@@ -949,6 +1157,10 @@ public final class ClientSession {
             }
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
+        case EventType.captureList:
+            if let q = try? env.payload(CaptureListQuery.self) { answerCaptureList(q) }
+        case EventType.captureSet:
+            if let req = try? env.payload(CaptureSet.self) { answerCaptureSet(req) }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil

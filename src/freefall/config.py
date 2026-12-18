@@ -117,6 +117,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Which display is captured, and the frame guard's allowed box.
         "display",
         "pointer_guard_box",
+        # Dynamic MCP capture switching: never enabled by a cloned repo.
+        "mcp_capture_control",
+        "allowed_capture_apps",
         # Per-app notes go into the planner prompt: a user who turned them off
         # keeps them off whatever a cloned repo says.
         "app_notes",
@@ -235,6 +238,12 @@ class Config:
     # that started this brain. Off: their drive_consent is ignored. The app
     # that started the brain sets it per session (public #958).
     drive_allowed: bool = False
+    # Allow MCP callers (freefall_set_capture) to switch capture between displays
+    # and apps (including cross-Space windows). Off by default; never enabled by
+    # ./freefall.toml. When allowed_capture_apps is non-empty, only those apps
+    # may be selected in "app" mode.
+    mcp_capture_control: bool = False
+    allowed_capture_apps: list[str] = field(default_factory=list)
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and

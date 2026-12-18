@@ -327,6 +327,7 @@ class Session:
         # and cropped). The pointer lane needs "app": it never sees the whole
         # display.
         self.capture_mode = "screen"
+        self._switching_capture = False
         self.confirmations = getattr(cfg, "confirmations", True)
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
@@ -870,10 +871,20 @@ class Session:
                 await self.live_stop()
             case "ax.result":
                 self.resolve(d["query_id"], d)
+            case "capture.result":
+                if d.get("ok") is True and self._switching_capture:
+                    if d.get("capture_mode") in ("screen", "app"):
+                        self.capture_mode = d["capture_mode"]
+                        self.target_app = d.get("target_app") if self.capture_mode == "app" else None
+                    if type(d.get("display_id")) is int:
+                        self.display = d["display_id"]
+                self.resolve(d["query_id"], d)
             case "ax.elements":
                 # Only from a client bound to one target app: its tables hold
                 # that app's elements and nothing else (PROTOCOL.md).
                 if not self.target_app or self.local:
+                    if self._switching_capture:
+                        return
                     raise ValueError("element tables need a client with a target app")
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
@@ -1728,7 +1739,138 @@ class Session:
                     seq=f.seq,
                     label=self.status,
                     mode=self.mode,
+                    capture_mode=self.capture_mode,
+                    target_app=self.target_app,
+                    display_id=f.meta.get("display", self.display),
                     tasks=await self.call("tasks"),
+                )
+            case "list_displays":
+                if not self.local and "capture.control" in self.capabilities:
+                    key = "cap_" + uuid.uuid4().hex
+                    reply = await self.request(key, "capture.list", 5.0, query_id=key)
+                    if not reply or not reply.get("ok"):
+                        raise ValueError((reply or {}).get("error") or "capture list timed out")
+                    if isinstance(reply.get("displays"), list):
+                        self.displays = {
+                            d["id"]: d for d in reply["displays"] if isinstance(d, dict) and type(d.get("id")) is int
+                        }
+                    return dict(
+                        capture_mode=reply.get("capture_mode", self.capture_mode),
+                        target_app=reply.get("target_app"),
+                        display_id=reply.get("display_id", self.display),
+                        off_space=bool(reply.get("off_space")),
+                        window_title=reply.get("window_title"),
+                        displays=reply.get("displays") or list(self.displays.values()),
+                        windows=reply.get("windows") or [],
+                        mcp_capture_control=bool(getattr(self.cfg, "mcp_capture_control", False)),
+                    )
+                displays = list(self.displays.values())
+                if self.local and not displays:
+                    from ..capture.displays import list_displays as local_displays
+
+                    displays = [
+                        {
+                            "id": d.id,
+                            "width_pt": d.width_pt,
+                            "height_pt": d.height_pt,
+                            "scale": d.scale,
+                            "origin": [d.x, d.y],
+                        }
+                        for d in local_displays()
+                    ]
+                return dict(
+                    capture_mode=self.capture_mode,
+                    target_app=self.target_app,
+                    display_id=self.display,
+                    off_space=False,
+                    window_title=None,
+                    displays=displays,
+                    windows=[],
+                    mcp_capture_control=bool(getattr(self.cfg, "mcp_capture_control", False)),
+                )
+            case "set_capture":
+                self.idle()
+                if not getattr(self.cfg, "mcp_capture_control", False):
+                    raise ValueError(
+                        "capture switching is disabled; set mcp_capture_control = true in ~/.config/freefall/config.toml"
+                    )
+                if self.local or "capture.control" not in self.capabilities:
+                    raise ValueError("connected client does not support dynamic capture switching (capture.control)")
+                capture_mode = args.get("capture_mode")
+                if capture_mode not in ("screen", "app"):
+                    raise ValueError("capture_mode must be 'screen' or 'app'")
+                raw_target = args.get("target_app")
+                target_app = None
+                if capture_mode == "app":
+                    if (
+                        not isinstance(raw_target, str)
+                        or not raw_target.strip()
+                        or len(raw_target) > 256
+                        or not raw_target.isprintable()
+                    ):
+                        raise ValueError("target_app is required for app capture mode")
+                    target_app = raw_target.strip()
+                    allowed = [
+                        a.strip().lower()
+                        for a in (getattr(self.cfg, "allowed_capture_apps", []) or [])
+                        if isinstance(a, str) and a.strip()
+                    ]
+                    if allowed and target_app.lower() not in allowed:
+                        raise ValueError(f"target_app {target_app!r} is not in allowed_capture_apps")
+                display_id = args.get("display_id")
+                if display_id is not None and (type(display_id) is not int or not 0 <= display_id <= 0xFFFFFFFF):
+                    raise ValueError("invalid display_id")
+                raw_title = args.get("window_title")
+                window_title = None
+                if capture_mode == "app" and raw_title is not None:
+                    if not isinstance(raw_title, str) or len(raw_title) > 256 or not raw_title.isprintable():
+                        raise ValueError("invalid window_title")
+                    window_title = raw_title.strip() or None
+                prev_seq = self.ring.seq
+                key = "cap_" + uuid.uuid4().hex
+                self._switching_capture = True
+                try:
+                    reply = await self.request(
+                        key,
+                        "capture.set",
+                        12.0,
+                        query_id=key,
+                        capture_mode=capture_mode,
+                        target_app=target_app,
+                        display_id=display_id,
+                        window_title=window_title,
+                    )
+                finally:
+                    self._switching_capture = False
+                if not reply:
+                    raise ValueError("capture switch timed out")
+                if not reply.get("ok"):
+                    raise ValueError(reply.get("error") or "capture switch failed")
+                self.capture_mode = reply.get("capture_mode") or capture_mode
+                self.target_app = reply.get("target_app") if self.capture_mode == "app" else None
+                if type(reply.get("display_id")) is int:
+                    self.display = reply["display_id"]
+                if isinstance(reply.get("displays"), list):
+                    self.displays = {
+                        d["id"]: d for d in reply["displays"] if isinstance(d, dict) and type(d.get("id")) is int
+                    }
+                self.elements = ElementStore()
+                self.ax_windows = []
+                self.ax_frame = None
+                self._validated_jpeg = None
+                seq_at_reply = self.ring.seq
+                target_seq = seq_at_reply if seq_at_reply > prev_seq else prev_seq
+                fresh = await self.ring.wait_for(lambda f: f.seq > target_seq, 4.0)
+                if fresh is None and seq_at_reply > prev_seq:
+                    fresh = self.ring.newest()
+                return dict(
+                    ok=True,
+                    capture_mode=self.capture_mode,
+                    target_app=self.target_app,
+                    display_id=self.display,
+                    off_space=bool(reply.get("off_space")),
+                    window_title=reply.get("window_title"),
+                    frame_seq=fresh.seq if fresh is not None else self.ring.seq,
                 )
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
