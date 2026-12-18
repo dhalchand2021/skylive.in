@@ -67,6 +67,20 @@ import Testing
         #expect(r == ["Mistral"])
     }
 
+    @Test func mistralLiveRunsWhileTheVoiceStaysOnTheMac() {
+        // The cascade transcribes with the brain's speech-to-text: with a speech
+        // model on this Mac, Mistral gets the text, never the voice.
+        #expect(LiveProviders.hearsThroughSpeechToText("mistral:mistral-5-flash"))
+        #expect(LiveProviders.hearsThroughSpeechToText("Mistral:mistral-large-latest"))
+        #expect(!LiveProviders.hearsThroughSpeechToText("gemini-live:gemini-live-1"))
+        #expect(!LiveProviders.hearsThroughSpeechToText("openai-realtime:gpt-realtime"))
+        #expect(!LiveProviders.hearsThroughSpeechToText(""))
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: "mistral:mistral-5-flash", openAIKey: false,
+                                      voiceLocal: true) == ["Anthropic", "Mistral"])
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-live:gemini-4-live", openAIKey: false,
+                                      voiceLocal: true) == ["Anthropic"])
+    }
+
     @Test func readsTheSpeechModelTool() {
         let s = LocalSpeechModel.status(line: "whisper:turbo missing")
         #expect(s?.id == "whisper:turbo" && s?.state == .missing)

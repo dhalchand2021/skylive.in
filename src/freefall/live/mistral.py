@@ -4,7 +4,8 @@ Mistral has no realtime speech-to-speech API, so this backend is a cascade
 that looks like a realtime session from the outside (the same events and
 tools as Gemini Live or OpenAI Realtime, run by the same LiveAgent):
 
-  mic PCM -> energy VAD -> Voxtral transcription (mistral:voxtral-small-transcribe-3)
+  mic PCM -> energy VAD -> Voxtral transcription (mistral:voxtral-small-transcribe-3),
+                           or the speech model on this Mac the user picked
           -> chat/completions with the newest screen frame and the live tools
           -> tool calls run by the LiveAgent; results go back to the model
           -> a plain text answer becomes a `say` call, shown on screen
@@ -32,7 +33,7 @@ import time
 from collections import deque
 from typing import Any, AsyncIterator, Callable, Sequence
 
-from ..audio.stt import make_stt
+from ..audio.stt import make_stt, voice_stays_local
 from ..providers._http import _safe_error_text, client
 from ..providers.base import ProviderError
 from ..providers.openai_compatible import delta_text
@@ -192,7 +193,9 @@ class MistralLiveBackend:
         if not self._key:
             raise ProviderError("no Mistral API key (set MISTRAL_API_KEY)")
         self.base_url = config.base_url("mistral")
-        self.stt = stt or make_stt(STT_SPEC, config)
+        # A speech model on this Mac, when the user picked one, keeps the
+        # voice here: only its text reaches Mistral.
+        self.stt = stt or make_stt(config.stt if voice_stays_local(config) else STT_SPEC, config)
         # A cascade needs a clear end of turn: a short pause inside a sentence
         # must not cut it in two.
         self.silence_s = max(silence_ms, 700) / 1000

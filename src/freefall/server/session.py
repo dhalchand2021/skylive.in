@@ -1419,7 +1419,7 @@ class Session:
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
     async def live_start(self, provider=None, speak=False):
-        from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
+        from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, hears_through_stt, make_backend
 
         if self.live is not None or self.guard_tripped():
             return
@@ -1437,11 +1437,12 @@ class Session:
                 log(f"refused live.start: {exc}")
                 await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
                 raise LiveStartError(str(exc)) from None
-        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake" and not hears_through_stt(spec):
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
             # A speech model the brain runs itself does too, with that switch
-            # off: name the model then (#1237).
+            # off: name the model then (#1237). A cascade (Mistral) transcribes
+            # with that speech-to-text, so only text leaves this Mac.
             why = f"{cfg.stt} is in use on this Mac" if is_local(cfg.stt) else "Voice stays on this Mac is on"
             await self.emit(
                 "live.state",

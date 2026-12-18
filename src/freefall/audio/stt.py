@@ -449,7 +449,8 @@ class FakeSTT:
 def voice_stays_local(config: Config) -> bool:
     """True when speech-to-text is the loopback Whisper server or a speech
     model the brain runs itself ("Voice stays on this Mac"). Live mode, which
-    streams the mic to its model, is refused then."""
+    streams the mic to its model, is refused then, except a cascade that
+    transcribes with it (live.hears_through_stt)."""
     return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
 
 

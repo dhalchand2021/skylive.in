@@ -146,6 +146,14 @@ public enum LiveProviders {
     /// model (Mistral: the brain's Voxtral and chat cascade, on Mistral 5
     /// Flash, which asks back on an unclear request and acts in one step).
     public static let plannerLive: [String: String] = ["mistral": "mistral:mistral-5-flash"]
+    /// Live vendors that hear through the brain's speech-to-text (a cascade):
+    /// with a speech model on this Mac they get the text, never the voice
+    /// (src/freefall/live/__init__.py HEARS_THROUGH_STT).
+    public static let hearThroughSpeechToText: Set<String> = ["mistral"]
+
+    public static func hearsThroughSpeechToText(_ spec: String) -> Bool {
+        spec.split(separator: ":").first.map { hearThroughSpeechToText.contains($0.lowercased()) } ?? false
+    }
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {

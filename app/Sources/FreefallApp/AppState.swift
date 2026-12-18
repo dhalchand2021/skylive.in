@@ -553,6 +553,12 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
+    /// Live streams the mic to its model, so it stays off while the voice
+    /// stays on this Mac; a Live model that hears through the brain's
+    /// speech-to-text (Mistral) gets only the text, so it runs.
+    var liveKeptOffForVoice: Bool {
+        (voiceKeptLocal || voiceStaysLocal) && !LiveProviders.hearsThroughSpeechToText(liveSpec)
+    }
     var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
 
     /// What the connected brain says about its speech-to-text
@@ -982,7 +988,7 @@ final class AppState: ObservableObject {
                 self.notify(.reconnected, state: .done)
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
+            if self.live && !self.liveKeptOffForVoice {
                 s.startLive(provider: self.liveSpec)
             } else if self.live {
                 self.endLive(notify: false)
@@ -1306,7 +1312,7 @@ final class AppState: ObservableObject {
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
-        if voiceKeptLocal || voiceStaysLocal {
+        if liveKeptOffForVoice {
             wantsLive = false
             notify(.liveRefused(model: LocalSpeechModel.named(speechModel), whisperServer: voiceLocal), state: .error)
             return

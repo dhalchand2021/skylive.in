@@ -1788,6 +1788,37 @@ def test_mistral_live_brings_a_vision_decider_for_check(monkeypatch):
     assert got[0].probability == 1.0
 
 
+@pytest.mark.parametrize(
+    "stt, heard_by",
+    [
+        ("whisper:turbo", "whisper:turbo"),  # a speech model the brain runs
+        ("whisper-local", "whisper-local:"),  # the Whisper server on this Mac
+        ("openai:gpt-4o-mini-transcribe", "mistral:voxtral-small-transcribe-3"),
+    ],
+)
+def test_mistral_live_keeps_the_voice_on_this_mac_with_a_local_speech_model(monkeypatch, stt, heard_by):
+    """Live streams the voice to its model, so it is refused while the voice
+    stays on this Mac; the Mistral cascade transcribes with that speech-to-text
+    instead and starts, sending only text. A cloud one stays Voxtral: the
+    voice never goes to another company than the Live model's."""
+    from freefall.live import hears_through_stt
+
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+    assert hears_through_stt("mistral:mistral-5-flash")
+    assert not any(hears_through_stt(s) for s in ("gemini-live:gemini-live-1", "openai-realtime:gpt-realtime", None))
+
+    async def run():
+        s, _ = local_session()
+        s.cfg.live_provider, s.cfg.stt = "mistral:mistral-5-flash", stt
+        await s.live_start()
+        try:
+            return s.live.backend.stt.name
+        finally:
+            await s.live_stop()
+
+    assert asyncio.run(run()).startswith(heard_by)
+
+
 def test_mistral_live_stops_after_the_same_failure_twice(monkeypatch):
     from unittest.mock import patch
 
