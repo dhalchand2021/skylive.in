@@ -5,11 +5,12 @@ import SwiftUI
 /// Settings: 700 x 520, sidebar + grouped forms.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
+        case general = "General", routines = "Routines", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
             case .general: return ("gearshape.fill", .gray)
+            case .routines: return ("repeat", P.canopy)
             case .voice: return ("mic.fill", P.canopy)
             case .models: return ("cpu", P.sky)
             case .safety: return ("shield.fill", P.hold)
@@ -29,6 +30,8 @@ struct SettingsView: View {
     @ViewState var noteText = ""
     /// The app whose notes Remove is about to delete (asks first).
     @ViewState var removeNotesApp: String?
+    /// The saved routine Delete is about to remove (asks first).
+    @ViewState var removeRoutine: NamedRoutine?
 
     var body: some View {
         NavigationSplitView {
@@ -47,6 +50,7 @@ struct SettingsView: View {
             Group {
                 switch pane ?? .general {
                 case .general: general
+                case .routines: routines
                 case .models: models
                 case .safety: safety
                 case .privacy: privacy
@@ -118,6 +122,84 @@ struct SettingsView: View {
                         .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
                 }
             }
+        }
+    }
+
+    var routines: some View {
+        Form {
+            if let offer = state.routineOffer {
+                Section(header: FormHeader("Review a finished task")) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(offer.plan.request).font(T.headline).foregroundStyle(P.ink)
+                        Text("Target app: \(offer.plan.target)").font(T.callout).foregroundStyle(P.ink2)
+                    }
+                    ForEach(Array(offer.plan.stepsSummary.enumerated()), id: \.offset) { _, line in
+                        Text(line).font(T.callout).foregroundStyle(P.ink2)
+                    }
+                    LabeledContent("Routine name") {
+                        TextField("Routine name", text: $state.routineOfferName)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 260)
+                            .onSubmit { state.saveRoutineOffer() }
+                    }
+                    HStack {
+                        Button("Save routine") { state.saveRoutineOffer() }.buttonStyle(PrimaryButton())
+                        Button("Not now") { state.dismissRoutineOffer() }.buttonStyle(LinkButton())
+                        Spacer()
+                    }
+                    if let note = state.routineNote {
+                        Text(note).font(T.callout).foregroundStyle(P.cutaway).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            Section(header: FormHeader("Saved routines")) {
+                Text("Saved only on this Mac in ~/.freefall/routines.json (readable by you alone), and sent to the brain for this session only. Freefall offers a routine when a task finishes in Private mode with one shared app. Every Run goes through normal safety checks, confirmations and your input mode; Guide never acts.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                if state.savedRoutines.isEmpty {
+                    Text("No saved routines yet. In Private mode, finish a task and choose Save when the popover offers its steps.")
+                        .font(T.callout).foregroundStyle(P.ink3)
+                } else {
+                    ForEach(state.savedRoutines, id: \.name) { r in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(r.name).font(T.headline).foregroundStyle(P.ink)
+                                Spacer()
+                                Button("Run") { state.runRoutine(r) }
+                                    .buttonStyle(SecondaryButton())
+                                    .disabled(state.status != .connected)
+                                    .help(state.status == .connected
+                                          ? "Runs \u{201C}run \(r.name)\u{201D} in the same app, through the safety checks."
+                                          : "Connect to the brain first.")
+                                Button("Delete") { removeRoutine = r }.buttonStyle(LinkButton())
+                            }
+                            Text("\(r.plan.request) in \(r.plan.target)").font(T.callout).foregroundStyle(P.ink2)
+                            ForEach(Array(r.plan.stepsSummary.prefix(4).enumerated()), id: \.offset) { _, line in
+                                Text("• " + line).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
+                            }
+                            if r.plan.stepsSummary.count > 4 {
+                                Text("and \(r.plan.stepsSummary.count - 4) more").font(T.callout).foregroundStyle(P.ink3)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+                if state.routineOffer == nil, let note = state.routineNote {
+                    Text(note).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .confirmationDialog(
+            "Delete routine \u{201C}\(removeRoutine?.name ?? "")\u{201D}?",
+            isPresented: Binding(get: { removeRoutine != nil }, set: { if !$0 { removeRoutine = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete routine", role: .destructive) {
+                if let r = removeRoutine { state.deleteRoutine(r) }
+                removeRoutine = nil
+            }
+            Button("Cancel", role: .cancel) { removeRoutine = nil }
+        } message: {
+            Text("This removes the routine from this Mac. This cannot be undone.")
         }
     }
 

@@ -508,9 +508,18 @@ public final class ClientSession {
 
     /// `replay: true` (History's replay) asks the brain to start it as a
     /// model task: the title may be model text, so it is never remembered.
-    public func sendText(_ text: String, replay: Bool = false) {
+    /// `routineOnly`: an explicit Run button; the brain refuses a missing name
+    /// instead of treating it as a new request.
+    public func sendText(_ text: String, replay: Bool = false, routineOnly: Bool = false) {
         resumeInput()
-        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
+        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil,
+                                                         routineOnly: routineOnly ? true : nil))
+    }
+
+    /// Replace the brain session's saved routines (`routines.set`). The brain
+    /// accepts this only after `session.created.routines == true`.
+    public func setRoutines(_ routines: [NamedRoutine]) {
+        send(EventType.routinesSet, RoutinesSet(routines: routines))
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {

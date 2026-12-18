@@ -117,7 +117,8 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     /// quitting an app or closing a window or tab.
     public var confirmations: Bool?
     /// Optional features this client implements: "ax.query", "live", "voice.out",
-    /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames).
+    /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames),
+    /// "routines" (saved routines and routine.set).
     public var capabilities: [String]?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
@@ -378,10 +379,11 @@ public struct InputTextAppend: Codable, Equatable, Sendable {
     /// The app's on-device transcript of a push to talk the brain could not
     /// transcribe: handled as speech (docs/PROTOCOL.md).
     public var spoken: Bool? = nil
-    public init(text: String, replay: Bool? = nil, spoken: Bool? = nil) {
+    public init(text: String, replay: Bool? = nil, spoken: Bool? = nil, routineOnly: Bool? = nil) {
         self.text = text
         self.replay = replay
         self.spoken = spoken
+        self.routine_only = routineOnly
     }
 }
 
@@ -618,12 +620,34 @@ public struct RoutineStep: Codable, Equatable, Sendable {
     public var role: String?
     public var label: String?
     public var word: Int?
+
+    public init(action: String, role: String? = nil, label: String? = nil, word: Int? = nil) {
+        self.action = action
+        self.role = role
+        self.label = label
+        self.word = word
+    }
 }
 
 public struct RoutinePlan: Codable, Equatable, Sendable {
     public var request: String
     public var target: String
     public var steps: [RoutineStep]
+
+    public init(request: String, target: String, steps: [RoutineStep]) {
+        self.request = request
+        self.target = target
+        self.steps = steps
+    }
+}
+
+/// The session's saved routines (`routines.set`). Replaces them; empty clears.
+public struct RoutinesSet: Codable, Equatable, Sendable {
+    public var routines: [NamedRoutine]
+
+    public init(routines: [NamedRoutine]) {
+        self.routines = routines
+    }
 }
 
 public struct NamedRoutine: Codable, Equatable, Sendable {
@@ -709,7 +733,7 @@ public enum Freefall {
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
+    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out", "routines"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }
