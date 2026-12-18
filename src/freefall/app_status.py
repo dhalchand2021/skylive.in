@@ -36,6 +36,21 @@ def installed_app(home: Path | None = None) -> Path | None:
     return None
 
 
+# Every value that reaches a printed row, so one field cannot add rows of its
+# own to the table or push the real ones out of sight.
+MAX_FIELD = 200
+
+
+def one_line(value: object, limit: int = MAX_FIELD) -> str:
+    """`value` as a single printable line, or "" when it is not one."""
+    if not isinstance(value, str):
+        return ""
+    line = value.strip()
+    if not line or len(line) > limit or any(ch in line for ch in "\r\n\x00") or not line.isprintable():
+        return ""
+    return line
+
+
 def read_status(path: Path) -> dict | None:
     """The app's last check, or None when missing or not readable as one."""
     try:
@@ -46,6 +61,21 @@ def read_status(path: Path) -> dict | None:
         return None
     needed = {"checked_at": str, "screen_recording": bool, "accessibility": bool, "microphone": str}
     if any(not isinstance(data.get(k), t) for k, t in needed.items()):
+        return None
+    # The file is on disk and the rows are formatted straight from it, so the
+    # printed strings are reduced to one printable line each. A field that is
+    # not one is dropped, not shown: report() words the row without it.
+    data = dict(data)
+    for key in ("microphone", "app_path"):
+        if key in data:
+            data[key] = one_line(data[key])
+    talk = data.get("talk_shortcut_problem")
+    if talk is not None and talk is not False:
+        # A problem that cannot be read is still a problem: saying "ok" here
+        # would be the one wrong answer, since this row exists to tell the
+        # user the talk key does not work.
+        data["talk_shortcut_problem"] = one_line(talk) or "the app reported a problem it did not describe"
+    if not data["microphone"]:
         return None
     return data
 
@@ -83,12 +113,12 @@ def report(status: dict | None, app: Path | None, now: float | None = None) -> t
             "Open Freefall.app once (open -a Freefall) so it records its own permissions, then run freefall doctor again. "
             "The permissions listed at the top belong to this terminal, not to Freefall.app."
         ]
-    where = status.get("app_path") or (str(app) if app else "Freefall.app")
+    where = one_line(status.get("app_path")) or (str(app) if app else "Freefall.app")
     lines = [f"Freefall.app's own permissions (recorded by the app {_age(status['checked_at'], now)}, {where}):"]
     lines.append(f"  {'Screen Recording':<17} {'ok' if status['screen_recording'] else 'MISSING'}")
     lines.append(f"  {'Accessibility':<17} {'ok' if status['accessibility'] else 'MISSING'}")
     lines.append(f"  {'Microphone':<17} {MIC_WORDS.get(status['microphone'], status['microphone'])}")
-    talk = status.get("talk_shortcut_problem")
+    talk = one_line(status.get("talk_shortcut_problem"))
     lines.append(f"  {'Talk shortcut':<17} {'ok' if not talk else 'NOT WORKING: ' + str(talk)}")
 
     fixes = []
