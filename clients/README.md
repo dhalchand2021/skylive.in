@@ -16,7 +16,8 @@ make build-clients      # release binaries
 ```
 
 The Windows client's real backends, its fixture app, end-to-end test and MSI
-packaging: `windows/README.md`.
+packaging: `windows/README.md`. The Linux client's backends, its Xvfb
+end-to-end test and AppImage packaging: `linux/README.md`.
 
 Every test runs on any OS: the OS seams (`core/src/backend.rs`: capture,
 accessibility, input, process identity) have fakes (`core/src/fakes.rs`) that
