@@ -314,7 +314,6 @@ def test_delegation_runs_the_planner_and_the_note_comes_back():
             self.live = None
             self.started: list[tuple[str, bool]] = []
             self.job = asyncio.get_event_loop().create_future()
-            self.job.set_result(None)
             self.tasks = type("T", (), {"get": staticmethod(lambda task_id: task_id)})()
 
         async def start(self, text, user=True):
@@ -360,22 +359,27 @@ def test_delegation_runs_the_planner_and_the_note_comes_back():
             )
         )
 
-        async def wait_note():
+        async def wait_event(kind):
             while True:
                 for ev in call.sent:
-                    if ev.get("type") == "session.context.append":
+                    if ev.get("type") == kind:
                         return ev
                 await asyncio.sleep(0.01)
 
-        note = await asyncio.wait_for(wait_note(), timeout=5)
-        await agent.close()
+        try:
+            receipt = await asyncio.wait_for(wait_event("delegation.context.append"), timeout=5)
+            assert receipt["delegation_item_id"] == "item_42"
+            assert not any(ev["type"] == "session.context.append" for ev in call.sent)
+            s.job.set_result(None)
+            note = await asyncio.wait_for(wait_event("session.context.append"), timeout=5)
+        finally:
+            await agent.close()
         return s, call, loop_names, note
 
     s, call, loop_names, note = asyncio.run(run())
     assert s.started == [("please open Safari", False)]
     assert note["content"][0]["text"] == "[Freefall note] Delegated task #7 ended (done): Safari is open"
-    assert any(
-        ev.get("type") == "delegation.context.append" and ev.get("delegation_item_id") == "item_42" for ev in call.sent
-    )
+    assert "delegation_item_id" not in note
+    assert [ev["type"] for ev in call.sent] == ["delegation.context.append", "session.context.append"]
     assert "_audio" not in loop_names and "_frames" not in loop_names
     assert call.audio == []
