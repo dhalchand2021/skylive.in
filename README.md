@@ -95,15 +95,16 @@ make doctor                                                  # source checkout o
 
 The app writes `readiness.json` when it opens and on every request (permissions, whether the model key is saved, the talk shortcut; never a key or your text). In `make doctor`, the section **Freefall.app's own permissions** is the one that counts; the permissions at the top belong to the terminal and matter only for `freefall run` there. If a request does nothing, the answer card names the missing permission and where to turn it on.
 
-**Linux x86_64 preview.** The one-line installer puts the AppImage in `~/.local/bin/freefall`. Running it without arguments checks the connection and exits. For a downloaded AppImage, run `chmod +x Freefall-linux-x86_64.AppImage` and replace `freefall` below with `./Freefall-linux-x86_64.AppImage`.
-
-**Windows MSI preview.** Install the MSI from the [latest releases](https://github.com/walidboulanouar/freefall/releases/latest). After installation, open a new PowerShell window and run:
+**Windows MSI preview.** Install the MSI from the [latest releases](https://github.com/walidboulanouar/freefall/releases/latest). After installation, open a new PowerShell window and check that the commands are available:
 
 ```powershell
-freefall-windows --mode dry-run --text "scroll down"
+Get-Command freefall-windows.exe, freefall-brain.cmd
 ```
 
-Background mode requires a specific target application with `--private APP`. See the [Windows client guide](clients/windows/README.md) for setup, supported modes, privacy details and troubleshooting. The Windows CLI is separate from the Python `freefall run` command.
+Running `freefall-windows` without arguments checks the brain connection without sending a screen frame. For usage, setup, privacy details and troubleshooting, see the [Windows client guide](clients/windows/README.md). The Windows CLI is separate from the Python `freefall run` command.
+
+**Linux x86_64 preview.** The one-line installer puts the AppImage in `~/.local/bin/freefall`. Running it without arguments checks the connection and exits. For a downloaded AppImage, run `chmod +x Freefall-linux-x86_64.AppImage` and replace `freefall` below with `./Freefall-linux-x86_64.AppImage`.
+
 
 To try the offline demo with a simulated screen, use two terminals. Start with no other Freefall brain running.
 
