@@ -62,9 +62,13 @@ ORDINALS = {
     "sixth": 6,
     "6th": 6,
     "seventh": 7,
+    "7th": 7,
     "eighth": 8,
+    "8th": 8,
     "ninth": 9,
+    "9th": 9,
     "tenth": 10,
+    "10th": 10,
     "last": -1,
 }
 STOP = {
