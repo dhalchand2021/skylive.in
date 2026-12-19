@@ -536,3 +536,14 @@ def test_doctor_notes_a_litellm_call_with_no_key_without_calling_it_a_failure(mo
     assert any("LITELLM_API_KEY" in n and "no master key" in n for n in notes)
     monkeypatch.setenv("LITELLM_API_KEY", "sk-virtual")
     assert not any("LITELLM" in n for n in doctor_notes(Config(provider="litellm:my-model", decider="local")))
+
+
+def test_doctor_does_not_say_the_app_needs_no_key_for_litellm():
+    from freefall.cli import selected_key_report
+
+    lines = selected_key_report(Config(provider="fake:example"), "LiteLLM", None)
+    assert "Freefall.app uses LiteLLM. Your proxy decides whether it needs a virtual key." in lines
+    assert not any("needs no key" in line and "LiteLLM" in line for line in lines)
+    assert "Freefall.app uses Local, which needs no key." in selected_key_report(
+        Config(provider="fake:example"), "Local", None
+    )

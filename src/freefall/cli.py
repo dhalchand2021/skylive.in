@@ -454,7 +454,9 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
         )
     if app_provider:
         account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
-        if account is None:
+        if app_provider.lower() == "litellm":
+            lines.append(f"Freefall.app uses {app_provider}. Your proxy decides whether it needs a virtual key.")
+        elif account is None:
             lines.append(f"Freefall.app uses {app_provider}, which needs no key.")
         elif app_key_saved:
             lines.append(
