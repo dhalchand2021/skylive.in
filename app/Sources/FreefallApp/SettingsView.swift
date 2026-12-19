@@ -184,9 +184,28 @@ struct SettingsView: View {
                         .onSubmit { state.brainSettingsChanged() }
                 }
             }
+            if BrainLaunch.provider(named: state.provider).needsAddress {
+                LabeledContent("LiteLLM address") {
+                    TextField("https://llm.example.com/v1", text: $state.liteLLMBaseURL)
+                        .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 240)
+                        .onSubmit { state.brainSettingsChanged() }
+                }
+                Text(Self.addressNote(state.liteLLMBaseURL)).font(T.callout).foregroundStyle(P.ink2)
+            }
             ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
         }
+    }
+
+    /// What to tell under a proxy address field: how it is used, or why the brain would refuse it.
+    static func addressNote(_ text: String) -> String {
+        guard let address = AppState.trimmedAddress(text) else {
+            return "Your LiteLLM proxy's address, the part before /chat/completions. Set the virtual key under API keys and the model id above."
+        }
+        let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+        return KeyCheck.brainAllows(baseURL: address, allowCleartext: cleartext)
+            ? "Press Return to apply. Screens and your key go to this address, and on to whichever model it routes to."
+            : "The brain refuses this address: it needs https:// (or http:// only to this Mac), and no name or password in it."
     }
 
     var statusDot: some View {

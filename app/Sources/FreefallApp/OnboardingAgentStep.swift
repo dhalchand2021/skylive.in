@@ -14,7 +14,7 @@ enum KeyCheckPhase: Equatable {
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("LiteLLM", "LiteLLM"), ("Local", "Ollama"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -37,7 +37,8 @@ extension OnboardingView {
         let model = provider == state.provider ? state.model : ModelChoice.preselectedModel(provider: provider)
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
-                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
+                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal,
+                                      baseURL: { state.brainBaseURL(vendor: $0) })
         return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
     }
 
@@ -228,6 +229,7 @@ extension OnboardingView {
                             Text(BrainLaunch.localPullHint(model: state.model))
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else {
+                            if chosen.needsAddress { addressRow }
                             keyRow
                         }
                         modelRow
@@ -294,6 +296,27 @@ extension OnboardingView {
         }
     }
 
+    /// The address of a server the user runs (LiteLLM): typed here, used by the key check and the brain.
+    var addressRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("Address").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+                Group {
+                    if isStatic {
+                        OBFieldLook(text: "https://llm.example.com/v1", placeholder: true, mono: true).frame(width: 260)
+                    } else {
+                        TextField("https://llm.example.com/v1", text: $state.liteLLMBaseURL)
+                            .font(.system(.body, design: .monospaced)).textFieldStyle(.roundedBorder).frame(width: 260)
+                            .onSubmit { state.applyBrainSettings() }
+                    }
+                }
+                .obControl("\(chosen.name) address", hint: "Where your \(chosen.name) proxy is, for example https://llm.example.com/v1")
+            }
+            Text(SettingsView.addressNote(state.liteLLMBaseURL)).font(.callout).foregroundStyle(OB.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     var modelRow: some View {
         HStack(spacing: 10) {
             Text("Model").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
@@ -306,7 +329,7 @@ extension OnboardingView {
                         .onSubmit { state.applyBrainSettings() }  // as in Settings: a running brain picks it up
                 }
             }
-            .obControl("Model name", hint: "The model id for \(chosen.name). The default is fine.")
+            .obControl("Model name", hint: chosen.needsAddress ? "A model id your \(chosen.name) proxy serves" : "The model id for \(chosen.name). The default is fine.")
         }
     }
 

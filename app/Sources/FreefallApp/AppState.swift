@@ -152,6 +152,10 @@ final class AppState: ObservableObject {
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
+    /// The address of the user's LiteLLM proxy (Settings > Models, onboarding).
+    /// Not a secret, so UserDefaults; the key is in the Keychain. Handed to the
+    /// brain the app starts as FREEFALL_LITELLM_BASE_URL.
+    @Published var liteLLMBaseURL: String { didSet { defaults.set(liteLLMBaseURL, forKey: "liteLLMBaseURL") } }
     @Published var provider: String {
         didSet {
             defaults.set(provider, forKey: "provider")
@@ -464,6 +468,7 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
+        liteLLMBaseURL = d.string(forKey: "liteLLMBaseURL") ?? ""
         if let saved = d.string(forKey: "provider") {
             provider = saved
             model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
@@ -610,12 +615,21 @@ final class AppState: ObservableObject {
     /// its config file); nil for the company's own API. The onboarding key
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
-        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        // The address typed in the app is the one the brain the app starts gets (ensureBrain).
+        if vendor == "litellm", let typed = Self.trimmedAddress(liteLLMBaseURL) { return typed }
+        return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+    }
+
+    /// An address field's text without spaces or a trailing slash; nil when empty.
+    static func trimmedAddress(_ text: String) -> String? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return t.isEmpty ? nil : t
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL,
+                                  liteLLMBaseURL: brainBaseURL(vendor: "litellm"))
     }
 
     var disclosureText: String {
@@ -812,6 +826,13 @@ final class AppState: ObservableObject {
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
         let accounts = self.brainAccounts
         let read = self.brainKeys
+        // The brain reads the proxy's address from its environment. Only the
+        // address typed in the app is set; without one, the user's own
+        // variable or config file is left as it is.
+        let env = BrainLaunch.baseURLEnv(vendor: "litellm")
+        if self.provider == "LiteLLM", let typed = Self.trimmedAddress(self.liteLLMBaseURL) {
+            self.brain.baseEnvironment[env] = typed
+        }
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
                           keys: { read(accounts) }, done: done)
     }
