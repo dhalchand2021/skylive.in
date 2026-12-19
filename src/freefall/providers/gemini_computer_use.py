@@ -110,6 +110,21 @@ def denormalize_magnitude(magnitude: int | float, axis_size: int) -> int:
     return max(1, int(round((clamped / float(GRID_SIZE)) * axis_size)))
 
 
+def pixel_magnitude(magnitude: int | float, axis_size: int) -> int:
+    """Keep a scroll magnitude that is already in screenshot pixels as sent.
+
+    The value is a distance, not a position on the axis, so it may equal the
+    axis size for a full-screen scroll. As in denormalize_magnitude, the sign
+    is ignored because the direction carries it, and the result is at least
+    one pixel.
+    """
+    if axis_size <= 0:
+        raise ValueError(f"axis dimension must be positive, got {axis_size}")
+    if isinstance(magnitude, bool) or not isinstance(magnitude, (int, float)) or not math.isfinite(magnitude):
+        raise ValueError(f"invalid scroll magnitude: {magnitude!r}")
+    return max(1, int(round(min(abs(float(magnitude)), float(axis_size)))))
+
+
 def normalize_gemini_key(raw: str) -> str | None:
     """Normalize a Gemini Computer Use key name to `freefall.act.keys`."""
     if not isinstance(raw, str):
@@ -236,16 +251,19 @@ def action_to_lines(
             if pt is None:
                 pt = denormalize_point(500, 500, width, height)
         direction = str(data.get("direction", "down")).strip().lower()
+        # magnitude_in_pixels is already a pixel distance; only the plain
+        # magnitude key is a 0-999 grid value that needs rescaling.
+        convert = pixel_magnitude if "magnitude_in_pixels" in data else denormalize_magnitude
         raw_mag = data.get("magnitude_in_pixels", data.get("magnitude", DEFAULT_SCROLL_MAGNITUDE))
         try:
             if direction == "down":
-                dx, dy = 0, denormalize_magnitude(raw_mag, height)
+                dx, dy = 0, convert(raw_mag, height)
             elif direction == "up":
-                dx, dy = 0, -denormalize_magnitude(raw_mag, height)
+                dx, dy = 0, -convert(raw_mag, height)
             elif direction == "right":
-                dx, dy = denormalize_magnitude(raw_mag, width), 0
+                dx, dy = convert(raw_mag, width), 0
             elif direction == "left":
-                dx, dy = -denormalize_magnitude(raw_mag, width), 0
+                dx, dy = -convert(raw_mag, width), 0
             else:
                 return [_unsupported_say(action, data, f"unknown scroll direction {direction!r}")]
         except ValueError as exc:
