@@ -13,7 +13,9 @@ final class SpeechModels: ObservableObject {
     @Published var needsRuntime = false  // this brain has no local-stt extra: nothing to download into
     @Published private(set) var removing: String?  // the model being removed
     @Published private(set) var removalErrors: [String: String] = [:]  // why the last remove failed, by model
-    private var process: Process?
+    @Published private var process: Process?
+    /// Status can still be verifying the Core ML cache after other rows arrive.
+    var busy: Bool { process != nil }
     /// The brain's command line for `speech-model ...`; a fake tool in tests.
     var tool: ([String]) throws -> (executable: String, arguments: [String]) = {
         let c = try BrainProcess.tool($0)
@@ -53,7 +55,7 @@ final class SpeechModels: ObservableObject {
         }
     }
 
-    func remove(_ id: String) {
+    func remove(_ id: String, then done: @escaping () -> Void = {}) {
         guard process == nil, working == nil, LocalSpeechModel.downloadable(id) != nil else { return }
         removing = id
         removalErrors[id] = nil
@@ -66,6 +68,7 @@ final class SpeechModels: ObservableObject {
                 self?.refresh()
             } else {
                 self?.flow.removed(id)
+                done()
             }
         }
     }
@@ -161,7 +164,7 @@ struct SpeechRecognitionSection: View {
                 case .checking, .unavailable: ProgressView().controlSize(.small)
                 case .missing, .failed:
                     Button("Download") { models.install(m.id) { state.speechModel = m.id } }
-                        .disabled(models.working != nil || models.needsRuntime)
+                        .disabled(models.busy || models.needsRuntime)
                 case .downloading(let p):
                     ProgressView(value: p).frame(width: 110)
                     Text("\(Int(p * 100)) %").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
@@ -169,10 +172,11 @@ struct SpeechRecognitionSection: View {
                 case .ready:
                     if state.speechModel == m.id { Text("In use").font(T.caption).foregroundStyle(P.landed) }
                     Button("Remove") {
-                        if state.speechModel == m.id { state.speechModel = "" }
-                        models.remove(m.id)
+                        models.remove(m.id) {
+                            if state.speechModel == m.id { state.speechModel = "" }
+                        }
                     }
-                    .disabled(models.working != nil)
+                    .disabled(models.busy)
                 }
             }
             Text(m.note).font(T.callout).foregroundStyle(P.ink2)

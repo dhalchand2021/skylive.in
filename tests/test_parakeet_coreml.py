@@ -136,6 +136,16 @@ def test_worker_failure_retries_same_clip_locally_and_stays_on_onnx(fallback, ca
     assert log.count(DEFAULT) == 1 and "private details" not in log
 
 
+def test_session_can_try_another_installed_model_after_both_parakeet_paths_fail(fallback, monkeypatch):
+    fallback.worker.transcribe.side_effect = coreml_worker.WorkerError()
+    fallback.model.return_value.transcribe.side_effect = RuntimeError()
+    with pytest.raises(LocalSpeechError):
+        local_speech._run(COREML, PCM, RATE)
+    assert local_speech.downloaded(exclude=COREML) is None
+    monkeypatch.setattr(local_speech, "installed", lambda spec: spec in (DEFAULT, "whisper:small"))
+    assert local_speech.downloaded(exclude=COREML) == "whisper:small"
+
+
 def test_failure_without_local_fallback_gives_actionable_error(native):
     native.worker.transcribe.side_effect = coreml_worker.WorkerError("private details")
     with pytest.raises(LocalSpeechError, match="helper failed.*local-stt"):

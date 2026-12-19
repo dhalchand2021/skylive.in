@@ -276,6 +276,10 @@ def problem(spec: str) -> str | None:
 def downloaded(exclude: str = "") -> str | None:
     """A speech model on this computer that can run now, other than `exclude`:
     push to talk's fallback when the configured speech-to-text cannot work."""
+    # The native recognizer already tried the local ONNX version before
+    # passing an error back to the session. Give other installed models a turn.
+    if exclude == COREML:
+        exclude = DEFAULT
     for spec in MODELS:
         if spec != exclude and problem(spec) is None:
             return spec

@@ -87,6 +87,26 @@ import Testing
         #expect(m.flow.choices(selected: "parakeet:coreml").contains(.coreML))
     }
 
+    @Test func checkingCoreMLKeepsModelActionsBusyUntilStatusFinishes() async throws {
+        let m = try models("""
+        case "$2" in
+          status) echo "parakeet:v3 ready"; sleep 0.1; echo "parakeet:coreml ready";;
+          remove) echo missing;;
+        esac
+        """)
+        m.refresh()
+        #expect(m.busy)
+        var removed = false
+        m.remove("parakeet:v3") { removed = true }
+        await wait(m) { !m.busy }
+        #expect(!removed)
+        #expect(m.state("parakeet:v3") == .ready)
+        m.remove("parakeet:v3") { removed = true }
+        await wait(m) { !m.busy }
+        #expect(removed)
+        #expect(m.state("parakeet:v3") == .missing)
+    }
+
     @Test func aRejectedHashIsShownAndNothingIsSelected() async throws {
         let m = try models(#"echo "progress 0.9"; echo "error The downloaded file vocab.txt is not the expected one. Try again."; exit 1"#)
         var picked = false
