@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -52,6 +53,51 @@ def test_install_downloads_a_pinned_revision_and_reports_progress(files):
     assert steps == sorted(steps) and steps[-1] == 1.0
     local_speech.remove(SPEC)
     assert not local_speech.installed(SPEC)
+
+
+@pytest.mark.parametrize("failed, corrupt", [("a.onnx", False), ("vocab.txt", False), ("vocab.txt", True)])
+def test_interrupted_upgrade_retries_only_the_files_still_needed(files, monkeypatch, failed, corrupt):
+    # Two files change in place, as in the Canary update. Different sizes distinguish the catalogs.
+    old = local_speech.MODELS[SPEC]
+    with web(files) as client:
+        folder = local_speech.install(SPEC, copies=[], http=client)
+    assert local_speech.installed(SPEC)
+
+    updated = {name: content + b"!" for name, content in files.items()}
+    catalog = {
+        name: (old.files[name][0], len(content), hashlib.sha256(content).hexdigest())
+        for name, content in updated.items()
+    }
+    monkeypatch.setitem(local_speech.MODELS, SPEC, replace(old, revision="def456", files=catalog))
+    available = updated.copy()
+    if corrupt:
+        available[failed] = b"?" * len(updated[failed])
+    else:
+        del available[failed]
+    seen = []
+    urls = [f"https://huggingface.co/org/tiny/resolve/def456/{path}" for path, _, _ in catalog.values()]
+    with web(available, seen) as client, pytest.raises(local_speech.LocalSpeechError):
+        local_speech.install(SPEC, copies=[], http=client)
+
+    # A failure before the first replacement leaves the old install usable.
+    # A failure after it leaves a mix that satisfies neither catalog.
+    intact = failed == "a.onnx"
+    assert seen == (urls[:1] if intact else urls)
+    assert (folder / "a.onnx").read_bytes() == (files if intact else updated)["a.onnx"]
+    assert (folder / "vocab.txt").read_bytes() == files["vocab.txt"]
+    assert not list(folder.glob("*.part"))
+    assert not local_speech.installed(SPEC)
+    with monkeypatch.context() as previous:
+        previous.setitem(local_speech.MODELS, SPEC, old)
+        assert local_speech.installed(SPEC) is intact
+
+    seen.clear()
+    with web(updated, seen) as client:
+        local_speech.install(SPEC, copies=[], http=client)
+    assert seen == (urls if intact else urls[1:])
+    assert not list(folder.glob("*.part"))
+    assert local_speech.installed(SPEC)
+    assert all((folder / name).read_bytes() == data for name, data in updated.items())
 
 
 def test_overlapping_speech_installs_keep_each_download_intact(files):
