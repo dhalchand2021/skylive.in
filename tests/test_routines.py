@@ -147,7 +147,7 @@ def test_changed_label_hands_only_the_remaining_work_to_normal_planning(tmp_path
             prompt = planner.calls[0]["messages"][1].content
             assert "search for Jev" in prompt and "1 of 2 actions already completed" in prompt
             assert "Find" in prompt
-            assert "actions already completed" not in client.session.telemetry.path.read_text()
+            assert "actions already completed" not in client.session.telemetry.path.read_text(encoding="utf-8")
 
     asyncio.run(run())
 

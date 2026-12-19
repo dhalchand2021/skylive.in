@@ -79,7 +79,7 @@ def test_a_variable_names_the_job(env):
 
 def test_the_user_config_names_the_job(env, tmp_path):
     user = tmp_path / "user.toml"
-    user.write_text(f'stt = "{HOSTED_STT}"\n')
+    user.write_text(f'stt = "{HOSTED_STT}"\n', encoding="utf-8")
     env.setattr(config_mod, "CONFIG_PATHS", [user])
     cfg = load_config(overrides={"provider": "ollama:m"})
     assert cfg.stt == HOSTED_STT
@@ -89,7 +89,7 @@ def test_the_user_config_names_the_job(env, tmp_path):
 def test_a_cloned_repo_config_cannot_name_a_hosted_job(env, tmp_path, capsys):
     # ./freefall.toml may not pick the decider or stt (CWD_CONFIG_UNTRUSTED),
     # so it does not count as the user naming them either.
-    (tmp_path / "freefall.toml").write_text(f'decider = "{HOSTED_DECIDER}"\nstt = "{HOSTED_STT}"\n')
+    (tmp_path / "freefall.toml").write_text(f'decider = "{HOSTED_DECIDER}"\nstt = "{HOSTED_STT}"\n', encoding="utf-8")
     env.setattr(config_mod, "CONFIG_PATHS", [tmp_path / "none.toml", config_mod.CWD_CONFIG])
     cfg = load_config(overrides={"provider": "ollama:m"})
     assert (cfg.decider, cfg.stt) == ("local", "off")
@@ -98,7 +98,7 @@ def test_a_cloned_repo_config_cannot_name_a_hosted_job(env, tmp_path, capsys):
 
 def test_named_and_kept_local_cannot_be_set_from_outside(env, tmp_path):
     user = tmp_path / "user.toml"
-    user.write_text('named = ["decider", "stt"]\nkept_local = ["x"]\n')
+    user.write_text('named = ["decider", "stt"]\nkept_local = ["x"]\n', encoding="utf-8")
     env.setattr(config_mod, "CONFIG_PATHS", [user])
     env.setenv("FREEFALL_NAMED", "decider,stt")
     env.setenv("FREEFALL_KEPT_LOCAL", "x")

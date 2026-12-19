@@ -48,7 +48,7 @@ class HangingSession:
 
 async def open_control(path: Path):
     if sys.platform == "win32":
-        info = json.loads(path.read_text())
+        info = json.loads(path.read_text(encoding="utf-8"))
         reader, writer = await asyncio.open_connection("127.0.0.1", info["port"])
         return reader, writer, {"token": info["token"]}
     reader, writer = await asyncio.open_unix_connection(str(path))

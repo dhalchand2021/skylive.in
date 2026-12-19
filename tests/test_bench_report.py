@@ -70,7 +70,7 @@ def test_a_run_file_change_shows_on_the_page(report, tmp_path):
 
 
 def test_picks_match_fixture_and_provider_routes(report):
-    data = json.loads(report.PICKS.read_text())
+    data = json.loads(report.PICKS.read_text(encoding="utf-8"))
     assert data == report.model_picks(report.RUNS)
     providers = data["providers"]
     for route in ("anthropic", "gemini", "chatgpt", "ollama"):
@@ -98,5 +98,5 @@ def test_check_rejects_drift_in_picks_alone(report, monkeypatch, tmp_path):
     monkeypatch.setattr(report, "PICKS", tmp_path / "model_picks.json")
     monkeypatch.setattr(sys, "argv", ["bench_report.py", "--check"])
     assert report.main() == 1
-    report.PICKS.write_text("{}")
+    report.PICKS.write_text("{}", encoding="utf-8")
     assert report.main() == 1

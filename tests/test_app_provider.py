@@ -26,7 +26,7 @@ def _no_provider_env(monkeypatch):
 
 def config_file(tmp_path, text):
     path = tmp_path / "config.toml"
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     return path
 
 

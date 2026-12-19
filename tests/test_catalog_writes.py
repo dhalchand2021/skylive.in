@@ -29,14 +29,14 @@ def test_overlapping_refreshes_publish_only_complete_files(tmp_path, monkeypatch
             # Finish another lookup while the first is ready to publish.
             second = refresh(cfg, "second")
             assert second.models[0].id == "second"
-            assert json.loads(target.read_text())["models"][0]["id"] == "second"
+            assert json.loads(target.read_text(encoding="utf-8"))["models"][0]["id"] == "second"
         replace(src, dst)
 
     monkeypatch.setattr(catalog.os, "replace", overlap)
     first = refresh(cfg, "first")
     assert first.models[0].id == "first" and first.source == "network"
     assert len(set(staged)) == 2
-    assert json.loads(target.read_text())["models"][0]["id"] == "first"
+    assert json.loads(target.read_text(encoding="utf-8"))["models"][0]["id"] == "first"
     assert list(target.parent.iterdir()) == [target]
 
 
@@ -58,7 +58,7 @@ def test_transient_windows_lock_retries_publication_without_refetching(tmp_path,
     monkeypatch.setattr(catalog.os, "replace", busy_once)
     assert refresh(cfg, "new").source == "network"
     assert len(attempts) == 2 and attempts[0] == attempts[1]
-    assert json.loads(target.read_text())["models"][0]["id"] == "new"
+    assert json.loads(target.read_text(encoding="utf-8"))["models"][0]["id"] == "new"
 
 
 def test_blocked_replace_preserves_the_last_copy_and_cleans_up(tmp_path, monkeypatch):
@@ -85,13 +85,13 @@ def test_blocked_replace_preserves_the_last_copy_and_cleans_up(tmp_path, monkeyp
 
 @pytest.mark.parametrize("vendor", ["openrouter", "vercel"])
 def test_models_cli_can_list_models_without_a_writable_cache(tmp_path, monkeypatch, capsys, vendor):
-    (tmp_path / "catalog").write_text("occupied")
+    (tmp_path / "catalog").write_text("occupied", encoding="utf-8")
     config = tmp_path / "config.toml"
-    config.write_text("")
+    config.write_text("", encoding="utf-8")
     monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(catalog, "fetch", lambda url, transport: {"data": [{"id": "available"}]})
     assert main(["models", "--config", str(config), "--provider", vendor, "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["models"][0]["id"] == "available"
     assert result["source"] == "network (cache write failed)"
-    assert (tmp_path / "catalog").read_text() == "occupied"
+    assert (tmp_path / "catalog").read_text(encoding="utf-8") == "occupied"

@@ -26,7 +26,7 @@ def home(tmp_path: Path) -> Path:
 
 def fake(home: Path, name: str, script: str) -> None:
     p = home / ".local/bin" / name
-    p.write_text("#!/bin/sh\n" + script + "\n")
+    p.write_text("#!/bin/sh\n" + script + "\n", encoding="utf-8")
     p.chmod(0o755)
 
 

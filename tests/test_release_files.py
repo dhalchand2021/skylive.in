@@ -22,7 +22,7 @@ def make(dist: Path, names: list[str], sums: dict[str, str] | None = None) -> Pa
         (dist / name).write_bytes(name.encode())
     if sums is None:
         sums = {n: hashlib.sha256(n.encode()).hexdigest() for n in names}
-    (dist / "SHA256SUMS").write_text("".join(f"{d}  {n}\n" for n, d in sums.items()))
+    (dist / "SHA256SUMS").write_text("".join(f"{d}  {n}\n" for n, d in sums.items()), encoding="utf-8")
     return dist
 
 
@@ -86,13 +86,13 @@ def test_sha256sums_must_match_the_files_exactly(tmp_path):
 
 def test_binary_mode_lines_are_read(tmp_path):
     dist = make(tmp_path / "dist", RELEASE)
-    text = (dist / "SHA256SUMS").read_text().replace("  ", " *")
-    (dist / "SHA256SUMS").write_text(text)
+    text = (dist / "SHA256SUMS").read_text(encoding="utf-8").replace("  ", " *")
+    (dist / "SHA256SUMS").write_text(text, encoding="utf-8")
     assert release_files.problems(dist) == []
 
 
 def test_release_yml_releases_dist_only_after_the_check():
-    job = (ROOT / ".github" / "workflows" / "release.yml").read_text().split("\n  release:\n", 1)[1]
+    job = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8").split("\n  release:\n", 1)[1]
     assert not re.search(r"(?<![\w/.-])assets/", job.replace("assets/ folder", "")), (
         "the release job must not use assets/"
     )

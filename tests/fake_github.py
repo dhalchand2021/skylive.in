@@ -105,7 +105,7 @@ def write_release(
     if signature is not None:
         (d / (MANIFEST + ".sig")).write_bytes(signature)
     listing = root / "releases.json"
-    releases = json.loads(listing.read_text()) if listing.exists() else []
+    releases = json.loads(listing.read_text(encoding="utf-8")) if listing.exists() else []
     releases = [r for r in releases if r["tag_name"] != tag]
     releases.insert(
         0,
@@ -116,7 +116,7 @@ def write_release(
             "assets": [{"name": p.name} for p in sorted(d.iterdir())],
         },
     )
-    listing.write_text(json.dumps(releases, indent=2))
+    listing.write_text(json.dumps(releases, indent=2), encoding="utf-8")
     return d
 
 
@@ -202,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "keygen":
         priv, pub = keygen()
         Path(a.private).write_bytes(base64.b64encode(priv))
-        Path(a.public).write_text(keys_json(pub))
+        Path(a.public).write_text(keys_json(pub), encoding="utf-8")
         return 0
     if a.cmd == "release":
         files = {}
@@ -213,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
         print(write_release(Path(a.dir), a.version, files, priv, team_id=a.team_id))
         return 0
     with FakeGitHub(Path(a.dir)) as fake:
-        Path(a.port_file).write_text(str(fake.port))
+        Path(a.port_file).write_text(str(fake.port), encoding="utf-8")
         print(f"fake GitHub on {fake.base}", flush=True)
         try:
             while True:

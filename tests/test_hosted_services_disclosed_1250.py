@@ -85,7 +85,7 @@ def test_only_named_hosted_keeps_what_the_user_named(env):
 
 def test_only_named_hosted_keeps_the_config_files_choice(env, tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text(f'decider = "{HOSTED_DECIDER}"\n')
+    path.write_text(f'decider = "{HOSTED_DECIDER}"\n', encoding="utf-8")
     env.setattr(config_mod, "CONFIG_PATHS", [path])
     cfg = serve_config(env, "--only-named-hosted")
     assert (cfg.decider, cfg.stt) == (HOSTED_DECIDER, "off")
@@ -134,7 +134,7 @@ def test_speech_to_text_turned_off_stays_off_with_a_deepseek_planner(env):
 
 
 def test_the_linux_appimage_starts_its_brain_with_only_named_hosted():
-    app_run = (Path(__file__).resolve().parents[1] / "clients/linux/packaging/AppRun").read_text()
+    app_run = (Path(__file__).resolve().parents[1] / "clients/linux/packaging/AppRun").read_text(encoding="utf-8")
     code = [ln.strip() for ln in app_run.splitlines() if not ln.strip().startswith("#")]
     assert "( brain --only-named-hosted ) &" in code
     assert 'brain) shift; brain "$@" ;;' in code  # `Freefall.AppImage brain` by hand: unchanged
@@ -145,7 +145,9 @@ def test_session_created_reports_speech_to_text():
 
     from freefall.server.session import Session
 
-    spec = json.loads((Path(__file__).resolve().parents[1] / "protocol" / "freefall-protocol.v1.json").read_text())
+    spec = json.loads(
+        (Path(__file__).resolve().parents[1] / "protocol" / "freefall-protocol.v1.json").read_text(encoding="utf-8")
+    )
 
     class WS:
         def __init__(self):

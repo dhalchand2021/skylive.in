@@ -102,7 +102,7 @@ def test_dry_run_and_guide_do_not_take_it(cfg):
 
 def test_an_unwritable_home_refuses_with_a_plain_message(tmp_path, monkeypatch, capsys):
     blocked = tmp_path / "not-a-folder"
-    blocked.write_text("a file where the lock folder would go")
+    blocked.write_text("a file where the lock folder would go", encoding="utf-8")
     monkeypatch.setattr(acting, "lock_path", lambda: blocked / acting.FILE_NAME)
     with pytest.raises(acting.LockUnavailable, match="cannot create its acting lock"):
         with acting.acting():
