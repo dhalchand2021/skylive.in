@@ -164,6 +164,20 @@ SCENARIOS = {
 }
 
 
+def _pixel_click(parts: list[str]) -> tuple[int, int, bool] | None:
+    """Use the same integer coordinates and canonical option order for live and archived trials."""
+    if len(parts) < 3 or parts[0].casefold() != "click":
+        return None
+    if not all(n.isascii() and n.isdecimal() for n in parts[1:3]):
+        return None
+    try:
+        x, y = map(int, parts[1:3])
+    except ValueError:
+        return None
+    options = [option.casefold() for option in parts[3:]]
+    return x, y, options in ([], ["left"], ["x1"], ["left", "x1"])
+
+
 class BenchFixture:
     """A simulated FixtureApp: a search field, a Search button and a result
     label rendered with PIL, its accessibility table, a find bar and a
@@ -257,11 +271,11 @@ class BenchFixture:
             if parts[0] == "press" and n == 2:
                 self.focused = False
                 self.search()
-        elif parts[0] == "click":
-            x, y = int(parts[1]), int(parts[2])
+        elif (click := _pixel_click(parts)) is not None:
+            x, y, single_left = click
             inside = lambda r: r[0] <= x < r[2] and r[1] <= y < r[3]  # noqa: E731
             self.focused = inside(self.field)
-            if inside(self.button) and all(option in {"left", "x1"} for option in parts[3:]):
+            if inside(self.button) and single_left:
                 self.clicked_search = True
                 self.search()
         elif parts[0] == "type" and self.focused:
@@ -429,6 +443,8 @@ async def one_run(
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed
 
+    from freefall.commands import VERB_ALIASES
+
     fx.busy = args.busy_screen
     t0 = time.monotonic()
     seq = 0
@@ -567,7 +583,8 @@ async def one_run(
                             mark("pointer")
                         for c in data["cmds"]:
                             await asyncio.sleep(args.exec_ms / 1000)
-                            verb = c["line"].split()[0]
+                            verb = c["line"].split()[0].casefold()
+                            verb = VERB_ALIASES.get(verb, verb)
                             if verb in ACTS:
                                 attempts += 1
                             if verb == "open":
@@ -750,14 +767,11 @@ def click_positions(runs: list[dict]) -> set:
         acted = run.get("acted")
         if not isinstance(acted, list) or len(acted) != 1 or not isinstance(acted[0], str):
             return set()
-        parts = acted[0].casefold().split()
-        if len(parts) < 3 or parts[0] != "click" or parts[3:] not in ([], ["left"], ["x1"], ["left", "x1"]):
+        click = _pixel_click(acted[0].split())
+        if click is None:
             return set()
-        if not all(n.isascii() and n.isdecimal() for n in parts[1:3]):
-            return set()
-        try:
-            x, y = map(int, parts[1:3])
-        except ValueError:
+        x, y, single_left = click
+        if not single_left:
             return set()
         box = next((b for b in (BUTTON, LEFT_BUTTON) if b[0] <= x < b[2] and b[1] <= y < b[3]), None)
         if box is None:

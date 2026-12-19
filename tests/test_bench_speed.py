@@ -199,9 +199,10 @@ def click_runs(bench, tmp_path, monkeypatch, script=None, **kw):
     return asyncio.run(bench.main_async(args(tmp_path, scenario="click", **kw)))["click"]
 
 
-def test_late_correction_is_not_a_fast_first_click(bench, tmp_path, monkeypatch):
-    (run,) = click_runs(bench, tmp_path, monkeypatch, "click 400 144\nclick 734 144")
-    assert run["state"] == "done" and len(run["acted"]) == 2
+@pytest.mark.parametrize("miss", ["click 400 144", "Click 400 144", "rightclick 400 144", "doubleclick 400 144"])
+def test_late_correction_is_not_a_fast_first_click(bench, tmp_path, monkeypatch, miss):
+    (run,) = click_runs(bench, tmp_path, monkeypatch, miss + "\nclick 734 144")
+    assert run["state"] == "done" and run["acted"] == [miss, "click 734 144"]
     assert not run["ok"]
     assert run["action_ms"] is not None  # retain the raw acknowledgement
     assert bench.table({"click": [run]}).splitlines()[-1].split("|")[5].strip() == "-"
@@ -280,6 +281,33 @@ def test_claimed_success_does_not_prove_two_button_positions(bench, other):
     assert not bench.comparable("click", "action_ms", [a, b])
     assert bench.comparable("click", "feedback_ms", [a, b])
     assert bench.comparable("search", "action_ms", [a, b])
+
+
+def test_mixed_case_clicks_keep_the_raw_ack_and_match_the_report(bench, tmp_path, monkeypatch):
+    runs = click_runs(bench, tmp_path, monkeypatch, "CLICK {button} Left X1", runs=2)
+    assert [r["acted"] for r in runs] == [["CLICK 734 144 Left X1"], ["CLICK 114 144 Left X1"]]
+    assert all(r["ok"] and r["action_ms"] is not None for r in runs)
+    assert bench.comparable("click", "action_ms", runs)
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        ("click 734 144 Left", True),
+        ("click 734 144 X1", True),
+        ("click 734 144 left left", False),
+        ("click 734 144 x1 x1", False),
+        ("click 734 144 x1 left", False),
+        ("click 734, 144, left", False),
+        ("click 734.0 144", False),
+        ("rightclick 734 144", False),
+    ],
+)
+def test_fixture_and_recorded_click_agree_on_options(bench, line, expected):
+    fx = bench.BenchFixture()
+    fx.apply(line)
+    assert fx.clicked_search is expected
+    assert bool(bench.click_positions([{"acted": [line]}])) is expected
 
 
 def test_canonical_single_click_variants_and_legacy_summary(bench):
