@@ -98,8 +98,16 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 
 /// Capabilities supported by full clients. Minimal clients (like CLI) advertise
 /// a subset.
-pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
-pub const FULL_CAPABILITIES: [&str; 6] = ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible"];
+pub const CAPABILITIES: [&str; 3] = ["ax.query", "ax.elements", "disclosure.endpoints"];
+pub const FULL_CAPABILITIES: [&str; 7] = [
+    "ax.query",
+    "ax.elements",
+    "live",
+    "voice.out",
+    "draw",
+    "draw.visible",
+    "disclosure.endpoints",
+];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -351,6 +359,18 @@ pub struct AxResult {
 
 // ------------------------------------------------------------------ brain -> client
 
+/// Sanitized self-hosted endpoint origins (`scheme://host[:port]` or `"unknown"`)
+/// reported by a brain when the client negotiates `"disclosure.endpoints"` (#2286).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct SessionEndpoints {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stt: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct SessionCreated {
     pub session: String,
@@ -359,10 +379,14 @@ pub struct SessionCreated {
     pub provider: Option<String>,
     #[serde(default)]
     pub decider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stt: Option<String>,
     #[serde(default)]
     pub routines: Option<bool>,
     #[serde(default)]
     pub voice_local: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoints: Option<SessionEndpoints>,
     /// Only to the session that proved the owner token: the brain's half,
     /// HMAC-SHA256(token, "freefall owner brain\n" + nonce).
     #[serde(default)]

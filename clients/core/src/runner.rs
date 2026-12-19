@@ -13,6 +13,7 @@
 use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
+use crate::disclosure;
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
@@ -234,6 +235,7 @@ pub fn run_with_output(
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
+    output(disclosure::line(&created, &disclosure::env_base_url));
     c.capture_once()?;
     let outcome = match &a.text {
         None => Ok(()), // a connection check
