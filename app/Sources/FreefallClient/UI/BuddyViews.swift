@@ -154,10 +154,11 @@ public struct LabelPill: View {
     }
 
     public var body: some View {
+        let label = BuddyText.label(text)
         HStack(spacing: 7) {
             Circle().fill(state.dot).frame(width: 6, height: 6)
                 .opacity(state == .listening ? 0.55 + 0.45 * cos(2 * .pi * time / 1.2) : 1)
-            labelText
+            labelText(label.display)
             Button(action: onStop) {
                 ZStack {
                     Circle().fill(Theme.Palette.ink.opacity(0.10))
@@ -174,11 +175,11 @@ public struct LabelPill: View {
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Freefall, \(text)")
+        .accessibilityLabel(label.accessibility)
     }
 
-    @ViewBuilder var labelText: some View {
-        let t = Text(L10n.text(text)).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+    @ViewBuilder func labelText(_ display: String) -> some View {
+        let t = Text(display).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
         if state == .thinking && !Theme.Motion.reduce {
             let phase = time.truncatingRemainder(dividingBy: 1.1) / 1.1
             t.overlay(
@@ -242,7 +243,7 @@ public struct ConfirmPill: View {
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(L10n.format("Freefall wants to %1$@ in %2$@ seconds", String(describing: summary.lowercased()), String(describing: secs)))
+        .accessibilityLabel(BuddyText.confirmation(summary: summary, seconds: secs))
         .accessibilityAction(named: L10n.text("Cancel"), onCancel)
         .accessibilityAction(named: L10n.text("Do it now")) { onApprove(.accessibility) }
     }

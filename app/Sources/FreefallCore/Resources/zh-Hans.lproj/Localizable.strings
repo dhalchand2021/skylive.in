@@ -199,6 +199,7 @@
 "Freefall could not find its brain. In the Freefall folder, run: make app" = "Freefall 找不到智能引擎。请在 Freefall 文件夹中运行 make app。";
 "Freefall could not reach the brain after %1$@ tries" = "Freefall 尝试 %1$@ 次后仍无法连接智能引擎";
 "Freefall could not update" = "Freefall 无法更新";
+"Freefall is %1$@" = "Freefall 当前状态：%1$@";
 "Freefall is connected to the brain again. A task that was running when the connection dropped was stopped; ask again to run it." = "Freefall 已重新连接智能引擎。断线时正在执行的任务已停止，请重新发出请求。";
 "Freefall lost its connection to the brain" = "Freefall 与智能引擎的连接已断开";
 "Freefall note: %1$@" = "Freefall 备注：%1$@";
@@ -208,6 +209,7 @@
 "Freefall sends your screen and the text of the app you are using to %1$@, while it is running. Your voice stays on this Mac." = "Freefall 运行时会将屏幕及当前应用的文字发送至 %1$@。语音保留在本机。";
 "Freefall sends your screen, your voice and the text of the app you are using to %1$@, while it is running." = "Freefall 运行时会将屏幕、语音及当前应用的文字发送至 %1$@。";
 "Freefall wants to %1$@ in %2$@ seconds" = "Freefall 将在 %2$@ 秒后执行：%1$@";
+"Freefall, %1$@" = "Freefall，%1$@";
 "Freefall's answer" = "Freefall 的回答";
 "Freefall's built-in brain is damaged. Download Freefall again and replace the app." = "Freefall 的内置引擎已损坏。请重新下载并替换应用。";
 "Freefall: hold %1$@ to talk. Not sending anything." = "Freefall：按住 %1$@ 说话。当前未发送任何数据。";
@@ -645,3 +647,4 @@
 "The brain Freefall started is not running, so Freefall did not connect. Retry, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain." = "Freefall 启动的引擎未运行，因此未连接。请重试；如需使用自行启动的引擎，请在设置 > 智能引擎中关闭自动启动。";
 " (a 3.3 GB download)" = "（需要下载 3.3 GB）";
 "Ollama on this Mac. No key, no cloud. Install Ollama, then run ollama pull %1$@ once in Terminal%2$@. Freefall never downloads it for you." = "在本机运行 Ollama，无需密钥或云端服务。安装 Ollama 后，在终端运行一次 ollama pull %1$@%2$@。Freefall 不会自行下载模型。";
+"idle" = "空闲";
