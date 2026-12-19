@@ -64,6 +64,9 @@ from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
+# Copy changes the clipboard without sending input to the app. Waiting for
+# it to change the screen would also hide an earlier click we still have to check.
+SCREEN_ACTIONS = MUTATING - {"copy"}
 # How long a run or batch that ends on an error, a cancel or a closed
 # connection waits for the move back and release that let go of the mouse.
 LET_GO_TIMEOUT_S = 3.0
@@ -485,6 +488,8 @@ class Brain:
         self.takeovers = 0
         self.task_from_partial = False
         self._done_summary: str | None = None
+        self._last_action_t: float | None = None  # every action gets the replan grace period
+        self._copied_last = False  # the last dispatched action was a successful copy
         self._last_dispatch_t: float | None = None
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
@@ -1483,6 +1488,9 @@ class Brain:
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
             self._held_at = None
         if cmd.verb in MUTATING:
+            self._last_action_t = timing.dispatched_t
+            self._copied_last = cmd.verb == "copy" and res.error is None
+        if cmd.verb in SCREEN_ACTIONS:
             # The settle wait is for the last line sent, failed or not; the
             # no-change check is for the last line that succeeded (#263): its
             # post time, seq and change count always describe that one line.
@@ -1829,7 +1837,7 @@ class Brain:
                     continue  # the lines left in the queue are skipped as interrupted
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
                     self._turn_mutated = True
-                if not self.cfg.dry_run and cmd.verb in MUTATING:
+                if not self.cfg.dry_run and cmd.verb in SCREEN_ACTIONS:
                     w = asyncio.create_task(self._watch_app_response(timing))
                     watchers.append(w)
                     self._watchers.append(w)
@@ -2070,7 +2078,7 @@ class Brain:
             f = self.ring.newest()
             if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq:
                 continue
-            if self._last_dispatch_t is not None and f.t - self._last_dispatch_t < 1.0:
+            if self._last_action_t is not None and f.t - self._last_action_t < 1.0:
                 continue
             checked_seq = f.seq
             if self._small_change(f, base):
@@ -2514,6 +2522,11 @@ class Brain:
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
                     self._log("done_check", ok=False, reason="no visible change after the last action")
+                    if self._copied_last:
+                        # The copy did run. Retrying could repeat the input and overwrite the clipboard.
+                        result.status, result.summary = "unverified", summary
+                        result.error = "the picture was copied, but the preceding action changed nothing on screen"
+                        break
                     self.feedback.append(
                         "You wrote done, but your last action changed nothing on screen, so it did not take "
                         "effect. If the task was already complete before it, reply with done alone; "
