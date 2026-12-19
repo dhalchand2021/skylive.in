@@ -180,8 +180,10 @@ pub trait Source {
 pub const MAX_NODES: usize = 3000;
 pub const MAX_DEPTH: usize = 48;
 pub const MAX_TEXT: i32 = 500;
-/// Actions tried in order for `press #N`.
-pub const PRESS_ACTIONS: [&str; 6] = ["click", "press", "activate", "toggle", "jump", "open"];
+/// Actions tried in order for `press #N`, lowercase. Chromium and Electron
+/// apps (Chrome, Brave, VS Code, Slack) name their click "doDefault" and
+/// expose no other press-like action.
+pub const PRESS_ACTIONS: [&str; 7] = ["click", "press", "activate", "toggle", "jump", "open", "dodefault"];
 
 /// Index of the first `preferred` action of an element with `count`
 /// actions, matched on each action's untranslated name (Action.GetName).
@@ -398,6 +400,18 @@ pub mod tests {
         let names = ["toggle", "click"];
         let untranslated = |i: i32| names.get(i as usize).map(|n| n.to_string());
         assert_eq!(press_action_index(2, &localized, untranslated, &PRESS_ACTIONS), Some(1));
+    }
+
+    #[test]
+    fn a_chromium_element_is_pressed_by_its_default_action() {
+        // Chromium lists "doDefault" then "showContextMenu" on buttons,
+        // links and tabs; the context menu is never chosen.
+        let localized = vec![String::new(), String::new()];
+        let names = ["doDefault", "showContextMenu"];
+        let untranslated = |i: i32| names.get(i as usize).map(|n| n.to_string());
+        assert_eq!(press_action_index(2, &localized, untranslated, &PRESS_ACTIONS), Some(0));
+        let menu_only = |_: i32| Some("showContextMenu".to_string());
+        assert_eq!(press_action_index(1, &[String::new()], menu_only, &PRESS_ACTIONS), None);
     }
 
     #[test]

@@ -177,8 +177,9 @@ impl Source for DbusSource {
         let untranslated = |i: i32| -> Option<String> { self.call(&o.bus, &o.path, ACTION, "GetName", &(i,)).ok() };
         // Only a known press-like action: the first action of an unknown
         // element could do anything (delete, expand, open a menu).
-        let index = press_action_index(actions.len(), &localized, untranslated, preferred)
-            .ok_or("bad_command: the element has no press action (click, press, activate, toggle, jump or open)")?;
+        let index = press_action_index(actions.len(), &localized, untranslated, preferred).ok_or(
+            "bad_command: the element has no press action (click, press, activate, toggle, jump, open or doDefault)",
+        )?;
         let ok: bool = self.call(&o.bus, &o.path, ACTION, "DoAction", &(index,))?;
         if ok {
             Ok(())
