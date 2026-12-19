@@ -44,6 +44,38 @@ def test_control_port_needs_the_run_token_and_removes_its_endpoint(tmp_path):
     asyncio.run(run())
 
 
+def test_control_port_offloads_file_io_and_cleans_up_on_write_error(monkeypatch, tmp_path):
+    async def run():
+        calls = []
+        real_to_thread = asyncio.to_thread
+
+        async def track(fn, *args, **kwargs):
+            calls.append(fn)
+            return await real_to_thread(fn, *args, **kwargs)
+
+        monkeypatch.setattr(server.asyncio, "to_thread", track)
+        path = tmp_path / "control-offload.json"
+        control = await server._start_windows_control(server.Hub(Config()), path)
+        async with control:
+            assert path.exists()
+            assert server._write_windows_control in calls
+        assert not path.exists()
+        assert len(calls) == 2
+
+        # A write failure closes the server and leaves no temp file behind.
+        def fail_replace(_src, _dst):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(server.os, "replace", fail_replace)
+        bad = tmp_path / "control-fail.json"
+        with pytest.raises(OSError, match="disk full"):
+            await server._start_windows_control(server.Hub(Config()), bad)
+        assert not bad.exists()
+        assert not list(tmp_path.glob("control-fail.json.*"))
+
+    asyncio.run(run())
+
+
 def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):
     async def run():
         async def handler(reader, writer):
