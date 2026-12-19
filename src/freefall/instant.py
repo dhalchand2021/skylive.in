@@ -340,11 +340,20 @@ def match(
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
         chord = re.sub(r"\s(key|keys)$", "", chord, flags=re.I).strip()
-        words = chord.replace("+", " ").split()
-        if not words or len(words) > 5:
+        # "+" is both the separator and a key name. `parse_combo` already reads
+        # "cmd++" as cmd and the + key, so splitting the chord on "+" here threw
+        # that away and left a bare modifier: "press cmd +" posted a lone cmd,
+        # which on Windows opens the Start menu instead of zooming in. A "+"
+        # standing on its own is the key when it ends the chord and a separator
+        # between two key names otherwise.
+        words = chord.split()
+        if len(words) > 1 and words[-1] == "+":
+            words[-1] = "plus"
+        words = [w for w in words if w != "+"]
+        if not words:
             return None
         keys = parse_combo("+".join(words))
-        if keys is None:
+        if keys is None or len(keys) > 5:
             return None
         return Intent("press", keys=tuple(keys))
 
