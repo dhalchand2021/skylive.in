@@ -63,6 +63,8 @@ class StreamGuard:
         o, s = chunk.offset, str(chunk)
         if o < 0:
             return self._stop("a chunk with a negative offset")
+        if not s:
+            return ""
         end = o + len(s)
         have = len(self._got)
         if end <= have:
