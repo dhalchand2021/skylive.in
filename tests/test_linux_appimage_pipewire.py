@@ -28,12 +28,12 @@ CLIENT = '#!/bin/sh\ntouch "$TEST_DIR/client.started"\n'
 
 @pytest.fixture
 def appdir(tmp_path):
-    (tmp_path / "AppRun").write_text(APP_RUN.read_text())
+    (tmp_path / "AppRun").write_text(APP_RUN.read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "AppRun").chmod(0o755)
     for name, text in (("python/bin/python3", PYTHON), ("usr/bin/freefall-linux", CLIENT)):
         path = tmp_path / name
         path.parent.mkdir(parents=True)
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         path.chmod(0o755)
     marker = tmp_path / "usr/share/freefall/needs-libpipewire"
     marker.parent.mkdir(parents=True)
@@ -43,12 +43,20 @@ def appdir(tmp_path):
 
 def run(appdir, *args, os_release="", pipewire=False):
     release = appdir / "os-release"
-    release.write_text(os_release)
+    release.write_text(os_release, encoding="utf-8")
     env = {**os.environ, "TEST_DIR": str(appdir), "FREEFALL_OS_RELEASE": str(release)}
     env.pop("TEST_PIPEWIRE", None)
     if pipewire:
         env["TEST_PIPEWIRE"] = "1"
-    return subprocess.run([appdir / "AppRun", *args], env=env, capture_output=True, text=True, timeout=20)
+    return subprocess.run(
+        [appdir / "AppRun", *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=20,
+    )
 
 
 @pytest.mark.parametrize(
@@ -89,5 +97,5 @@ def test_the_brain_alone_does_not_need_libpipewire(appdir):
 
 
 def test_the_build_marks_a_pipewire_client():
-    script = (ROOT / "clients/linux/packaging/build-appimage.sh").read_text()
+    script = (ROOT / "clients/linux/packaging/build-appimage.sh").read_text(encoding="utf-8")
     assert 'usr/share/freefall/needs-libpipewire"' in script

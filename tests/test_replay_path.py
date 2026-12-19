@@ -37,7 +37,7 @@ def test_the_reader_refuses_a_fifo_instead_of_blocking(tmp_path):
 
 def test_a_real_run_log_still_replays(tmp_path, capsys):
     log = tmp_path / "run.jsonl"
-    log.write_text('{"t": 0.0, "type": "line", "text": "click 1 2"}\n')
+    log.write_text('{"t": 0.0, "type": "line", "text": "click 1 2"}\n', encoding="utf-8")
     assert main(["replay", str(log)]) == 0
     assert "replay" in capsys.readouterr().out
 

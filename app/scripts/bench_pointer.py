@@ -49,7 +49,9 @@ NUM = {k: re.compile(rf"{k} (\d+) ms") for k in ("step median", "max", "inferenc
 
 
 def freefall_client(*args):
-    return subprocess.run([FREEFALL_CLIENT, *args], check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(
+        [FREEFALL_CLIENT, *args], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace"
+    ).stdout.strip()
 
 
 def rect(ident):
@@ -129,7 +131,7 @@ def bench_dexter(n, out):
                 row.update(hit=ident == "none")  # pressing nothing is right only when nothing matches
             rows.append(row)
             print(json.dumps(row), flush=True)
-    Path(out).write_text(json.dumps(rows, indent=1))
+    Path(out).write_text(json.dumps(rows, indent=1), encoding="utf-8")
     for ident, _ in TARGETS:
         mine = [r for r in rows if r["target"] == ident]
         hits = sum(r["hit"] for r in mine)

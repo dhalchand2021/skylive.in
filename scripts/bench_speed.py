@@ -385,7 +385,7 @@ def make_codex_stub(folder: Path) -> tuple[Path, Path]:
     delays `app-server` before it answers: a cold start of that length."""
     folder.mkdir(parents=True, exist_ok=True)
     settings = folder / "settings.json"
-    settings.write_text("{}")
+    settings.write_text("{}", encoding="utf-8")
     exe = folder / "codex"
     exe.write_text(
         f"#!{sys.executable}\nimport json, os, runpy, sys, time\n"
@@ -639,13 +639,14 @@ async def _run_all(args) -> dict:
             pcm_clean = load_pcm(name)
             speech_end_s = last_voiced_s(pcm_clean)
             script = scratch / f"speed-script-{args.label}-{name}.txt"
-            script.write_text(sc.script)
+            script.write_text(sc.script, encoding="utf-8")
             if codex_settings is not None:
                 turns = [[ln for ln in t.splitlines() if ln.strip()] for t in sc.script.split("---")]
                 codex_settings.write_text(
                     json.dumps(
                         {"CODEX_STUB_LINES": json.dumps(turns), "BENCH_CODEX_START_MS": str(args.codex_start_ms)}
-                    )
+                    ),
+                    encoding="utf-8",
                 )
             runs = []
             for i in range(1, args.runs + 1):
@@ -671,7 +672,7 @@ async def _run_all(args) -> dict:
                     await chatgpt.close_all()  # every run starts like a fresh app launch
                 events = []
                 for p in sorted(set(runs_dir.glob("*.jsonl")) - before):
-                    events += [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
+                    events += [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
                 r["planner_turns"] = sum(1 for e in events if e.get("type") == "turn_done")
                 r["replans_skipped"] = sum(1 for e in events if e.get("type") == "replan_skipped")
                 r["run"] = i
@@ -732,7 +733,12 @@ def machine() -> str:
     if sys.platform == "darwin":
         try:
             chip = subprocess.run(
-                ["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, timeout=5
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
             ).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             chip = ""
@@ -789,7 +795,8 @@ def main() -> int:
         out.write_text(
             json.dumps(
                 {"args": saved, "machine": machine(), "date": time.strftime("%Y-%m-%d"), "results": results}, indent=1
-            )
+            ),
+            encoding="utf-8",
         )
         print(
             f"\n{args.label}: end-of-speech replay, {args.runs} runs per audio, seed {args.seed}\n"
@@ -814,7 +821,8 @@ def main() -> int:
     out.write_text(
         json.dumps(
             {"args": saved, "machine": machine(), "date": time.strftime("%Y-%m-%d"), "results": results}, indent=1
-        )
+        ),
+        encoding="utf-8",
     )
     print("\n" + summary)
     print(table(results))

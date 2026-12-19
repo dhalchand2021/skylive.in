@@ -179,7 +179,11 @@ def spanish_voice() -> str | None:
     """Full `say` name of a Spanish voice, plain ones (Mónica, Paulina) first."""
     import re
 
-    out = subprocess.run(["say", "-v", "?"], capture_output=True, text=True).stdout if shutil.which("say") else ""
+    out = (
+        subprocess.run(["say", "-v", "?"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+        if shutil.which("say")
+        else ""
+    )
     names = [m.group(1) for m in (re.match(r"^(.*?)\s+es_(?:ES|MX)\s+#", ln) for ln in out.splitlines()) if m]
     return next((n for n in names if "(" not in n), names[0] if names else None)
 
@@ -245,7 +249,9 @@ def test_run_with_a_remote_local_stt_url_exits_with_a_plain_message(tmp_path, mo
     monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", "http://203.0.113.7:8178/v1")
     _fake_capture(monkeypatch)
     conf = tmp_path / "c.toml"
-    conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n')
+    conf.write_text(
+        f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n', encoding="utf-8"
+    )
     wav = tmp_path / "x.wav"
     write_wav(wav, b"\0\0" * 1600, 16000)
     with pytest.raises(SystemExit, match="must listen on 127.0.0.1"):
@@ -526,10 +532,12 @@ def test_voice_file_with_whisper_local_runs_offline(offline, whisper, tmp_path, 
     wav = say_wav("Open a new tab", tmp_path / "request.wav")
     whisper.text = "Open a new tab."
     script = tmp_path / "script.txt"
-    script.write_text('press cmd+t\ndone "opened a new tab"\n')
+    script.write_text('press cmd+t\ndone "opened a new tab"\n', encoding="utf-8")
     monkeypatch.setenv("FREEFALL_FAKE_SCRIPT_FILE", str(script))
     conf = tmp_path / "c.toml"
-    conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n')
+    conf.write_text(
+        f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n', encoding="utf-8"
+    )
     _fake_capture(monkeypatch)
     code = main(
         [
@@ -709,7 +717,7 @@ I18N = Path(__file__).resolve().parents[1] / "docs" / "i18n"  # dev repo only, n
 def test_translated_quick_starts_match_the_product(code):
     import re
 
-    text = (I18N / f"{code}.md").read_text()
+    text = (I18N / f"{code}.md").read_text(encoding="utf-8")
     assert f"--stt-language {code}" in text and "Voice stays on this Mac" in text
     assert "Settings > Voice > Language >" in text and "(../voice.md)" in text and "Esc" in text
     assert "make app" in text and "dry run" in text
@@ -728,7 +736,7 @@ def test_translated_quick_starts_match_the_product(code):
         "Korean",
         "Russian",
     }
-    assert f"[{code}.md]({code}.md)" in (I18N / "README.md").read_text()
+    assert f"[{code}.md]({code}.md)" in (I18N / "README.md").read_text(encoding="utf-8")
 
 
 def test_session_created_reports_whether_voice_stays_local():
@@ -737,7 +745,9 @@ def test_session_created_reports_whether_voice_stays_local():
 
     from freefall.server.session import Session
 
-    spec = json.loads((Path(__file__).resolve().parents[1] / "protocol" / "freefall-protocol.v1.json").read_text())
+    spec = json.loads(
+        (Path(__file__).resolve().parents[1] / "protocol" / "freefall-protocol.v1.json").read_text(encoding="utf-8")
+    )
     validator = Draft202012Validator(spec)
 
     class WS:

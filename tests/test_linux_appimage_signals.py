@@ -44,7 +44,7 @@ signal.pause()
 @pytest.fixture
 def appdir(tmp_path):
     shutil.copy2(APP_RUN, tmp_path / "AppRun")
-    (tmp_path / "child.py").write_text(CHILD)
+    (tmp_path / "child.py").write_text(CHILD, encoding="utf-8")
     command = f"exec {shlex.quote(sys.executable)} {shlex.quote(str(tmp_path / 'child.py'))}"
     # The Python stand-in: the brain, a fixed owner token, or the port probe.
     brain_case = f"*freefall.cli*) {command} brain ;;"
@@ -56,7 +56,7 @@ def appdir(tmp_path):
     ):
         path = tmp_path / name
         path.parent.mkdir(parents=True)
-        path.write_text(f"#!/bin/sh\n{script}\n")
+        path.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
         path.chmod(0o755)
     return tmp_path
 
@@ -92,10 +92,12 @@ def test_apprun_preserves_client_input_and_exit_status(appdir):
         env={**os.environ, "TEST_APPDIR": str(appdir), "TEST_EXIT": "23"},
         input="synthetic prompt\n",
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=5,
     )
     assert result.returncode == 23
-    assert (appdir / "client.input").read_text() == "synthetic prompt\n"
+    assert (appdir / "client.input").read_text(encoding="utf-8") == "synthetic prompt\n"
     assert (appdir / "brain.stopped").exists()
 
 
@@ -107,9 +109,9 @@ def test_apprun_gives_the_brain_it_starts_and_the_client_one_owner_token(appdir)
         timeout=5,
     )
     assert result.returncode == 0
-    token = (appdir / "brain.token").read_text()
+    token = (appdir / "brain.token").read_text(encoding="utf-8")
     assert token == "0" * 64, "a fresh token, never one from the environment"
-    assert (appdir / "client.token").read_text() == token
+    assert (appdir / "client.token").read_text(encoding="utf-8") == token
 
 
 def test_apprun_attaches_to_a_running_brain_by_exec(appdir):
@@ -120,14 +122,14 @@ def test_apprun_attaches_to_a_running_brain_by_exec(appdir):
         stdin=subprocess.DEVNULL,
     )
     assert result.wait(timeout=5) == 0
-    assert (appdir / "client.pid").read_text() == str(result.pid)
+    assert (appdir / "client.pid").read_text(encoding="utf-8") == str(result.pid)
     assert not (appdir / "brain.pid").exists()
     # A brain this script did not start gets no token: the client says it is not verified.
-    assert (appdir / "client.token").read_text() == ""
+    assert (appdir / "client.token").read_text(encoding="utf-8") == ""
 
 
 def test_apprun_stops_nothing_by_name_or_port():
-    code = "\n".join(line.split("#", 1)[0] for line in APP_RUN.read_text().splitlines())
+    code = "\n".join(line.split("#", 1)[0] for line in APP_RUN.read_text(encoding="utf-8").splitlines())
     assert not re.search(r"\b(pkill|killall|pgrep|pidof|fuser|lsof|ss|netstat)\b", code)
     kills = re.findall(r"\bkill\b[^;|&\n]*", code)
     assert kills  # every kill names a process ID this script saved

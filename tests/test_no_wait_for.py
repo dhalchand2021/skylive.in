@@ -80,5 +80,5 @@ def test_the_check_sees_every_spelling(tmp_path):
     }
     for i, (code, want) in enumerate(cases.items()):
         p = tmp_path / f"c{i}.py"
-        p.write_text(code)
+        p.write_text(code, encoding="utf-8")
         assert wait_for_calls(p) == want, code

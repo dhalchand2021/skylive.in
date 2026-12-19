@@ -43,7 +43,7 @@ def problems_of(gate, tmp_path, text):
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents=True, exist_ok=True)
     path = wf / "w.yml"
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     gate.ROOT = tmp_path
     try:
         return gate.workflow_problems(path)
@@ -89,7 +89,7 @@ def test_the_repo_workflows_pass_the_policy(gate):
 def test_every_python_dependency_is_pinned_exactly(gate, tmp_path):
     out = tmp_path / "pins.txt"
     assert gate.pins(out) == []
-    lines = out.read_text().splitlines()
+    lines = out.read_text(encoding="utf-8").splitlines()
     assert lines and all("==" in line and ";" not in line for line in lines)
 
 
@@ -144,7 +144,7 @@ def test_the_real_cask_can_be_filled():
     cask = ROOT / "packaging" / "homebrew" / "freefall.rb"
     if not cask.is_file():
         pytest.skip("no Homebrew cask in this tree")
-    out = load_script("fill_cask").fill(cask.read_text(), "1.2.3", "cd" * 32)
+    out = load_script("fill_cask").fill(cask.read_text(encoding="utf-8"), "1.2.3", "cd" * 32)
     assert 'version "1.2.3"' in out and "0" * 64 not in out
 
 
@@ -158,7 +158,7 @@ def test_windows_skip_list_names_only_tests_that_exist():
     for node_id, reason in mod.WINDOWS_KNOWN_FAILURES.items():
         assert reason.strip(), node_id
         rel, name = node_id.split("::")
-        tree = ast.parse((ROOT / rel).read_text())
+        tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
         names = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
         if name not in names:
             missing.append(node_id)

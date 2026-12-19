@@ -373,7 +373,12 @@ def strip_install_paths(py: Path) -> None:
 def git_head(root: Path) -> str:
     try:
         return subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return ""
@@ -391,7 +396,9 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
         else:
             tar.extractall(brain, members=members)  # noqa: S202 (members checked above)
     py = brain / PY_REL
-    log(f"runtime unpacked: {subprocess.run([py, '--version'], capture_output=True, text=True).stdout.strip()}")
+    log(
+        f"runtime unpacked: {subprocess.run([py, '--version'], capture_output=True, text=True, encoding='utf-8', errors='replace').stdout.strip()}"
+    )
 
     work = cache.parent / "pip"
     shutil.rmtree(work, ignore_errors=True)
@@ -426,7 +433,9 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
     ]
 
     def pip(args: list, what: str) -> None:
-        out = subprocess.run([py, *args], env=env, cwd=work, capture_output=True, text=True)
+        out = subprocess.run(
+            [py, *args], env=env, cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace"
+        )
         if out.returncode != 0:
             raise SystemExit(f"error: pip could not {what}:\n{out.stdout[-2000:]}{out.stderr[-4000:]}")
 
@@ -610,7 +619,15 @@ def smoke(py: Path) -> None:
     the shipped extras included."""
     env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/")}
     code = smoke_code()
-    out = subprocess.run([py, "-I", "-B", "-c", code], capture_output=True, text=True, env=env, cwd="/")
+    out = subprocess.run(
+        [py, "-I", "-B", "-c", code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        cwd="/",
+    )
     if out.returncode != 0:
         raise SystemExit(f"error: the staged brain did not import:\n{out.stderr[-2000:]}")
     log(f"smoke import ok (Python {out.stdout.strip()}, no outside interpreter)")

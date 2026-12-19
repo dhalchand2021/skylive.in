@@ -34,7 +34,7 @@ def test_every_store_is_listed_with_its_size(tmp_path):
     AppNotes.in_data_dir(tmp_path).add("Mail", "sign with Best, Sam")
     Telemetry(str(tmp_path / "runs"), SessionClock())
     (tmp_path / "catalog").mkdir()
-    (tmp_path / "catalog" / "openrouter.json").write_text(json.dumps({"fetched_at": 1, "models": []}))
+    (tmp_path / "catalog" / "openrouter.json").write_text(json.dumps({"fetched_at": 1, "models": []}), encoding="utf-8")
 
     text = joined(datadir.report(tmp_path))
 
@@ -45,7 +45,7 @@ def test_every_store_is_listed_with_its_size(tmp_path):
 
 
 def test_a_notes_file_that_cannot_be_read_is_named(tmp_path):
-    (tmp_path / "app-notes.json").write_text('{"version": 1, "apps": {"Mail": [')
+    (tmp_path / "app-notes.json").write_text('{"version": 1, "apps": {"Mail": [', encoding="utf-8")
     text = joined(datadir.report(tmp_path))
     assert "app-notes.json" in text
     assert "freefall notes clear" in text
@@ -60,7 +60,7 @@ def test_a_task_store_that_is_not_a_database_is_named(tmp_path):
 
 def test_a_catalog_file_that_is_not_json_is_named(tmp_path):
     (tmp_path / "catalog").mkdir()
-    (tmp_path / "catalog" / "vercel.json").write_text("<html>proxy</html>")
+    (tmp_path / "catalog" / "vercel.json").write_text("<html>proxy</html>", encoding="utf-8")
     text = joined(datadir.report(tmp_path))
     assert "vercel.json" in text and "fetched again" in text
 

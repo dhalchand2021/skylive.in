@@ -227,7 +227,9 @@ def test_run_dry_run_with_vercel_against_the_fake_gateway(offline, server, monke
     vercel_cfg(monkeypatch, server)
     monkeypatch.setattr("freefall.act.backend.live_backend", lambda: pytest.fail("unexpected live input"))
     conf = tmp_path / "c.toml"
-    conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n')
+    conf.write_text(
+        f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n', encoding="utf-8"
+    )
     _fake_capture(monkeypatch)
     code = main(
         [
@@ -318,7 +320,9 @@ def catalog_cfg(monkeypatch, server, tmp_path) -> Config:
 def test_catalogs_filter_to_models_that_take_images_and_call_tools(offline, server, monkeypatch, tmp_path):
     cfg = catalog_cfg(monkeypatch, server, tmp_path)
     tested = tmp_path / "tested.json"
-    tested.write_text(json.dumps({"models": {"openrouter": ["google/gemini-3.1-flash-lite"], "vercel": []}}))
+    tested.write_text(
+        json.dumps({"models": {"openrouter": ["google/gemini-3.1-flash-lite"], "vercel": []}}), encoding="utf-8"
+    )
     cat = catalog.load("openrouter", cfg, tested_path=tested)
     assert [m.id for m in cat.models] == ["google/gemini-3.1-flash-lite", "text/only", "vision/no-tools"]
     (m,) = cat.filtered(vision=True, tools=True)
@@ -372,7 +376,7 @@ def test_models_command_lists_only_qualifying_models(offline, server, monkeypatc
     """Done check: `freefall models --provider openrouter --vision --tools`."""
     catalog_cfg(monkeypatch, server, tmp_path)
     conf = tmp_path / "c.toml"
-    conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\n')
+    conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\n', encoding="utf-8")
     assert main(["models", "--config", str(conf), "--provider", "openrouter", "--vision", "--tools"]) == 0
     out = capsys.readouterr().out
     assert "openrouter:google/gemini-3.1-flash-lite" in out
@@ -385,7 +389,7 @@ def test_models_command_lists_only_qualifying_models(offline, server, monkeypatc
 
 
 def test_committed_tested_list_is_valid():
-    data = json.loads(catalog.TESTED_FILE.read_text())
+    data = json.loads(catalog.TESTED_FILE.read_text(encoding="utf-8"))
     assert set(data["models"]) == set(catalog.CATALOG_VENDORS)
     assert all(isinstance(ids, list) for ids in data["models"].values())
 
@@ -393,7 +397,7 @@ def test_committed_tested_list_is_valid():
 # ------------------------------------------------------------------ Ollama
 def ollama_cfg(server, tmp_path, think_toml: str = "") -> Config:
     conf = tmp_path / "c.toml"
-    conf.write_text(f'[base_urls]\nollama = "{server.url}/v1"\n' + think_toml)
+    conf.write_text(f'[base_urls]\nollama = "{server.url}/v1"\n' + think_toml, encoding="utf-8")
     server.routes[("POST", "/v1/chat/completions")] = lambda body: sse(
         {"choices": [{"delta": {"content": "click 1 2\n"}}]}
     )
@@ -422,10 +426,10 @@ def test_ollama_think_override_all_models_and_per_model(offline, server, tmp_pat
 
 def test_ollama_think_config_is_validated(tmp_path):
     conf = tmp_path / "c.toml"
-    conf.write_text('[ollama]\nthink = "yes"\n')
+    conf.write_text('[ollama]\nthink = "yes"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="ollama.think"):
         load_config(conf)
-    conf.write_text("[ollama]\nthinking = true\n")
+    conf.write_text("[ollama]\nthinking = true\n", encoding="utf-8")
     with pytest.raises(ValueError, match="unknown keys"):
         load_config(conf)
 

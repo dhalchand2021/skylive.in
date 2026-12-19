@@ -277,7 +277,7 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
         ("planner", "headless", 2),
         ("planner", "overlay", 2),
     ]
-    data = json.loads((tmp_path / "results.json").read_text())
+    data = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
     assert [(row["client"], row["runs"], row["verified"]) for row in data["summary"]] == [
         ("headless", 2, 2),
         ("overlay", 2, 0),

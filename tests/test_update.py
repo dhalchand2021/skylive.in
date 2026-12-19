@@ -29,7 +29,7 @@ DMG = b"fake dmg bytes " * 1000
 def key(tmp_path):
     priv, pub = keygen()
     keys = tmp_path / "keys.json"
-    keys.write_text(keys_json(pub))
+    keys.write_text(keys_json(pub), encoding="utf-8")
     return priv, keys
 
 
@@ -90,7 +90,7 @@ def test_newest_of_several_picked_and_bad_tags_skipped(gh, feed_dir, key):
     priv, keys = key
     for v in ("0.3.0", "0.10.0", "0.4.1"):
         release(feed_dir, v, priv)
-    listing = json.loads((feed_dir / "releases.json").read_text())
+    listing = json.loads((feed_dir / "releases.json").read_text(encoding="utf-8"))
     listing.append(
         {
             "tag_name": "v9.0.0-beta",
@@ -100,7 +100,7 @@ def test_newest_of_several_picked_and_bad_tags_skipped(gh, feed_dir, key):
         }
     )
     listing.append({"tag_name": "v8.0.0", "draft": False, "prerelease": False, "assets": []})  # no manifest
-    (feed_dir / "releases.json").write_text(json.dumps(listing))
+    (feed_dir / "releases.json").write_text(json.dumps(listing), encoding="utf-8")
     assert update.check("0.2.0", "macos-arm64", feed(gh, keys))["version"] == "0.10.0"
 
 
@@ -142,7 +142,7 @@ def test_wrong_key_refused(gh, feed_dir, key, tmp_path):
     priv, _ = key
     _, other_pub = keygen()
     other = tmp_path / "other.json"
-    other.write_text(keys_json(other_pub))
+    other.write_text(keys_json(other_pub), encoding="utf-8")
     release(feed_dir, "0.3.0", priv)
     with pytest.raises(UpdateError, match="not signed by Freefall"):
         update.check("0.2.0", "macos-arm64", feed(gh, other))
@@ -152,7 +152,7 @@ def test_rotated_keys_any_listed_key_verifies(gh, feed_dir, tmp_path):
     old_priv, old_pub = keygen()
     _, new_pub = keygen()
     keys = tmp_path / "k.json"
-    keys.write_text(keys_json(new_pub, old_pub))
+    keys.write_text(keys_json(new_pub, old_pub), encoding="utf-8")
     release(feed_dir, "0.3.0", old_priv)
     assert update.check("0.2.0", "macos-arm64", feed(gh, keys))["status"] == "available"
 
@@ -163,7 +163,7 @@ def test_empty_or_missing_key_list_means_no_verified_updates_and_no_request(gh, 
     release(feed_dir, "0.3.0", priv)
     keys = tmp_path / "none.json"
     if content is not None:
-        keys.write_text(content)
+        keys.write_text(content, encoding="utf-8")
     out = update.check("0.2.0", "macos-arm64", feed(gh, keys))
     assert out["status"] == "no_key"
     assert gh.requests == []  # nothing could be verified, so nothing was asked
@@ -177,7 +177,7 @@ def test_shipped_key_file_is_valid():
 
 def test_damaged_key_file_refused(tmp_path):
     bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps({"schema": 1, "keys": [{"id": "x", "ed25519": "AAAA"}]}))
+    bad.write_text(json.dumps({"schema": 1, "keys": [{"id": "x", "ed25519": "AAAA"}]}), encoding="utf-8")
     with pytest.raises(UpdateError, match="not an Ed25519"):
         update.load_keys(bad)
 

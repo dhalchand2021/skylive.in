@@ -189,6 +189,8 @@ def test_the_command_line_exits_1_and_names_the_dll(tmp_path):
         [sys.executable, "-I", str(ROOT / "scripts/ci/check_msi.py"), "imports", str(exe)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     assert done.returncode == 1 and "VCRUNTIME140.dll" in done.stderr
     exe.write_bytes(pe(["kernel32.dll"]))
@@ -196,6 +198,8 @@ def test_the_command_line_exits_1_and_names_the_dll(tmp_path):
         [sys.executable, "-I", str(ROOT / "scripts/ci/check_msi.py"), "imports", str(exe)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     assert done.returncode == 0, done.stderr
 
@@ -304,7 +308,9 @@ def test_msidll_fails_on_a_stream_in_a_checked_table():
 
 
 def test_the_readers_cover_every_table_the_check_uses():
-    used = set(re.findall(r'tables(?:\.get\(|\[)"(\w+)"', (ROOT / "scripts/ci/check_msi.py").read_text()))
+    used = set(
+        re.findall(r'tables(?:\.get\(|\[)"(\w+)"', (ROOT / "scripts/ci/check_msi.py").read_text(encoding="utf-8"))
+    )
     assert used == set(check_msi.TABLES)
 
 

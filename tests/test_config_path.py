@@ -34,14 +34,14 @@ def test_a_fifo_is_refused_instead_of_blocking(tmp_path):
 
 def test_a_runaway_file_is_refused(tmp_path):
     big = tmp_path / "freefall.toml"
-    big.write_text("fps = 4\n" + "#" * (MAX_CONFIG_BYTES + 1))
+    big.write_text("fps = 4\n" + "#" * (MAX_CONFIG_BYTES + 1), encoding="utf-8")
     with pytest.raises(ConfigError, match="larger than"):
         load_config(big)
 
 
 def test_a_regular_config_file_still_loads(tmp_path):
     path = tmp_path / "freefall.toml"
-    path.write_text("fps = 4\n")
+    path.write_text("fps = 4\n", encoding="utf-8")
     assert load_config(path).fps == 4.0
 
 

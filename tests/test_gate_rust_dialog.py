@@ -26,11 +26,11 @@ DIALOG = "Delete report? Report 12 will be deleted. This cannot be undone."
 
 
 def elements() -> list[dict]:
-    return json.loads(FIXTURE.read_text())["elements"]
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))["elements"]
 
 
 def table(els=None):
-    fixture = json.loads(FIXTURE.read_text())
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     return parse_table(
         dict(table="t1", frame_seq=1, frame=fixture["frame"], elements=els or fixture["elements"], truncated=False)
     )
