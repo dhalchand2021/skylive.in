@@ -2,6 +2,8 @@
 
 Freefall offers [nine MCP tools](README.md#use-it-from-other-agents-mcp). Each client controls which ones its model can call directly. Commands go through Freefall's safety gate. Drive requires consent in the app. A dry run can still capture the screen, so only connect clients you trust. Use the checks below to verify discovery without calling a tool.
 
+**Mac sessions.** If it's safe to share your task list with the agent, look for a distinctive task in both the app and `freefall_tasks`. An empty list is inconclusive. A match helps identify the session. The modes available to that session depend on how the app connected. A session opened in Background offers Dry-run and Background, so Drive can report `mode unavailable on this client` even with **Allow Drive mode** on.
+
 These examples were tested on Apple silicon with the client and Freefall on the same Mac. In a cloud agent, `127.0.0.1` points to its cloud computer. Keep the server on loopback.
 
 Choose **one** setup per client and merge it into your existing settings. From a source checkout, run `make venv` and `source .venv/bin/activate` to put `freefall` on your path.
