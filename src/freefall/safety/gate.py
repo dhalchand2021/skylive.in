@@ -411,13 +411,13 @@ def _expand_ps_concat(text: str) -> str:
 
 
 WINDOWS_ASK_TEXT = re.compile(
-    r'''\b(?:set|add)-mppreference\b'''
-    r'''|\breg(?:\.exe)?["']?\s++add\b[^;&|\r\n]*windows\s*+defender'''
-    r'''|\b(?:set|new)-itemproperty\b[^;&|\r\n]*windows\s*+defender'''
-    r'''|\bmsft_mppreference\b'''
-    r'''|\bsc(?:\.exe)?["']?\s++(?:["']?\\\\[^\s"'&|;]++["']?\s++)?(?:stop|config|delete)\s++["']?(?:windefend|windows\s++defender\s++antivirus\s++service)\b'''
-    r'''|\b(?:(?:stop|set|suspend)-service|spsv)\b[^;&|\r\n]*\b(?:windefend|windows\s++defender\s++antivirus\s++service)\b'''
-    r'''|\bnet1?(?:\.exe)?["']?\s++stop\s++(?:/y(?:es)?\s++)*+["']?(?:windefend|windows\s++defender\s++antivirus\s++service)\b''',
+    r"""\b(?:set|add)-mppreference\b"""
+    r"""|\breg(?:\.exe)?["']?\s++add\b[^;&|\r\n]*windows\s*+defender"""
+    r"""|\b(?:set|new)-itemproperty\b[^;&|\r\n]*windows\s*+defender"""
+    r"""|\bmsft_mppreference\b"""
+    r"""|\bsc(?:\.exe)?["']?\s++(?:["']?\\\\[^\s"'&|;]++["']?\s++)?(?:stop|config|delete)\s++["']?(?:windefend|windows\s++defender\s++antivirus\s++service)\b"""
+    r"""|\b(?:(?:stop|set|suspend)-service|spsv)\b[^;&|\r\n]*\b(?:windefend|windows\s++defender\s++antivirus\s++service)\b"""
+    r"""|\bnet1?(?:\.exe)?["']?\s++stop\s++(?:/y(?:es)?\s++)*+["']?(?:windefend|windows\s++defender\s++antivirus\s++service)\b""",
     re.I,
 )
 DEFENDER_REASON = "changes Microsoft Defender's protection"
@@ -894,6 +894,8 @@ def sensitive_floor(text: str) -> bool:
     """True when `text` unambiguously names a credentials, payment-detail or
     recovery field that must always ask before typing (#2290)."""
     return any(SENSITIVE_FLOOR.search(r) for r in readings(text))
+
+
 # Scripts of the languages the word lists cover. A name in any other script
 # (Greek, Thai, Hebrew ...) is not understood, so it takes the normal path.
 _KNOWN_SCRIPTS = ("LATIN", "CYRILLIC", "ARABIC", "DEVANAGARI", "CJK", "HIRAGANA", "KATAKANA", "HANGUL")

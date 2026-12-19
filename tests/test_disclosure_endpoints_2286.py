@@ -79,12 +79,12 @@ def test_env_and_explicit_config_remote_endpoints_are_reported_when_negotiated(m
 def test_credentials_path_query_and_fragment_are_never_sent(monkeypatch):
     monkeypatch.setenv(
         "FREEFALL_OLLAMA_BASE_URL",
-        "https://alice:top-secret-pw@gpu-box.example:8443/v1/chat?token=abc#frag",
+        "https://alice:top-secret-pw@example.com:8443/v1/chat?token=abc#frag",
     )
     cfg = Config(provider="ollama:example", decider="local", stt="off")
     ev = _create(cfg, capabilities=["disclosure.endpoints"])
     ep = ev["data"]["endpoints"]["provider"]
-    assert ep == "https://gpu-box.example:8443"
+    assert ep == "https://example.com:8443"
     for leaked in ("alice", "top-secret-pw", "/v1", "chat", "token", "abc", "frag"):
         assert leaked not in ep
 

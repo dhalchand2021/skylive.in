@@ -312,6 +312,10 @@ const TEMPLATES: &[(&str, &str)] = &[
     ),
     ("The brain stopped: {q}", "大脑已停止：{0}"),
     ("The brain did not start: {q}", "大脑未能启动：{0}"),
+    (
+        "The brain did not accept its owner token: {q}",
+        "大脑未接受所有者令牌：{0}",
+    ),
     ("The brain didn't answer: {q}", "大脑没有回应：{0}"),
     // models and keys
     ("{0} needs a key before it can work.", "{0} 需要密钥才能工作。"),
