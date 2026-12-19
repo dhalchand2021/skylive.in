@@ -462,3 +462,43 @@ def test_quartz_visible_move_zero_drag_and_mouse_up():
     assert sent[-1][0]["fields"][4] == 0 and sent[-1][0]["fields"][5] == 0
     backend.post(OSEvent("mouse_up", x=125.0, y=190.0, click_state=1))
     assert sent[-1][0]["type"] == "lup" and "left" not in backend.buttons_down
+
+
+@pytest.mark.parametrize("visible", [True, False])
+@pytest.mark.parametrize("dx", [3, 4, 5, 8, 11, -3, -5])
+def test_quartz_planned_short_drag_preserves_exact_total_delta(visible, dx):
+    from freefall.act.quartz import UNACCELERATED_DELTA_X, UNACCELERATED_DELTA_Y
+
+    mapping = Mapping(shot_w=1000, shot_h=1000, origin_x=0, origin_y=0, width_pt=1000, height_pt=1000)
+    backend, sent, _ = _make_stub_quartz(visible=visible, cursor=(500.0, 500.0))
+
+    for ev in plan_events(parse_line(f"drag 100 100 {100 + dx} 100"), mapping, HeldState()):
+        backend.post(ev)
+
+    drags = [ev for ev, _ in sent if ev["type"] == "ldrag"]
+    assert drags
+    assert sum(ev["fields"][4] for ev in drags) == dx
+    assert sum(ev["fields"][5] for ev in drags) == 0
+    assert sum(ev["fields"][UNACCELERATED_DELTA_X] for ev in drags) == dx
+    assert sum(ev["fields"][UNACCELERATED_DELTA_Y] for ev in drags) == 0
+
+    # First visible move after release at a half-point pixel centre stays exact too.
+    if visible:
+        sent.clear()
+        for ev in plan_events(parse_line(f"move {100 + dx + 3} 100"), mapping, HeldState()):
+            backend.post(ev)
+        assert len(sent) == 1
+        assert sent[0][0]["fields"][4] == 3
+        assert sent[0][0]["fields"][UNACCELERATED_DELTA_X] == 3
+
+
+def test_quartz_hidden_cursor_fractional_moves_accumulate_without_drift():
+    from freefall.act.events import OSEvent
+
+    backend, sent, _ = _make_stub_quartz(visible=False, cursor=(500.0, 500.0))
+    backend.post(OSEvent("mouse_move", x=100.5, y=100.5))
+    assert sent == []
+    for i in range(1, 9):
+        backend.post(OSEvent("mouse_move", x=100.5 + 3.0 * i / 8.0, y=100.5))
+    assert sum(ev["fields"][4] for ev, _ in sent) == 3
+    assert sum(ev["fields"][5] for ev, _ in sent) == 0

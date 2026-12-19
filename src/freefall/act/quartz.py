@@ -59,8 +59,28 @@ class QuartzBackend:
         self._layout_fp: tuple[str, ...] | None = None
         self._char_table: dict[str, tuple[int, int]] = {}
         self._last_pos: tuple[float, float] | None = None
+        self._delta_origin: tuple[float, float] | None = None
+        self._delta_sent: tuple[int, int] = (0, 0)
         self._locked_anchor: tuple[float, float] | None = None
         self._cg = None
+
+    def _reset_delta_track(self, x: float, y: float) -> None:
+        self._delta_origin = (x, y)
+        self._delta_sent = (0, 0)
+
+    def _consume_delta(self, x: float, y: float, fallback_origin: tuple[float, float]) -> tuple[int, int]:
+        origin = getattr(self, "_delta_origin", None)
+        sent_x, sent_y = getattr(self, "_delta_sent", (0, 0))
+        if origin is None:
+            origin = fallback_origin
+            sent_x, sent_y = 0, 0
+        target_x = round(x - origin[0])
+        target_y = round(y - origin[1])
+        dx = target_x - sent_x
+        dy = target_y - sent_y
+        self._delta_origin = origin
+        self._delta_sent = (target_x, target_y)
+        return int(dx), int(dy)
 
     def _cursor_visible(self) -> bool:
         if sys.platform != "darwin":
@@ -184,9 +204,9 @@ class QuartzBackend:
                     self._locked_anchor = (x, y)
                     self._last_pos = (x, y)
                     if anchor is None:
+                        self._reset_delta_track(x, y)
                         return
-                    total_dx = int(round(x - anchor[0]))
-                    total_dy = int(round(y - anchor[1]))
+                    total_dx, total_dy = self._consume_delta(x, y, anchor)
                     steps = _split_relative_steps(total_dx, total_dy)
                     for idx, (sdx, sdy) in enumerate(steps):
                         ev = Q.CGEventCreateMouseEvent(self.source, Q.kCGEventMouseMoved, self._cursor(), btn)
@@ -196,8 +216,11 @@ class QuartzBackend:
                             self._sleep(RELATIVE_STEP_SLEEP_S)
                     return
                 self._locked_anchor = None
-                dx = int(round(x - last_pos[0])) if last_pos is not None else 0
-                dy = int(round(y - last_pos[1])) if last_pos is not None else 0
+                if getattr(self, "_delta_origin", None) is None:
+                    self._reset_delta_track(x, y)
+                    dx, dy = 0, 0
+                else:
+                    dx, dy = self._consume_delta(x, y, (x, y))
                 ev = Q.CGEventCreateMouseEvent(self.source, Q.kCGEventMouseMoved, (x, y), btn)
                 self._set_mouse_deltas(ev, dx, dy)
                 self._post(ev, e.flags)
@@ -205,8 +228,7 @@ class QuartzBackend:
                 return
             if is_drag:
                 prev = last_pos if last_pos is not None else self._cursor()
-                total_dx = int(round(x - prev[0]))
-                total_dy = int(round(y - prev[1]))
+                total_dx, total_dy = self._consume_delta(x, y, prev)
                 locked = not self._cursor_visible()
                 steps = _split_relative_steps(total_dx, total_dy)
                 if not steps:
@@ -215,11 +237,17 @@ class QuartzBackend:
                     self._set_mouse_deltas(ev, 0, 0)
                     self._post(ev, e.flags)
                 else:
-                    cx, cy = prev
                     for idx, (sdx, sdy) in enumerate(steps):
-                        cx += sdx
-                        cy += sdy
-                        pos = self._cursor() if locked else ((x, y) if idx + 1 == len(steps) else (cx, cy))
+                        frac = (idx + 1) / len(steps)
+                        pos = (
+                            self._cursor()
+                            if locked
+                            else (
+                                (x, y)
+                                if idx + 1 == len(steps)
+                                else (prev[0] + (x - prev[0]) * frac, prev[1] + (y - prev[1]) * frac)
+                            )
+                        )
                         ev = Q.CGEventCreateMouseEvent(self.source, drag_t, pos, btn)
                         self._set_mouse_deltas(ev, sdx, sdy)
                         self._post(ev, e.flags)
@@ -237,6 +265,7 @@ class QuartzBackend:
             Q.CGEventSetIntegerValueField(ev, Q.kCGMouseEventClickState, e.click_state)
             self._post(ev, e.flags)
             self._last_pos = (x, y)
+            self._reset_delta_track(x, y)
             return
         if e.kind in {"key_down", "key_up"}:
             down = e.kind == "key_down"

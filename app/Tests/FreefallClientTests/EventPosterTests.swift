@@ -119,4 +119,46 @@ import Testing
         #expect(evs[0].1 == .process(12345))
         #expect(evs[0].0.location == CGPoint(x: 320, y: 240))
     }
+
+    @Test func plannedShortDragsPreserveExactTotalDeltaAcrossFractionalSegments() throws {
+        let m = Mapping(
+            shotW: 1000, shotH: 1000,
+            display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 1000, scale: 1)
+        )
+        for visible in [true, false] {
+            for dx in [3, 4, 5, 8, 11, -3, -5] {
+                let (poster, delivered, _) = makePoster(visible: visible, lockedAt: CGPoint(x: 500, y: 500))
+                var held = HeldState()
+                let evs = try EventPlanner.plan(.drag(x1: 100, y1: 100, x2: 100 + dx, y2: 100), mapping: m, held: &held)
+                for ev in evs { try poster.post(ev, to: .system) }
+                let drags = delivered().map(\.0).filter { $0.type == .leftMouseDragged }
+                #expect(!drags.isEmpty)
+                #expect(drags.reduce(Int64(0)) { $0 + $1.getIntegerValueField(.mouseEventDeltaX) } == Int64(dx))
+                #expect(drags.reduce(Int64(0)) { $0 + $1.getIntegerValueField(.mouseEventDeltaY) } == 0)
+                #expect(drags.reduce(Int64(0)) { $0 + $1.getIntegerValueField(CGEventPoster.unacceleratedDeltaX) } == Int64(dx))
+                #expect(drags.reduce(Int64(0)) { $0 + $1.getIntegerValueField(CGEventPoster.unacceleratedDeltaY) } == 0)
+                if visible {
+                    let before = delivered().count
+                    let next = try EventPlanner.plan(.move(x: 100 + dx + 3, y: 100), mapping: m, held: &held)
+                    for ev in next { try poster.post(ev, to: .system) }
+                    let after = delivered().dropFirst(before).map(\.0)
+                    #expect(after.count == 1)
+                    #expect(after[0].getIntegerValueField(.mouseEventDeltaX) == 3)
+                    #expect(after[0].getIntegerValueField(CGEventPoster.unacceleratedDeltaX) == 3)
+                }
+            }
+        }
+    }
+
+    @Test func hiddenCursorFractionalMovesAccumulateWithoutDrift() throws {
+        let (poster, delivered, _) = makePoster(visible: false, lockedAt: CGPoint(x: 500, y: 500))
+        try poster.post(OSEvent(.mouseMove, x: 100.5, y: 100.5), to: .system)
+        #expect(delivered().isEmpty)
+        for i in 1...8 {
+            try poster.post(OSEvent(.mouseMove, x: 100.5 + 3.0 * Double(i) / 8.0, y: 100.5), to: .system)
+        }
+        let sumDX = delivered().reduce(Int64(0)) { $0 + $1.0.getIntegerValueField(.mouseEventDeltaX) }
+        let sumDY = delivered().reduce(Int64(0)) { $0 + $1.0.getIntegerValueField(.mouseEventDeltaY) }
+        #expect(sumDX == 3 && sumDY == 0)
+    }
 }

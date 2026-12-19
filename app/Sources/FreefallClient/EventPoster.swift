@@ -37,10 +37,19 @@ public final class RecordingPoster: EventPoster {
 
 /// Builds CGEvents tagged with `Freefall.eventTag` and posts them.
 public final class CGEventPoster: EventPoster {
+    struct DeltaTrack {
+        var origin: CGPoint
+        var sentX: Int64 = 0
+        var sentY: Int64 = 0
+    }
+
     let source: CGEventSource?
     /// Last position we sent to each target, used for button events without coordinates
-    /// and for computing relative mouse deltas.
+    /// and for interpolating visible drags.
     var lastPoint: [PostTarget: CGPoint] = [:]
+    /// Origin and cumulative integer delta emitted per target so multi-segment fractional
+    /// drags/moves (e.g. an 8-step 3 pt drag) accumulate exact integer deltas without drift.
+    var deltaTrack: [PostTarget: DeltaTrack] = [:]
     /// Last logical target while the system cursor is hidden (Pointer Lock).
     /// Set on the first hidden `move` so relative sweeps do not jump from an old cursor position.
     var lockedAnchor: CGPoint?
@@ -163,6 +172,22 @@ public final class CGEventPoster: EventPoster {
         return systemCursorLocation()
     }
 
+    func resetDeltaTrack(at point: CGPoint, for target: PostTarget) {
+        deltaTrack[target] = DeltaTrack(origin: point)
+    }
+
+    func consumeDelta(to point: CGPoint, for target: PostTarget, fallbackOrigin: CGPoint) -> (Int64, Int64) {
+        var track = deltaTrack[target] ?? DeltaTrack(origin: fallbackOrigin)
+        let targetX = Int64((point.x - track.origin.x).rounded())
+        let targetY = Int64((point.y - track.origin.y).rounded())
+        let dx = targetX - track.sentX
+        let dy = targetY - track.sentY
+        track.sentX = targetX
+        track.sentY = targetY
+        deltaTrack[target] = track
+        return (dx, dy)
+    }
+
     private var downStrokes: [String: KeyStroke] = [:]
 
     func postMouseEvent(type: CGEventType, kind: OSEvent.Kind, at position: CGPoint, button: CGMouseButton,
@@ -200,13 +225,13 @@ public final class CGEventPoster: EventPoster {
             if target == .system && !cursorVisible() {
                 // Pointer Lock / hidden cursor: keep event coordinates at the locked
                 // cursor location and deliver relative movement via delta fields.
-                guard let prev = lockedAnchor else {
+                if lockedAnchor == nil {
                     lockedAnchor = point
                     lastPoint[target] = point
+                    resetDeltaTrack(at: point, for: target)
                     return
                 }
-                let totalDX = Int64((point.x - prev.x).rounded())
-                let totalDY = Int64((point.y - prev.y).rounded())
+                let (totalDX, totalDY) = consumeDelta(to: point, for: target, fallbackOrigin: lockedAnchor!)
                 lockedAnchor = point
                 lastPoint[target] = point
                 let steps = Self.splitRelativeSteps(dx: totalDX, dy: totalDY)
@@ -220,17 +245,22 @@ public final class CGEventPoster: EventPoster {
                 return
             }
             lockedAnchor = nil
-            let prev = lastPoint[target]
-            let dx = prev.map { Int64((point.x - $0.x).rounded()) } ?? 0
-            let dy = prev.map { Int64((point.y - $0.y).rounded()) } ?? 0
+            let dx: Int64
+            let dy: Int64
+            if deltaTrack[target] == nil {
+                resetDeltaTrack(at: point, for: target)
+                dx = 0
+                dy = 0
+            } else {
+                (dx, dy) = consumeDelta(to: point, for: target, fallbackOrigin: point)
+            }
             try postMouseEvent(type: .mouseMoved, kind: .mouseMove, at: point, button: t.cg,
                                clickState: e.clickState, flags: e.flags, dx: dx, dy: dy, to: target)
             lastPoint[target] = point
         case .mouseDrag:
             let t = mouseTypes(e.button)
             let prev = lastPoint[target] ?? systemCursorLocation()
-            let totalDX = Int64((point.x - prev.x).rounded())
-            let totalDY = Int64((point.y - prev.y).rounded())
+            let (totalDX, totalDY) = consumeDelta(to: point, for: target, fallbackOrigin: prev)
             let locked = target == .system && !cursorVisible()
             let steps = Self.splitRelativeSteps(dx: totalDX, dy: totalDY)
             if steps.isEmpty {
@@ -238,13 +268,11 @@ public final class CGEventPoster: EventPoster {
                 try postMouseEvent(type: t.drag, kind: .mouseDrag, at: pos, button: t.cg,
                                    clickState: e.clickState, flags: e.flags, to: target)
             } else {
-                var curX = prev.x
-                var curY = prev.y
                 for (index, step) in steps.enumerated() {
-                    curX += CGFloat(step.0)
-                    curY += CGFloat(step.1)
+                    let frac = CGFloat(index + 1) / CGFloat(steps.count)
                     let pos = locked ? systemCursorLocation()
-                        : (index + 1 == steps.count ? point : CGPoint(x: curX, y: curY))
+                        : (index + 1 == steps.count ? point
+                            : CGPoint(x: prev.x + (point.x - prev.x) * frac, y: prev.y + (point.y - prev.y) * frac))
                     try postMouseEvent(type: t.drag, kind: .mouseDrag, at: pos, button: t.cg,
                                        clickState: e.clickState, flags: e.flags, dx: step.0, dy: step.1, to: target)
                     if index + 1 < steps.count {
@@ -259,6 +287,7 @@ public final class CGEventPoster: EventPoster {
             try postMouseEvent(type: type, kind: e.kind, at: point, button: t.cg,
                                clickState: e.clickState, flags: e.flags, to: target)
             lastPoint[target] = point
+            resetDeltaTrack(at: point, for: target)
         case .keyDown, .keyUp:
             // Character keys follow the user's layout (AZERTY code 0 is "q").
             guard let key = e.key, let stroke = downStrokes[key] ?? KeyboardLayout.shared.resolveStroke(key),
