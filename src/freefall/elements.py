@@ -39,8 +39,11 @@ ACTIONABLE_ROLES = frozenset(
         "menuitem",
         "radio",
         "row",
+        "searchfield",
         "slider",
         "tab",
+        "textarea",
+        "textfield",
     }
 )
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
