@@ -601,6 +601,8 @@ SMOKE_IMPORTS = (
 def smoke_code() -> str:
     return (
         f"import {', '.join(SMOKE_IMPORTS)}; "
+        "from importlib.resources import files; "
+        "assert files('freefall.audio').joinpath('parakeet_coreml.sha256').is_file(), 'missing Core ML manifest'; "
         "assert sys.prefix.endswith('/brain/python'), sys.prefix; print(sys.version.split()[0])"
     )
 
