@@ -328,38 +328,6 @@ async def answer_all(ws, n, results=None):
     return lines
 
 
-def test_guide_answers_in_writing_and_draws(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
-    planner = FakeProvider(
-        script=[
-            'answer "## Search\\n1. Type in the field\\n2. Click Search"\nstep 1 #1 "Type"\nbox #2 "Then this" @go\nclick 30 20\n'
-            "pen 10 40 30 0 speed=fast\n",
-        ]
-    )
-    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
-
-    async def run():
-        async with client() as (ws, s):
-            await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND, RESULT))
-            await asyncio.sleep(0.05)
-            await send(ws, "input.text.append", text="how do I search")
-            lines = await answer_all(ws, 4)
-            await until(ws, "task.updated", state="done")
-            assert lines == [
-                'answer "## Search\\n1. Type in the field\\n2. Click Search"',
-                'step 1 #1 "Type"',
-                'box #2 "Then this" @go',
-                "pen 10 40 30 0 speed=1600",
-            ]
-            assert not s.acted  # the click was refused in Guide, nothing acted
-            prompt = planner.calls[0]["messages"][0].content
-            assert "Start with answer" in prompt and DRAW_VISIBLE_NOTE in prompt
-            # The written answer is the guide history's answer.
-            assert "Type in the field" in s.guide_history[-1][1]
-
-    asyncio.run(run())
-
-
 @pytest.mark.parametrize(
     "reply, expected",
     [
@@ -394,6 +362,38 @@ def test_guide_delivers_the_answer_with_apostrophes_before_done(monkeypatch, rep
             assert lines == [f'answer "{expected}"', 'done "Shown"']
             assert len(planner.calls) == 1
             assert not s.acted
+
+    asyncio.run(run())
+
+
+def test_guide_answers_in_writing_and_draws(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    planner = FakeProvider(
+        script=[
+            'answer "## Search\\n1. Type in the field\\n2. Click Search"\nstep 1 #1 "Type"\nbox #2 "Then this" @go\nclick 30 20\n'
+            "pen 10 40 30 0 speed=fast\n",
+        ]
+    )
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND, RESULT))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="how do I search")
+            lines = await answer_all(ws, 4)
+            await until(ws, "task.updated", state="done")
+            assert lines == [
+                'answer "## Search\\n1. Type in the field\\n2. Click Search"',
+                'step 1 #1 "Type"',
+                'box #2 "Then this" @go',
+                "pen 10 40 30 0 speed=1600",
+            ]
+            assert not s.acted  # the click was refused in Guide, nothing acted
+            prompt = planner.calls[0]["messages"][0].content
+            assert "Start with answer" in prompt and DRAW_VISIBLE_NOTE in prompt
+            # The written answer is the guide history's answer.
+            assert "Type in the field" in s.guide_history[-1][1]
 
     asyncio.run(run())
 
