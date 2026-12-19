@@ -3,10 +3,9 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// Subscription CLI accounts (`Antigravity` via `agy`, `ChatGPT plan` via `codex`,
-/// and `Claude` detection note) for Onboarding and Settings > Models.
+/// Subscription CLI accounts (`Antigravity` via `agy` and `ChatGPT plan` via
+/// `codex`) for Onboarding and Settings > Models.
 extension AppState {
-    var useChatGPTPlan: Bool { provider == ChatGPTPlan.providerName }
     var useAntigravityPlan: Bool { provider == AntigravityPlan.providerName }
 
     /// Switch to a subscription provider (`Antigravity` or `ChatGPT plan`)
@@ -19,19 +18,6 @@ extension AppState {
         provider = name
         model = BrainLaunch.provider(named: name).defaultModel
         brainSettingsChanged()
-    }
-
-    func setUseChatGPTPlan(_ on: Bool) {
-        guard on != useChatGPTPlan else { return }
-        if on {
-            useSubscriptionProvider(ChatGPTPlan.providerName)
-        } else {
-            let previous = defaults.string(forKey: "providerBeforeChatGPT")
-            let restored = (previous == nil || previous?.lowercased() == "demo") ? "OpenAI" : previous!
-            provider = restored
-            model = defaults.string(forKey: "modelBeforeChatGPT") ?? BrainLaunch.provider(named: restored).defaultModel
-            brainSettingsChanged()
-        }
     }
 
     static func chatGPTStatus(from account: AgentAccount?) -> ChatGPTPlan.SignIn {
@@ -49,17 +35,17 @@ extension AppState {
             .map { "\(home)/.nvm/versions/node/\($0)/bin" } ?? []
     }
 
-    /// Probe installed agent CLIs (`codex`, `claude`, `agy`) off the main thread.
+    /// Probe installed agent CLIs (`codex`, `agy`) off the main thread.
     /// Freefall only runs each CLI's status command and discards raw output.
     func checkAgentAccounts() {
         let env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        for cli in AgentCLI.allCases where agentAccounts[cli] == nil {
+        for cli in [AgentCLI.codex, .antigravity] where agentAccounts[cli] == nil {
             agentAccounts[cli] = .checking
         }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let nvm = Self.nvmBins(home: home)
-            let found = AgentAccounts.detect(env: env, home: home, nvmBins: nvm)
+            let found = AgentAccounts.detect([.codex, .antigravity], env: env, home: home, nvmBins: nvm)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.agentAccounts = found
@@ -68,57 +54,110 @@ extension AppState {
         }
     }
 
-    func checkChatGPTPlan() {
-        checkAgentAccounts()
-    }
-
-    /// Run `agy login` off the main thread and re-check account status when it finishes.
+    /// Launch the interactive `agy login` flow in Terminal so the user can see
+    /// and finish the browser sign-in, then re-check account status.
     func signInToAntigravity() {
         guard !antigravitySigningIn else { return }
         antigravitySigningIn = true
+        cliLoginError = nil
         runCLILogin(.antigravity, arguments: AntigravityPlan.signInArguments) { [weak self] in
             self?.antigravitySigningIn = false
             self?.checkAgentAccounts()
         }
     }
 
-    /// Run `codex login` off the main thread and re-check account status when it finishes.
+    /// Launch the interactive `codex login` flow in Terminal so the user can
+    /// see and finish the browser sign-in, then re-check account status.
     func signInToChatGPT() {
         guard !chatgptSigningIn else { return }
         chatgptSigningIn = true
+        cliLoginError = nil
         runCLILogin(.codex, arguments: ["login"]) { [weak self] in
             self?.chatgptSigningIn = false
             self?.checkAgentAccounts()
         }
     }
 
+    private static func shellQuoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private static func appleScriptQuoted(_ value: String) -> String {
+        "\"" + value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    /// Opens Terminal running the CLI's interactive login. Never binds the
+    /// child to null devices: the sign-in window is the point.
     private func runCLILogin(_ cli: AgentCLI, arguments: [String], completion: @escaping () -> Void) {
         let env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        DispatchQueue.global(qos: .userInitiated).async {
-            defer { DispatchQueue.main.async { completion() } }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let nvm = Self.nvmBins(home: home)
             let explicit = cli.explicitVariable.flatMap { env[$0] }
             guard let exe = AgentAccounts.find(cli, path: env["PATH"], home: home, explicit: explicit,
                                                nvmBins: nvm, isTrusted: { ChatGPTPlan.trustedExecutable($0) }) else {
+                let name = cli == .antigravity ? "Antigravity CLI (agy)" : "Codex CLI (codex)"
+                let message = "\(name) isn't installed. Install it, then try signing in again."
+                DispatchQueue.main.async {
+                    self?.cliLoginError = message
+                    completion()
+                }
                 return
             }
+
+            let sentinel = FileManager.default.temporaryDirectory
+                .appendingPathComponent("freefall-login-\(UUID().uuidString).done")
+            try? FileManager.default.removeItem(at: sentinel)
+            let args = arguments.map(Self.shellQuoted).joined(separator: " ")
+            let shell = "cd \(Self.shellQuoted(home)) && \(Self.shellQuoted(exe)) \(args); "
+                + "printf '%s' \"$?\" > \(Self.shellQuoted(sentinel.path))"
+            let script = "tell application \"Terminal\"\nactivate\ndo script \(Self.appleScriptQuoted(shell))\nend tell"
+
             let p = Process()
-            p.executableURL = URL(fileURLWithPath: exe)
-            p.arguments = arguments
-            p.environment = ChatGPTPlan.childEnvironment(env, codex: exe, home: home, nvmBins: nvm)
-            p.currentDirectoryURL = URL(fileURLWithPath: home)
-            p.standardInput = FileHandle.nullDevice
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            p.arguments = ["-e", script]
+            let errPipe = Pipe()
+            p.standardError = errPipe
+            p.standardOutput = Pipe()
             do {
                 try p.run()
-                let deadline = Date().addingTimeInterval(120)
-                while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
-                if p.isRunning { p.terminate() }
+                p.waitUntilExit()
             } catch {
+                let message = "Could not open Terminal to sign in. Open Terminal and run \(cli.binary) login."
+                DispatchQueue.main.async {
+                    self?.cliLoginError = message
+                    completion()
+                }
                 return
             }
+            if p.terminationStatus != 0 {
+                let detail = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let message = "Could not open Terminal to sign in. Open Terminal and run \(cli.binary) login."
+                DispatchQueue.main.async {
+                    self?.cliLoginError = detail.isEmpty ? message : "\(message) \(detail)"
+                    completion()
+                }
+                return
+            }
+
+            // Wait for the login command to finish (or the account to flip to
+            // signed in), then re-check status. Bounded so it can never hang.
+            let deadline = Date().addingTimeInterval(180)
+            var ticks = 0
+            while Date() < deadline {
+                if FileManager.default.fileExists(atPath: sentinel.path) { break }
+                if ticks % 6 == 0,
+                   case .signedIn = AgentAccounts.check(cli, env: env, home: home, nvmBins: nvm, timeout: 2) {
+                    break
+                }
+                ticks += 1
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            try? FileManager.default.removeItem(at: sentinel)
+            DispatchQueue.main.async { completion() }
         }
     }
 }
@@ -128,7 +167,6 @@ struct SubscriptionAccountsSection: View {
     @ObservedObject var state: AppState
     var title: String = "Subscription accounts"
     var compact: Bool = false
-    var onSelectAnthropicKey: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 8) {
@@ -138,7 +176,8 @@ struct SubscriptionAccountsSection: View {
                     .foregroundStyle(P.ink2)
                 Spacer()
                 Button("Check again") { state.checkAgentAccounts() }
-                    .buttonStyle(LinkButton())
+                    .buttonStyle(QuietButton(minHeight: 28))
+                    .accessibilityLabel("Check subscription accounts again")
             }
             accountRow(
                 cli: .antigravity,
@@ -154,8 +193,8 @@ struct SubscriptionAccountsSection: View {
                 signingIn: state.chatgptSigningIn,
                 onSignIn: { state.signInToChatGPT() }
             )
-            if state.agentAccounts[.claude]?.signedIn == true {
-                claudeNoteRow
+            if let error = state.cliLoginError, !error.isEmpty {
+                InlineNotice(message: error, onDismiss: { state.cliLoginError = nil })
             }
         }
         .onAppear {
@@ -168,91 +207,58 @@ struct SubscriptionAccountsSection: View {
         let status = state.agentAccounts[cli] ?? .checking
         let isActive = state.provider == providerName
         return HStack(spacing: 8) {
-            statusBadge(status)
             Text(label)
                 .font(T.callout)
                 .foregroundStyle(P.ink)
-            Text(statusText(status))
-                .font(T.caption)
-                .foregroundStyle(status == .signedIn ? P.landed : P.ink3)
+                .lineLimit(1)
+            StatusChip(label: chipLabel(status), tone: chipTone(status))
             Spacer(minLength: 4)
             if status == .signedIn {
                 if isActive {
-                    Text("Active")
-                        .font(T.caption)
-                        .foregroundStyle(P.canopy)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(P.canopySoft))
+                    StatusChip(label: "Active", tone: .active)
                 } else {
                     Button(cli.buttonTitle) {
                         state.useSubscriptionProvider(providerName)
                     }
-                    .buttonStyle(LinkButton())
+                    .buttonStyle(QuietButton(minHeight: 28))
+                    .accessibilityLabel("Use \(label) as the model provider")
                 }
             } else if status == .signedOut || status == .apiKeyOnly || status == .unknown {
                 if signingIn {
-                    HStack(spacing: 4) {
-                        ProgressView().controlSize(.mini)
-                        Text("Signing in").font(T.caption).foregroundStyle(P.ink3)
-                    }
+                    StatusChip(label: "Signing in", tone: .info)
+                        .accessibilityLabel("Signing in to \(label)")
                 } else {
                     Button("Sign in", action: onSignIn)
-                        .buttonStyle(LinkButton())
+                        .buttonStyle(QuietButton(minHeight: 28))
+                        .accessibilityLabel("Sign in to \(label)")
                 }
             } else if status == .missing {
                 Text("Install \(cli.binary)")
                     .font(T.caption)
                     .foregroundStyle(P.ink3)
+                    .accessibilityLabel("\(cli.binary) is not installed")
             }
         }
+        .frame(minHeight: compact ? 32 : 34)
         .padding(.horizontal, compact ? 8 : 0)
-        .padding(.vertical, compact ? 4 : 2)
+        .padding(.vertical, compact ? 2 : 0)
         .background {
             if compact {
-                RoundedRectangle(cornerRadius: 6).fill(P.surfaceSunken)
+                RoundedRectangle(cornerRadius: Theme.Radius.row).fill(P.surfaceSunken)
             }
         }
     }
 
-    private var claudeNoteRow: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "info.circle")
-                .font(.system(size: 11))
-                .foregroundStyle(P.ink3)
-            Text("Claude detected: use an Anthropic API key.")
-                .font(T.caption)
-                .foregroundStyle(P.ink2)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            Button(AgentCLI.claude.buttonTitle, action: onSelectAnthropicKey)
-                .buttonStyle(LinkButton())
-        }
-        .padding(.horizontal, compact ? 8 : 0)
-        .padding(.vertical, compact ? 4 : 2)
-    }
-
-    @ViewBuilder
-    private func statusBadge(_ status: AgentAccount) -> some View {
+    private func chipTone(_ status: AgentAccount) -> StatusChip.Tone {
         switch status {
-        case .checking:
-            ProgressView().controlSize(.mini).frame(width: 12, height: 12)
-        case .signedIn:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(P.landed)
-        case .signedOut, .apiKeyOnly, .unknown, .timedOut:
-            Image(systemName: "circle")
-                .font(.system(size: 11))
-                .foregroundStyle(P.hold)
-        case .missing:
-            Image(systemName: "minus.circle")
-                .font(.system(size: 11))
-                .foregroundStyle(P.ink3)
+        case .checking: return .info
+        case .signedIn: return .success
+        case .signedOut, .apiKeyOnly, .unknown, .timedOut: return .warning
+        case .missing: return .neutral
         }
     }
 
-    private func statusText(_ status: AgentAccount) -> String {
+    private func chipLabel(_ status: AgentAccount) -> String {
         switch status {
         case .checking: return "Checking"
         case .signedIn: return "Signed in"

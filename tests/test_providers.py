@@ -210,3 +210,48 @@ def test_anthropic_rejects_stream_without_message_stop(mock, monkeypatch):
     with pytest.raises(ProviderError, match="ended before message_stop"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_get_decider_wraps_model_provider_specs():
+    d = get_decider("openrouter:google/gemini-2.5-flash", Config())
+    assert d.name == "structured:openrouter:google/gemini-2.5-flash"
+    d_gem = get_decider("gemini:gemini-3.1-flash-lite", Config())
+    assert d_gem.name == "structured:gemini:gemini-3.1-flash-lite"
+    d_agy = get_decider("antigravity:", Config())
+    assert d_agy.name == "structured:antigravity:default"
+    with pytest.raises(ValueError, match="unknown provider vendor 'deepseek'"):
+        get_decider("deepseek:deepseek-chat", Config())
+    with pytest.raises(ValueError, match="unknown decider 'not-a-decider'"):
+        get_decider("not-a-decider:x", Config())
+
+
+def test_app_providers_and_serve_notes_decider_validation():
+    from freefall.cli import APP_PROVIDERS, serve_notes
+    from freefall.config import ConfigError
+
+    assert APP_PROVIDERS["gemini computer use"] == "gemini"
+    assert APP_PROVIDERS["chatgpt plan"] == "chatgpt"
+    assert APP_PROVIDERS["antigravity"] == "antigravity"
+    with pytest.raises(ConfigError, match="invalid decider"):
+        serve_notes(Config(decider="not-a-decider:x"))
+
+
+def test_antigravity_provider_smoke(tmp_path):
+    import os
+    import sys
+
+    if sys.platform == "win32":
+        pytest.skip("POSIX fake agy script")
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text(
+        f"""#!{sys.executable}
+import json, sys
+sys.stdin.read()
+print(json.dumps({{"event": "assistant", "delta": "wait 1\\n"}}))
+print(json.dumps({{"event": "result", "result": {{"response": "wait 1\\n", "usage": {{"input_tokens": 2, "output_tokens": 1}}}}}}))
+"""
+    )
+    os.chmod(fake_agy, 0o755)
+    p = get_provider("antigravity:gemini-4-hydrogen", Config(agy_bin=str(fake_agy)))
+    assert "".join(collect(p, images=())) == "wait 1\n"
+    assert p.timing.input_tokens == 2 and p.timing.output_tokens == 1

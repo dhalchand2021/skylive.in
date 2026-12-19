@@ -166,7 +166,7 @@ struct HistoryView: View {
                 }
                 .frame(width: width, height: 10, alignment: .leading)
                 if let waited = s.waitedMs, waited > 0 {
-                    Text(String(format: "waited %.1f s for you", waited / 1000)).font(.system(size: 9.5)).foregroundStyle(P.hold)
+                    Text(String(format: "waited %.1f s for you", waited / 1000)).font(.system(size: 9.5)).foregroundStyle(P.holdText)
                 }
             }
             .help(zip(Self.clockNames, values).map { "\($0) \(Int($1)) ms" }.joined(separator: "  "))

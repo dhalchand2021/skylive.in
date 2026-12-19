@@ -26,6 +26,33 @@ import Testing
         #expect(Disclosure.list(["A", "B"]) == "A and B")
     }
 
+    @Test func recipientsIncludeGrounderAndDeciderProviders() {
+        #expect(Disclosure.recipients(
+            provider: "Local",
+            liveProvider: nil,
+            openAIKey: false,
+            grounderProvider: "openrouter:qwen/qwen2.5-vl-72b-instruct",
+            deciderProvider: "anthropic:claude-haiku-5-5"
+        ) == ["OpenRouter", "Anthropic"])
+
+        // Deduplicates against planner and ignores local or blank entries.
+        #expect(Disclosure.recipients(
+            provider: "OpenAI",
+            liveProvider: nil,
+            openAIKey: false,
+            grounderProvider: "openai:gpt-6-luna",
+            deciderProvider: "ollama:qwen2.5vl:7b"
+        ) == ["OpenAI"])
+
+        #expect(Disclosure.recipients(
+            provider: "Local",
+            liveProvider: nil,
+            openAIKey: false,
+            grounderProvider: "Gemini Computer Use",
+            deciderProvider: "   "
+        ) == ["Google"])
+    }
+
     /// The Live model's company is named only while Live is on: the Local model
     /// with Live off must not say the screen goes to Google.
     @Test func firstRunNamesTheLiveModelOnlyWhileLiveIsOn() {

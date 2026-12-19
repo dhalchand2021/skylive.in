@@ -505,6 +505,25 @@ def test_stopping_mid_turn_interrupts_codex():
     assert any(m.get("method") == "turn/interrupt" for m in t.sent)
 
 
+def test_retry_increments_attempt_and_resets_delta_offset():
+    """A retryable error advances `attempt` and resets the delta offset."""
+    async def turn(t):
+        await t.from_codex.put({"id": 1, **note("item/tool/call", callId="c1", tool="freefall_commands",
+                                                arguments={"lines": ["wait 1"]})})
+        await t.from_codex.put(note("error", willRetry=True, error={"message": "transient"}))
+        await t.from_codex.put({"id": 2, **note("item/tool/call", callId="c2", tool="freefall_commands",
+                                                arguments={"lines": ["wait 2"]})})
+        await t.from_codex.put(note("turn/completed", turn={"id": "t1", "status": "completed"}))
+
+    async def consume(p):
+        return [chunk async for chunk in p.stream(MSGS)]
+
+    chunks, _ = run_memory(turn, consume)
+    assert len(chunks) == 2
+    assert (chunks[0].attempt, chunks[0].offset, str(chunks[0])) == (0, 0, "wait 1\n")
+    assert (chunks[1].attempt, chunks[1].offset, str(chunks[1])) == (1, 0, "wait 2\n")
+
+
 # ---------------------------------------------------------------- the stub process
 def test_stub_process_round_trip_is_locked_down_on_the_wire(codex):
     p = provider_for(codex)

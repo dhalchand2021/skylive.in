@@ -37,7 +37,7 @@ public enum BrainLaunch {
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: AntigravityPlan.providerName, vendor: "antigravity", keyAccount: nil,
-                 defaultModel: "gemini-4-hydrogen-low", keyHint: "Uses your Antigravity CLI (agy login), no API key"),
+                 defaultModel: "gemini-helium-low", keyHint: "Uses your Antigravity CLI (agy login), no API key"),
     ]
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
@@ -53,7 +53,7 @@ public enum BrainLaunch {
     /// in the Keychain.
     public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
-        let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini-duplex": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
+        let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
                        "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []
@@ -94,9 +94,9 @@ public enum BrainLaunch {
     /// in the app are not pushed to it.
     public static func externalBrainNote(brainURL: String, provider name: String, keySaved: Bool) -> String {
         let p = provider(named: name)
-        var note = "Using the brain already running at \(brainURL)."
-        if let account = p.keyAccount, keySaved {
-            note += " Your \(p.name) key is saved in Freefall, but this brain was started outside the app and uses its own environment (\(account))."
+        var note = "Using a local service that is already running."
+        if p.keyAccount != nil, keySaved {
+            note += " Your \(p.name) key is saved in Freefall, but this service was started outside the app and uses its own keys."
         }
         return note
     }

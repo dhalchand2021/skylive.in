@@ -30,12 +30,11 @@ make app                      # Python brain in .venv + Freefall.app, one comman
 open app/build/Freefall.app
 ```
 
-The app starts its own brain. Onboarding asks for three permissions, lets you pick a model and paste its key (saved in your login Keychain), tells you plainly what it will send and to whom (see [What leaves your computer](#what-leaves-your-computer)), then runs a **dry run**: Freefall plans steps on your real screen and shows where it would act, and clicks nothing. No key yet? Pick **Demo**, a scripted model that needs no key and no network.
+The app starts its own brain. Onboarding asks for three permissions, lets you pick a model and paste its key (saved in your login Keychain), tells you plainly what it will send and to whom (see [What leaves your computer](#what-leaves-your-computer)), then runs a **dry run**: Freefall plans steps on your real screen and shows where it would act, and clicks nothing. No API key yet? Use your ChatGPT plan, Antigravity subscription, or a local model through Ollama.
 
 Terminal only, no app:
 
 ```bash
-make demo                     # scripted dry run, no key needed
 make doctor                   # what is missing, and how to fix it, in plain words
 ```
 
@@ -143,7 +142,7 @@ Live mode is a preview. Results with real models are still being measured, and t
     <source media="(prefers-color-scheme: light)" srcset="assets/freefall-app-popover-light.png">
     <img src="assets/freefall-app-popover-light.png" alt="The Freefall menu-bar popover: a field to ask Freefall to do something with a Control-Space hint, the Dry-run, Background and Drive mode switch, and a running task, Search for Jev, with its finished steps, a Press Search step waiting 3 seconds, and a Stop button." width="360">
   </picture>
-  <img src="assets/freefall-app-onboarding-light.png" alt="Freefall onboarding, step 4 of 6: Pick a model, with a provider menu, the model name, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
+  <img src="assets/freefall-app-onboarding-light.png" alt="Freefall onboarding, step 4 of 6: Pick a model, with a provider menu, the model name, and a field to paste the key into the Keychain." width="440">
 </p>
 
 Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
@@ -360,7 +359,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 ## FAQ
 
-**Do I need an API key?** Not to try it: the Demo model is scripted and runs offline, and a local model through Ollama needs no key. For real work, one OpenRouter key gives you most models; OpenAI, Anthropic and Gemini keys work directly.
+**Do I need an API key?** No: a local model through Ollama, your ChatGPT plan, or your Antigravity subscription needs no API key. For direct API access, one OpenRouter key gives you most models; OpenAI, Anthropic and Gemini keys work directly.
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
 

@@ -160,6 +160,7 @@ public final class ClientSession {
             guard let self, m.kind == .voice, self.config.speakLive, !self.stopped else { return }
             self.voice.play(m.payload)
         }
+        connection.onLog = { [weak self] m in self?.events.log(m) }
         connection.onClose = { [weak self] why in
             self?.events.disconnected(why)
             self?.close()
@@ -199,6 +200,7 @@ public final class ClientSession {
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
+        connection.onLog = nil
         halt(nack: nil)
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
@@ -457,9 +459,15 @@ public final class ClientSession {
     func handle(_ env: Envelope) {
         switch env.type {
         case EventType.sessionCreated:
-            if let c = try? env.payload(SessionCreated.self) {
+            do {
+                let c = try env.payload(SessionCreated.self)
                 sessionID = c.session
                 events.connected(c)
+            } catch {
+                let message = "Could not start session: invalid handshake (\(error.localizedDescription))"
+                events.log(message)
+                close()
+                events.disconnected(message)
             }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {

@@ -1,14 +1,17 @@
 import Foundation
 import FreefallCore
+import os
 
 /// One WebSocket to the brain (`/v1/session`). Text frames are JSON
 /// envelopes, binary frames are media. Callbacks arrive on the main queue.
 public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
+    private static let logger = Logger(subsystem: "ai.freefall", category: "BrainConnection")
     public let url: URL
     public var onEvent: ((Envelope) -> Void)?
     public var onMedia: ((MediaFrame) -> Void)?
     public var onOpen: (() -> Void)?
     public var onClose: ((String) -> Void)?
+    public var onLog: ((String) -> Void)?
     var task: URLSessionWebSocketTask?
     private var session: URLSession?
     private var pingTimer: Timer?
@@ -23,6 +26,12 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 
     deinit {
         session?.invalidateAndCancel()
+    }
+
+    private func logError(_ message: String) {
+        Self.logger.error("\(message, privacy: .public)")
+        guard let onLog else { return }
+        DispatchQueue.main.async { onLog(message) }
     }
 
     public func connect() {
@@ -54,6 +63,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         onMedia = nil
         onOpen = nil
         onClose = nil
+        onLog = nil
         stopPingTimer()
         t?.cancel(with: .normalClosure, reason: nil)
         s?.invalidateAndCancel()
@@ -61,10 +71,20 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 
     public func send(_ env: Envelope) {
         let t = lock.withLock { _closed ? nil : task }
-        guard let t, let text = try? env.encoded() else { return }
+        guard let t else { return }
+        let text: String
+        do {
+            text = try env.encoded()
+        } catch {
+            logError("encode envelope failed (\(env.type)): \(error.localizedDescription)")
+            return
+        }
         sentEvents += 1
         t.send(.string(text)) { [weak self] err in
-            if let err { self?.closed("send failed: \(err.localizedDescription)") }
+            if let err {
+                self?.logError("send failed (\(env.type)): \(err.localizedDescription)")
+                self?.closed("send failed: \(err.localizedDescription)")
+            }
         }
     }
 
@@ -73,7 +93,10 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         guard let t else { return }
         sentFrames += 1
         t.send(.data(media.encoded())) { [weak self] err in
-            if let err { self?.closed("send failed: \(err.localizedDescription)") }
+            if let err {
+                self?.logError("send media failed: \(err.localizedDescription)")
+                self?.closed("send failed: \(err.localizedDescription)")
+            }
         }
     }
 
@@ -85,10 +108,23 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
             case .failure(let e):
                 self.closed(e.localizedDescription)
             case .success(let msg):
-                if case .string(let s) = msg, let env = try? Envelope.decode(s) {
-                    DispatchQueue.main.async { self.onEvent?(env) }
-                } else if case .data(let d) = msg, let m = try? MediaFrame.decode(d) {
-                    DispatchQueue.main.async { self.onMedia?(m) }
+                switch msg {
+                case .string(let s):
+                    do {
+                        let env = try Envelope.decode(s)
+                        DispatchQueue.main.async { self.onEvent?(env) }
+                    } catch {
+                        self.logError("decode envelope failed: \(error.localizedDescription)")
+                    }
+                case .data(let d):
+                    do {
+                        let m = try MediaFrame.decode(d)
+                        DispatchQueue.main.async { self.onMedia?(m) }
+                    } catch {
+                        self.logError("decode media frame failed: \(error.localizedDescription)")
+                    }
+                @unknown default:
+                    self.logError("received unknown websocket message kind")
                 }
                 self.receive()
             }

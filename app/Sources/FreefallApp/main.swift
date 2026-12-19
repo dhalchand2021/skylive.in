@@ -83,8 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             .receive(on: RunLoop.main)
             .sink { on in bar.setVisibleToCapture(on) }
             .store(in: &dockObservers)
-        indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
-            .combineLatest(state.$label, state.$listening)
+        indicatorObserver = state.objectWillChange
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
@@ -98,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
                         down: { [weak self] in self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
         if !state.onboarded { show("onboarding") } else { state.connect() }
+        refreshIndicator()
     }
 
     func applicationWillTerminate(_ n: Notification) {
@@ -116,12 +116,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         item.length = NSStatusItem.squareLength
         b.title = ""
         b.imagePosition = .imageOnly
-        if state.status == .connected {
+        switch state.readiness {
+        case .ready:
             b.toolTip = "\(state.sendingText). Hold \(Freefall.talkShortcut) to talk."
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
-        } else {
-            b.toolTip = "Freefall: hold \(Freefall.talkShortcut) to talk. Not sending anything."
-            b.setAccessibilityLabel("Freefall\(word)")
+        case .paused:
+            b.toolTip = "Freefall is paused. Hold \(Freefall.talkShortcut) to talk."
+            b.setAccessibilityLabel("Freefall\(word), paused")
+        case .starting:
+            b.toolTip = "Freefall is starting. Hold \(Freefall.talkShortcut) to talk."
+            b.setAccessibilityLabel("Freefall\(word), starting")
+        case .reconnecting(let attempt):
+            b.toolTip = "Freefall is reconnecting, attempt \(attempt) of 3."
+            b.setAccessibilityLabel("Freefall\(word), reconnecting, attempt \(attempt)")
+        case .needsSetup(let sharingOnly):
+            b.toolTip = sharingOnly ? "Review what Freefall sends." : "Finish setup to start Freefall."
+            b.setAccessibilityLabel("Freefall\(word), \(sharingOnly ? "sharing review needed" : "setup needed")")
+        case .needsPermission(let kind, _):
+            b.toolTip = "Freefall needs \(kind) permission. Open Freefall to fix it."
+            b.setAccessibilityLabel("Freefall\(word), \(kind) permission needed")
+        case .needsKey(let provider):
+            b.toolTip = "Freefall needs an API key for \(provider)."
+            b.setAccessibilityLabel("Freefall\(word), \(provider) key needed")
+        case .stopped(let title, let detail, _, _):
+            b.toolTip = "\(title). \(detail) Hold \(Freefall.talkShortcut) to talk."
+            b.setAccessibilityLabel("Freefall\(word), \(title). \(detail)")
         }
     }
 
@@ -136,11 +155,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         if let existing = windows[name] {
             w = existing
         } else {
-            let created = AppWindows.make(name, state: state) { [weak self] in
+            let created = AppWindows.make(name, state: state, onboardingDone: { [weak self] in
                 if name == "onboarding" { self?.state.onboardingVisible = false }
                 self?.windows[name]?.close()
                 if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
-            }
+            }, openOnboarding: { [weak self] in self?.show("onboarding") })
             created.isReleasedWhenClosed = false
             created.center()
             windows[name] = created
@@ -164,7 +183,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 }
 
 enum AppWindows {
-    static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {}) -> NSWindow {
+    static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {},
+                     openOnboarding: @escaping () -> Void = {}) -> NSWindow {
         let view: AnyView
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
         var title = "Freefall"
@@ -173,7 +193,7 @@ enum AppWindows {
             view = AnyView(OnboardingView(state: state, finish: onboardingDone))
             style.insert(.fullSizeContentView)
         case "settings":
-            view = AnyView(SettingsView(state: state))
+            view = AnyView(SettingsView(state: state, openOnboarding: openOnboarding))
             title = "Settings"
             style.insert(.fullSizeContentView)
         case "history":

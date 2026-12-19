@@ -21,6 +21,7 @@ struct SettingsView: View {
     }
 
     @ObservedObject var state: AppState
+    var openOnboarding: () -> Void = {}
     @State var pane: Pane? = .general
     @StateObject var mic = MicrophonePermission()
 
@@ -73,6 +74,7 @@ struct SettingsView: View {
                         Spacer()
                         Text("Careful").font(T.caption).foregroundStyle(P.ink3)
                         Slider(value: $state.speed, in: 0...1, step: 0.5).frame(width: 150)
+                            .accessibilityLabel("Speed")
                         Text("Fast").font(T.caption).foregroundStyle(P.ink3)
                     }
                     Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
@@ -83,8 +85,6 @@ struct SettingsView: View {
                 Toggle("Show floating Dock bar", isOn: $state.showDockBar)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
             }
-            safetySection
-            brainSection
         }
     }
 
@@ -111,60 +111,95 @@ struct SettingsView: View {
                     ForEach(PointerTolerance.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
+                .accessibilityLabel("Pointer tolerance")
                 Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }
 
-    var brainSection: some View {
-        Section(header: FormHeader("Brain")) {
-            LabeledContent("Brain") {
-                HStack(spacing: 8) {
-                    statusDot
-                    TextField("", text: $state.brainURL).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
-                    if case .unreachable = state.status { Button("Retry") { state.connect() } }
-                }
+    // MARK: - Service (Models pane)
+
+    private var connectButtonTitle: String? {
+        switch state.status {
+        case .off: return "Connect"
+        case .unreachable: return "Try again"
+        default: return nil
+        }
+    }
+
+    var serviceSection: some View {
+        Section(header: FormHeader("Service")) {
+            if let info = state.readiness.bannerInfo {
+                let duplicateConnect = connectButtonTitle != nil && info.action == .retry
+                let action = duplicateConnect ? nil : serviceAction(info.action)
+                StatusBanner(title: info.title, detail: info.detail, diagnostic: info.diagnostic,
+                             style: info.style,
+                             actionTitle: action == nil ? nil : info.actionTitle,
+                             action: action)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
             }
-            if let note = state.brainNote {
-                Text(note).font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
+            if let err = state.lastError, !err.isEmpty {
+                InlineNotice(message: err, onDismiss: { state.dismissError() })
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            }
+            LabeledContent("Connection") {
+                HStack(spacing: 8) {
+                    StatusChip(label: state.readiness.chipLabel, tone: state.readiness.chipTone)
+                    if let title = connectButtonTitle {
+                        Button(title) { state.connect() }
+                            .buttonStyle(QuietButton(minHeight: 32))
+                            .accessibilityLabel(title == "Try again" ? "Try connecting again" : "Connect to the local service")
+                    }
+                }
             }
             Toggle(isOn: $state.autoStartBrain) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Start the brain automatically")
-                    Text("When nothing answers at a local brain URL, Freefall starts one with your model and keys.")
-                        .font(T.callout).foregroundStyle(P.ink2)
+                    Text("Start the local helper automatically")
+                    Text("Freefall starts a helper on this Mac when nothing answers.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             LabeledContent("Provider and model") {
                 HStack {
-                    Picker("", selection: Binding(get: { state.provider }, set: { name in
+                    Picker("Provider", selection: Binding(get: { state.provider }, set: { name in
                         state.provider = name
                         state.model = BrainLaunch.provider(named: name).defaultModel
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
-                    ModelSelectorButton(provider: state.provider, model: $state.model) {
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+                    .accessibilityLabel("Provider")
+                    ModelSelectorButton(provider: state.provider, model: $state.model, label: "Model") {
                         state.brainSettingsChanged()
                     }
                     .frame(minWidth: 230)
                 }
             }
+            DisclosureGroup("Details") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Service address").font(T.caption).foregroundStyle(P.ink2)
+                    TextField("Service address", text: $state.brainURL)
+                        .font(T.mono)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Service address")
+                    Text("The local address Freefall connects to on this Mac. Change it only if you run the service yourself somewhere else.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 4)
+            }
         }
     }
 
-    var statusDot: some View {
-        let (text, color): (String, Color) = {
-            switch state.status {
-            case .connected: return ("Connected", P.landed)
-            case .connecting: return ("Connecting", P.hold)
-            case .unreachable: return ("Not reachable", P.cutaway)
-            case .off: return ("Not connected", P.ink3)
-            }
-        }()
-        return HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(text).font(T.caption).foregroundStyle(P.ink2)
+    private func serviceAction(_ action: ReadinessAction?) -> (() -> Void)? {
+        guard let action else { return nil }
+        switch action {
+        case .finishSetup: return openOnboarding
+        case .reviewSharing: return { state.connect() }
+        case .openPermission(let pane): return { PermissionsModel.open(pane) }
+        case .retry: return { state.connect() }
+        case .openSettings, .openModels: return nil
         }
     }
 
@@ -173,15 +208,10 @@ struct SettingsView: View {
 
     var models: some View {
         Form {
-            brainSection
+            serviceSection
             Section(header: FormHeader("Subscription accounts")) {
-                SubscriptionAccountsSection(state: state, title: "Signed in on this Mac", compact: false) {
-                    keyAccount = "ANTHROPIC_API_KEY"
-                    state.provider = "Anthropic"
-                    state.model = BrainLaunch.provider(named: "Anthropic").defaultModel
-                    state.brainSettingsChanged()
-                }
-                Text("Use your Antigravity (agy) or ChatGPT (codex) CLI subscription without pasting an API key. Freefall only runs the CLI and never reads its credential files.")
+                SubscriptionAccountsSection(state: state, title: "Signed in on this Mac", compact: false)
+                Text("Use an Antigravity or ChatGPT subscription you already signed in with. No API key needed; Freefall only runs the CLI.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Action models")) {
@@ -202,29 +232,55 @@ struct SettingsView: View {
             }
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
-                    ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
+                    ForEach(BrainLaunch.keyAccounts, id: \.self) { account in
+                        Text(Self.keyName(account)).tag(account)
+                    }
                 }
+                .accessibilityLabel("API key provider")
                 .onChange(of: keyAccount) { _, _ in
                     keyDraft = KeychainDraft()
                 }
                 if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
                     LabeledContent("Saved in Keychain") {
                         Button("Replace") { keyDraft.beginReplacement() }
+                            .buttonStyle(QuietButton(minHeight: 32))
+                            .accessibilityLabel("Replace saved API key")
                     }
                 } else {
                     HStack {
                         SecureField("Paste the key", text: $keyDraft.value)
+                            .accessibilityLabel("API key value")
                         Button("Save") {
                             if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
                                 state.brainSettingsChanged()
                             }
-                        }.disabled(!keyDraft.canSave)
+                        }
+                        .buttonStyle(SecondaryButton(minHeight: 32))
+                        .disabled(!keyDraft.canSave)
                     }
                 }
-                if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                if keyDraft.saveFailed {
+                    InlineNotice(message: "Could not save to Keychain. Try again.")
+                }
+                Text("Keys stay in your login Keychain. Freefall only hands them to the local helper it starts on this Mac, never over the network or to files.")
                     .font(T.callout).foregroundStyle(P.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup("Details") {
+                    Text("Freefall passes the selected model's key, the Live model's key when used, and the OpenAI key for voice and safety checks to its local helper for that process only. A service you start yourself uses its own settings. Saving a key or changing the model restarts that helper.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+        }
+    }
+
+    static func keyName(_ account: String) -> String {
+        switch account {
+        case "OPENAI_API_KEY": return "OpenAI"
+        case "OPENROUTER_API_KEY": return "OpenRouter"
+        case "ANTHROPIC_API_KEY": return "Anthropic"
+        case "GEMINI_API_KEY": return "Gemini"
+        default: return account.replacingOccurrences(of: "_API_KEY", with: "")
         }
     }
 
@@ -232,7 +288,7 @@ struct SettingsView: View {
                         extraOptions: [String], fallbackNote: (String) -> String) -> some View {
         LabeledContent(title) {
             HStack {
-                Picker("", selection: Binding(get: { provider.wrappedValue }, set: { name in
+                Picker("\(title) provider", selection: Binding(get: { provider.wrappedValue }, set: { name in
                     provider.wrappedValue = name
                     model.wrappedValue = extraOptions.contains(name) ? "" : BrainLaunch.provider(named: name).defaultModel
                     state.brainSettingsChanged()
@@ -240,9 +296,11 @@ struct SettingsView: View {
                     ForEach(extraOptions, id: \.self) { Text($0).tag($0) }
                     ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                 }
-                .labelsHidden().frame(width: 120)
+                .labelsHidden()
+                .frame(width: 120)
+                .accessibilityLabel("\(title) provider")
                 if !extraOptions.contains(provider.wrappedValue) {
-                    ModelSelectorButton(provider: provider.wrappedValue, model: model) {
+                    ModelSelectorButton(provider: provider.wrappedValue, model: model, label: "\(title) model") {
                         state.brainSettingsChanged()
                     }
                     .frame(minWidth: 220)
@@ -262,17 +320,20 @@ struct SettingsView: View {
                     Text("Whole screen").tag(CaptureMode.screen)
                     Text("Private mode: one app").tag(CaptureMode.app)
                 }
+                .accessibilityLabel("What to share")
                 if state.captureMode == .app {
                     Picker("App to share", selection: $state.privateApp) {
                         Text("Pick an app").tag("")
                         ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
+                    .accessibilityLabel("App to share in Private mode")
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen
-                     ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
+                     ? "While Freefall runs, the display, your voice and the active app's text go to the model."
                      : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
                     .font(T.callout).foregroundStyle(P.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
@@ -308,8 +369,12 @@ struct SettingsView: View {
     func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {
         LabeledContent(name) {
             HStack {
-                Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
+                Image(systemName: ok ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(ok ? P.landedText : P.ink3)
+                    .accessibilityHidden(true)
                 Button(button, action: action)
+                    .buttonStyle(QuietButton(minHeight: 32))
+                    .accessibilityLabel(button == "Allow" ? "Allow \(name) access" : "Open \(name) settings")
             }
         }
     }
@@ -328,7 +393,6 @@ struct SettingsView: View {
         Form {
             Section(header: FormHeader("Voice")) {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
-                LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Spoken replies")) {
@@ -353,6 +417,7 @@ struct SettingsView: View {
                     Spacer()
                     Text("Slow").font(T.caption).foregroundStyle(P.ink3)
                     Slider(value: $state.voiceRate, in: 0...1).frame(width: 150)
+                        .accessibilityLabel("Voice rate")
                     Text("Fast").font(T.caption).foregroundStyle(P.ink3)
                 }
                 .disabled(!state.voiceOn)
@@ -360,7 +425,7 @@ struct SettingsView: View {
                      ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
                      : (KeychainStore.has(account: "OPENAI_API_KEY")
                         ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
-                        : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
+                        : "Needs an OpenAI key in Models. Until then replies are spoken on this Mac."))
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Live mode")) {
@@ -368,7 +433,7 @@ struct SettingsView: View {
                     Text("Gemini Live (gemini-4-live)").tag("gemini-live:gemini-4-live")
                     Text("OpenAI Realtime (gpt-realtime-2.1)").tag("openai-realtime:gpt-realtime-2.1")
                 }
-                Text("Live mode uses a direct Gemini or OpenAI realtime key (GEMINI_API_KEY or OPENAI_API_KEY). Regular typed and push-to-talk tasks use your provider in Models (including OpenRouter).")
+                Text("Live mode needs a Gemini or OpenAI key in Models. Other tasks use the provider you picked in Models.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }

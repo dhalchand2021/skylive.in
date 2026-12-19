@@ -39,6 +39,7 @@ final class OpenRouterCatalogStore: ObservableObject {
 struct ModelSelectorButton: View {
     let provider: String
     @Binding var model: String
+    var label: String = "Model"
     var onSelect: () -> Void = {}
 
     @ObservedObject private var catalog = OpenRouterCatalogStore.shared
@@ -113,7 +114,9 @@ struct ModelSelectorButton: View {
         }
         .buttonStyle(.plain)
         .help("Choose or search models")
+        .accessibilityLabel(label)
         .accessibilityValue(displayModel)
+        .accessibilityHint("Choose or search models")
         .popover(isPresented: $open, arrowEdge: .bottom) {
             popoverBody
         }
@@ -131,25 +134,22 @@ struct ModelSelectorButton: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
                     .foregroundStyle(P.ink3)
+                    .accessibilityHidden(true)
                 TextField(searchPlaceholder, text: $query)
                     .textFieldStyle(.plain)
                     .font(T.body)
                     .foregroundStyle(P.ink)
                     .focused($searchFocused)
+                    .accessibilityLabel("Search models")
                     .onSubmit { submitSearch() }
                 if !query.isEmpty {
-                    Button { query = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(P.ink3)
-                            .frame(width: 24, height: 24)
-                            .contentShape(Circle())
+                    IconButton(symbol: "xmark.circle.fill", label: "Clear search", tint: P.ink3) {
+                        query = ""
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, 10)
+            .padding(.trailing, 4)
             .frame(height: 36)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(P.hairline, lineWidth: 0.5))
@@ -164,29 +164,23 @@ struct ModelSelectorButton: View {
                     Spacer()
                     if catalog.loading {
                         ProgressView().controlSize(.mini)
+                            .frame(width: 32, height: 32)
+                            .accessibilityLabel("Loading models")
                     } else {
-                        Button { catalog.loadIfNeeded(force: true) } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(P.ink2)
-                                .frame(width: 28, height: 28)
-                                .contentShape(Circle())
+                        IconButton(symbol: "arrow.clockwise", label: "Refresh OpenRouter models") {
+                            catalog.loadIfNeeded(force: true)
                         }
-                        .buttonStyle(.plain)
-                        .help("Refresh OpenRouter models")
-                        .accessibilityLabel("Refresh OpenRouter models")
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
 
                 if let err = catalog.error {
-                    Text(err)
-                        .font(T.caption)
-                        .foregroundStyle(P.ink2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 6)
+                    InlineNotice(message: err, actionTitle: "Try again", action: {
+                        catalog.loadIfNeeded(force: true)
+                    })
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
                 }
             }
 
@@ -215,7 +209,8 @@ struct ModelSelectorButton: View {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.turn.down.left")
                             .font(.system(size: 11))
-                            .foregroundStyle(P.canopy)
+                            .foregroundStyle(P.canopyText)
+                            .accessibilityHidden(true)
                         Text("Use custom ID: \(trimmedQuery)")
                             .font(T.mono)
                             .foregroundStyle(P.ink)
@@ -243,14 +238,16 @@ struct ModelSelectorButton: View {
         Button(action: action) {
             Text(title)
                 .font(T.label)
-                .foregroundStyle(active ? P.canopy : P.ink2)
+                .foregroundStyle(active ? P.canopyText : P.ink2)
                 .padding(.horizontal, 10)
-                .frame(height: 28)
+                .frame(height: 32)
                 .background(Capsule().fill(active ? P.canopySoft : P.surfaceSunken))
                 .overlay(Capsule().stroke(active ? P.canopy.opacity(0.45) : P.hairline, lineWidth: 0.5))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func modelRow(_ option: ModelOption) -> some View {
@@ -266,7 +263,7 @@ struct ModelSelectorButton: View {
                         if isOpenRouter && !visionOnly && option.supportsVision {
                             Text("Vision")
                                 .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(P.canopy)
+                                .foregroundStyle(P.canopyText)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Capsule().fill(P.canopySoft))
@@ -288,16 +285,20 @@ struct ModelSelectorButton: View {
                 if selected {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(P.canopy)
+                        .foregroundStyle(P.canopyText)
+                        .accessibilityHidden(true)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 7).fill(selected ? P.canopySoft : Color.clear))
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.row).fill(selected ? P.canopySoft : Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(option.displayName)
+        .accessibilityValue(option.id)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func select(_ id: String) {

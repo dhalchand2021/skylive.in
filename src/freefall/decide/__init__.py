@@ -14,7 +14,7 @@ from __future__ import annotations
 import importlib
 
 from ..config import Config, split_spec
-from ..providers import instantiate
+from ..providers import VENDORS, instantiate
 from .base import Answer, Decider, Question
 
 __all__ = ["get_decider", "Answer", "Decider", "Question", "DECIDERS"]
@@ -33,10 +33,19 @@ DECIDERS: dict[str, str] = {
 }
 
 
+MODEL_DECIDER_WRAPPERS: frozenset[str] = frozenset(VENDORS) | {"deepseek"}
+
+
 def get_decider(spec: str, config: Config | None = None) -> Decider:
     config = config or Config()
     kind, rest = split_spec(spec)
     mod_name = DECIDERS.get(kind)
+    if kind == "openai" and rest and rest != "gpt-6-luna":
+        mod_name = "structured"
+        rest = spec
+    elif mod_name is None and kind in MODEL_DECIDER_WRAPPERS:
+        mod_name = "structured"
+        rest = spec
     if mod_name is None:
         raise ValueError(f"unknown decider {kind!r}; known: {', '.join(sorted(DECIDERS))}")
     try:

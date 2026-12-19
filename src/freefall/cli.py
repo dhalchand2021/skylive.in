@@ -208,8 +208,16 @@ KEY_ENV_FOR = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "ge
 # login Keychain (service ai.freefall.app, account = env var name) and reach
 # only the brain the app starts, as that process's environment.
 APP_ID = "ai.freefall.app"
-APP_PROVIDERS = {"openrouter": "openrouter", "openai": "openai", "anthropic": "anthropic", "gemini": "gemini",
-                 "local": "ollama"}
+APP_PROVIDERS = {
+    "openrouter": "openrouter",
+    "openai": "openai",
+    "anthropic": "anthropic",
+    "gemini": "gemini",
+    "gemini computer use": "gemini",
+    "chatgpt plan": "chatgpt",
+    "antigravity": "antigravity",
+    "local": "ollama",
+}
 # Set by Freefall.app on the brain it starts: the key env var names it supplied
 # from the Keychain (names only, never values). Present = the app started us.
 APP_KEYS_ENV = "FREEFALL_APP_KEYS"
@@ -882,7 +890,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
+    from .decide import get_decider
+
     notes = []
+    try:
+        get_decider(cfg.decider, cfg)
+    except ValueError as exc:
+        raise ConfigError(f"invalid decider {cfg.decider!r}: {exc}") from exc
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"

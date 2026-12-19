@@ -82,6 +82,21 @@ enum TaskBook {
 
 enum ConnectionStatus: Equatable { case off, connecting, connected, unreachable(String) }
 
+/// The single readiness model every view reads from.
+struct ReadinessInputs: Equatable {
+    var onboarded: Bool = false
+    var disclosureAccepted: Bool = false
+    var provider: String = "OpenAI"
+    var missingKey: String? = nil
+    var status: ConnectionStatus = .off
+    var isReconnecting: Bool = false
+    var reconnectAttempts: Int = 0
+    var brainNote: String? = nil
+    var lastError: String? = nil
+    var lastDiagnostic: String? = nil
+    var label: BuddyState = .idle
+}
+
 /// The brain uses Listening between tasks even when the client microphone is closed.
 struct MenuBarActivity {
     let label: BuddyState
@@ -115,10 +130,15 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
-            if mode != oldValue, let active = session {
+            guard mode != oldValue else { return }
+            if let active = session {
                 cancelReconnect()
                 active.close()
                 session = nil
+            }
+            if onboarded && disclosureAccepted {
+                connect()
+            } else if status != .off {
                 status = .off
             }
         }
@@ -219,9 +239,19 @@ final class AppState: ObservableObject {
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
+    /// The latest plain-English error shown in an inline notice, and the raw
+    /// technical text behind it (for the Details disclosure).
+    @Published var lastError: String?
+    @Published var lastDiagnostic: String?
+    /// A problem launching an interactive CLI sign-in (missing CLI, Terminal
+    /// could not open), shown in the subscription accounts list.
+    @Published var cliLoginError: String?
+    /// True while a reconnect is waiting or being attempted.
+    @Published var isReconnecting = false
+    @Published var reconnectAttempt = 0
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
-    /// Detected local CLI subscription accounts (Antigravity, Codex/ChatGPT, Claude).
+    /// Detected local CLI subscription accounts (Antigravity, Codex/ChatGPT).
     @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
     /// True while an interactive CLI login (`agy login` / `codex login`) is in progress.
     @Published var antigravitySigningIn = false
@@ -231,7 +261,18 @@ final class AppState: ObservableObject {
 
     enum DryRunState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
 
-    let defaults = UserDefaults.standard
+    enum Readiness: Equatable {
+        case needsSetup(sharingOnly: Bool)
+        case needsPermission(kind: String, detail: String)
+        case needsKey(provider: String)
+        case starting
+        case ready
+        case reconnecting(attempt: Int)
+        case stopped(title: String, detail: String, diagnostic: String?, action: ConnectionCopy.ActionHint)
+        case paused
+    }
+
+    let defaults: UserDefaults
     let overlay = OverlayController()
     let brain = BrainProcess()
     var pendingText: [String] = []
@@ -244,7 +285,6 @@ final class AppState: ObservableObject {
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
     var brainSession: String?
-    private var reconnectAttempt = 0
     private var reconnectWork: DispatchWorkItem?
     private var wakeObserver: NSObjectProtocol?
 
@@ -261,8 +301,9 @@ final class AppState: ObservableObject {
         return (savedProvider ?? "OpenAI", d.string(forKey: "model") ?? "gpt-6-luna")
     }
 
-    init() {
-        let d = UserDefaults.standard
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let d = defaults
         let resolved = Self.resolvedProviderAndModel(in: d)
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
@@ -312,6 +353,7 @@ final class AppState: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                 guard let self, self.status != .connected, self.onboarded, self.disclosureAccepted else { return }
                 self.reconnectAttempt = 0
+                self.isReconnecting = false
                 self.connect()
             }
         }
@@ -332,8 +374,14 @@ final class AppState: ObservableObject {
     /// Live is on), and OpenAI when its key is saved (speech-to-text and the
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL)
+        let grounder: String? = grounderProvider == "Auto" ? nil : grounderSpec
+        let decider: String? = {
+            guard deciderProvider != "Auto", deciderProvider != "Local (offline)" else { return nil }
+            return BrainLaunch.spec(provider: deciderProvider, model: deciderModel)
+        }()
+        return Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+                                      openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
+                                      grounderProvider: grounder, deciderProvider: decider)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -402,10 +450,19 @@ final class AppState: ObservableObject {
         return BrainLaunch.spec(provider: grounderProvider, model: grounderModel)
     }
 
+    /// The decider spec the brain understands. OpenAI has its own decider;
+    /// every other model provider goes through the structured wrapper so
+    /// `get_decider()` never sees an unknown kind.
+    static func deciderSpec(provider: String, model: String) -> String? {
+        if provider == "Auto" { return nil }
+        if provider == "Local (offline)" { return "local" }
+        let spec = BrainLaunch.spec(provider: provider, model: model)
+        if spec == "openai:gpt-6-luna" { return spec }
+        return "structured:\(spec)"
+    }
+
     var deciderSpec: String? {
-        if deciderProvider == "Auto" { return nil }
-        if deciderProvider == "Local (offline)" { return "local" }
-        return BrainLaunch.spec(provider: deciderProvider, model: deciderModel)
+        Self.deciderSpec(provider: deciderProvider, model: deciderModel)
     }
 
     /// Keychain accounts handed to the brain we start, as environment variables
@@ -438,6 +495,59 @@ final class AppState: ObservableObject {
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
     var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
 
+    // MARK: - Unified readiness
+
+    var readinessInputs: ReadinessInputs {
+        ReadinessInputs(onboarded: onboarded,
+                        disclosureAccepted: disclosureAccepted,
+                        provider: provider,
+                        missingKey: missingKey,
+                        status: status,
+                        isReconnecting: isReconnecting,
+                        reconnectAttempts: reconnectAttempt,
+                        brainNote: brainNote,
+                        lastError: lastError,
+                        lastDiagnostic: lastDiagnostic,
+                        label: label)
+    }
+
+    var readiness: Readiness { Self.readiness(readinessInputs) }
+
+    static func readiness(_ i: ReadinessInputs) -> Readiness {
+        if !i.onboarded { return .needsSetup(sharingOnly: false) }
+        if !i.disclosureAccepted { return .needsSetup(sharingOnly: true) }
+        if i.isReconnecting { return .reconnecting(attempt: i.reconnectAttempts) }
+        if i.status != .connected, let missing = i.missingKey, !missing.isEmpty {
+            return .needsKey(provider: BrainLaunch.provider(named: i.provider).name)
+        }
+        switch i.status {
+        case .connected:
+            return i.label == .paused ? .paused : .ready
+        case .connecting:
+            return .starting
+        case .unreachable(let why):
+            if why.lowercased().contains("input monitoring") {
+                let copy = ConnectionCopy.plain(rawError: why)
+                return .needsPermission(kind: "Input Monitoring", detail: copy.detail)
+            }
+            let copy = ConnectionCopy.plain(rawError: why)
+            let diagnostic = i.lastDiagnostic ?? (why.isEmpty ? i.brainNote : why) ?? i.lastError
+            return .stopped(title: copy.title, detail: copy.detail, diagnostic: diagnostic, action: copy.action)
+        case .off:
+            let raw = i.lastDiagnostic ?? i.brainNote ?? i.lastError ?? ""
+            let copy = ConnectionCopy.plain(rawError: raw.isEmpty ? "Not connected" : raw)
+            let diagnostic = i.lastDiagnostic
+                ?? (i.brainNote?.isEmpty == false ? i.brainNote : nil)
+                ?? (i.lastError?.isEmpty == false ? i.lastError : nil)
+            return .stopped(title: copy.title, detail: copy.detail, diagnostic: diagnostic, action: copy.action)
+        }
+    }
+
+    func dismissError() {
+        lastError = nil
+        lastDiagnostic = nil
+    }
+
     // MARK: - Session
 
     private var connectionAttempt = UUID()
@@ -449,9 +559,13 @@ final class AppState: ObservableObject {
 
     private func scheduleReconnect() {
         guard autoStartBrain, reconnectAttempt < 3, disclosureAccepted,
-              BrainLaunch.localEndpoint(brainURL) != nil else { return }
+              BrainLaunch.localEndpoint(brainURL) != nil else {
+            isReconnecting = false
+            return
+        }
         cancelReconnect()
         reconnectAttempt += 1
+        isReconnecting = true
         let delay = pow(2.0, Double(reconnectAttempt - 1))
         let work = DispatchWorkItem { [weak self] in
             guard let self, case .unreachable = self.status else { return }
@@ -464,21 +578,26 @@ final class AppState: ObservableObject {
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
         cancelReconnect()
+        lastError = nil
+        lastDiagnostic = nil
         let attempt = UUID()
         connectionAttempt = attempt
         session?.close()
         session = nil
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
+            isReconnecting = false
             status = .off
             needsDisclosure = true
             showDisclosure()
             return
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
-            let why = "Enter a valid ws:// or wss:// address in Settings > Brain."
+            let why = "Invalid service address in Settings."
+            isReconnecting = false
             status = .unreachable(why)
             brainNote = why
+            lastDiagnostic = why
             failPending(why)
             return
         }
@@ -504,6 +623,8 @@ final class AppState: ObservableObject {
                 self.openSession(at: url)
             case .failed(let why):
                 self.brainNote = why
+                self.lastDiagnostic = why
+                self.isReconnecting = false
                 self.status = .unreachable(why)
                 self.failPending(why)
             }
@@ -512,18 +633,35 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
-        guard brain.running else {
-            if session != nil { connect() }  // re-apply the effective mode
+        cancelReconnect()
+        connectionAttempt = UUID()  // invalidates any in-flight connect completion
+        session?.close()
+        session = nil
+        brainNote = nil
+        reconnectAttempt = 0
+        isReconnecting = false
+        guard onboarded && disclosureAccepted else {
+            status = .off
             return
         }
-        DispatchQueue.global().async { [self] in
-            brain.stop()
-            DispatchQueue.main.async { self.connect() }
+        if brain.running {
+            status = .connecting
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                self?.brain.stop()
+                DispatchQueue.main.async { self?.connect() }
+            }
+        } else {
+            connect()
         }
     }
 
     func failPending(_ why: String) {
-        pendingText.removeAll()
+        if !pendingText.isEmpty {
+            let dropped = pendingText.joined(separator: "\n")
+            pendingText.removeAll()
+            let existing = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            draft = existing.isEmpty ? dropped : existing + "\n" + dropped
+        }
         if dryRun == .running {
             dryRun = .failed(why)
             forcedMode = nil  // the next session uses the mode the user picked
@@ -553,6 +691,7 @@ final class AppState: ObservableObject {
         s.events.connected = { [weak self, weak s] c in
             guard let self, let s, self.session === s else { return }
             self.reconnectAttempt = 0
+            self.isReconnecting = false
             self.cancelReconnect()
             self.status = .connected
             self.brainSession = c.session
@@ -565,14 +704,20 @@ final class AppState: ObservableObject {
             // A session we closed on purpose (reconnect, dry run) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
             self.status = .unreachable(why)
+            self.lastError = ConnectionCopy.plain(rawError: why).detail
+            self.lastDiagnostic = why
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
             if !why.contains("Input Monitoring"), !why.contains("invalid session.create") {
                 self.scheduleReconnect()
+            } else {
+                self.isReconnecting = false
             }
         }
         s.events.error = { [weak self, weak s] err in
             guard let self, let s, self.session === s else { return }
+            self.lastError = err.message
+            self.lastDiagnostic = "\(err.code): \(err.message)"
             self.overlay.model.showError(err.message)
             if self.current == nil && !self.live { self.label = .idle }
         }
@@ -603,6 +748,8 @@ final class AppState: ObservableObject {
     func ask(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        lastError = nil
+        lastDiagnostic = nil
         if let session, status == .connected, disclosureAccepted {
             session.sendText(t)  // also resumes input after a stop
         } else {

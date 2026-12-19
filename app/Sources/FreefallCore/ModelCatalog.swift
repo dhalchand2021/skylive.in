@@ -233,16 +233,14 @@ public enum ModelCatalog {
             ]
         case "antigravity":
             return [
-                ModelOption(id: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)"),
-                ModelOption(id: "gemini-helium", name: "Gemini Helium"),
                 ModelOption(id: "gemini-helium-low", name: "Gemini Helium (Low)"),
                 ModelOption(id: "gemini-helium-medium", name: "Gemini Helium (Medium)"),
-                ModelOption(id: "gemini-4-hydrogen-medium", name: "Gemini 4 Hydrogen (Medium)"),
+                ModelOption(id: "gemini-helium-high", name: "Gemini Helium (High)"),
+                ModelOption(id: "gemini-helium-xhigh", name: "Gemini Helium (Extra High)"),
                 ModelOption(id: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)"),
                 ModelOption(id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)"),
                 ModelOption(id: "gemini-4-carbon-medium", name: "Gemini 4 Carbon (Medium)"),
-                ModelOption(id: "gemini-4-argon-medium", name: "Gemini 4 Argon (Medium)"),
-                ModelOption(id: "gemini-3.8-flash-medium", name: "Gemini 3.8 Flash (Medium)"),
+                ModelOption(id: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)"),
             ]
         default:
             let fallback = BrainLaunch.provider(named: providerName).defaultModel

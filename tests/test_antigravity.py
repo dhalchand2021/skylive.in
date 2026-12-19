@@ -114,12 +114,18 @@ def test_registry_and_coordinate_space():
     p_default = get_provider("antigravity:", Config())
     assert isinstance(p_default, AntigravityProvider)
     assert p_default.name == "antigravity:default"
-    assert p_default.coordinate_space == "pixels"
+    assert p_default.coordinate_space == "norm1000"
+
+    p_named_default = get_provider("antigravity:default", Config())
+    assert p_named_default.coordinate_space == "norm1000"
 
     p_gem = get_provider("agy:gemini-4-hydrogen", Config())
     assert isinstance(p_gem, AntigravityProvider)
     assert p_gem.name == "antigravity:gemini-4-hydrogen"
     assert p_gem.coordinate_space == "norm1000"
+
+    p_other = get_provider("antigravity:claude-sonnet-4.5", Config())
+    assert p_other.coordinate_space == "pixels"
 
     assert _key_vendor("antigravity:") is None
     assert _key_vendor("agy:gemini-4-hydrogen") is None
@@ -162,10 +168,11 @@ import json, os, sys
 cwd = os.getcwd()
 files = sorted(os.listdir(cwd))
 modes = {{f: oct(os.stat(os.path.join(cwd, f)).st_mode & 0o777) for f in files}}
+stdin_raw = sys.stdin.read()
 with open({str(record)!r}, "w") as fh:
-    json.dump({{"argv": sys.argv[1:], "cwd": cwd, "cwd_mode": oct(os.stat(cwd).st_mode & 0o777), "files": files, "modes": modes}}, fh)
-print(json.dumps({{"type": "assistant", "delta": "click 100 200\\n"}}))
-print(json.dumps({{"type": "result", "response": "click 100 200\\n", "usage": {{"input_tokens": 123, "output_tokens": 45}}}}))
+    json.dump({{"argv": sys.argv[1:], "stdin": stdin_raw, "cwd": cwd, "cwd_mode": oct(os.stat(cwd).st_mode & 0o777), "files": files, "modes": modes}}, fh)
+print(json.dumps({{"event": "assistant", "delta": "click 100 200\\n"}}))
+print(json.dumps({{"event": "result", "result": {{"response": "click 100 200\\n", "usage": {{"input_tokens": 123, "output_tokens": 45}}}}}}))
 """,
     )
     frame = Frame(b"\x89PNG\r\n\x1a\nfake-png", 800, 600, 0.0)
@@ -184,11 +191,22 @@ print(json.dumps({{"type": "result", "response": "click 100 200\\n", "usage": {{
     assert provider.timing.done_at is not None
 
     info = json.loads(record.read_text())
-    assert "--output-format" in info["argv"] and "stream-json" in info["argv"]
+    assert "--input-format" in info["argv"] and "--output-format" in info["argv"]
+    assert info["argv"][info["argv"].index("--input-format") + 1] == "stream-json"
+    assert info["argv"][info["argv"].index("--output-format") + 1] == "stream-json"
     assert "--disable-slash-commands" in info["argv"]
     assert "--mode" in info["argv"] and "plan" in info["argv"]
     assert "--sandbox" in info["argv"]
     assert "--model" in info["argv"] and "gemini-4-hydrogen" in info["argv"]
+    assert "--add-dir" in info["argv"]
+    assert os.path.realpath(info["argv"][info["argv"].index("--add-dir") + 1]) == os.path.realpath(info["cwd"])
+    assert not any(a.startswith("-p=") or a == "-p" for a in info["argv"])
+    stdin_msg = json.loads(info["stdin"].strip())
+    assert stdin_msg["event"] == "user"
+    assert stdin_msg["message"]["role"] == "user"
+    assert "sys" in stdin_msg["message"]["content"]
+    assert "hi" in stdin_msg["message"]["content"]
+    assert "frame_1.png" in stdin_msg["message"]["content"]
     assert info["cwd_mode"] == "0o700"
     assert info["files"] == ["frame_1.png"]
     assert info["modes"]["frame_1.png"] == "0o600"
@@ -202,8 +220,9 @@ def test_stream_result_response_fallback_when_no_deltas(tmp_path):
     fake_agy = _make_exec(
         tmp_path / "bin" / "agy",
         f"""#!{sys.executable}
-import json
-print(json.dumps({{"type": "result", "response": "done \\"ok\\"\\n", "usage": {{"inputTokens": 10, "outputTokens": 5}}}}))
+import json, sys
+sys.stdin.read()
+print(json.dumps({{"event": "result", "result": {{"response": "done \\"ok\\"\\n", "usage": {{"inputTokens": 10, "outputTokens": 5}}}}}}))
 """,
     )
     provider = AntigravityProvider("", agy_bin=str(fake_agy))
@@ -222,8 +241,9 @@ def test_stream_raises_provider_error_on_agy_error(tmp_path):
     fake_agy = _make_exec(
         tmp_path / "bin" / "agy",
         f"""#!{sys.executable}
-import json
-print(json.dumps({{"type": "result", "error": {{"code": "AGY_ERROR", "message": "not signed in"}}}}))
+import json, sys
+sys.stdin.read()
+print(json.dumps({{"event": "result", "result": {{"status": "ERROR", "error": {{"code": "AGY_ERROR", "message": "not signed in"}}}}}}))
 """,
     )
     provider = AntigravityProvider("", agy_bin=str(fake_agy))
@@ -233,6 +253,97 @@ print(json.dumps({{"type": "result", "error": {{"code": "AGY_ERROR", "message": 
 
     with pytest.raises(ProviderError, match="not signed in"):
         asyncio.run(_run())
+
+
+def test_write_frames_jpg_fallback_without_pillow(tmp_path, monkeypatch):
+    from freefall.providers.antigravity import _write_frames
+
+    # Simulate Pillow unavailable when given raw JPEG bytes.
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    jpeg = b"\xff\xd8\xff\xe0fake-jpeg-data"
+    paths = _write_frames(str(tmp_path), [Frame(jpeg, 400, 300, 0.0)])
+    assert len(paths) == 1
+    assert paths[0].endswith(".jpg")
+    assert Path(paths[0]).read_bytes() == jpeg
+    if sys.platform != "win32":
+        assert (os.stat(paths[0]).st_mode & 0o777) == 0o600
+
+
+def test_stream_error_redaction_and_exit_handling(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("POSIX fake agy script")
+
+    # 1. Unknown error dict never falls back to str(err)
+    unknown_dict_agy = _make_exec(
+        tmp_path / "bin1" / "agy",
+        f"""#!{sys.executable}
+import json, sys
+sys.stdin.read()
+print(json.dumps({{"event": "error", "error": {{"secret_blob": "should-not-leak"}}}}))
+""",
+    )
+    with pytest.raises(ProviderError) as exc1:
+        asyncio.run(self_collect(AntigravityProvider("", agy_bin=str(unknown_dict_agy))))
+    assert "unknown error" in str(exc1.value)
+    assert "should-not-leak" not in str(exc1.value)
+
+    # 2. Raw stderr lines never leak into ProviderError
+    stderr_agy = _make_exec(
+        tmp_path / "bin2" / "agy",
+        f"""#!{sys.executable}
+import sys
+sys.stdin.read()
+sys.stderr.write("SECRET_STDERR_LINE token=abc\\n")
+sys.exit(2)
+""",
+    )
+    with pytest.raises(ProviderError) as exc2:
+        asyncio.run(self_collect(AntigravityProvider("", agy_bin=str(stderr_agy))))
+    assert "exit code 2" in str(exc2.value)
+    assert "SECRET_STDERR_LINE" not in str(exc2.value)
+
+    # 3. Non-zero exit raises even if a partial chunk was emitted before crash
+    partial_crash_agy = _make_exec(
+        tmp_path / "bin3" / "agy",
+        f"""#!{sys.executable}
+import json, sys
+sys.stdin.read()
+print(json.dumps({{"event": "assistant", "delta": "click 1 2\\n"}}), flush=True)
+sys.exit(1)
+""",
+    )
+    with pytest.raises(ProviderError, match="exit code 1"):
+        asyncio.run(self_collect(AntigravityProvider("", agy_bin=str(partial_crash_agy))))
+
+    # 4. Exit 0 with empty output raises ProviderError
+    empty_agy = _make_exec(
+        tmp_path / "bin4" / "agy",
+        f"""#!{sys.executable}
+import sys
+sys.stdin.read()
+sys.exit(0)
+""",
+    )
+    with pytest.raises(ProviderError, match="no output"):
+        asyncio.run(self_collect(AntigravityProvider("", agy_bin=str(empty_agy))))
+
+    # 5. Non-JSON AGY_ERROR line extracts short_error without leaking raw dict
+    agy_err_line = _make_exec(
+        tmp_path / "bin5" / "agy",
+        f"""#!{sys.executable}
+import sys
+sys.stdin.read()
+print('AGY_ERROR: {{"short_error":"quota reached","raw_internal":"do-not-leak"}}')
+""",
+    )
+    with pytest.raises(ProviderError) as exc5:
+        asyncio.run(self_collect(AntigravityProvider("", agy_bin=str(agy_err_line))))
+    assert "quota reached" in str(exc5.value)
+    assert "do-not-leak" not in str(exc5.value)
+
+
+async def self_collect(provider: AntigravityProvider) -> str:
+    return "".join([c async for c in provider.stream([Message("user", "hi")])])
 
 
 # ---------------------------------------------- Gemini 4 thinking & budget

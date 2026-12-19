@@ -101,14 +101,6 @@ struct OnboardingView: View {
             }
             Text("Step \(page.rawValue + 1) of \(Page.allCases.count)").font(T.caption).foregroundStyle(P.ink3)
             Spacer()
-            if page != .sayHi {
-                Button("Finish setup") {
-                    state.acceptDisclosure()
-                    state.onboarded = true
-                    finish()
-                }
-                .buttonStyle(LinkButton())
-            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Step \(page.rawValue + 1) of \(Page.allCases.count)")
@@ -127,7 +119,7 @@ struct OnboardingView: View {
             return Copy(title: "Let Freefall use your apps", body: "Accessibility lets Freefall press buttons and type for you, and stop the moment you touch the mouse or keyboard.",
                         pane: "Privacy_Accessibility", waiting: "Waiting for Accessibility")
         case .model:
-            return Copy(title: "Pick a model", body: "Any provider works. Your key goes to the login Keychain and is handed only to the brain Freefall starts on this Mac.",
+            return Copy(title: "Pick a model", body: "Any provider works. Your key stays in your login Keychain and is only used by Freefall's local service on this Mac.",
                         pane: "", waiting: "")
         case .share:
             return Copy(title: "What Freefall sends", body: "", pane: "", waiting: "")
@@ -154,9 +146,9 @@ struct OnboardingView: View {
             tryIt
         } else if page == .sayHi {
             HStack(spacing: 8) {
-                keycap("control", "⌃", lit: state.listening)
+                Keycap(text: "⌃", lit: state.listening)
                 Text("+").font(T.body).foregroundStyle(P.ink3)
-                keycap(nil, "space", lit: state.listening, wide: true)
+                Keycap(text: "space", lit: state.listening, wide: true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Your talk shortcut").font(T.label).foregroundStyle(P.ink)
                     Text("Works in any app. Also shown in the menu bar menu and Settings > Shortcuts.")
@@ -164,7 +156,7 @@ struct OnboardingView: View {
                 }
                 .padding(.leading, 6)
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel("Your talk shortcut: \(Freefall.talkShortcutWords). Works in any app.")
             .padding(.bottom, 16)
             HStack(spacing: 10) {
@@ -173,7 +165,6 @@ struct OnboardingView: View {
                     finish()
                 }
                 .buttonStyle(PrimaryButton())
-                Button("Skip for now") { state.onboarded = true; finish() }.buttonStyle(LinkButton())
             }
         } else {
             HStack(spacing: 10) {
@@ -197,7 +188,8 @@ struct OnboardingView: View {
             .padding(.bottom, 14)
             HStack(spacing: 6) {
                 if granted {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landedText).font(.system(size: 12))
+                        .accessibilityHidden(true)
                     Text("Done").font(T.callout).foregroundStyle(P.ink2)
                 } else if page == .microphone && mic.status == .denied {
                     Text("Turn on Freefall in Privacy & Security > Microphone.").font(T.callout).foregroundStyle(P.ink2)
@@ -255,8 +247,9 @@ struct OnboardingView: View {
         if let account = chosen.keyAccount {
             HStack(spacing: 8) {
                 if hasKey && !keyDraft.replacing {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
-                    Text("\(account) saved in Keychain").font(T.callout).foregroundStyle(P.ink2)
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landedText).font(.system(size: 12))
+                        .accessibilityHidden(true)
+                    Text("\(SettingsView.keyName(account)) saved in Keychain").font(T.callout).foregroundStyle(P.ink2)
                     Spacer()
                     Button("Replace") { keyDraft.beginReplacement() }.buttonStyle(LinkButton())
                 } else {
@@ -268,15 +261,12 @@ struct OnboardingView: View {
             .padding(.bottom, 6)
         }
         if keyDraft.saveFailed {
-            Text("Could not save to Keychain. Try again.").font(T.caption).foregroundStyle(P.cutaway)
+            InlineNotice(message: "Could not save to Keychain. Try again.")
+                .padding(.bottom, 6)
         }
         Text(chosen.keyHint).font(T.caption).foregroundStyle(P.ink3).padding(.bottom, 8)
-        SubscriptionAccountsSection(state: state, title: "Signed in on this Mac", compact: true) {
-            state.provider = "Anthropic"
-            state.model = BrainLaunch.provider(named: "Anthropic").defaultModel
-            keyDraft = KeychainDraft()
-        }
-        .padding(.bottom, 10)
+        SubscriptionAccountsSection(state: state, title: "Signed in on this Mac", compact: true)
+            .padding(.bottom, 10)
         HStack(spacing: 10) {
             Button("Continue") { next() }.buttonStyle(PrimaryButton())
         }
@@ -291,35 +281,31 @@ struct OnboardingView: View {
 
     // MARK: - Dry run
 
-    @ViewBuilder var tryIt: some View {
-        HStack(spacing: 6) {
-            switch state.dryRun {
-            case .idle:
-                Image(systemName: hasKey ? "eye" : "bolt").foregroundStyle(P.ink3).font(.system(size: 12))
-                Text(hasKey ? "Model: \(state.providerSpec)"
-                     : "No key yet? Instant commands like \u{201C}scroll down\u{201D} and \u{201C}next tab\u{201D} need no model.")
-                    .font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
-            case .running:
-                ProgressView().controlSize(.mini)
-                Text(state.brainNote ?? (state.status == .connected ? "Planning on your screen" : "Connecting"))
-                    .font(T.callout).foregroundStyle(P.ink2).lineLimit(1)
-            case .done(let n, let said):
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
-                if state.dryRunInstant {
-                    Text("\u{201C}\(AppState.instantDryRunText)\u{201D} ran instantly: no model, no key, no network. "
-                         + "Dry run, so nothing moved. Try \u{201C}next tab\u{201D} or \u{201C}zoom in\u{201D} any time.")
-                        .font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
-                } else {
-                    Text((said.isEmpty ? "" : "\u{201C}\(said)\u{201D}\n") + "Planned \(n) step\(n == 1 ? "" : "s"). Nothing was clicked or typed.")
-                        .font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
-                }
-            case .failed(let why):
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(P.cutaway).font(.system(size: 12))
-                Text(why).font(T.callout).foregroundStyle(P.ink2).lineLimit(2).textSelection(.enabled)
-            }
+    @ViewBuilder var tryItStatus: some View {
+        switch state.dryRun {
+        case .idle:
+            let modelName = state.model.isEmpty ? BrainLaunch.provider(named: state.provider).defaultModel : state.model
+            StatusBanner(title: hasKey ? "Model ready" : "Try an instant command",
+                         detail: hasKey ? "Using \(state.provider) with \(modelName)."
+                            : "No key yet? Instant commands like \u{201C}scroll down\u{201D} and \u{201C}next tab\u{201D} need no model.",
+                         style: .info)
+        case .running:
+            StatusBanner(title: state.status == .connected ? "Planning on your screen" : "Starting Freefall...",
+                         detail: nil, diagnostic: state.brainNote, style: .progress)
+        case .done(let n, let said):
+            StatusBanner(title: state.dryRunInstant ? "Ran instantly" : "Dry run complete",
+                         detail: state.dryRunInstant
+                            ? "\u{201C}\(AppState.instantDryRunText)\u{201D} ran instantly: no model, no key, no network. Dry run, so nothing moved. Try \u{201C}next tab\u{201D} or \u{201C}zoom in\u{201D} any time."
+                            : ((said.isEmpty ? "" : "\u{201C}\(said)\u{201D} ") + "Planned \(n) step\(n == 1 ? "" : "s"). Nothing was clicked or typed."),
+                         style: .success)
+        case .failed(let why):
+            StatusBanner(title: "Dry run stopped", detail: "Nothing was changed.", diagnostic: why, style: .error)
         }
-        .frame(minHeight: 34, alignment: .topLeading)
-        .padding(.bottom, 12)
+    }
+
+    @ViewBuilder var tryIt: some View {
+        tryItStatus
+            .padding(.bottom, 12)
         HStack(spacing: 10) {
             if case .done = state.dryRun {
                 Button("Continue") { next() }.buttonStyle(PrimaryButton())
@@ -330,26 +316,15 @@ struct OnboardingView: View {
                     .disabled(state.dryRun == .running)
                 Button("Run a dry run") { state.runDryRun() }.buttonStyle(SecondaryButton())
                     .disabled(state.dryRun == .running)
-                Button("Skip") { next() }.buttonStyle(LinkButton())
+                Button("Skip") { next() }.buttonStyle(QuietButton())
             } else {
                 Button("Run a dry run") { state.runDryRun() }.buttonStyle(PrimaryButton())
                     .disabled(state.dryRun == .running)
                 Button("Try \u{201C}\(AppState.instantDryRunText)\u{201D}") { state.runInstantDryRun() }.buttonStyle(SecondaryButton())
                     .disabled(state.dryRun == .running)
-                Button("Skip") { next() }.buttonStyle(LinkButton())
+                Button("Skip") { next() }.buttonStyle(QuietButton())
             }
         }
-    }
-
-    func keycap(_ small: String?, _ main: String, lit: Bool, wide: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let small { Text(small).font(.system(size: 8)).foregroundStyle(P.ink3) }
-            Text(main).font(.system(size: wide ? 13 : 15, weight: .medium)).foregroundStyle(P.ink)
-        }
-        .padding(.horizontal, 8)
-        .frame(width: wide ? 96 : 50, height: 34, alignment: wide ? .leading : .center)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.keycap).fill(P.surface))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.keycap).stroke(lit ? P.canopy : P.hairlineStrong, lineWidth: lit ? 1.5 : 1))
     }
 
     // MARK: - Art

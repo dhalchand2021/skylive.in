@@ -91,8 +91,8 @@ import Testing
         let live = LiveProviders.appDefault
 
         // 1. Keyless demo, as a new user's first dry run.
-        let demo = BrainProcessTests().ensure(b, port: port, spec: BrainLaunch.spec(provider: "Demo", model: ""),
-                                              keys: { KeychainStore.keys(for: BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: live)) })
+        let demo = BrainProcessTests().ensure(b, port: port, spec: "fake:demo",
+                                              keys: { KeychainStore.keys(for: BrainLaunch.brainKeyAccounts(provider: "fake:demo", liveProvider: live)) })
         #expect(demo == .started, "log: \(b.logTail())")
         let demoOut = try dryRun(port: port, text: "show me a dry run", jpeg: jpeg)
         #expect(demoOut.contains("'state': 'done'"), "demo client: \(demoOut.suffix(1500))")

@@ -131,11 +131,20 @@ import Testing
         #expect(cu == ["gemini-4-neon", "gemini-4-hydrogen"])
 
         let agy = ModelCatalog.curatedPresets(for: "Antigravity").map(\.id)
-        #expect(agy.contains("gemini-helium"))
-        #expect(agy.contains("gemini-helium-low"))
-        #expect(agy.contains("gemini-helium-medium"))
-        #expect(agy.contains("gemini-4-hydrogen-low"))
-        #expect(agy.contains("gemini-3.8-flash-medium"))
+        #expect(agy == [
+            "gemini-helium-low",
+            "gemini-helium-medium",
+            "gemini-helium-high",
+            "gemini-helium-xhigh",
+            "gemini-4-neon-medium",
+            "gemini-4-neon-high",
+            "gemini-4-carbon-medium",
+            "gemini-4-hydrogen-low",
+        ])
+        #expect(!agy.contains("gemini-helium"))
+        #expect(!agy.contains("gemini-4-argon-medium"))
+        #expect(!agy.contains("gemini-3.8-flash-medium"))
+        #expect(!agy.contains("gemini-4-hydrogen-medium"))
 
         let or = ModelCatalog.curatedPresets(for: "OpenRouter").map(\.id)
         #expect(or.first == "google/gemini-helium")

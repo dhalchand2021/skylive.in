@@ -1,8 +1,10 @@
+import AppKit
 import ApplicationServices
 import AVFoundation
 import CoreGraphics
 import Foundation
 import Security
+import SwiftUI
 import Testing
 @testable import FreefallClient
 @testable import FreefallCore
@@ -824,6 +826,53 @@ import Testing
         #expect(conn.sentEvents == 0)
         #expect(conn.sentFrames == 0)
         #expect(closedCount == 0)
+    }
+
+    @MainActor @Test func invalidSessionCreatedDisconnectsCleanly() {
+        let s = ClientSession(config: SessionConfig())
+        var disconnected: [String] = []
+        var logged: [String] = []
+        s.events.disconnected = { disconnected.append($0) }
+        s.events.log = { logged.append($0) }
+
+        let bad = Envelope(type: EventType.sessionCreated, ts: 0, data: ["wrong": .string("shape")])
+        s.handle(bad)
+
+        #expect(s.stopped)
+        #expect(s.sessionID == nil)
+        #expect(disconnected.count == 1)
+        #expect(logged.count == 1)
+    }
+
+    @Test func themeTokensMeetContrastRadiiAndHighContrastLight() {
+        let lightHC = NSAppearance(named: .accessibilityHighContrastAqua)!
+        let darkHC = NSAppearance(named: .accessibilityHighContrastDarkAqua)!
+        func rgb(_ color: Color, in appearance: NSAppearance) -> UInt32 {
+            var out: UInt32 = 0
+            appearance.performAsCurrentDrawingAppearance {
+                let ns = NSColor(color).usingColorSpace(.sRGB)!
+                let r = UInt32((ns.redComponent * 255).rounded())
+                let g = UInt32((ns.greenComponent * 255).rounded())
+                let b = UInt32((ns.blueComponent * 255).rounded())
+                out = (r << 16) | (g << 8) | b
+            }
+            return out
+        }
+        #expect(rgb(Theme.Palette.ink3, in: lightHC) == 0x636975)
+        #expect(rgb(Theme.Palette.ink3, in: darkHC) == 0x9AA0AC)
+        #expect(rgb(Theme.Palette.canopyText, in: lightHC) == 0xB83A10)
+        #expect(rgb(Theme.Palette.canopyText, in: darkHC) == 0xFF7246)
+        #expect(rgb(Theme.Palette.holdText, in: lightHC) == 0x8A5A00)
+        #expect(rgb(Theme.Palette.holdText, in: darkHC) == 0xFFBB2E)
+        #expect(rgb(Theme.Palette.landedText, in: lightHC) == 0x117A54)
+        #expect(rgb(Theme.Palette.landedText, in: darkHC) == 0x38C98B)
+        #expect(rgb(Theme.Palette.cutawayText, in: lightHC) == 0xC2264A)
+        #expect(rgb(Theme.Palette.cutawayText, in: darkHC) == 0xFF5577)
+        #expect(rgb(Theme.Palette.primaryButtonFill, in: lightHC) == 0xB8360E)
+        #expect(rgb(Theme.Palette.primaryButtonFill, in: darkHC) == 0xC63A10)
+        #expect(Theme.Radius.track == 9)
+        #expect(Theme.Radius.row == 7)
+        _ = AccessibilitySettings.shared
     }
 
     @Test func voicePlayerAndMicStreamerHandleIdleStopSafely() {

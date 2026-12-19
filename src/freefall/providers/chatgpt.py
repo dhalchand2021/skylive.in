@@ -795,6 +795,8 @@ class ChatGPTProvider:
                     # retry does not write those lines again. Only the failed
                     # attempt's chat text is dropped.
                     text = []
+                    attempt += 1
+                    attempt_len = 0
                 elif method == "turn/completed":
                     finished = True
                     t = params.get("turn") or {}

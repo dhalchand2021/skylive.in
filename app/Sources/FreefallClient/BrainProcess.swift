@@ -109,6 +109,30 @@ public final class BrainProcess {
         }
     }
 
+    static let maxLogBytes: UInt64 = 2 * 1024 * 1024
+
+    /// Append to the owner-only log (0600), truncating only if it exceeds `maxBytes`.
+    static func openLogHandle(at log: URL, maxBytes: UInt64 = maxLogBytes) -> FileHandle? {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let shouldTruncate: Bool
+        if fm.fileExists(atPath: log.path),
+           let attrs = try? fm.attributesOfItem(atPath: log.path),
+           let size = attrs[.size] as? UInt64 {
+            shouldTruncate = size > maxBytes
+        } else {
+            shouldTruncate = !fm.fileExists(atPath: log.path)
+        }
+        if shouldTruncate {
+            fm.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        } else {
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: log.path)
+        }
+        guard let h = try? FileHandle(forWritingTo: log) else { return nil }
+        _ = try? h.seekToEnd()
+        return h
+    }
+
     func start(host: String, port: Int, providerSpec: String,
                deciderSpec: String? = nil, grounderSpec: String? = nil,
                keys: [String: String]) -> Outcome {
@@ -126,13 +150,12 @@ public final class BrainProcess {
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
         p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys)
-        let log = logURL
-        // Owner-only log (0600): it never holds keys, but it holds what the brain said.
-        FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        if let h = try? FileHandle(forWritingTo: log) {
-            p.standardOutput = h
-            p.standardError = h
+        let logHandle = Self.openLogHandle(at: logURL)
+        if let logHandle {
+            p.standardOutput = logHandle
+            p.standardError = logHandle
         }
+        defer { try? logHandle?.close() }
         let pipe = Pipe()  // we keep the write end; it closes when this app exits
         p.standardInput = pipe
         do {

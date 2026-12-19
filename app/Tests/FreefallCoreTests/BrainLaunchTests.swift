@@ -9,7 +9,7 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Local", model: "llava") == "ollama:llava")
         #expect(BrainLaunch.spec(provider: "Gemini", model: "") == "gemini:gemini-helium")
         #expect(BrainLaunch.spec(provider: "Gemini Computer Use", model: "") == "gemini-computer-use:gemini-4-neon")
-        #expect(BrainLaunch.spec(provider: AntigravityPlan.providerName, model: "") == "antigravity:gemini-4-hydrogen-low")
+        #expect(BrainLaunch.spec(provider: AntigravityPlan.providerName, model: "") == "antigravity:gemini-helium-low")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"])
         #expect(BrainLaunch.provider(named: "Local").keyAccount == nil)
@@ -21,7 +21,7 @@ import Testing
             == ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"])
         #expect(BrainLaunch.brainKeyAccounts(provider: "Anthropic", liveProvider: "openai-realtime:gpt-realtime")
             == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
-        #expect(BrainLaunch.brainKeyAccounts(provider: "Local", liveProvider: "gemini-duplex:gemini-4") == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Local", liveProvider: "gemini-duplex:gemini-4") == ["OPENAI_API_KEY"])
         #expect(BrainLaunch.brainKeyAccounts(provider: AntigravityPlan.providerName, liveProvider: "gemini-live:x") == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
     }
@@ -45,7 +45,8 @@ import Testing
 
     @Test func externalBrainNoteSaysKeysStayInTheApp() {
         let n = BrainLaunch.externalBrainNote(brainURL: "ws://127.0.0.1:8765/v1/session", provider: "OpenRouter", keySaved: true)
-        #expect(n.contains("already running") && n.contains("started outside the app") && n.contains("OPENROUTER_API_KEY"))
+        #expect(n.contains("already running") && n.contains("started outside the app") && n.contains("OpenRouter"))
+        #expect(!n.contains("ws://") && !n.contains("OPENROUTER_API_KEY"))
         #expect(!BrainLaunch.externalBrainNote(brainURL: "u", provider: "OpenRouter", keySaved: false).contains("outside the app"))
         #expect(!BrainLaunch.externalBrainNote(brainURL: "u", provider: "Local", keySaved: true).contains("key"))
     }

@@ -48,19 +48,38 @@ public enum Disclosure {
         return "\(company) (\(routed) model)"
     }
 
+    /// The company behind a provider name or wire spec (`vendor:model`).
+    private static func specCompany(_ spec: String?) -> String? {
+        guard var raw = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if raw.lowercased().hasPrefix("structured:") {
+            raw = String(raw.dropFirst("structured:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let vendor = String(raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)[0])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let known = company(vendor: vendor) { return known }
+        if let provider = BrainLaunch.providers.first(where: { $0.name.lowercased() == vendor.lowercased() }) {
+            return company(vendor: provider.vendor)
+        }
+        return nil
+    }
+
     /// Who receives data while Freefall runs: the planner's company (with the
     /// model's company when a router forwards it), the Live model's (pass it
-    /// only while Live is on), and OpenAI when its key is saved
-    /// (push-to-talk speech-to-text and the safety check).
+    /// only while Live is on), any separate grounder or decider providers,
+    /// and OpenAI when its key is saved (push-to-talk speech-to-text and the
+    /// safety check).
     /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
     /// address keeps frames on this Mac; any other host is named.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
-                                  localBaseURL: String? = nil) -> [String] {
+                                  localBaseURL: String? = nil,
+                                  grounderProvider: String? = nil, deciderProvider: String? = nil) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
         if let live = liveProvider, let vendor = live.split(separator: ":").first { add(company(vendor: String(vendor))) }
+        add(specCompany(grounderProvider))
+        add(specCompany(deciderProvider))
         if openAIKey { add("OpenAI") }
         return out
     }

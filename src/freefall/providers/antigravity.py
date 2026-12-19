@@ -13,7 +13,9 @@ Security model (mirrors `chatgpt.py`):
   `agy login --status` exit code (output is discarded).
 - Each turn runs in a fresh `0700` empty temp directory with a trimmed
   environment (no API keys), `--disable-slash-commands --mode plan --sandbox`,
-  and `0600` PNG frame files that are removed in `finally:`.
+  the prompt sent over stdin with `--input-format stream-json` (never on
+  `argv`), and `0600` frame files (`.png`, or `.jpg` when Pillow is unavailable)
+  passed via `--add-dir` and removed in `finally:`.
 """
 
 from __future__ import annotations
@@ -129,27 +131,31 @@ def login_status(agy: str, run: Callable[..., Any] = _run) -> str:
     return "signed-in" if r.returncode == 0 else "signed-out"
 
 
-def _frame_to_png(frame: Frame) -> bytes:
-    """Convert a Frame's image bytes to PNG (falls back to raw bytes for test fixtures)."""
+def _frame_to_png(frame: Frame) -> tuple[bytes, str]:
+    """Convert a Frame's image bytes to PNG; return (bytes, extension).
+
+    When Pillow is unavailable or cannot decode the frame, keep the raw bytes
+    with a `.jpg` extension so raw JPEG bytes are never written to a `.png` file.
+    """
     if frame.jpeg.startswith(b"\x89PNG\r\n\x1a\n"):
-        return frame.jpeg
+        return frame.jpeg, ".png"
     try:
         from PIL import Image
 
         with Image.open(BytesIO(frame.jpeg)) as im:
             buf = BytesIO()
             im.save(buf, format="PNG")
-            return buf.getvalue()
+            return buf.getvalue(), ".png"
     except Exception:
-        return frame.jpeg
+        return frame.jpeg, ".jpg"
 
 
 def _write_frames(tmpdir: str, images: Sequence[Frame]) -> list[str]:
-    """Write frames as 0600 PNG files inside `tmpdir` and return their paths."""
+    """Write frames as 0600 image files inside `tmpdir` and return their paths."""
     paths: list[str] = []
     for idx, frame in enumerate(images, 1):
-        path = os.path.join(tmpdir, f"frame_{idx}.png")
-        data = _frame_to_png(frame)
+        data, ext = _frame_to_png(frame)
+        path = os.path.join(tmpdir, f"frame_{idx}{ext}")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             os.write(fd, data)
@@ -191,31 +197,81 @@ def _extract_usage(obj: dict[str, Any], timing: StreamTiming) -> None:
         timing.output_tokens = out
 
 
+_SAFE_STDERR_REASONS: tuple[tuple[str, str], ...] = (
+    ("not signed in", "not signed in"),
+    ("unauthenticated", "not signed in"),
+    ("quota reached", "quota reached"),
+    ("resource_exhausted", "quota reached"),
+    ("rate limit", "rate limit exceeded"),
+    ("timed out", "timed out"),
+    ("timeout", "timed out"),
+    ("permission denied", "permission denied"),
+)
+
+
+def _safe_error_message(err: Any) -> str:
+    """Extract a redacted error message without falling back to `str(dict)`."""
+    if isinstance(err, dict):
+        msg = err.get("message") or err.get("short_error") or err.get("detail") or err.get("code")
+        return redact_provider_text(str(msg))[:300] if msg else "unknown error"
+    if err:
+        return redact_provider_text(str(err))[:300]
+    return "unknown error"
+
+
+def _extract_agy_error_line(line: str) -> str:
+    """Parse a non-JSON `AGY_ERROR: {...}` line into a short redacted reason."""
+    _, sep, rest = line.partition("AGY_ERROR:")
+    if sep:
+        try:
+            payload = json.loads(rest.strip())
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            return _safe_error_message(payload)
+    low = line.lower()
+    for needle, label in _SAFE_STDERR_REASONS:
+        if needle in low:
+            return label
+    return "unknown error"
+
+
+def _summarize_stderr(err_lines: Sequence[str], rc: int) -> str:
+    """Reduce stderr lines to a short safe reason without leaking raw stderr."""
+    for line in reversed(err_lines):
+        if "AGY_ERROR" in line:
+            return _extract_agy_error_line(line)
+    joined = "\n".join(err_lines).lower()
+    for needle, label in _SAFE_STDERR_REASONS:
+        if needle in joined:
+            return label
+    return f"exit code {rc}"
+
+
+def _event_name(ev: dict[str, Any]) -> str:
+    return str(ev.get("event") or ev.get("type") or "").lower()
+
+
 def _extract_error(ev: dict[str, Any]) -> str | None:
     """Return a clean error string if `ev` represents an error event, else None."""
-    ev_type = str(ev.get("type") or "").lower()
+    ev_type = _event_name(ev)
     if ev_type == "error" or ev.get("code") == "AGY_ERROR" or ev.get("is_error") is True:
-        err = ev.get("error")
-        if isinstance(err, dict):
-            msg = err.get("message") or err.get("detail") or err.get("code") or str(err)
-        else:
-            msg = err or ev.get("message") or "unknown error"
-        return redact_provider_text(str(msg))[:300]
+        return _safe_error_message(ev.get("error") or ev.get("message"))
     err = ev.get("error")
     if err:
-        msg = err.get("message") if isinstance(err, dict) else err
-        return redact_provider_text(str(msg or "unknown error"))[:300]
+        return _safe_error_message(err)
     result = ev.get("result")
-    if isinstance(result, dict) and result.get("error"):
-        rerr = result["error"]
-        msg = rerr.get("message") if isinstance(rerr, dict) else rerr
-        return redact_provider_text(str(msg or "unknown error"))[:300]
+    if isinstance(result, dict):
+        if result.get("error"):
+            return _safe_error_message(result["error"])
+        if str(result.get("status") or "").upper() == "ERROR":
+            return "unknown error"
     return None
 
 
 def _extract_assistant_text(ev: dict[str, Any]) -> str:
     """Extract streaming assistant text from an NDJSON event (excluding final result.response)."""
-    ev_type = str(ev.get("type") or "").lower()
+    ev_type = _event_name(ev)
     if ev_type == "result":
         return ""
     if ev_type in ("assistant", "message", "text", "delta", "content_block_delta"):
@@ -245,7 +301,7 @@ def _extract_assistant_text(ev: dict[str, Any]) -> str:
 
 def _extract_result_response(ev: dict[str, Any]) -> str:
     """Extract final response text from a `result` event."""
-    if str(ev.get("type") or "").lower() == "result":
+    if _event_name(ev) == "result":
         if isinstance(ev.get("response"), str):
             return ev["response"]
         if isinstance(ev.get("result"), str):
@@ -273,12 +329,14 @@ class AntigravityProvider:
         self.name = f"antigravity:{self.model or 'default'}"
         self.agy_bin = agy_bin
         self.turn_timeout_s = turn_timeout_s
-        self.coordinate_space = "norm1000" if "gemini" in self.model.lower() else "pixels"
+        self.coordinate_space = "norm1000" if (not self.model or "gemini" in self.model.lower()) else "pixels"
         self.timing = StreamTiming()
 
-    def _build_argv(self, agy: str, prompt: str) -> list[str]:
+    def _build_argv(self, agy: str, *, add_dirs: Sequence[str] = ()) -> list[str]:
         argv = [
             agy,
+            "--input-format",
+            "stream-json",
             "--output-format",
             "stream-json",
             "--disable-slash-commands",
@@ -290,7 +348,8 @@ class AntigravityProvider:
         ]
         if self.model:
             argv += ["--model", self.model]
-        argv.append(f"-p={prompt}")
+        for folder in add_dirs:
+            argv += ["--add-dir", folder]
         return argv
 
     async def stream(
@@ -313,13 +372,13 @@ class AntigravityProvider:
         try:
             image_paths = _write_frames(tmpdir, images)
             prompt = build_prompt(messages, image_paths)
-            argv = self._build_argv(self.agy_bin, prompt)
+            argv = self._build_argv(self.agy_bin, add_dirs=(tmpdir,) if image_paths else ())
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *argv,
                     cwd=tmpdir,
                     env=child_env(self.agy_bin),
-                    stdin=asyncio.subprocess.DEVNULL,
+                    stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     limit=16 * 1024 * 1024,
@@ -333,6 +392,23 @@ class AntigravityProvider:
                     err_lines.append(raw.decode("utf-8", "replace").rstrip())
 
             err_task = asyncio.create_task(_drain_stderr())
+
+            # Deliver the prompt over stdin as stream-json NDJSON so it stays
+            # out of argv (ARG_MAX and `ps` exposure).
+            assert proc.stdin is not None
+            payload = json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}) + "\n"
+            try:
+                proc.stdin.write(payload.encode("utf-8"))
+                async with asyncio.timeout(10):
+                    await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError, OSError, TimeoutError):
+                pass
+            finally:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+
             self.timing.mark_headers()
 
             assert proc.stdout is not None
@@ -350,7 +426,7 @@ class AntigravityProvider:
                 if not line:
                     continue
                 if "AGY_ERROR" in line and not line.startswith("{"):
-                    raise ProviderError(f"Antigravity error: {redact_provider_text(line)[:300]}")
+                    raise ProviderError(f"Antigravity error: {_extract_agy_error_line(line)}")
                 try:
                     ev = json.loads(line)
                 except ValueError:
@@ -369,20 +445,29 @@ class AntigravityProvider:
                 if resp:
                     final_response = resp
 
-            async with asyncio.timeout(5):
-                rc = await proc.wait()
+            try:
+                async with asyncio.timeout(5):
+                    rc = await proc.wait()
+            except TimeoutError as exc:
+                raise ProviderError("Antigravity CLI did not exit after closing output") from exc
             if err_task:
-                await asyncio.gather(err_task, return_exceptions=True)
+                try:
+                    async with asyncio.timeout(5):
+                        await asyncio.gather(err_task, return_exceptions=True)
+                except TimeoutError:
+                    err_task.cancel()
+
+            if rc != 0:
+                detail = _summarize_stderr(list(err_lines), rc)
+                raise ProviderError(f"Antigravity CLI failed: {detail}")
 
             if not yielded and final_response:
                 self.timing.mark_token()
                 yielded = True
                 yield final_response
 
-            if rc != 0 and not yielded:
-                tail = " | ".join(list(err_lines)[-3:])
-                detail = redact_provider_text(tail)[:300] if tail else f"exit code {rc}"
-                raise ProviderError(f"Antigravity CLI failed: {detail}")
+            if not yielded:
+                raise ProviderError("Antigravity CLI returned no output")
         except TimeoutError as exc:
             raise ProviderError(f"the Antigravity turn took longer than {self.turn_timeout_s:.0f} s") from exc
         finally:

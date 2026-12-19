@@ -103,6 +103,30 @@ import Testing
         #expect(!b.running)
     }
 
+    @Test func openLogHandleAppendsUntilMaxBytesThenTruncates() throws {
+        let log = scratchLog("append")
+        defer { try? FileManager.default.removeItem(at: log) }
+
+        let h1 = try #require(BrainProcess.openLogHandle(at: log, maxBytes: 64))
+        try h1.write(contentsOf: Data("first crash\n".utf8))
+        try h1.close()
+
+        let h2 = try #require(BrainProcess.openLogHandle(at: log, maxBytes: 64))
+        try h2.write(contentsOf: Data("second start\n".utf8))
+        try h2.close()
+
+        let combined = try String(contentsOf: log, encoding: .utf8)
+        #expect(combined == "first crash\nsecond start\n")
+        let attrs = try FileManager.default.attributesOfItem(atPath: log.path)
+        #expect((attrs[.posixPermissions] as? Int) == 0o600)
+
+        // Exceeding maxBytes truncates before opening.
+        let h3 = try #require(BrainProcess.openLogHandle(at: log, maxBytes: 10))
+        try h3.write(contentsOf: Data("fresh\n".utf8))
+        try h3.close()
+        #expect(try String(contentsOf: log, encoding: .utf8) == "fresh\n")
+    }
+
     @Test func userRunBrainGetsNoKeys() {
         let b = BrainProcess()
         b.logURL = scratchLog("foreign")
