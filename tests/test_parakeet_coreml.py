@@ -13,6 +13,7 @@ from freefall.audio.local_speech import COREML, DEFAULT, LocalSpeechError
 from freefall.audio.stt import make_stt, voice_stays_local
 from freefall.config import Config
 from freefall.safety.egress import stt_is_local
+from freefall.server.session import Session
 
 PCM = b"\x00\x10" * 2400
 RATE = 24_000
@@ -144,6 +145,62 @@ def test_session_can_try_another_installed_model_after_both_parakeet_paths_fail(
     assert local_speech.downloaded(exclude=COREML) is None
     monkeypatch.setattr(local_speech, "installed", lambda spec: spec in (DEFAULT, "whisper:small"))
     assert local_speech.downloaded(exclude=COREML) == "whisper:small"
+
+
+@pytest.fixture
+def canary_only(fallback, monkeypatch):
+    canary = "canary:180m-flash"
+    monkeypatch.setattr(local_speech, "installed", lambda spec: spec == canary)
+    fallback.model.return_value.spec = canary
+    fallback.model.return_value.transcribe.return_value = "canary"
+    return fallback
+
+
+@pytest.mark.parametrize("failure", ["launch", "transcribe"])
+def test_session_fallback_to_canary_does_not_restart_a_failed_helper(canary_only, failure):
+    canary = canary_only.model.return_value.spec
+    target = canary_only.start if failure == "launch" else canary_only.worker.transcribe
+    target.side_effect = coreml_worker.WorkerError()
+
+    async def run():
+        session = Session(Config(stt=COREML, stt_language="fr", provider="fake:demo", decider="local"))
+        try:
+            assert await session.transcribe(PCM) == "canary"
+            target.side_effect = None  # a retry would now succeed
+            assert await session.transcribe(PCM * 2) == "canary"
+            canary_only.start.assert_called_once()
+            canary_only.model.assert_called_once_with(canary)
+            assert canary_only.model.return_value.transcribe.call_args_list == [
+                call(PCM, RATE, "fr"),
+                call(PCM * 2, RATE, "fr"),
+            ]
+
+            # Explicitly choosing another model and switching back permits a retry.
+            session.cfg.stt = canary
+            assert await session.transcribe(PCM) == "canary"
+            session.cfg.stt = COREML
+            assert await session.transcribe(PCM) == "native"
+            assert canary_only.start.call_count == 2
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+
+
+def test_session_fallback_for_long_audio_keeps_the_healthy_helper(canary_only):
+    async def run():
+        session = Session(Config(stt=COREML, provider="fake:demo", decider="local"))
+        try:
+            long_clip = PCM * 151
+            assert await session.transcribe(long_clip) == "canary"
+            canary_only.model.return_value.transcribe.assert_called_once_with(long_clip, RATE, "")
+            assert await session.transcribe(PCM) == "native"
+            canary_only.start.assert_called_once()
+            canary_only.worker.transcribe.assert_called_once_with(PCM)
+        finally:
+            await session.close()
+
+    asyncio.run(run())
 
 
 def test_failure_without_local_fallback_gives_actionable_error(native):

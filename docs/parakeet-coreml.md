@@ -52,9 +52,10 @@ for a manually launched brain. An explicit `--stt` argument takes precedence.
   command can still use the helper. Both models can remain in memory.
 - If the helper is unavailable, fails or times out, Freefall tries the
   entire recording with the installed local `parakeet:v3`. After a helper
-  failure, switch models or restart the brain to retry Core ML. With no
-  usable local model the CLI reports an error. Push to talk retains the
-  app's existing on-device fallback options.
+  failure, switch models or restart the brain to retry Core ML. An
+  automatic fallback to another downloaded model such as Canary keeps
+  the helper disabled. With no usable local model the CLI reports an
+  error. Push to talk retains the app's existing on-device fallback options.
 - Audio stays local and Live mode stays off. The resulting text still goes
   to the configured planner. Transcripts may differ from ONNX. Check
   names and short commands before relying on them.

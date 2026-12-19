@@ -466,16 +466,22 @@ class _CoreMLModel:
 
         # Retry the whole recording, never a truncated clip. An unsupported
         # format leaves the worker available for the next short command.
-        if self.onnx is None and (why := _fallback_problem()):
-            raise LocalSpeechError(f"{self.reason} Local fallback unavailable. {why}")
+        return self.run_onnx(DEFAULT, pcm, rate, language_hint)
+
+    def run_onnx(self, spec: str, pcm: bytes | None, rate: int, language_hint: str) -> str:
+        if self.onnx is None or self.onnx.spec != spec:
+            why = _fallback_problem() if spec == DEFAULT else problem(spec)
+            if why:
+                raise LocalSpeechError(f"{self.reason} Local fallback unavailable. {why}")
+            self.onnx = None  # keep at most one downloaded model alongside the helper
         try:
             if self.onnx is None:
-                self.onnx = Model(DEFAULT)
+                self.onnx = Model(spec)
             text = self.onnx.transcribe(pcm, rate, language_hint) if pcm is not None else ""
         except Exception as exc:
-            raise LocalSpeechError(f"{self.reason} Check the local {DEFAULT} model and try again.") from exc
-        if self.reason != self.reported:
-            print(f"{COREML}: {self.reason} Using {DEFAULT} on this computer.", file=sys.stderr, flush=True)
+            raise LocalSpeechError(f"{self.reason} Check the local {spec} model and try again.") from exc
+        if spec == DEFAULT and self.reason != self.reported:  # Session logs other fallbacks
+            print(f"{COREML}: {self.reason} Using {spec} on this computer.", file=sys.stderr, flush=True)
             self.reported = self.reason
         return text
 
@@ -484,9 +490,13 @@ _model: Model | _CoreMLModel | None = None
 _lock = threading.Lock()  # one load, and one utterance at a time
 
 
-def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "") -> str:
+def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "", *, fallback_for: str = "") -> str:
     global _model
     with _lock:
+        # An automatic fallback must preserve both a failed helper's disabled
+        # state and a healthy helper that couldn't handle this recording.
+        if fallback_for == COREML and isinstance(_model, _CoreMLModel):
+            return _model.run_onnx(spec, pcm, rate, language_hint)
         if _model is None or _model.spec != spec:
             if why := problem(spec):
                 raise LocalSpeechError(why)
@@ -522,8 +532,8 @@ class LocalTranscription:
         """Load the model now (seconds), so the first request does not wait."""
         await asyncio.to_thread(_run, self.name, None)
 
-    async def transcribe(self, pcm: bytes, rate: int) -> str:
+    async def transcribe(self, pcm: bytes, rate: int, *, fallback_for: str = "") -> str:
         t0 = time.perf_counter()
-        text = await asyncio.to_thread(_run, self.name, pcm, rate, self.language_hint)
+        text = await asyncio.to_thread(_run, self.name, pcm, rate, self.language_hint, fallback_for=fallback_for)
         self.last_ms = (time.perf_counter() - t0) * 1000
         return text

@@ -637,7 +637,10 @@ class Session:
                 f"push to talk: {self.cfg.stt} could not transcribe ({type(exc).__name__}); using {spec} on this computer"
             )
             try:
-                return await make_stt(spec, self.cfg).transcribe(pcm, 24000)
+                fallback = make_stt(spec, self.cfg)
+                if isinstance(fallback, local_speech.LocalTranscription):
+                    return await fallback.transcribe(pcm, 24000, fallback_for=self.cfg.stt)
+                return await fallback.transcribe(pcm, 24000)
             except Exception:
                 raise exc from None
 
