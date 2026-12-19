@@ -17,19 +17,22 @@ import Testing
         #expect(Disclosure.recipients(provider: "OpenRouter", liveProvider: "gemini-live:gemini-4-live", openAIKey: true)
             == ["OpenRouter", "Google", "OpenAI"])
         #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: false) == ["Anthropic"])
-        // Local and Demo models keep frames on the Mac.
+        // Local models keep frames on the Mac.
         #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false).isEmpty)
-        #expect(Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: true) == ["OpenAI"])
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: true) == ["OpenAI"])
+        #expect(Disclosure.company(vendor: "antigravity") == "Google")
+        #expect(Disclosure.company(vendor: "agy") == "Google")
+        #expect(Disclosure.recipients(provider: AntigravityPlan.providerName, liveProvider: nil, openAIKey: false) == ["Google"])
         #expect(Disclosure.list(["A", "B"]) == "A and B")
     }
 
-    /// The Live model's company is named only while Live is on: the Demo model
+    /// The Live model's company is named only while Live is on: the Local model
     /// with Live off must not say the screen goes to Google.
     @Test func firstRunNamesTheLiveModelOnlyWhileLiveIsOn() {
-        let demoLiveOff = Disclosure.firstRun(provider: "Demo", model: "demo", liveProvider: "gemini-live:gemini-4-live",
-                                              liveOn: false, openAIKey: false)
-        #expect(!demoLiveOff.contains("Google") && demoLiveOff.contains("on this Mac only"))
-        #expect(Disclosure.firstRun(provider: "Demo", model: "demo", liveProvider: "gemini-live:gemini-4-live",
+        let localLiveOff = Disclosure.firstRun(provider: "Local", model: "qwen2.5vl:7b", liveProvider: "gemini-live:gemini-4-live",
+                                               liveOn: false, openAIKey: false)
+        #expect(!localLiveOff.contains("Google") && localLiveOff.contains("on this Mac only"))
+        #expect(Disclosure.firstRun(provider: "Local", model: "qwen2.5vl:7b", liveProvider: "gemini-live:gemini-4-live",
                                     liveOn: true, openAIKey: false).contains("to Google,"))
         #expect(Disclosure.firstRun(provider: "OpenAI", model: "gpt-6-luna", liveProvider: "gemini-live:gemini-4-live",
                                     liveOn: false, openAIKey: true)
@@ -65,13 +68,13 @@ import Testing
         consent.accept(liveOn)
         #expect(consent.covers(liveOn) && consent.covers(liveOff))
         #expect(Disclosure.newRecipientsLine([]) == nil)
-        // The Demo model with Live off sends nothing, but the first run still asks once.
-        var demo = Disclosure.Consent()
-        let demoOff = Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: false)
-        #expect(demoOff.isEmpty && !demo.covers(demoOff))
-        demo.accept(demoOff)
-        #expect(demo.covers(demoOff))
-        #expect(!demo.covers(Disclosure.recipients(provider: "Demo", liveProvider: "gemini-live:gemini-4-live", openAIKey: false)))
+        // The Local model with Live off sends nothing, but the first run still asks once.
+        var local = Disclosure.Consent()
+        let localOff = Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false)
+        #expect(localOff.isEmpty && !local.covers(localOff))
+        local.accept(localOff)
+        #expect(local.covers(localOff))
+        #expect(!local.covers(Disclosure.recipients(provider: "Local", liveProvider: "gemini-live:gemini-4-live", openAIKey: false)))
     }
 
     /// Switching to a new company asks; switching back to one already
@@ -88,15 +91,15 @@ import Testing
         #expect(consent.stored == ["Anthropic", "OpenAI"])
     }
 
-    /// Accepted "on this Mac only" with the Demo model, then switched to
+    /// Accepted "on this Mac only" with the Local model, then switched to
     /// OpenAI: a new company, so the app asks before anything goes there.
-    @Test func demoToOpenAIAsks() {
+    @Test func localToOpenAIAsks() {
         var consent = Disclosure.Consent()
-        consent.accept(Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: false))
+        consent.accept(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false))
         let openAI = Disclosure.recipients(provider: "OpenAI", model: "gpt-6-luna", liveProvider: nil, openAIKey: false)
         #expect(!consent.covers(openAI) && consent.unaccepted(openAI) == ["OpenAI"])
         // Saving an OpenAI key (speech-to-text, safety check) also adds OpenAI.
-        #expect(!consent.covers(Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: true)))
+        #expect(!consent.covers(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: true)))
     }
 
     /// The Local model stays "on this Mac" only when Ollama listens on a

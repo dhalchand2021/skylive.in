@@ -31,14 +31,14 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 
 
 class NoModel:
-    """The planner stand-in for instant commands: they never call a model."""
+    """The planner stand-in for instant commands and direct/live act batches: they never call a model."""
 
     name = "instant"
     coordinate_space = PIXELS
     timing = None
 
     def stream(self, *args, **kwargs):
-        raise RuntimeError("instant commands never call a model")
+        raise RuntimeError("NoModel never calls a model")
 
 
 def _point(value):
@@ -299,7 +299,7 @@ class Session:
             if self.job and not self.job.done():
                 try:
                     await asyncio.wait_for(asyncio.shield(self.job), timeout=1.5)
-                except (asyncio.TimeoutError, Exception):
+                except Exception:
                     pass
             try:
                 await self.start(text)
@@ -468,12 +468,12 @@ class Session:
         cfg = self.cfg
         if decider_instance is not None:
             decision = decider_instance
-        elif model is None:
-            decision = self._resolve_decider(decider)
         else:
             try:
                 decision = self._resolve_decider(decider)
             except Exception:
+                if model is None:
+                    raise
                 decision = None  # no key yet: the gate's offline checker answers
         prov = model or (get_provider(provider or cfg.provider, cfg) if (planning or provider is not None) else NoModel())
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))

@@ -172,7 +172,13 @@ public final class Executor {
 
     // MARK: - Execute
 
+    /// Marks the time this executor acts, so nothing it posts can approve
+    /// the confirmation pill.
+    var injected = InjectedInput.shared
+
     public func execute(_ cmd: Command, mapping: Mapping?) -> ExecOutcome {
+        injected.begin()
+        defer { injected.end() }
         // Guide never acts: refused before planning, so nothing is posted or held.
         if mode == .guide && !cmd.isGuideSafe {
             return ExecOutcome(ok: false, error: Self.guideRefusal, via: "none")

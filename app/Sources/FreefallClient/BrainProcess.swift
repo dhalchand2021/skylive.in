@@ -70,6 +70,13 @@ public final class BrainProcess {
         return r == 0
     }
 
+    static func combinedSpec(provider: String, decider: String?, grounder: String?) -> String {
+        let d = decider ?? ""
+        let g = grounder ?? ""
+        if d.isEmpty && g.isEmpty { return provider }
+        return [provider, d, g].joined(separator: "|")
+    }
+
     /// Make sure a brain answers at `brainURL`. Starts one with `providerSpec`
     /// when the URL is local and nothing listens; restarts our own child when
     /// the spec or a key changed. `keys` (the Keychain read) is called only for
@@ -82,13 +89,13 @@ public final class BrainProcess {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
             return
         }
-        let combinedSpec = [providerSpec, deciderSpec ?? "", grounderSpec ?? ""].joined(separator: "|")
+        let targetSpec = Self.combinedSpec(provider: providerSpec, decider: deciderSpec, grounder: grounderSpec)
         queue.async { [self] in
             var current: [String: String]?
             if running {
                 let k = keys()
                 current = k
-                if spec != combinedSpec || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+                if spec != targetSpec || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
             }
             if Self.listening(host: ep.host, port: ep.port) {
                 let mine = running
@@ -97,14 +104,14 @@ public final class BrainProcess {
             }
             let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec,
                                 deciderSpec: deciderSpec, grounderSpec: grounderSpec,
-                                combinedSpec: combinedSpec, keys: current ?? keys())
+                                keys: current ?? keys())
             DispatchQueue.main.async { done(outcome) }
         }
     }
 
     func start(host: String, port: Int, providerSpec: String,
                deciderSpec: String? = nil, grounderSpec: String? = nil,
-               combinedSpec: String? = nil, keys: [String: String]) -> Outcome {
+               keys: [String: String]) -> Outcome {
         let cmd: BrainLaunch.Command
         do {
             cmd = try BrainLaunch.command(
@@ -134,7 +141,7 @@ public final class BrainProcess {
             return .failed("Could not start the brain (\(cmd.executable)): \(error.localizedDescription)")
         }
         process = p
-        spec = combinedSpec ?? providerSpec
+        spec = Self.combinedSpec(provider: providerSpec, decider: deciderSpec, grounder: grounderSpec)
         keysPrint = BrainLaunch.fingerprint(keys)
         stdinPipe = pipe
         let deadline = Date().addingTimeInterval(startTimeout)

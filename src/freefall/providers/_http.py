@@ -95,6 +95,7 @@ async def sse_json(
     payload: dict[str, Any],
     timing: StreamTiming | None = None,
     base_url: str = "",
+    model_spec: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
     """POST `payload` and yield each SSE `data:` JSON object as it arrives."""
     c = client(base_url or _origin(url))

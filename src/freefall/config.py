@@ -65,7 +65,7 @@ CONFIG_PATHS = [
 CWD_CONFIG_UNTRUSTED = frozenset({
     "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
     "confirmations",
-    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
+    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin", "agy_bin",
 })
 
 
@@ -167,6 +167,12 @@ class Config:
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+
+    # Antigravity subscription (provider "antigravity:" / "agy:"): runs the
+    # user's own `agy` CLI. "" = find a trusted `agy` in the usual install
+    # folders, then absolute PATH folders; else an absolute path. Never set by
+    # ./freefall.toml.
+    agy_bin: str = ""
 
     # storage
     runs_dir: str = "runs"

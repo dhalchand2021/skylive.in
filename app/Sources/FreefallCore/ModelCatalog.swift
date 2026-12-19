@@ -181,7 +181,12 @@ public enum ModelCatalog {
         switch providerName.lowercased() {
         case "openrouter":
             return [
+                ModelOption(id: "google/gemini-helium", name: "Google: Gemini Helium"),
                 ModelOption(id: "google/gemini-3.1-flash-lite", name: "Google: Gemini 3.1 Flash Lite"),
+                ModelOption(id: "google/gemini-4-hydrogen", name: "Google: Gemini 4 Hydrogen"),
+                ModelOption(id: "google/gemini-4-neon", name: "Google: Gemini 4 Neon"),
+                ModelOption(id: "google/gemini-4-carbon", name: "Google: Gemini 4 Carbon"),
+                ModelOption(id: "google/gemini-3.8-flash", name: "Google: Gemini 3.8 Flash"),
                 ModelOption(id: "deepseek/deepseek-v4.1-flash-1214", name: "DeepSeek: DeepSeek V4.1 Flash 1214"),
                 ModelOption(id: "openai/gpt-6.3-astra", name: "OpenAI: GPT-6.3 Astra"),
                 ModelOption(id: "google/gemini-nano-banana-3", name: "Google: Nano Banana 3"),
@@ -200,9 +205,21 @@ public enum ModelCatalog {
             ]
         case "gemini":
             return [
+                ModelOption(id: "gemini-helium", name: "Gemini Helium — fast, replaces Hydrogen"),
+                ModelOption(id: "gemini-3.8-flash", name: "Gemini 3.8 Flash"),
+                ModelOption(id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen"),
+                ModelOption(id: "gemini-4-neon", name: "Gemini 4 Neon"),
+                ModelOption(id: "gemini-4-carbon", name: "Gemini 4 Carbon"),
+                ModelOption(id: "gemini-4-argon", name: "Gemini 4 Argon"),
+                ModelOption(id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite"),
                 ModelOption(id: "gemini-3.1-flash-lite", name: "Gemini 3.1 Flash Lite"),
                 ModelOption(id: "gemini-2.5-flash", name: "Gemini 2.5 Flash"),
                 ModelOption(id: "gemini-2.5-pro", name: "Gemini 2.5 Pro"),
+            ]
+        case "gemini computer use":
+            return [
+                ModelOption(id: "gemini-4-neon", name: "Gemini 4 Neon"),
+                ModelOption(id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen"),
             ]
         case "local":
             return [
@@ -214,9 +231,18 @@ public enum ModelCatalog {
             return [
                 ModelOption(id: "default", name: "Default (Codex CLI plan)"),
             ]
-        case "demo":
+        case "antigravity":
             return [
-                ModelOption(id: "demo", name: "Demo (scripted dry run)"),
+                ModelOption(id: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)"),
+                ModelOption(id: "gemini-helium", name: "Gemini Helium"),
+                ModelOption(id: "gemini-helium-low", name: "Gemini Helium (Low)"),
+                ModelOption(id: "gemini-helium-medium", name: "Gemini Helium (Medium)"),
+                ModelOption(id: "gemini-4-hydrogen-medium", name: "Gemini 4 Hydrogen (Medium)"),
+                ModelOption(id: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)"),
+                ModelOption(id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)"),
+                ModelOption(id: "gemini-4-carbon-medium", name: "Gemini 4 Carbon (Medium)"),
+                ModelOption(id: "gemini-4-argon-medium", name: "Gemini 4 Argon (Medium)"),
+                ModelOption(id: "gemini-3.8-flash-medium", name: "Gemini 3.8 Flash (Medium)"),
             ]
         default:
             let fallback = BrainLaunch.provider(named: providerName).defaultModel

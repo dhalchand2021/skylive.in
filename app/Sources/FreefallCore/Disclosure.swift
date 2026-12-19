@@ -5,14 +5,14 @@ import Foundation
 /// menu bar.
 public enum Disclosure {
     /// The company that receives data for a brain vendor prefix; nil when
-    /// nothing leaves the Mac (a local model, the scripted Demo).
+    /// nothing leaves the Mac (a local model).
     public static func company(vendor: String) -> String? {
         switch vendor.lowercased() {
         case "openrouter": return "OpenRouter"
         case "openai", "openai-realtime", "realtime": return "OpenAI"
         case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
         case "anthropic": return "Anthropic"
-        case "gemini", "gemini-live", "gemini-computer-use": return "Google"
+        case "gemini", "gemini-live", "gemini-computer-use", "antigravity", "agy": return "Google"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
         default: return nil
         }
@@ -121,7 +121,7 @@ public enum Disclosure {
 
     /// The first-run screen for the current setup. The Live model's company
     /// is named only while Live is on: with Live off nothing goes to it, so
-    /// the Demo model with Live off and no OpenAI key stays on this Mac.
+    /// a Local model with Live off and no OpenAI key stays on this Mac.
     /// Turning Live on later asks again with it named (`Consent`).
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
                                 openAIKey: Bool, localBaseURL: String? = nil) -> String {

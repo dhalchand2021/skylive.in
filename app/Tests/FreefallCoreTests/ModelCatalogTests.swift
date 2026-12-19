@@ -108,13 +108,38 @@ import Testing
         #expect(ranked.first?.id == "google/gemini-3.1")
     }
 
-    @Test func curatedPresetsCoverEveryProviderWithDefaultFirst() {
+    @Test func curatedPresetsCoverEveryProviderWithDefaultPresent() {
         for p in BrainLaunch.providers {
             let presets = ModelCatalog.curatedPresets(for: p.name)
             #expect(!presets.isEmpty)
-            #expect(presets[0].id == p.defaultModel)
+            #expect(presets.contains { $0.id == p.defaultModel })
         }
         let unknown = ModelCatalog.curatedPresets(for: "UnknownProvider")
         #expect(unknown.first?.id == BrainLaunch.provider(named: "UnknownProvider").defaultModel)
+    }
+
+    @Test func expandedGeminiAndAntigravityPresetsPresent() {
+        let gemini = ModelCatalog.curatedPresets(for: "Gemini").map(\.id)
+        #expect(gemini.first == "gemini-helium")
+        #expect(gemini.contains("gemini-4-hydrogen"))
+        #expect(gemini.contains("gemini-4-neon"))
+        #expect(gemini.contains("gemini-4-carbon"))
+        #expect(gemini.contains("gemini-4-argon"))
+        #expect(gemini.contains("gemini-3.8-flash"))
+
+        let cu = ModelCatalog.curatedPresets(for: "Gemini Computer Use").map(\.id)
+        #expect(cu == ["gemini-4-neon", "gemini-4-hydrogen"])
+
+        let agy = ModelCatalog.curatedPresets(for: "Antigravity").map(\.id)
+        #expect(agy.contains("gemini-helium"))
+        #expect(agy.contains("gemini-helium-low"))
+        #expect(agy.contains("gemini-helium-medium"))
+        #expect(agy.contains("gemini-4-hydrogen-low"))
+        #expect(agy.contains("gemini-3.8-flash-medium"))
+
+        let or = ModelCatalog.curatedPresets(for: "OpenRouter").map(\.id)
+        #expect(or.first == "google/gemini-helium")
+        #expect(or.contains("google/gemini-4-hydrogen"))
+        #expect(or.contains("google/gemini-3.8-flash"))
     }
 }

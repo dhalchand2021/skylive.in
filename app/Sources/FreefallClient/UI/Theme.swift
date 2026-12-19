@@ -125,8 +125,7 @@ public enum Theme {
         public static let tipToCenter = CGSize(width: 13, height: 13)
         public static let restOffset = CGSize(width: 24, height: 20)
         public static let breathPeriod: Double = 3.6
-        public static func flightDuration(_ d: CGFloat) -> Double { min(max(Double(d) / 900, 0.55), 1.2) }
-        public static func flightDuration(_ d: CGFloat, speed: Double) -> Double {
+        public static func flightDuration(_ d: CGFloat, speed: Double = 0) -> Double {
             let s = min(max(speed, 0), 1)
             let lo: Double, hi: Double, rate: Double
             if s <= 0.5 {

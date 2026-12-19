@@ -1,6 +1,5 @@
 import AppKit
 import FreefallClient
-import FreefallCore
 import SwiftUI
 
 /// Non-activating floating panel anchored above the macOS Dock for typing or steering anytime.
@@ -31,7 +30,7 @@ final class DockBarController {
     private let onTogglePopover: () -> Void
     private var panel: DockBarPanel?
     private var observers: [NSObjectProtocol] = []
-    private let barSize = CGSize(width: 500, height: 56)
+    private let barWidth: CGFloat = 500
     private var barHeight: CGFloat = 56
 
     init(state: AppState, onTogglePopover: @escaping () -> Void) {
@@ -101,7 +100,7 @@ final class DockBarController {
 
     private func targetFrame() -> CGRect {
         let vf = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1280, height: 800)
-        let bar = DockBarLayout.frame(visibleFrame: vf, barSize: CGSize(width: barSize.width, height: barHeight))
+        let bar = DockBarLayout.frame(visibleFrame: vf, barSize: CGSize(width: barWidth, height: barHeight))
         return CGRect(
             x: bar.minX - Self.sidePad,
             y: bar.minY - Self.bottomPad,
@@ -122,7 +121,6 @@ struct DockBarView: View {
     @ObservedObject var state: AppState
     var onTogglePopover: () -> Void
     var onHeightChange: (CGFloat) -> Void = { _ in }
-    @FocusState private var fieldFocused: Bool
 
     private var trimmed: String { state.draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var running: Bool { state.current != nil || state.label == .working || state.label == .thinking }
@@ -175,7 +173,6 @@ struct DockBarView: View {
                 .foregroundStyle(P.ink)
                 .lineLimit(1...6)
                 .padding(.vertical, 6)
-                .focused($fieldFocused)
                 .accessibilityLabel("Task or steering input")
                 .accessibilityHint("Press Return to send, Shift Return for a new line")
                 .onKeyPress(keys: [.return], phases: .down) { press in

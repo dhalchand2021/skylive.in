@@ -3,7 +3,6 @@ import AVFoundation
 import Combine
 import FreefallClient
 import FreefallCore
-import Security
 
 /// One executed line and its six clocks (ms), for the popover and History.
 struct Step: Identifiable, Codable, Equatable {
@@ -222,10 +221,15 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
-    /// The first-run dry run: nil = not run, else what happened.
-    @Published var demo: DemoState = .idle
+    /// Detected local CLI subscription accounts (Antigravity, Codex/ChatGPT, Claude).
+    @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
+    /// True while an interactive CLI login (`agy login` / `codex login`) is in progress.
+    @Published var antigravitySigningIn = false
+    @Published var chatgptSigningIn = false
+    /// The first-run dry run: idle = not run, else what happened.
+    @Published var dryRun: DryRunState = .idle
 
-    enum DemoState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
+    enum DryRunState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
 
     let defaults = UserDefaults.standard
     let overlay = OverlayController()
@@ -244,12 +248,26 @@ final class AppState: ObservableObject {
     private var reconnectWork: DispatchWorkItem?
     private var wakeObserver: NSObjectProtocol?
 
+    /// Migrate any legacy "Demo" provider saved in UserDefaults to "OpenRouter".
+    static func resolvedProviderAndModel(in d: UserDefaults) -> (provider: String, model: String) {
+        let savedProvider = d.string(forKey: "provider")
+        if savedProvider?.lowercased() == "demo" {
+            let migratedProvider = "OpenRouter"
+            let migratedModel = BrainLaunch.provider(named: migratedProvider).defaultModel
+            d.set(migratedProvider, forKey: "provider")
+            d.set(migratedModel, forKey: "model")
+            return (migratedProvider, migratedModel)
+        }
+        return (savedProvider ?? "OpenAI", d.string(forKey: "model") ?? "gpt-6-luna")
+    }
+
     init() {
         let d = UserDefaults.standard
+        let resolved = Self.resolvedProviderAndModel(in: d)
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
-        provider = d.string(forKey: "provider") ?? "OpenAI"
-        model = d.string(forKey: "model") ?? "gpt-6-luna"
+        provider = resolved.provider
+        model = resolved.model
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         countdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -363,7 +381,7 @@ final class AppState: ObservableObject {
         wantsLive = false
         if liveWanted {
             setLive(true)  // connects too when needed
-        } else if wanted || !pendingText.isEmpty || demo == .running {
+        } else if wanted || !pendingText.isEmpty || dryRun == .running {
             connect()
         }
     }
@@ -374,12 +392,7 @@ final class AppState: ObservableObject {
         consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(shownRecipients))
     }
 
-    var menuBarTitle: String {
-        Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                active: menuBarActivity.isActive)
-    }
-
-    /// What the session gets: Demo forces dry run whatever the mode switch says.
+    /// What the session gets: Drive requires consent.
     var effectiveMode: InputMode {
         BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
     }
@@ -500,7 +513,7 @@ final class AppState: ObservableObject {
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
         guard brain.running else {
-            if session != nil { connect() }  // re-apply the effective mode (Demo = dry run)
+            if session != nil { connect() }  // re-apply the effective mode
             return
         }
         DispatchQueue.global().async { [self] in
@@ -511,8 +524,8 @@ final class AppState: ObservableObject {
 
     func failPending(_ why: String) {
         pendingText.removeAll()
-        if demo == .running {
-            demo = .failed(why)
+        if dryRun == .running {
+            dryRun = .failed(why)
             forcedMode = nil  // the next session uses the mode the user picked
         }
     }
@@ -549,7 +562,7 @@ final class AppState: ObservableObject {
             if self.live { s.startLive(provider: LiveProviders.forApp(self.liveProvider)) }  // a reconnect keeps Live on
         }
         s.events.disconnected = { [weak self, weak s] why in
-            // A session we closed on purpose (reconnect, demo) reports late; ignore it.
+            // A session we closed on purpose (reconnect, dry run) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
             self.status = .unreachable(why)
             self.failPending(why)
@@ -576,7 +589,7 @@ final class AppState: ObservableObject {
                 if let err = l.error { self.overlay.model.showError(err) }
             }
         }
-        s.events.say = { [weak self] text in self?.demoSaid = text }
+        s.events.say = { [weak self] text in self?.dryRunSaid = text }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
@@ -611,20 +624,20 @@ final class AppState: ObservableObject {
 
     // MARK: - First-run dry run
 
-    var demoSaid = ""
-    var demoTaskID: String?
+    var dryRunSaid = ""
+    var dryRunTaskID: String?
 
     /// A safe first run: a dry-run session (nothing is posted to any app) with
-    /// the picked model, or the scripted Demo model when no key is set.
-    func runDemo() {
+    /// the picked model.
+    func runDryRun() {
         if let missing = missingKey {
-            demo = .failed(missing + " Or go back and pick the Demo model.")
+            dryRun = .failed(missing)
             return
         }
-        demo = .running
-        demoInstant = false
-        demoSaid = ""
-        demoTaskID = nil
+        dryRun = .running
+        dryRunInstant = false
+        dryRunSaid = ""
+        dryRunTaskID = nil
         forcedMode = .dryRun
         pendingText = ["Find the most obvious button on screen and say what it does. Dry run: do not change anything."]
         connect()
@@ -633,27 +646,27 @@ final class AppState: ObservableObject {
     /// The first value moment, before any key: an instant command in a dry
     /// run. The brain matches "scroll down" before any model call, so it
     /// works with no model key and makes no network call.
-    var demoInstant = false
-    static let instantDemoText = "scroll down"
+    var dryRunInstant = false
+    static let instantDryRunText = "scroll down"
 
-    func runInstantDemo() {
-        demo = .running
-        demoInstant = true
-        demoSaid = ""
-        demoTaskID = nil
+    func runInstantDryRun() {
+        dryRun = .running
+        dryRunInstant = true
+        dryRunSaid = ""
+        dryRunTaskID = nil
         forcedMode = .dryRun
-        pendingText = [Self.instantDemoText]
+        pendingText = [Self.instantDryRunText]
         connect()
     }
 
-    /// Called from task updates; finishes the demo and returns to the chosen mode.
-    func demoProgress(_ t: TaskUpdated) {
-        guard demo == .running else { return }
-        if demoTaskID == nil { demoTaskID = t.task_id }
-        guard t.task_id == demoTaskID, t.state == "done" || t.state == "stopped" else { return }
+    /// Called from task updates; finishes the dry run and returns to the chosen mode.
+    func dryRunProgress(_ t: TaskUpdated) {
+        guard dryRun == .running else { return }
+        if dryRunTaskID == nil { dryRunTaskID = t.task_id }
+        guard t.task_id == dryRunTaskID, t.state == "done" || t.state == "stopped" else { return }
         let key = TaskBook.run(session: brainSession, task: t.task_id)
         let planned = tasks.first { $0.run == key }?.steps.count ?? 0
-        demo = t.state == "done" ? .done(planned: planned, said: demoSaid)
+        dryRun = t.state == "done" ? .done(planned: planned, said: dryRunSaid)
             : .failed(t.notes?.last ?? "The dry run stopped before it finished.")
         forcedMode = nil
         connect()
@@ -782,7 +795,7 @@ final class AppState: ObservableObject {
     func taskUpdated(_ t: TaskUpdated) {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         HistoryStore.save(tasks)
-        demoProgress(t)
+        dryRunProgress(t)
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {

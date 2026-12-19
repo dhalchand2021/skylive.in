@@ -29,7 +29,7 @@ struct OnboardingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            art.frame(height: page == .sayHi ? 260 : page == .model ? 160 : page == .share ? 120 : 200).clipped()
+            art.frame(height: page == .sayHi ? 260 : page == .model ? 115 : page == .share ? 120 : 200).clipped()
             VStack(alignment: .leading, spacing: 0) {
                 progress.padding(.bottom, 14)
                 content
@@ -168,7 +168,7 @@ struct OnboardingView: View {
             .accessibilityLabel("Your talk shortcut: \(Freefall.talkShortcutWords). Works in any app.")
             .padding(.bottom, 16)
             HStack(spacing: 10) {
-                Button(replied ? "Start using Freefall" : "Start using Freefall") {
+                Button("Start using Freefall") {
                     state.onboarded = true
                     finish()
                 }
@@ -270,16 +270,15 @@ struct OnboardingView: View {
         if keyDraft.saveFailed {
             Text("Could not save to Keychain. Try again.").font(T.caption).foregroundStyle(P.cutaway)
         }
-        Text(chosen.keyHint).font(T.caption).foregroundStyle(P.ink3).padding(.bottom, 10)
-        ChatGPTPlanRow(state: state).padding(.bottom, 12)
+        Text(chosen.keyHint).font(T.caption).foregroundStyle(P.ink3).padding(.bottom, 8)
+        SubscriptionAccountsSection(state: state, title: "Signed in on this Mac", compact: true) {
+            state.provider = "Anthropic"
+            state.model = BrainLaunch.provider(named: "Anthropic").defaultModel
+            keyDraft = KeychainDraft()
+        }
+        .padding(.bottom, 10)
         HStack(spacing: 10) {
             Button("Continue") { next() }.buttonStyle(PrimaryButton())
-            if !hasKey {
-                Button("Use the Demo model") {
-                    state.provider = "Demo"
-                    state.model = "demo"
-                }.buttonStyle(LinkButton())
-            }
         }
     }
 
@@ -294,7 +293,7 @@ struct OnboardingView: View {
 
     @ViewBuilder var tryIt: some View {
         HStack(spacing: 6) {
-            switch state.demo {
+            switch state.dryRun {
             case .idle:
                 Image(systemName: hasKey ? "eye" : "bolt").foregroundStyle(P.ink3).font(.system(size: 12))
                 Text(hasKey ? "Model: \(state.providerSpec)"
@@ -306,8 +305,8 @@ struct OnboardingView: View {
                     .font(T.callout).foregroundStyle(P.ink2).lineLimit(1)
             case .done(let n, let said):
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
-                if state.demoInstant {
-                    Text("\u{201C}\(AppState.instantDemoText)\u{201D} ran instantly: no model, no key, no network. "
+                if state.dryRunInstant {
+                    Text("\u{201C}\(AppState.instantDryRunText)\u{201D} ran instantly: no model, no key, no network. "
                          + "Dry run, so nothing moved. Try \u{201C}next tab\u{201D} or \u{201C}zoom in\u{201D} any time.")
                         .font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
                 } else {
@@ -322,21 +321,21 @@ struct OnboardingView: View {
         .frame(minHeight: 34, alignment: .topLeading)
         .padding(.bottom, 12)
         HStack(spacing: 10) {
-            if case .done = state.demo {
+            if case .done = state.dryRun {
                 Button("Continue") { next() }.buttonStyle(PrimaryButton())
-                Button("Run again") { state.demoInstant ? state.runInstantDemo() : state.runDemo() }.buttonStyle(SecondaryButton())
+                Button("Run again") { state.dryRunInstant ? state.runInstantDryRun() : state.runDryRun() }.buttonStyle(SecondaryButton())
             } else if !hasKey {
                 // No key yet: the instant command is the first thing that works.
-                Button("Try \u{201C}\(AppState.instantDemoText)\u{201D}") { state.runInstantDemo() }.buttonStyle(PrimaryButton())
-                    .disabled(state.demo == .running)
-                Button("Run a dry run") { state.runDemo() }.buttonStyle(SecondaryButton())
-                    .disabled(state.demo == .running)
+                Button("Try \u{201C}\(AppState.instantDryRunText)\u{201D}") { state.runInstantDryRun() }.buttonStyle(PrimaryButton())
+                    .disabled(state.dryRun == .running)
+                Button("Run a dry run") { state.runDryRun() }.buttonStyle(SecondaryButton())
+                    .disabled(state.dryRun == .running)
                 Button("Skip") { next() }.buttonStyle(LinkButton())
             } else {
-                Button("Run a dry run") { state.runDemo() }.buttonStyle(PrimaryButton())
-                    .disabled(state.demo == .running)
-                Button("Try \u{201C}\(AppState.instantDemoText)\u{201D}") { state.runInstantDemo() }.buttonStyle(SecondaryButton())
-                    .disabled(state.demo == .running)
+                Button("Run a dry run") { state.runDryRun() }.buttonStyle(PrimaryButton())
+                    .disabled(state.dryRun == .running)
+                Button("Try \u{201C}\(AppState.instantDryRunText)\u{201D}") { state.runInstantDryRun() }.buttonStyle(SecondaryButton())
+                    .disabled(state.dryRun == .running)
                 Button("Skip") { next() }.buttonStyle(LinkButton())
             }
         }

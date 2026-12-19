@@ -35,14 +35,14 @@ enum Shots {
         case "onboarding-model", "onboarding-try", "onboarding-instant":
             w = AppWindows.make("onboarding", state: state)
             if name == "onboarding-try" {
-                state.provider = "Demo"
-                state.model = "demo"
-                state.demo = .done(planned: 4, said: "This is a dry run. I plan every click and key, and post nothing.")
+                state.provider = "Gemini"
+                state.model = "gemini-3.8-flash"
+                state.dryRun = .done(planned: 4, said: "This is a dry run. I plan every click and key, and post nothing.")
             } else if name == "onboarding-instant" {
-                state.provider = "Demo"
-                state.model = "demo"
-                state.demoInstant = true
-                state.demo = .done(planned: 1, said: "")
+                state.provider = "Gemini"
+                state.model = "gemini-3.8-flash"
+                state.dryRunInstant = true
+                state.dryRun = .done(planned: 1, said: "")
             }
             w.contentViewController = NSHostingController(rootView: OnboardingView(
                 state: state, page: name == "onboarding-model" ? .model : .tryIt))

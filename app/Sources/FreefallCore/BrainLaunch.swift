@@ -15,11 +15,8 @@ public enum BrainLaunch {
         public var scripted: Bool { vendor == "fake" }
     }
 
-    /// The mode a session really gets. The Demo model is always a dry run (its
-    /// script would click and type blindly) or Guide (which never acts), and
-    /// Drive needs consent.
+    /// The mode a session really gets. Drive needs consent.
     public static func effectiveMode(requested: InputMode, provider name: String, driveConsent: Bool) -> InputMode {
-        if provider(named: name).scripted { return requested == .guide ? .guide : .dryRun }
         if requested == .drive && !driveConsent { return .background }
         return requested
     }
@@ -32,17 +29,22 @@ public enum BrainLaunch {
         Provider(name: "Anthropic", vendor: "anthropic", keyAccount: "ANTHROPIC_API_KEY",
                  defaultModel: "claude-haiku-5-5", keyHint: "console.anthropic.com/settings/keys"),
         Provider(name: "Gemini", vendor: "gemini", keyAccount: "GEMINI_API_KEY",
-                 defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
+                 defaultModel: "gemini-helium", keyHint: "aistudio.google.com/apikey"),
+        Provider(name: "Gemini Computer Use", vendor: "gemini-computer-use", keyAccount: "GEMINI_API_KEY",
+                 defaultModel: "gemini-4-neon", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
-        Provider(name: "Demo", vendor: "fake", keyAccount: nil,
-                 defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
+        Provider(name: AntigravityPlan.providerName, vendor: "antigravity", keyAccount: nil,
+                 defaultModel: "gemini-4-hydrogen-low", keyHint: "Uses your Antigravity CLI (agy login), no API key"),
     ]
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
-    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
+    public static var keyAccounts: [String] {
+        var seen = Set<String>()
+        return providers.compactMap(\.keyAccount).filter { seen.insert($0).inserted }
+    }
 
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the
@@ -51,7 +53,7 @@ public enum BrainLaunch {
     /// in the Keychain.
     public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
-        let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
+        let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini-duplex": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
                        "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []

@@ -53,7 +53,7 @@ def _key_vendor(spec: str) -> str | None:
     """The vendor whose key a spec needs (None = no key needed)."""
     vendor, rest = split_spec(spec)
     if vendor in {"local", "heuristic", "none", "fake", "ollama", "lmstudio", "vllm", "openai-compatible",
-                  "chatgpt", "codex"}:
+                  "chatgpt", "codex", "antigravity", "agy"}:
         return None
     if vendor == "structured":
         return _key_vendor(rest)
@@ -209,7 +209,7 @@ KEY_ENV_FOR = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "ge
 # only the brain the app starts, as that process's environment.
 APP_ID = "ai.freefall.app"
 APP_PROVIDERS = {"openrouter": "openrouter", "openai": "openai", "anthropic": "anthropic", "gemini": "gemini",
-                 "local": "ollama", "demo": "fake"}
+                 "local": "ollama"}
 # Set by Freefall.app on the brain it starts: the key env var names it supplied
 # from the Keychain (names only, never values). Present = the app started us.
 APP_KEYS_ENV = "FREEFALL_APP_KEYS"
@@ -307,15 +307,14 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
     if not usable and sys.platform == "win32":
-        fixes.append("No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
-                     "For an offline demo run freefall run --provider fake:demo --text hi")
+        fixes.append("No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama.")
     elif not usable:
         fixes.append("No model is reachable: no API key in the environment and no local server running. Pick one: "
-                     "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
-                     "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
+                     "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), use your "
+                     "ChatGPT plan (codex login, --provider chatgpt:), or use your Antigravity subscription "
+                     "(agy login, --provider antigravity:). "
                      "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
-                     "only to the brain it starts, not to this terminal. To try it with no model at all: "
-                     "freefall run --provider fake:demo --text hi")
+                     "only to the brain it starts, not to this terminal.")
     elif not _vendor_has_key(cfg, cfg.provider):
         env = KEY_ENV_FOR.get(vendor, f"the {vendor} key")
         alt = next((DEFAULT_PING_MODELS[v] for v in DEFAULT_PING_MODELS if v in key_vendors), None)
@@ -382,6 +381,27 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def antigravity_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | None]:
+    """(status line, fix or None) for Antigravity subscription (`agy` CLI).
+    Runs only `agy login --status` and checks its exit code; output is discarded."""
+    from .providers import antigravity
+
+    agy = (find or antigravity.find_agy)(cfg)
+    selected = split_spec(cfg.provider)[0] in ("antigravity", "agy")
+    if not agy:
+        if issue := antigravity.ownership_issue():
+            return "Antigravity CLI not found (ownership checks unavailable)", issue if selected else None
+        return ("Antigravity CLI not found (optional: lets Freefall use your Antigravity subscription, provider antigravity:)",
+                antigravity.INSTALL_HINT if selected else None)
+    state = (status or antigravity.login_status)(agy)
+    words = {"signed-in": "signed in", "signed-out": "not signed in", "unknown": "sign-in state unknown"}[state]
+    line = f"Antigravity CLI at {agy}, {words}" + ("; selected" if selected else "; use it with --provider antigravity:")
+    fix = None
+    if selected and state in ("signed-out", "unknown"):
+        fix = f"Antigravity is selected but the `agy` CLI is {words}. {antigravity.SIGN_IN_HINT}"
+    return line, fix
+
+
 def _port_open(host: str, port: int) -> bool:
     import socket
 
@@ -434,15 +454,21 @@ def cmd_doctor(args) -> int:
     print(f"Pointer lane: {point_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
+    agy_line, agy_fix = antigravity_plan_check(cfg)
+    print(f"Antigravity plan: {agy_line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = {v for v, s in local if s.startswith("reachable")}
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
+    if ", signed in;" in agy_line:
+        up.add("antigravity")
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
     if point_fix:
         fixes.append(point_fix)
     if plan_fix:
         fixes.append(plan_fix)
+    if agy_fix:
+        fixes.append(agy_fix)
     for note in doctor_notes(cfg):
         print(f"\nNote: {note}")
     if not fixes:

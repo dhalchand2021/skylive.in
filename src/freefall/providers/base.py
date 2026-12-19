@@ -30,7 +30,24 @@ __all__ = [
     "Provider",
     "StreamTiming",
     "ProviderError",
+    "Delta",
 ]
+
+
+class Delta(str):
+    """A text delta that says where it belongs: `offset` is its position in
+    the reply's text for this `attempt`. A provider that starts the reply over
+    (a retried turn, a reconnect that resends) counts `attempt` up and starts
+    again at offset 0. The text is the str itself."""
+
+    offset: int
+    attempt: int
+
+    def __new__(cls, text: str, offset: int, attempt: int = 0) -> Delta:
+        d = super().__new__(cls, text)
+        d.offset = offset
+        d.attempt = attempt
+        return d
 
 
 class ProviderError(RuntimeError):
@@ -54,6 +71,7 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    truncated: bool = False  # finishReason == MAX_TOKENS or equivalent
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

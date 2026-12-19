@@ -150,7 +150,6 @@ struct SettingsView: View {
                     .frame(minWidth: 230)
                 }
             }
-            ChatGPTPlanRow(state: state)
         }
     }
 
@@ -175,49 +174,31 @@ struct SettingsView: View {
     var models: some View {
         Form {
             brainSection
+            Section(header: FormHeader("Subscription accounts")) {
+                SubscriptionAccountsSection(state: state, title: "Signed in on this Mac", compact: false) {
+                    keyAccount = "ANTHROPIC_API_KEY"
+                    state.provider = "Anthropic"
+                    state.model = BrainLaunch.provider(named: "Anthropic").defaultModel
+                    state.brainSettingsChanged()
+                }
+                Text("Use your Antigravity (agy) or ChatGPT (codex) CLI subscription without pasting an API key. Freefall only runs the CLI and never reads its credential files.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             Section(header: FormHeader("Action models")) {
-                LabeledContent("Visual grounder") {
-                    HStack {
-                        Picker("", selection: Binding(get: { state.grounderProvider }, set: { name in
-                            state.grounderProvider = name
-                            state.grounderModel = name == "Auto" ? "" : BrainLaunch.provider(named: name).defaultModel
-                            state.brainSettingsChanged()
-                        })) {
-                            Text("Auto").tag("Auto")
-                            ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                        }.labelsHidden().frame(width: 120)
-                        if state.grounderProvider != "Auto" {
-                            ModelSelectorButton(provider: state.grounderProvider, model: $state.grounderModel) {
-                                state.brainSettingsChanged()
-                            }
-                            .frame(minWidth: 220)
-                        } else {
-                            Text("Uses default visual targeting").font(T.callout).foregroundStyle(P.ink3)
-                        }
-                    }
-                }
-                LabeledContent("Safety & routing") {
-                    HStack {
-                        Picker("", selection: Binding(get: { state.deciderProvider }, set: { name in
-                            state.deciderProvider = name
-                            state.deciderModel = (name == "Auto" || name == "Local (offline)") ? "" : BrainLaunch.provider(named: name).defaultModel
-                            state.brainSettingsChanged()
-                        })) {
-                            Text("Auto").tag("Auto")
-                            Text("Local (offline)").tag("Local (offline)")
-                            ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                        }.labelsHidden().frame(width: 120)
-                        if state.deciderProvider != "Auto" && state.deciderProvider != "Local (offline)" {
-                            ModelSelectorButton(provider: state.deciderProvider, model: $state.deciderModel) {
-                                state.brainSettingsChanged()
-                            }
-                            .frame(minWidth: 220)
-                        } else {
-                            Text(state.deciderProvider == "Local (offline)" ? "Instant offline checker" : "Auto (offline without OpenAI key)")
-                                .font(T.callout).foregroundStyle(P.ink3)
-                        }
-                    }
-                }
+                actionModelRow(
+                    title: "Visual grounder",
+                    provider: $state.grounderProvider,
+                    model: $state.grounderModel,
+                    extraOptions: ["Auto"],
+                    fallbackNote: { _ in "Uses default visual targeting" }
+                )
+                actionModelRow(
+                    title: "Safety & routing",
+                    provider: $state.deciderProvider,
+                    model: $state.deciderModel,
+                    extraOptions: ["Auto", "Local (offline)"],
+                    fallbackNote: { $0 == "Local (offline)" ? "Instant offline checker" : "Auto (offline without OpenAI key)" }
+                )
             }
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
@@ -243,6 +224,31 @@ struct SettingsView: View {
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
                 Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
+            }
+        }
+    }
+
+    func actionModelRow(title: String, provider: Binding<String>, model: Binding<String>,
+                        extraOptions: [String], fallbackNote: (String) -> String) -> some View {
+        LabeledContent(title) {
+            HStack {
+                Picker("", selection: Binding(get: { provider.wrappedValue }, set: { name in
+                    provider.wrappedValue = name
+                    model.wrappedValue = extraOptions.contains(name) ? "" : BrainLaunch.provider(named: name).defaultModel
+                    state.brainSettingsChanged()
+                })) {
+                    ForEach(extraOptions, id: \.self) { Text($0).tag($0) }
+                    ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                }
+                .labelsHidden().frame(width: 120)
+                if !extraOptions.contains(provider.wrappedValue) {
+                    ModelSelectorButton(provider: provider.wrappedValue, model: model) {
+                        state.brainSettingsChanged()
+                    }
+                    .frame(minWidth: 220)
+                } else {
+                    Text(fallbackNote(provider.wrappedValue)).font(T.callout).foregroundStyle(P.ink3)
+                }
             }
         }
     }

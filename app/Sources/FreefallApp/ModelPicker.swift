@@ -48,7 +48,6 @@ struct ModelSelectorButton: View {
     @FocusState private var searchFocused: Bool
 
     private var isOpenRouter: Bool { provider.lowercased() == "openrouter" }
-    private var isDemo: Bool { provider.lowercased() == "demo" }
 
     private var sourceModels: [ModelOption] {
         if isOpenRouter && !catalog.models.isEmpty {
@@ -86,50 +85,37 @@ struct ModelSelectorButton: View {
     }
 
     var body: some View {
-        Group {
-            if isDemo {
+        Button {
+            if isOpenRouter { catalog.loadIfNeeded() }
+            open.toggle()
+        } label: {
+            HStack(spacing: 8) {
                 Text(displayModel)
                     .font(T.mono)
-                    .foregroundStyle(P.ink2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(P.hairline, lineWidth: 0.5))
-            } else {
-                Button {
-                    if isOpenRouter { catalog.loadIfNeeded() }
-                    open.toggle()
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(displayModel)
-                            .font(T.mono)
-                            .foregroundStyle(P.ink)
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(P.ink3)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surface))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.field)
-                            .stroke(open ? P.canopy.opacity(0.6) : P.hairlineStrong, lineWidth: open ? 1.5 : 0.5)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Choose or search models")
-                .accessibilityValue(displayModel)
-                .popover(isPresented: $open, arrowEdge: .bottom) {
-                    popoverBody
-                }
+                    .foregroundStyle(P.ink)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(P.ink3)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surface))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.Radius.field)
+                    .stroke(open ? P.canopy.opacity(0.6) : P.hairlineStrong, lineWidth: open ? 1.5 : 0.5)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Choose or search models")
+        .accessibilityValue(displayModel)
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            popoverBody
         }
         .onAppear {
             if isOpenRouter { catalog.loadIfNeeded() }

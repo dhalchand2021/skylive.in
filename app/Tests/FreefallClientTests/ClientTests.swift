@@ -1,3 +1,4 @@
+import ApplicationServices
 import AVFoundation
 import CoreGraphics
 import Foundation
@@ -583,6 +584,9 @@ import Testing
 
     @Test func leavingTheWaitingStateAnswersNoOnce() {
         let m = BuddyModel()
+        var t = 100.0
+        m.clock = { t }
+        m.injectedReason = { nil }
         var answers: [(String, Bool)] = []
         m.onConfirm = { id, ok in answers.append((id, ok)) }
         m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)
@@ -591,7 +595,8 @@ import Testing
         #expect(answers.count == 1 && answers[0].0 == "c1" && answers[0].1 == false)
         // A user answer is sent once, not followed by a second "no".
         m.requestConfirm(id: "c2", summary: "Press Send", countdown: 10)
-        m.answerConfirm(true)
+        t += 1  // past the first half second
+        m.answerConfirm(true, source: .click)
         #expect(answers.count == 2 && answers[1].0 == "c2" && answers[1].1 == true)
     }
 
@@ -958,5 +963,24 @@ import Testing
         let guideBuddy = BuddyModel()
         guideBuddy.point(to: CGPoint(x: 300, y: 300), hold: 3)
         #expect(guideBuddy.shouldShowBuddy)
+    }
+
+    @Test func micTapFormatPrefersHardwareOverNode() {
+        let hw = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        let node = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
+        #expect(MicStreamer.tapFormat(hardware: hw, node: node).sampleRate == 48_000)
+
+        let empty = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 0, channels: 1, interleaved: false)!
+        #expect(MicStreamer.tapFormat(hardware: empty, node: node).sampleRate == 44_100)
+    }
+
+    @Test func overlayDropsInjectedEvents() {
+        let ev = CGEvent(keyboardEventSource: nil, virtualKey: 0x24, keyDown: true)
+        ev?.setIntegerValueField(.eventSourceUserData, value: Freefall.eventTag)
+        #expect(OverlayPanel.dropsInjected(.keyDown, ev))
+        #expect(!OverlayPanel.dropsInjected(.mouseMoved, ev))
+
+        let userEv = CGEvent(keyboardEventSource: nil, virtualKey: 0x24, keyDown: true)
+        #expect(!OverlayPanel.dropsInjected(.keyDown, userEv))
     }
 }

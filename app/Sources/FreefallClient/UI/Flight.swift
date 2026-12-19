@@ -20,7 +20,7 @@ public struct Flight: Equatable, Sendable {
         if n.y > 0 || (n.y == 0 && n.x > 0) { n = CGPoint(x: -n.x, y: -n.y) }
         let lift = Theme.Buddy.arcLift(d)
         let c = CGPoint(x: mid.x + n.x * lift, y: mid.y + n.y * lift)
-        let dur = speed <= 0 ? Theme.Buddy.flightDuration(d) : Theme.Buddy.flightDuration(d, speed: speed)
+        let dur = Theme.Buddy.flightDuration(d, speed: speed)
         return Flight(start: s, control: c, end: t, duration: dur, startTime: time)
     }
 

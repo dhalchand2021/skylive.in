@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import Combine
 import Foundation
@@ -10,6 +11,13 @@ public final class PCMConverter {
 
     public init?(from input: AVAudioFormat) {
         guard let c = AVAudioConverter(from: input, to: Self.outputFormat) else { return nil }
+        // A discrete microphone layout has no speaker positions for a mono
+        // downmix. Core Audio may return full buffers of zeros in that case.
+        // Take the first input channel, leaving standard layouts unchanged.
+        if input.channelCount > 1,
+           input.channelLayout?.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | input.channelCount) {
+            c.channelMap = [0]
+        }
         converter = c
     }
 
@@ -150,7 +158,7 @@ public final class MicStreamer {
     public func start() throws {
         guard !running else { return }
         let input = engine.inputNode
-        let fmt = input.outputFormat(forBus: 0)
+        let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
         guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
             throw NSError(domain: "Freefall.Mic", code: 1, userInfo: [NSLocalizedDescriptionKey: "No active audio input device"])
         }
@@ -171,6 +179,16 @@ public final class MicStreamer {
             throw error
         }
         running = true
+    }
+
+    /// The format the microphone tap is installed with: the input hardware's
+    /// own (public #1207). After a switch to the saved device, the node's
+    /// output format can still carry the output device's rate (44.1 kHz with
+    /// the input at 48 kHz), and installTap then raises "format mismatch" and
+    /// the mic never starts. `PCMConverter` resamples either way. The node's
+    /// format stays the fallback when the hardware reports none.
+    static func tapFormat(hardware: AVAudioFormat, node: AVAudioFormat) -> AVAudioFormat {
+        hardware.sampleRate > 0 && hardware.channelCount > 0 ? hardware : node
     }
 
     public func stop() {
@@ -270,7 +288,7 @@ public final class LocalSpeechRecognizer {
         request = req
 
         let input = engine.inputNode
-        let fmt = input.outputFormat(forBus: 0)
+        let fmt = MicStreamer.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
         guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
             onError?("No active audio input device")
             return

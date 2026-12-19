@@ -49,7 +49,7 @@ def test_doctor_explains_missing_permissions_and_keys(monkeypatch):
     assert "Screen Recording is off" in text and "turn on Terminal" in text
     assert "Privacy_ScreenCapture" in text
     assert "Microphone is blocked for Terminal" in text
-    assert "No model is reachable" in text and "fake:demo" in text
+    assert "No model is reachable" in text and "OPENROUTER_API_KEY" in text
     assert not any("MISSING" in f for f in fixes)
     assert "offline 'local' checker" in doctor_notes(Config())[0]
 

@@ -28,8 +28,24 @@ final class OverlayPanel: NSPanel {
     override var ignoresMouseEvents: Bool {
         didSet { OwnWindows.set(windowNumber, ignoresMouseEvents: ignoresMouseEvents) }
     }
-    override var canBecomeKey: Bool { true }  // Return / Esc on the confirmation pill
+    override var canBecomeKey: Bool { true }  // Esc on the confirmation pill
     override var canBecomeMain: Bool { false }
+
+    /// Input Freefall posted itself never reaches the pill: the agent cannot
+    /// answer its own question.
+    override func sendEvent(_ event: NSEvent) {
+        if Self.dropsInjected(event.type, event.cgEvent) { return }
+        super.sendEvent(event)
+    }
+
+    static let inputTypes: Set<NSEvent.EventType> = [
+        .keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+        .otherMouseDown, .otherMouseUp,
+    ]
+
+    static func dropsInjected(_ type: NSEvent.EventType, _ event: CGEvent?) -> Bool {
+        inputTypes.contains(type) && InjectedInput.isOurs(event)
+    }
 }
 
 struct PillFrameKey: PreferenceKey {
@@ -175,13 +191,18 @@ struct InkLayer: View {
         .allowsHitTesting(false)
     }
 
-    static func arrowWings(from a: CGPoint, to b: CGPoint, head: CGFloat = 14, spread: CGFloat = .pi / 7) -> (left: CGPoint, right: CGPoint)? {
+    private static func arrowGeometry(from a: CGPoint, to b: CGPoint, head: CGFloat = 14, spread: CGFloat = .pi / 7) -> (left: CGPoint, right: CGPoint, shaftEnd: CGPoint)? {
         let dx = b.x - a.x, dy = b.y - a.y
         guard hypot(dx, dy) >= 1 else { return nil }
         let angle = atan2(dy, dx)
         let left = CGPoint(x: b.x - cos(angle - spread) * head, y: b.y - sin(angle - spread) * head)
         let right = CGPoint(x: b.x - cos(angle + spread) * head, y: b.y - sin(angle + spread) * head)
-        return (left, right)
+        let shaftEnd = CGPoint(x: b.x - cos(angle) * head * 0.6, y: b.y - sin(angle) * head * 0.6)
+        return (left, right, shaftEnd)
+    }
+
+    static func arrowWings(from a: CGPoint, to b: CGPoint, head: CGFloat = 14, spread: CGFloat = .pi / 7) -> (left: CGPoint, right: CGPoint)? {
+        arrowGeometry(from: a, to: b, head: head, spread: spread).map { ($0.left, $0.right) }
     }
 
     static func line(_ c: inout GraphicsContext, from a: CGPoint, to b: CGPoint, color: Color) {
@@ -192,16 +213,12 @@ struct InkLayer: View {
     }
 
     static func arrow(_ c: inout GraphicsContext, from a: CGPoint, to b: CGPoint, color: Color) {
-        guard let wings = arrowWings(from: a, to: b) else { return }
-        let angle = atan2(b.y - a.y, b.x - a.x), head: CGFloat = 14
-        var line = Path()
-        line.move(to: a)
-        line.addLine(to: CGPoint(x: b.x - cos(angle) * head * 0.6, y: b.y - sin(angle) * head * 0.6))
-        c.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+        guard let g = arrowGeometry(from: a, to: b) else { return }
+        Self.line(&c, from: a, to: g.shaftEnd, color: color)
         var tip = Path()
         tip.move(to: b)
-        tip.addLine(to: wings.left)
-        tip.addLine(to: wings.right)
+        tip.addLine(to: g.left)
+        tip.addLine(to: g.right)
         tip.closeSubpath()
         c.fill(tip, with: .color(color))
     }
@@ -229,7 +246,7 @@ struct PillContent: View {
         Group {
             if let c = model.confirm {
                 ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
-                            onApprove: { model.answerConfirm(true) }, onCancel: { model.answerConfirm(false) })
+                            onApprove: { model.answerConfirm(true, source: .click) }, onCancel: { model.answerConfirm(false, source: .click) })
                     .onHover { model.hoverConfirm($0) }
             } else if model.state != .idle && !model.labelText.isEmpty {
                 LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })

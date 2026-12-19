@@ -132,27 +132,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     func show(_ name: String) {
         popover.performClose(nil)
-        if let w = windows[name] {
-            if name == "onboarding" {
-                state.onboardingVisible = true
-                w.delegate = self
+        let w: NSWindow
+        if let existing = windows[name] {
+            w = existing
+        } else {
+            let created = AppWindows.make(name, state: state) { [weak self] in
+                if name == "onboarding" { self?.state.onboardingVisible = false }
+                self?.windows[name]?.close()
+                if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
             }
-            w.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
+            created.isReleasedWhenClosed = false
+            created.center()
+            windows[name] = created
+            w = created
         }
-        let w = AppWindows.make(name, state: state) { [weak self] in
-            if name == "onboarding" { self?.state.onboardingVisible = false }
-            self?.windows[name]?.close()
-            if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
-        }
-        w.isReleasedWhenClosed = false
         if name == "onboarding" {
             state.onboardingVisible = true
             w.delegate = self
         }
-        w.center()
-        windows[name] = w
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

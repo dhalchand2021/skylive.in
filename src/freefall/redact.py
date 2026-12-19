@@ -84,3 +84,65 @@ def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
     for pattern, repl in _PATTERNS:
         text = pattern.sub(repl, text)
     return text
+
+
+MAX_SCAN = 16_384
+_KEYISH_RUN = re.compile(r"(?<![A-Za-z0-9_\-*+/=])[A-Za-z0-9_\-*+/=]{12,}(?![A-Za-z0-9_\-*+/=])")
+_LONG_PIECE = 16
+_BASE64_MIN = 20
+_SUPPORT_ID = re.compile(r"(?:req_|gen-)[A-Za-z0-9]", re.I)
+_ID_LABEL = re.compile(
+    r"\b(?:request[\s_-]?id|cf[\s_-]?ray|trace[\s_-]?id|trace|correlation[\s_-]?id)"
+    r"[\"']?\s*(?:[:=]|is)?\s*[\"'`(]?\s*$",
+    re.I,
+)
+
+
+def _looks_random(piece: str) -> bool:
+    if len(piece) < _LONG_PIECE:
+        return False
+    digits = sum(c.isdigit() for c in piece)
+    letters = sum(c.isalpha() for c in piece)
+    return digits >= 2 and letters >= 2 and len(set(piece)) >= 10
+
+
+def _looks_base64(run: str) -> bool:
+    compact = "".join(c for c in run if c.isalnum())
+    if len(compact) < _BASE64_MIN or not _looks_random(compact):
+        return False
+    kinds = ["d" if c.isdigit() else "u" if c.isupper() else "l" for c in compact]
+    switches = sum(a != b for a, b in zip(kinds, kinds[1:]))
+    return switches >= 0.3 * len(compact)
+
+
+def _is_support_id(match: re.Match[str]) -> bool:
+    run = match.group(0)
+    if _SUPPORT_ID.match(run):
+        return True
+    before = match.string[max(0, match.start() - 40) : match.start()]
+    return bool(_ID_LABEL.search(before))
+
+
+def _scrub_keyish(match: re.Match[str]) -> str:
+    run = match.group(0)
+    if _is_support_id(match):
+        return run
+    if "****" in run and re.search(r"[A-Za-z0-9]", run):
+        return MARK
+    if any(_looks_random(p) for p in re.split(r"[-_*+/=]", run)):
+        return MARK
+    if any(c in run for c in "+/=") and _looks_base64(run):
+        return MARK
+    return run
+
+
+def scrub_long_tokens(text: str) -> str:
+    """`text` with key-like tokens of no known shape scrubbed."""
+    if not text:
+        return text
+    return _KEYISH_RUN.sub(_scrub_keyish, text[:MAX_SCAN])
+
+
+def redact_provider_text(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
+    """`redact`, then `scrub_long_tokens`: for a provider's error message."""
+    return scrub_long_tokens(redact(text, extra))

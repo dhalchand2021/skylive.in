@@ -7,10 +7,13 @@ import Testing
         #expect(BrainLaunch.spec(provider: "OpenRouter", model: "google/gemini-3.1-flash-lite") == "openrouter:google/gemini-3.1-flash-lite")
         #expect(BrainLaunch.spec(provider: "Anthropic", model: "  ") == "anthropic:claude-haiku-5-5")
         #expect(BrainLaunch.spec(provider: "Local", model: "llava") == "ollama:llava")
-        #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
+        #expect(BrainLaunch.spec(provider: "Gemini", model: "") == "gemini:gemini-helium")
+        #expect(BrainLaunch.spec(provider: "Gemini Computer Use", model: "") == "gemini-computer-use:gemini-4-neon")
+        #expect(BrainLaunch.spec(provider: AntigravityPlan.providerName, model: "") == "antigravity:gemini-4-hydrogen-low")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"])
-        #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
+        #expect(BrainLaunch.provider(named: "Local").keyAccount == nil)
+        #expect(BrainLaunch.provider(named: AntigravityPlan.providerName).keyAccount == nil)
     }
 
     @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {
@@ -18,7 +21,8 @@ import Testing
             == ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"])
         #expect(BrainLaunch.brainKeyAccounts(provider: "Anthropic", liveProvider: "openai-realtime:gpt-realtime")
             == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
-        #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x") == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Local", liveProvider: "gemini-duplex:gemini-4") == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
+        #expect(BrainLaunch.brainKeyAccounts(provider: AntigravityPlan.providerName, liveProvider: "gemini-live:x") == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
     }
 
@@ -43,7 +47,7 @@ import Testing
         let n = BrainLaunch.externalBrainNote(brainURL: "ws://127.0.0.1:8765/v1/session", provider: "OpenRouter", keySaved: true)
         #expect(n.contains("already running") && n.contains("started outside the app") && n.contains("OPENROUTER_API_KEY"))
         #expect(!BrainLaunch.externalBrainNote(brainURL: "u", provider: "OpenRouter", keySaved: false).contains("outside the app"))
-        #expect(!BrainLaunch.externalBrainNote(brainURL: "u", provider: "Demo", keySaved: true).contains("key"))
+        #expect(!BrainLaunch.externalBrainNote(brainURL: "u", provider: "Local", keySaved: true).contains("key"))
     }
 
     @Test func redactScrubsKeysAndTokenShapes() {
@@ -53,22 +57,29 @@ import Testing
         #expect(t.contains("Bearer [redacted]") && t.contains("alt=sse") && t.hasPrefix("bad "))
     }
 
-    @Test func demoModelAlwaysGetsADryRun() {
-        // Demo picked with Drive allowed: the scripted click and typing must stay a dry run
-        // (or Guide, which never acts and refuses those lines in the executor).
-        for requested in InputMode.allCases {
-            for consent in [false, true] {
-                #expect(BrainLaunch.effectiveMode(requested: requested, provider: "Demo", driveConsent: consent)
-                        == (requested == .guide ? .guide : .dryRun))
-            }
-        }
-        #expect(BrainLaunch.provider(named: "Demo").scripted)
-        #expect(BrainLaunch.providers.filter(\.scripted).map(\.name) == ["Demo"])
-        // Real models keep the requested mode; Drive still needs consent.
+    @Test func driveModeNeedsConsent() {
         #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: true) == .drive)
         #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: false) == .background)
         #expect(BrainLaunch.effectiveMode(requested: .background, provider: "Local", driveConsent: false) == .background)
         #expect(BrainLaunch.effectiveMode(requested: .dryRun, provider: "Gemini", driveConsent: true) == .dryRun)
+        #expect(BrainLaunch.effectiveMode(requested: .guide, provider: AntigravityPlan.providerName, driveConsent: false) == .guide)
+    }
+
+    @Test func antigravityPlanAndAgentAccountsRouteCorrectly() {
+        #expect(AntigravityPlan.providerName == "Antigravity")
+        #expect(AntigravityPlan.signInArguments == ["login"])
+        #expect(!AntigravityPlan.explainer.isEmpty)
+        #expect(AntigravityPlan.classify(exitCode: 0, output: "Signed in") == .signedIn)
+        #expect(AntigravityPlan.classify(exitCode: 1, output: "") == .signedOut)
+        #expect(AntigravityPlan.classify(exitCode: 0, output: "Not logged in") == .signedOut)
+
+        #expect(AgentCLI.antigravity.binary == "agy")
+        #expect(AgentCLI.antigravity.explicitVariable == "FREEFALL_AGY_BIN")
+        #expect(AgentCLI.antigravity.route == .provider("Antigravity"))
+        #expect(AgentCLI.antigravity.buttonTitle == "Use Antigravity")
+        #expect(AgentCLI.antigravity.cardLine.contains("agy CLI"))
+        #expect(AgentCLI.antigravity.classify(exitCode: 0, output: "ok") == .signedIn)
+        #expect(AgentCLI.claude.route == .manual("Anthropic"))
     }
 
     @Test func onlyLocalURLsAreStarted() {

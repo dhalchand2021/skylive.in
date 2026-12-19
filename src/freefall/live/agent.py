@@ -395,7 +395,15 @@ class LiveAgent:
         await self.s.emit("ink.draw", shape="circle", params={"x": f.x - 14, "y": f.y - 14, "w": 28, "h": 28}, color="#4285ff", ttl_ms=900)
         return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
 
-    async def _resolve_target(self, target: str, *, wait_s: float = 0.0, retry_when_nonempty: bool = False) -> tuple[Found | None, str | None, str | None]:
+    async def _find_target(self, desc: str) -> Found | None:
+        recent_act = self.last_act_t is not None and (self.s.clock.now() - self.last_act_t) < 1.0
+        return await self.resolver.find(
+            desc,
+            wait_s=0.6 if recent_act else 0.0,
+            retry_when_nonempty=recent_act,
+        )
+
+    async def _resolve_target(self, target: str) -> tuple[Found | None, str | None, str | None]:
         """Resolve `@tN`, `tN`, `@"desc"`, or plain description to `(Found, ref_key, error)`."""
         t = (target or "").strip()
         if not t:
@@ -409,7 +417,7 @@ class LiveAgent:
             return f, key, None
         m = REF.fullmatch(t)
         desc = (m.group(1) or m.group(2)) if m else t
-        f = await self.resolver.find(desc, wait_s=wait_s, retry_when_nonempty=retry_when_nonempty)
+        f = await self._find_target(desc)
         if f is None:
             return None, None, f"could not find {desc!r} on screen"
         return f, self._ref(f), None
@@ -435,12 +443,7 @@ class LiveAgent:
         if kind == "text" and not clean_text:
             return {"ok": False, "error": "text annotation requires text"}
 
-        recent_act = self.last_act_t is not None and (self.s.clock.now() - self.last_act_t) < 1.0
-        f, ref, err = await self._resolve_target(
-            target,
-            wait_s=0.6 if recent_act else 0.0,
-            retry_when_nonempty=recent_act,
-        )
+        f, ref, err = await self._resolve_target(target)
         if err or f is None:
             return {"ok": False, "error": err or "target not found"}
 
@@ -470,11 +473,7 @@ class LiveAgent:
         else:  # line or arrow
             start_spec = (from_target or "").strip()
             if start_spec:
-                start, _, serr = await self._resolve_target(
-                    start_spec,
-                    wait_s=0.6 if recent_act else 0.0,
-                    retry_when_nonempty=recent_act,
-                )
+                start, _, serr = await self._resolve_target(start_spec)
                 if serr or start is None:
                     return {"ok": False, "error": serr or "start target not found"}
                 x1, y1 = start.x, start.y
@@ -499,18 +498,13 @@ class LiveAgent:
             await self.s.emit("ink.draw", shape=kind, params=params, ttl_ms=ttl)
         return {"ok": True, "shape": kind, "ref": ref, "label": f.label, "via": f.via}
 
-    async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
+    async def _resolve_line(self, line: str, *, ref_match: re.Match | None = None, searched: bool = False) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
-        m = REF.search(line)
+        m = ref_match if searched else REF.search(line)
         if m:
             desc = m.group(1) or m.group(2)
             if desc:
-                recent_act = self.last_act_t is not None and (self.s.clock.now() - self.last_act_t) < 1.0
-                f = await self.resolver.find(
-                    desc,
-                    wait_s=0.6 if recent_act else 0.0,
-                    retry_when_nonempty=recent_act,
-                )
+                f = await self._find_target(desc)
                 if f is None:
                     return None, f"could not find {desc!r} on screen"
                 self._ref(f)
@@ -567,7 +561,7 @@ class LiveAgent:
                     batch_changes_screen = False
                     if err:
                         return {"ok": False, "done": done, "error": err}
-                resolved, err = await self._resolve_line(line)
+                resolved, err = await self._resolve_line(line, ref_match=m, searched=True)
                 if err:
                     if batch:
                         ferr = await flush(batch)

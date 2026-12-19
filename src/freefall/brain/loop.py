@@ -25,7 +25,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
-from ..providers.base import Message, Provider
+from ..providers.base import Message, Provider, ProviderError
 from ..safety.gate import SafetyGate, Verdict
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
@@ -34,6 +34,11 @@ from ..types import Frame
 from .prompt import build_context, system_prompt
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
+# Turns in a row whose every line was refused before a run stops as stuck
+# (public #1226): a refused line never reaches the client, so the screen
+# cannot change and more turns only repeat the refusal.
+REFUSED_TURNS_LIMIT = 3
+REFUSED_STUCK = "every line was refused"
 
 
 @dataclass
@@ -92,7 +97,7 @@ def same_app(opened: str, front: str) -> bool:
 
 @dataclass
 class RunResult:
-    status: str  # done | asked | unverified | max_turns | timeout | stopped | error
+    status: str  # done | asked | unverified | max_turns | timeout | stopped | stuck | error
     summary: str = ""
     turns: int = 0
     commands: int = 0
@@ -193,6 +198,7 @@ class Brain:
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
+        self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
@@ -664,6 +670,8 @@ class Brain:
                 else:
                     parser.feed(chunk)
             else:
+                if not "".join(text_parts).strip() and not (self.killswitch.stopped or self.interrupted.is_set()):
+                    raise ProviderError("the planner returned no text")
                 handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
@@ -958,6 +966,14 @@ class Brain:
                     break
                 result.status, result.summary = "done", summary
                 break
+            if self._refused_turn and not self._showed and not self.cfg.guide:
+                self._refused_streak += 1
+                if self._refused_streak >= REFUSED_TURNS_LIMIT:
+                    result.status = "stuck"
+                    result.error = f"{REFUSED_STUCK} in {self._refused_streak} turns in a row, so nothing ran"
+                    break
+            elif self._showed:
+                self._refused_streak = 0
             # Let the screen react before the next observation.
             await self._settle()
         result.turns = turn

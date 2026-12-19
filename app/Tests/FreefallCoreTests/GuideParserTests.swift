@@ -71,9 +71,10 @@ import Testing
         }
     }
 
-    @Test func scriptedProviderMayGuide() {
-        #expect(BrainLaunch.effectiveMode(requested: .guide, provider: "Demo", driveConsent: false) == .guide)
-        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "Demo", driveConsent: true) == .dryRun)
+    @Test func effectiveModeRespectsGuideAndDriveConsent() {
+        #expect(BrainLaunch.effectiveMode(requested: .guide, provider: "Local", driveConsent: false) == .guide)
+        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: false) == .background)
+        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: true) == .drive)
         #expect(SessionCreate(displays: [], mode: .guide, inputBackend: "none").modes == ["dry-run", "guide"])
     }
 }

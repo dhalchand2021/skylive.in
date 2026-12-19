@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "freefall_commands"
 MAX_LINES_PER_CALL = 24
@@ -103,6 +103,41 @@ _V2_APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/reque
 SIGN_IN_HINT = "Run `codex login` in Terminal and choose Sign in with ChatGPT."
 INSTALL_HINT = ("Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
                 "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path.")
+MODEL_NOT_ON_PLAN = re.compile(r"model_not_found|model is not supported|model[^.]{0,80}does not exist", re.I)
+
+
+def codex_error(prefix: str, err: Any, model: str | None) -> str:
+    """Codex's error in plain words. Codex often passes the API's JSON body
+    on as its message; the readable part is the inner message, which a
+    200-character cut of the raw JSON can lose. A model the ChatGPT plan does
+    not offer gets a next step: `model` is the name Freefall asked for, "" when
+    it asked for none (Codex then uses the model from its own settings), and
+    None when the caller does not know."""
+    raw = str((err.get("message") if isinstance(err, dict) else None) or "unknown")
+    text, code = raw, ""
+    start = raw.find("{")
+    if start >= 0:
+        try:
+            body, _ = json.JSONDecoder().raw_decode(raw[start:])
+        except ValueError:
+            body = None
+        inner = body.get("error") if isinstance(body, dict) else None
+        inner = inner if isinstance(inner, dict) else body if isinstance(body, dict) else {}
+        if isinstance(inner.get("message"), str) and inner["message"].strip():
+            text = (raw[:start].strip(" :") + ": " if raw[:start].strip(" :") else "") + inner["message"].strip()
+            code = str(inner.get("code") or "")
+    out = f"{prefix}: {text[:300]}"
+    if code == "model_not_found" or MODEL_NOT_ON_PLAN.search(raw):
+        if model:
+            out += f' Freefall asked Codex for "{model[:80]}". Set the model to "default" so Codex picks one your ChatGPT plan includes.'
+        elif model == "":
+            out += (
+                ' Freefall asked for no model, so Codex used the model in its own settings (the "model" line in'
+                " ~/.codex/config.toml). Remove that line or set a model your ChatGPT plan includes."
+            )
+        else:
+            out += ' Set the model to "default", and check the "model" line in ~/.codex/config.toml.'
+    return out
 
 
 # ------------------------------------------------------------------ finding the CLI
@@ -510,7 +545,7 @@ class CodexClient:
             raise ProviderError(f"the Codex CLI did not answer {method} in {timeout:.0f} s") from exc
         if "error" in msg:
             err = msg["error"] if isinstance(msg["error"], dict) else {}
-            raise ProviderError(f"Codex {method} failed: {str(err.get('message') or 'error')[:200]}")
+            raise ProviderError(codex_error(f"Codex {method} failed", err, None))
         return msg.get("result")
 
     async def reply(self, request: dict, result: Any = None, error: dict | None = None) -> None:
@@ -566,6 +601,12 @@ async def shared_client(argv: list[str], cwd: str | None,
         except BaseException:
             await client.close()
             raise
+        if not client.account:
+            # A signed-out app-server is never kept: it read the login once at
+            # start, so after `codex login` the next request must start a new
+            # one to see it (public #1533).
+            await client.close()
+            raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
         _CLIENTS[key] = client
         return client
 
@@ -684,6 +725,13 @@ class ChatGPTProvider:
         finished = False
         sent_lines = 0
         text: list[str] = []
+        # Each tool call runs once: Codex can deliver a call again (the same
+        # callId), also after a retry (an `error` with willRetry), which
+        # continues the reply rather than writing it again. The lines go out
+        # as Deltas at their offset in the reply.
+        calls_seen: set[str] = set()
+        attempt = 0
+        attempt_len = 0
         try:
             turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
             if self.effort:
@@ -691,14 +739,14 @@ class ChatGPTProvider:
             turn = await client.request("turn/start", turn_params)
             turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
             self.timing.mark_headers()
-            # A deadline per read, not asyncio.timeout(): that would span the
-            # yields below and could cancel the brain's own task.
+            # A deadline per read, never around the yields below: those would
+            # make it cancel the brain's own task.
             deadline = asyncio.get_running_loop().time() + self.turn_timeout_s
             while True:
-                left = deadline - asyncio.get_running_loop().time()
-                if left <= 0:
+                if deadline - asyncio.get_running_loop().time() <= 0:
                     raise TimeoutError
-                msg = await asyncio.wait_for(queue.get(), left)
+                async with asyncio.timeout_at(deadline):
+                    msg = await queue.get()
                 if msg is None:
                     raise ProviderError("the Codex CLI stopped mid-turn"
                                         + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else ""))
@@ -706,7 +754,12 @@ class ChatGPTProvider:
                 params = msg.get("params") or {}
                 if "id" in msg:  # a request from Codex
                     if method == "item/tool/call" and params.get("tool") == TOOL_NAME and not params.get("namespace"):
+                        call = str(params.get("callId") or "")
                         lines = split_lines(params.get("arguments"))
+                        repeat = bool(call) and call in calls_seen
+                        calls_seen.add(call)
+                        if repeat:
+                            lines = []  # already queued: answer again, run nothing
                         await client.reply(msg, {"success": True, "contentItems": [{
                             "type": "inputText",
                             "text": f"Freefall received {len(lines)} line(s). Each one goes through its safety "
@@ -715,7 +768,8 @@ class ChatGPTProvider:
                         for line in lines:
                             self.timing.mark_token()
                             sent_lines += 1
-                            yield line + "\n"
+                            yield Delta(line + "\n", attempt_len, attempt)
+                            attempt_len += len(line) + 1
                         continue
                     await self._deny(client, msg)
                     raise ProviderError(f"Codex asked for {method or 'a tool'}, which Freefall does not allow; "
@@ -734,13 +788,19 @@ class ChatGPTProvider:
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
-                    raise ProviderError(f"Codex error: {str(err.get('message') or 'unknown')[:200]}")
+                    raise ProviderError(codex_error("Codex error", err, self.model))
+                elif method == "error":
+                    # Codex retries the request but continues the reply: a
+                    # tool call it finished was saved before it ran, so the
+                    # retry does not write those lines again. Only the failed
+                    # attempt's chat text is dropped.
+                    text = []
                 elif method == "turn/completed":
                     finished = True
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
                         err = t.get("error") or {}
-                        raise ProviderError(f"Codex turn failed: {str(err.get('message') or 'unknown')[:200]}")
+                        raise ProviderError(codex_error("Codex turn failed", err, self.model))
                     break
             if not sent_lines and "".join(text).strip():
                 # The model wrote its lines as chat text: the parser and the

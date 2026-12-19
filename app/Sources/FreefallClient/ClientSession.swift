@@ -449,20 +449,7 @@ public final class ClientSession {
         let clamped = min(max(value, 0), 1)
         config.speed = clamped
         overlay?.model.flySpeed = clamped
-        if connection.isOpen {
-            let front = Apps.frontmost
-            let p = Displays.pointer
-            let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
-            let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
-                                                   hasTarget: config.isPrivate, targetPID: targetPID)
-            let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(), speed: clamped)
-            var data = (try? JSONValue.from(s)) ?? [:]
-            if case .object(var o) = data {
-                o["drive_consent"] = .bool(config.driveConsent)
-                data = .object(o)
-            }
-            connection.send(Envelope(type: EventType.clientState, session: sessionID, ts: clock.now(), data: data))
-        }
+        if connection.isOpen { publishState() }
     }
 
     // MARK: - Incoming
@@ -757,7 +744,11 @@ public final class ClientSession {
                 }
             }
         }
-        if let o = overlay, let t = target, config.flyBeforeActing {
+        flyAndRun(to: target, run)
+    }
+
+    private func flyAndRun(to target: CGPoint?, allowFlight: Bool = true, _ run: @escaping () -> Void) {
+        if let o = overlay, let t = target, config.flyBeforeActing, allowFlight {
             if config.waitsForFlight {
                 o.model.fly(to: t) { run() }
             } else {
@@ -791,16 +782,8 @@ public final class ClientSession {
                 }
             }
         }
-        if let o = overlay, let c = entry.snapshot.center, config.flyBeforeActing, !command.isShow {
-            if config.waitsForFlight {
-                o.model.fly(to: CGPoint(x: c.x, y: c.y)) { run() }
-            } else {
-                o.model.fly(to: CGPoint(x: c.x, y: c.y))
-                run()
-            }
-        } else {
-            run()
-        }
+        let center = entry.snapshot.center.map { CGPoint(x: $0.x, y: $0.y) }
+        flyAndRun(to: center, allowFlight: !command.isShow, run)
     }
 
     func commandResult(_ cmd: WireCommand, _ out: ExecOutcome) -> CommandResult {

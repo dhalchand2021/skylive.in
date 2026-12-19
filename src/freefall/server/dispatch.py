@@ -104,8 +104,7 @@ class WireGate(SafetyGate):
 class DryRunOnly(ValueError):
     """A scripted (fake:) planner asked to act outside dry-run."""
 
-    MESSAGE = ("The Demo model is scripted and runs in dry-run only. "
-               "Switch to Dry-run, or pick a real model for Background or Drive.")
+    MESSAGE = "Scripted (fake:) test providers run in dry-run only."
 
     def __init__(self, message: str = MESSAGE):
         super().__init__(message)
