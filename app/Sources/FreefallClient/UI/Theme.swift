@@ -17,6 +17,10 @@ public enum Theme {
         public static let canopyHi = dynamic(0xFF8F61, 0xFF9C73)
         public static let canopyDeep = dynamic(0xE34A1C, 0xF0582B)
         public static let canopySoft = dynamic(0xFF6233, 0xFF7246, la: 0.12, da: 0.16)
+        /// The outline on the user's pointer: bright, read against any window behind it.
+        public static let pointer = Color(nsColor: NSColor(hex: 0xFF6233))
+        /// Listening: the pointer outline turns red while the user speaks.
+        public static let listen = dynamic(0xE5484D, 0xFF6369)
         public static let sky = dynamic(0x5E9BFF, 0x7EAFFF)
         public static let hold = dynamic(0xF2A600, 0xFFBB2E)
         public static let holdDeep = dynamic(0xD48A00, 0xE8A010)
@@ -61,6 +65,9 @@ public enum Theme {
         public static let caption = Font.system(size: 11, weight: .medium)
         public static let mono = Font.system(size: 11, design: .monospaced)
         public static let monoStrong = Font.system(size: 11, weight: .semibold, design: .monospaced)
+        /// Timings and counts: the UI font with even-width digits (code font is for code).
+        public static let figure = Font.system(size: 11.5, weight: .medium).monospacedDigit()
+        public static let figureStrong = Font.system(size: 12, weight: .semibold).monospacedDigit()
     }
 
     public enum Radius {
@@ -93,7 +100,8 @@ public enum Theme {
         public static let size: CGFloat = 28
         public static let tip = CGPoint(x: 3, y: 3)
         public static let tipToCenter = CGSize(width: 13, height: 13)
-        public static let restOffset = CGSize(width: 24, height: 20)
+        /// Where the companion rests: on the pointer's hotspot, drawn as an outline of the pointer.
+        public static let restOffset = CGSize.zero
         public static let breathPeriod: Double = 3.6
         public static func flightDuration(_ d: CGFloat) -> Double { min(max(Double(d) / 900, 0.55), 1.2) / speed.factor }
 
