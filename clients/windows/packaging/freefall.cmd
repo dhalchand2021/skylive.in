@@ -9,8 +9,24 @@ title Freefall
 set "HERE=%~dp0"
 set "CLIENT=%HERE%bin\freefall-windows.exe"
 
-echo Windows preview: Freefall plans each task and shows what it would do.
-echo It does not click or type yet.
+echo Freefall for Windows
+echo Modes: [1] dry-run (default)  [2] background (--private APP)  [3] drive (mouse/keyboard)  [4] guide
+set "MODE_FLAGS="
+set /p "MODE_CHOICE=Pick mode [1-4, Enter for 1]: "
+if "%MODE_CHOICE%"=="2" (
+  set /p "TARGET_APP=Target app executable name (e.g. notepad): "
+  set "MODE_FLAGS=--mode background --private %TARGET_APP%"
+) else if "%MODE_CHOICE%"=="3" (
+  echo Drive mode controls your mouse and keyboard. Esc twice stops everything.
+  set /p "DRIVE_OK=Type YES to allow Drive mode: "
+  if /I "%DRIVE_OK%"=="YES" (
+    set "MODE_FLAGS=--mode drive --allow-drive"
+  ) else (
+    echo Drive consent not given. Staying in dry-run mode.
+  )
+) else if "%MODE_CHOICE%"=="4" (
+  set "MODE_FLAGS=--mode guide"
+)
 echo.
 
 rem Is a brain answering? --fake: fake backends, so the check installs no
@@ -106,7 +122,7 @@ rem Delayed expansion keeps & | < > ^ in the task as text; quotes are dropped
 rem so the task stays one argument.
 setlocal EnableDelayedExpansion
 set "TASK=!TASK:"=!"
-"!CLIENT!" --text "!TASK!"
+"!CLIENT!" %MODE_FLAGS% --text "!TASK!"
 endlocal
 echo.
 goto ask

@@ -304,6 +304,33 @@ impl Input for WinInput {
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_with(keys::let_go_records)
     }
+
+    fn open(&mut self, target: &str) -> Result<&'static str, String> {
+        let name = target.trim();
+        if name.is_empty()
+            || name.contains("..")
+            || name.chars().any(|c| {
+                c.is_control() || matches!(c, '&' | '|' | '<' | '>' | '^' | ';' | '"' | '\'' | '`' | '$')
+            })
+        {
+            return Err("bad_command: invalid app name".into());
+        }
+        let exe = match name.to_lowercase().as_str() {
+            "notepad" | "notepad.exe" => "notepad.exe",
+            "calculator" | "calc" | "calc.exe" => "calc.exe",
+            "paint" | "mspaint" | "mspaint.exe" => "mspaint.exe",
+            "explorer" | "file explorer" | "explorer.exe" => "explorer.exe",
+            "edge" | "microsoft edge" | "msedge" | "msedge.exe" => "msedge.exe",
+            "chrome" | "google chrome" | "chrome.exe" => "chrome.exe",
+            "firefox" | "firefox.exe" => "firefox.exe",
+            "code" | "vscode" | "visual studio code" => "code.cmd",
+            _ => name,
+        };
+        std::process::Command::new(exe)
+            .spawn()
+            .map_err(|e| format!("open: could not launch {exe:?}: {e}"))?;
+        Ok("win32-launch")
+    }
 }
 
 type Records = fn(&Held, keys::VirtualScreen, &dyn Fn(char) -> Option<i16>) -> Vec<keys::Record>;
