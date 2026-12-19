@@ -292,11 +292,44 @@ impl Accessibility for WinAx {
 /// ignore `WM_CHAR` (#1966). The control is found in the target's own tree, not
 /// from the system focus: the user's focus is somewhere else, which is the point.
 pub fn insert_into_focused(target: TargetBinding, text: &str) -> Result<&'static str, String> {
+    let pattern = best_field(target)?.ok_or(
+        "text not delivered: no writable text field was found in the target window. \
+         Open a document or click into its text area once.",
+    )?;
+    // SAFETY: a pattern on a live element of the bound target.
+    unsafe {
+        // Read the value once, and never fall back to an empty string: a failed
+        // read would erase what is already there.
+        let current = pattern.CurrentValue().map_err(err("read value"))?.to_string();
+        pattern
+            .SetValue(&BSTR::from(format!("{current}{text}").as_str()))
+            .map_err(err("set value"))?;
+    }
+    Ok("ax-insert")
+}
+
+/// The text of the control `insert_into_focused` would write to, or `None` when
+/// the target has no writable text field. Read before and after a post to know
+/// whether the input arrived (#214).
+pub fn focused_text(target: TargetBinding) -> Result<Option<String>, String> {
+    let Some(pattern) = best_field(target)? else {
+        return Ok(None);
+    };
+    // SAFETY: a pattern on a live element of the bound target.
+    unsafe {
+        let value = pattern.CurrentValue().map_err(err("read value"))?;
+        Ok(Some(value.to_string()))
+    }
+}
+
+/// The writable text field to read or write: the one holding the caret inside
+/// the target, else the largest editable area. Found in the target's own tree,
+/// not from the system focus — the user's focus is deliberately elsewhere.
+fn best_field(target: TargetBinding) -> Result<Option<IUIAutomationValuePattern>, String> {
     if probe::start_time(target.pid) != Some(target.start_time) {
         return Err("uia: the target app exited".into());
     }
-    // SAFETY: COM is initialized (MTA) by win::init; only the bound process is read
-    // and written, and every element comes from that process's own window.
+    // SAFETY: COM is initialized (MTA) by win::init; only the bound process is read.
     unsafe {
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
             .map_err(err("CUIAutomation"))?;
@@ -355,21 +388,11 @@ pub fn insert_into_focused(target: TargetBinding, text: &str) -> Result<&'static
                 }
             }
             if let Some((_, _, pattern)) = best {
-                // Read the value only for the chosen control, and never fall back to
-                // an empty string: a failed read would erase what is already there.
-                let current = pattern.CurrentValue().map_err(err("read value"))?.to_string();
-                pattern
-                    .SetValue(&BSTR::from(format!("{current}{text}").as_str()))
-                    .map_err(err("set value"))?;
-                return Ok("ax-insert");
+                return Ok(Some(pattern));
             }
         }
     }
-    Err(
-        "text not delivered: no writable text field was found in the target window. \
-         Open a document or click into its text area once."
-            .into(),
-    )
+    Ok(None)
 }
 
 /// A plain subtree cache request for the search above.

@@ -9,6 +9,8 @@
 use std::time::Duration;
 
 use freefall_client_core::backend::{Accessibility, Input};
+
+use super::delivery;
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
@@ -316,13 +318,21 @@ impl Input for WinInput {
                 // nothing happens. When the bound window is already in front,
                 // real input is exact and steals no focus, so use it instead.
                 if foreground_is(target) {
-                    self.drive(events, Some(target))
-                } else if let Some(text) = text_only(events) {
-                    // A window behind another ignores posted characters; UI
-                    // Automation writes the text without focus (#1966).
-                    crate::win::ax::insert_into_focused(target, &text)
-                } else {
-                    background(events, target)
+                    return self.drive(events, Some(target));
+                }
+                let Some(text) = text_only(events) else {
+                    return background(events, target);
+                };
+                // A window behind another ignores posted characters; UI Automation
+                // writes the text without focus (#1966). Read the field either side
+                // of the write so success is seen, not assumed (#214).
+                let before = crate::win::ax::focused_text(target).ok().flatten();
+                let via = crate::win::ax::insert_into_focused(target, &text)?;
+                let after = crate::win::ax::focused_text(target).ok().flatten();
+                match delivery::verdict(true, false, before.as_deref(), after.as_deref()) {
+                    delivery::Verdict::Delivered => Ok(via),
+                    delivery::Verdict::RetryWithRealInput => self.drive(events, Some(target)),
+                    delivery::Verdict::Failed(reason) => Err(reason.to_string()),
                 }
             }
             Mode::Drive => self.drive(events, target),
