@@ -144,6 +144,10 @@ class Executor:
         if self.live and res.error:
             # The CLI reports these events as posted. Omit the unsent tail.
             del res.events[posted:]
+        elif not res.error and not self.killswitch.stopped:
+            end_command = getattr(self.backend, "end_command", None)
+            if end_command is not None:
+                end_command()
 
     def release_all(self) -> list[OSEvent]:
         """Let go of every held key and button: Esc twice, a stop, a failed
@@ -152,6 +156,12 @@ class Executor:
         fires where it is released. Posts even after the kill switch: it only
         lets go. A `release all` line from the planner is planned like any
         line and lets go where the pointer is."""
+        abort = getattr(self.backend, "abort_command", None)
+        if abort is not None:
+            try:
+                abort()
+            except Exception:
+                pass
         back = self.pressed_at if self.held.button else None
         self.pressed_at = None
         evs = release_all(self.held)

@@ -97,6 +97,11 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "input_backend": getattr(args, "backend", None),
+        "cua_driver_path": getattr(args, "cua_driver_path", None),
+        "cua_driver_window": getattr(args, "cua_window", None),
+        "cua_driver_delivery": getattr(args, "cua_delivery", None),
+        "cua_driver_auto_install": True if getattr(args, "cua_auto_install", False) else None,
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
@@ -936,15 +941,82 @@ async def _run_async(args, cfg: Config) -> int:
         config={k: v for k, v in cfg.public_dict().items() if k not in {"key_envs", "base_urls"}},
     )
 
+    cua_client = None
+    cua_target = None
+    use_cua_capture = args.capture_backend == "cua-driver"
+    use_cua_input = live and cfg.input_backend == "cua-driver"
     try:
-        display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        if use_cua_capture:
+            from .types import DisplayGeometry
+
+            display = DisplayGeometry(0, 0.0, 0.0, float(cfg.max_edge), float(cfg.max_edge), 1.0)
+        else:
+            display = pick_display(cfg.display)
+        if use_cua_capture or use_cua_input:
+            from .act.cua_driver import CuaDriverTarget, resolve_window_target
+            from .act.cua_driver_client import CuaDriverClient
+            from .act.cua_driver_install import resolve_binary
+
+            exe = resolve_binary(
+                explicit_path=cfg.cua_driver_path or None,
+                data_dir=cfg.data_dir,
+                auto_install=cfg.cua_driver_auto_install,
+            )
+            cua_client = CuaDriverClient(binary_path=exe)
+            if cfg.cua_driver_window:
+                resolved = resolve_window_target(
+                    cua_client,
+                    cfg.cua_driver_window,
+                    scale=1.0 if use_cua_capture else display.scale,
+                )
+                cua_target = (
+                    CuaDriverTarget(
+                        kind="window",
+                        pid=resolved.pid,
+                        window_id=resolved.window_id,
+                        origin_x=0.0,
+                        origin_y=0.0,
+                        scale=1.0,
+                        app_name=resolved.app_name,
+                    )
+                    if use_cua_capture
+                    else resolved
+                )
+            else:
+                cua_target = CuaDriverTarget(
+                    kind="desktop",
+                    origin_x=0.0 if use_cua_capture else display.x,
+                    origin_y=0.0 if use_cua_capture else display.y,
+                    scale=1.0 if use_cua_capture else display.scale,
+                )
+        if use_cua_capture:
+            backend = make_backend(
+                args.capture_backend,
+                cfg.exclude_bundle_ids,
+                client=cua_client,
+                target=cua_target,
+            )
+        else:
+            backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
+        if cua_client is not None:
+            cua_client.close()
         out(f"capture unavailable: {exc}")
         tele.close()
         return 2
     killswitch = KillSwitch()
-    exec_backend = make_input_backend(live)
+    if use_cua_input:
+        exec_backend = make_input_backend(
+            live,
+            cfg.input_backend,
+            client=cua_client,
+            target=cua_target,
+            delivery_mode=cfg.cua_driver_delivery,
+        )
+    elif cfg.input_backend == "auto":
+        exec_backend = make_input_backend(live)
+    else:
+        exec_backend = make_input_backend(live, cfg.input_backend)
     executor = Executor(exec_backend, clock, killswitch, live=live)
     call_soon = asyncio.get_running_loop().call_soon_threadsafe
 
@@ -1037,6 +1109,8 @@ async def _run_async(args, cfg: Config) -> int:
                 tele.close()
                 await aclose_all()
                 capturer.stop()
+                if cua_client is not None:
+                    cua_client.close()
                 return 2
         else:
             out(
@@ -1089,6 +1163,8 @@ async def _run_async(args, cfg: Config) -> int:
     finally:
         executor.release_all()
         capturer.stop()
+        if cua_client is not None:
+            cua_client.close()
         if monitor:
             monitor.stop()
         if voice_task:
@@ -1464,10 +1540,35 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument(
             "--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)"
         )
-        sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
+        sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss", "cua-driver"])
 
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
+    r.add_argument(
+        "--backend",
+        choices=["auto", "native", "cua-driver"],
+        help="live input backend: auto/native (default OS backend) or cua-driver (opt-in local cua-driver MCP)",
+    )
+    r.add_argument(
+        "--cua-window",
+        metavar="TARGET",
+        help="background window target for --backend cua-driver: PID:WINDOW_ID or app name/bundle id",
+    )
+    r.add_argument(
+        "--cua-delivery",
+        choices=["background", "foreground"],
+        help="cua-driver delivery mode: background (default, no focus steal) or foreground",
+    )
+    r.add_argument(
+        "--cua-driver-path",
+        metavar="PATH",
+        help="path to the local cua-driver executable (overrides CUA_DRIVER_PATH and PATH)",
+    )
+    r.add_argument(
+        "--cua-auto-install",
+        action="store_true",
+        help="allow checksum-verified download of the pinned cua-driver release when not installed",
+    )
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:anthropic/claude-haiku-5.5")
     r.add_argument(
         "--decider",

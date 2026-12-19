@@ -199,6 +199,13 @@ freefall run --live --text "search for Jev in the browser" \
   --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
+To drive an unfocused background window from the command line without moving your cursor or stealing focus, opt in to a local [`cua-driver`](https://github.com/trycua/cua) executable over stdio MCP (`CUA_DRIVER_PATH` or `PATH`; add `--cua-auto-install` to download the checksum-pinned release on demand). Dry-run, the safety gate, confirmations and Esc twice still apply:
+
+```bash
+freefall run --live --backend cua-driver --capture-backend cua-driver \
+  --cua-window "Google Chrome" --text "scroll down and click Sign In"
+```
+
 Talk instead of typing:
 
 ```bash
