@@ -2,12 +2,13 @@ import Foundation
 
 /// An app, plain folder, web link or mail draft.
 ///
-/// Pure: the file system is injected, so tests need no real apps. Paths
-/// resolve only to existing plain folders (never a file, a package or a
-/// program); names resolve to a well-known home folder ("downloads",
-/// "desktop") or to `<name>.app` in the usual application folders,
-/// case-insensitively. The client opens folders in Finder and apps with
-/// NSWorkspace; nothing here launches anything.
+/// Pure: the file system is injected so tests need no real apps. A path
+/// resolves to an existing plain folder or to an app bundle standing
+/// directly inside a usual application folder. Names resolve to a well
+/// known home folder ("downloads" and "desktop") or to `<name>.app` in
+/// the usual application folders. Matching ignores case. The client opens
+/// folders in Finder and apps with NSWorkspace. Nothing here launches
+/// anything.
 public enum OpenTarget: Equatable, Sendable {
     case folder(path: String)
     case app(path: String)
@@ -65,7 +66,16 @@ public enum OpenTarget: Equatable, Sendable {
         if n.hasPrefix("/") || n == "~" || n.hasPrefix("~/") {
             let raw = n.hasPrefix("~") ? home + n.dropFirst() : n
             let path = (raw as NSString).standardizingPath
-            return isFolder(path) ? .folder(path: path) : nil
+            if isFolder(path) { return .folder(path: path) }
+            let parent = (path as NSString).deletingLastPathComponent
+            let base = (path as NSString).lastPathComponent
+            guard base.lowercased().hasSuffix(".app") else { return nil }
+            for dir in appDirectories(home: home) where parent.lowercased() == dir.lowercased() {
+                if let hit = list(dir).first(where: { $0.lowercased() == base.lowercased() }) {
+                    return .app(path: dir + "/" + hit)
+                }
+            }
+            return nil
         }
         let low = n.lowercased()
         if let sub = folders[low] {
