@@ -70,6 +70,7 @@ def test_only_distinct_top_points_can_be_ambiguous():
 
 def make_agent(controls):
     session = Session(Config(provider="fake:scripted", decider="local", grounder=""))
+    session.tasks.close()  # These resolver tests never use the session's in-memory task store.
     session.ring.push(Frame(b"", 320, 200, 0))
     session.live_act = AsyncMock(return_value=["click (ok)"])
     session.emit = AsyncMock()
