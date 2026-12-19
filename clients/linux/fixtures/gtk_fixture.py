@@ -41,7 +41,7 @@ def main():
 
     def save():
         tmp = a.status + ".tmp"
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f)
         os.replace(tmp, a.status)
 

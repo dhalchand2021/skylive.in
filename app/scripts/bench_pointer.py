@@ -129,7 +129,7 @@ def bench_dexter(n, out):
                 row.update(hit=ident == "none")  # pressing nothing is right only when nothing matches
             rows.append(row)
             print(json.dumps(row), flush=True)
-    Path(out).write_text(json.dumps(rows, indent=1))
+    Path(out).write_text(json.dumps(rows, indent=1), encoding="utf-8")
     for ident, _ in TARGETS:
         mine = [r for r in rows if r["target"] == ident]
         hits = sum(r["hit"] for r in mine)

@@ -38,7 +38,7 @@ def status(**over):
 def write(home, data):
     path = app_status.status_path(home)
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(data) if not isinstance(data, str) else data)
+    path.write_text(json.dumps(data) if not isinstance(data, str) else data, encoding="utf-8")
     return path
 
 

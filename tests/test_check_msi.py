@@ -304,7 +304,9 @@ def test_msidll_fails_on_a_stream_in_a_checked_table():
 
 
 def test_the_readers_cover_every_table_the_check_uses():
-    used = set(re.findall(r'tables(?:\.get\(|\[)"(\w+)"', (ROOT / "scripts/ci/check_msi.py").read_text()))
+    used = set(
+        re.findall(r'tables(?:\.get\(|\[)"(\w+)"', (ROOT / "scripts/ci/check_msi.py").read_text(encoding="utf-8"))
+    )
     assert used == set(check_msi.TABLES)
 
 
