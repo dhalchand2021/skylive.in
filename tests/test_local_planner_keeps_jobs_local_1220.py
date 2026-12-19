@@ -27,7 +27,9 @@ HOSTED_STT = Config().stt
 def env(monkeypatch, tmp_path):
     """No user config, no FREEFALL_/FREEFALL_ variables; an OpenAI key set."""
     for name in list(os.environ):
-        if name.startswith(("FREEFALL_", "FREEFALL_")):
+        # FREEFALL_MODELS_DIR stays: conftest points it at an empty folder,
+        # so a model downloaded on this computer never changes speech-to-text.
+        if name.startswith(("FREEFALL_", "FREEFALL_")) and name != "FREEFALL_MODELS_DIR":
             monkeypatch.delenv(name)
     monkeypatch.setattr(config_mod, "CONFIG_PATHS", [tmp_path / "none.toml"])
     monkeypatch.chdir(tmp_path)
