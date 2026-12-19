@@ -2034,6 +2034,7 @@ def build_ui(cfg: dict) -> int:
         "down": set(),
         "pipeline": None,
         "big": False,
+        "talk": True,
         "close_asked": 0.0,
         "agent": False,
         "healed": 0.0,
@@ -2112,10 +2113,13 @@ def build_ui(cfg: dict) -> int:
             w = int((cfg.get("overlay") or {}).get("big_width", 1280)) if desk_ui["big"] else overlay_size(cfg)[0] - 16
             dw, dh = desk_ui["size"]
             pic.set_size_request(w, round(w * dh / dw))
-            window.set_default_size(w + 16, round(w * dh / dw) + (overlay_size(cfg)[1] - 261))
+            talk = overlay_size(cfg)[1] - 261
+            # without the conversation the window is as small as its content allows
+            window.set_default_size(w + 16, round(w * dh / dw) + talk if desk_ui["talk"] else 1)
             grow.set_icon_name("view-restore-symbolic" if desk_ui["big"] else "view-fullscreen-symbolic")
 
         grow.connect("clicked", lambda *_a: (desk_ui.update(big=not desk_ui["big"]), resize()))
+        desk_ui["resize"] = resize
         resize()
 
         def at(x: float, y: float):
@@ -2352,8 +2356,11 @@ def build_ui(cfg: dict) -> int:
             shown = not transcript_scroll.get_visible()
             transcript_scroll.set_visible(shown)
             collapse.set_icon_name("pan-down-symbolic" if shown else "pan-up-symbolic")
-            if not shown:
-                window.set_default_size(width, 1)  # shrink to the input row
+            desk_ui["talk"] = shown
+            if desk_on:
+                desk_ui["resize"]()
+            else:
+                window.set_default_size(width, height if shown else 1)  # 1 = shrink to the input row
 
         collapse.connect("clicked", toggle_transcript)
 

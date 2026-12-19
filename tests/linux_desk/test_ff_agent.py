@@ -7,6 +7,8 @@ import io
 import json
 import sys
 import os
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -1309,6 +1311,58 @@ class AllDayTests(unittest.TestCase):
         self.assertLess(own, src.index("'window-demands-attention'"))
         self.assertLess(src.index("'window-demands-attention'"), src.index("this._dbus = "))
         self.assertIn("this._attention?.forEach(id => global.display.disconnect(id))", src)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node to run the extension's own code")
+    def test_the_overlay_keeps_its_bottom_right_corner(self):
+        """Bigger and smaller again left it at the upper left corner of the bigger view."""
+        share = Path(ff_agent.__file__).parent / "share/gnome-shell"
+        src = next(share.glob("freefall-windows*")).joinpath("extension.js").read_text()
+        code = src[src.index("const corners = new Map()") : src.index("function parkOverlay(w)")]
+        code = code.replace("new Mtk.Rectangle(", "(")
+        fake = """
+            const OVERLAY_CLASS = 'x', area = {x: 0, y: 28, width: 1920, height: 1052};
+            let grabbed = false;
+            const global = {display: {is_grabbed: () => grabbed, get_monitor_index_for_rect: () => 0}};
+            const f = {x: 1424, y: 604, width: 480, height: 460};
+            const w = {get_wm_class: () => 'x', get_compositor_private: () => true, get_frame_rect: () => ({...f}),
+                get_work_area_for_monitor: () => area, move_frame: (_u, x, y) => set({x, y})};
+            const seen = [], set = to => { Object.assign(f, to); holdCorner(w); holdCorner(w); };
+            const step = to => { set(to); seen.push([f.x, f.y, f.width, f.height]); };
+        """
+        steps = """
+            holdCorner(w);
+            step({x: 624, y: 161, width: 1296, height: 919});  // bigger: GNOME pushed it onto the screen
+            step({width: 480, height: 460});                   // smaller
+            step({x: 40, y: 60});                              // the user moves it
+            step({width: 1296, height: 919});                  // no room up there: stays on the screen
+            step({width: 480, height: 460});
+            step({x: 960, y: 28, width: 960, height: 1052});   // snapped to the right half
+            step({x: 40, y: 60, width: 480, height: 460});
+            grabbed = true; step({width: 600});                // resized by hand at the right edge
+            grabbed = false; step({height: 300});
+            area.height = 800;                                 // a screen too small for the bigger view
+            step({x: 40, y: 28, width: 1296, height: 919});
+            step({width: 600, height: 300});
+            console.log(JSON.stringify(seen));
+        """
+        out = subprocess.run(["node", "-e", fake + code + steps], capture_output=True, text=True, timeout=30)
+        self.assertEqual("", out.stderr)
+        self.assertEqual(
+            [
+                [608, 145, 1296, 919],
+                [1424, 604, 480, 460],
+                [40, 60, 480, 460],
+                [0, 28, 1296, 919],
+                [40, 60, 480, 460],
+                [960, 28, 960, 1052],
+                [40, 60, 480, 460],
+                [40, 60, 600, 460],
+                [40, 220, 600, 300],
+                [40, 28, 1296, 919],
+                [40, 220, 600, 300],
+            ],
+            json.loads(out.stdout),
+        )
 
     def test_gnome_shell_in_a_task_is_no_wish_for_a_terminal(self):
         self.assertFalse(ff_agent.TERMINALS.search("turn on dark mode in GNOME Shell"))

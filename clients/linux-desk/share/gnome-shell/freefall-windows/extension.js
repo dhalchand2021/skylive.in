@@ -4,6 +4,7 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import Mtk from 'gi://Mtk';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -247,6 +248,7 @@ class Api {
         const tracker = Shell.WindowTracker.get_default();
         return JSON.stringify(windows().map(w => {
             const app = tracker.get_window_app(w);
+            const r = w.get_frame_rect();
             return {
                 id: String(w.get_id()),
                 title: w.get_title() ?? '',
@@ -259,6 +261,7 @@ class Api {
                 user_time: w.get_user_time(),
                 above: w.is_above(),
                 maximized: w.is_maximized(),
+                frame: [r.x, r.y, r.width, r.height],
             };
         }));
     }
@@ -288,7 +291,7 @@ class Api {
     }
 
     Version() {
-        return 5;
+        return 6;
     }
 }
 
@@ -317,10 +320,57 @@ function keepPinned(w) {
             pinOverlay(w);
         return GLib.SOURCE_REMOVE;
     });
+    const follow = () => holdCorner(w);
     const ids = ['wm-class', 'above', 'on-all-workspaces', 'maximized-horizontally', 'maximized-vertically']
         .map(p => w.connect(`notify::${p}`, later));
     pinned.set(w, ids);
-    ids.push(w.connect('unmanaged', () => pinned.delete(w)));
+    ids.push(w.connect('size-changed', follow), w.connect('position-changed', follow));
+    ids.push(w.connect('unmanaged', () => {
+        pinned.delete(w);
+        corners.delete(w);
+    }));
+}
+
+// A window that changes its own size keeps its top-left corner, and GNOME pushes it back when it would leave the
+// screen. The overlay lives in the bottom-right corner, so that is the corner it keeps: bigger and smaller again
+// ends exactly where it was. Only a move by the user (same size, new place) or a resize by hand sets a new corner.
+const corners = new Map(); // window -> {right, bottom} to keep, and the last frame {x, y, width, height}
+let placing = false;
+
+// Where a frame goes to keep its corner, pushed inside the work area only as far as needed.
+function cornerSpot({right, bottom}, {width, height}, area) {
+    const fit = (end, size, from, room) => Math.max(from, Math.min(end, from + room) - size);
+    return [fit(right, width, area.x, area.width), fit(bottom, height, area.y, area.height)];
+}
+
+function holdCorner(w) {
+    if (placing || w.get_wm_class() !== OVERLAY_CLASS || !w.get_compositor_private())
+        return;
+    const r = w.get_frame_rect();
+    const c = corners.get(w);
+    const keep = ({right, bottom}) => {
+        const {x, y, width, height} = w.get_frame_rect();
+        corners.set(w, {right, bottom, x, y, width, height});
+    };
+    const sameSize = c && c.width === r.width && c.height === r.height;
+    if (sameSize && c.x === r.x && c.y === r.y)
+        return;
+    if (!c || sameSize || global.display.is_grabbed()) {
+        keep({right: r.x + r.width, bottom: r.y + r.height});
+        return;
+    }
+    const at = new Mtk.Rectangle({x: c.right - 1, y: c.bottom - 1, width: 1, height: 1});
+    const monitor = global.display.get_monitor_index_for_rect(at);
+    const area = monitor < 0 ? w.get_work_area_current_monitor() : w.get_work_area_for_monitor(monitor);
+    if (r.height < area.height) { // as tall as the screen = snapped to a side, or no room: leave it there for now
+        placing = true;
+        try {
+            w.move_frame(false, ...cornerSpot(c, r, area));
+        } finally {
+            placing = false;
+        }
+    }
+    keep(c);
 }
 
 function parkOverlay(w) {
@@ -385,6 +435,7 @@ export default class FreeFallWindows extends Extension {
         devices = null;
         pinned.forEach((ids, w) => ids.forEach(id => w.disconnect(id)));
         pinned.clear();
+        corners.clear();
         this._pill?.[0].disconnect(this._pill[1]);
         this._pill = null;
         if (this._created) {
