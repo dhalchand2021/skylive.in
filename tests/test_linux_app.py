@@ -216,6 +216,16 @@ def test_the_providers_are_the_mac_apps():
 # ---- starting the brain and the client
 
 
+def test_shortcut_portal_id_matches_the_stop_shortcut():
+    monitor = (ROOT / "clients/linux/src/monitor.rs").read_text(encoding="utf-8")
+    default = re.search(r'^pub const DEFAULT_APP_ID:\s*&str\s*=\s*"([^"]+)";', monitor, re.M)
+    assert default, "could not find the client's DEFAULT_APP_ID"
+    assert launch.portal_app_id({}) == default[1]
+    assert launch.portal_app_id({"FREEFALL_APP_ID": ""}) == default[1]
+    assert launch.portal_app_id({"FREEFALL_APP_ID": " \t "}) == default[1]
+    assert launch.portal_app_id({"FREEFALL_APP_ID": "  io.example.Freefall\t"}) == "io.example.Freefall"
+
+
 def test_keys_reach_only_the_brain_and_never_its_arguments():
     s = settings.Settings(provider="OpenAI", speech="openai:gpt-4o-mini-transcribe")
     assert s.key_names() == ["OPENAI_API_KEY"]

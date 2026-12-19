@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "clients/linux/app"))
@@ -177,9 +178,9 @@ def push_to_talk(portal):
     """Hold the shortcut, speak, let go. The recorder is a stand-in on PATH and
     the brain's speech model is scripted, so nothing leaves this computer."""
     told = []
-    os.environ["FREEFALL_APP_ID"] = "io.example.Freefall"
-    app.bind_shortcuts(told.append)
-    until("the shortcuts", lambda: bool(told))
+    with patch.dict(os.environ, FREEFALL_APP_ID="  io.example.Freefall\t"):
+        app.bind_shortcuts(told.append)
+        until("the shortcuts", lambda: bool(told))
     assert ["Register io.example.Freefall", "CreateSession", "BindShortcuts"] in portal.calls.values(), portal.calls
     assert told == ["talk: Ctrl+Space, open: Ctrl+Space"], told
 
