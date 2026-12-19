@@ -411,7 +411,7 @@ struct SettingsView: View {
                     }))
                     .disabled(state.live || state.wantsLive || state.listening || state.current != nil
                                || state.voiceKeptLocal || state.voiceStaysLocal || state.status == .connecting)
-                    Text("Turn on Live in the popover to start. After a pause, Freefall sends a voice clip to Volcengine Ark. For a request, it sends the current screen to the same model. Speak again to interrupt. For spoken replies, choose On this Mac.")
+                    Text("Turn on Live in the popover to start. After a pause, Freefall sends a voice clip to Volcengine Ark. For a request, it sends the current screen to the same model. Speak again to interrupt. Choose On this Mac for spoken replies. Switching between spoken and text-only replies stops Live.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }

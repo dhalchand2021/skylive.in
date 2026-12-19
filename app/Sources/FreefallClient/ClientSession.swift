@@ -201,6 +201,12 @@ public final class ClientSession {
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
 
+    /// Only a local voice can produce an echo during Doubao Live. Check the
+    /// actual engine because a missing cloud key falls back to system speech.
+    public var speaksDoubaoReplies: Bool {
+        speakLive && speaker != nil && !(speaker is OpenAISpeech)
+    }
+
     /// For a drawing at a point: the window under it (the drawing follows it)
     /// and the password fields of the app to check (frames only). Tests
     /// replace it so they never read the real screen.
@@ -641,7 +647,8 @@ public final class ClientSession {
         stopped = false
         tap?.resetKillSwitch()
         if provider == LiveProviders.doubao && mayTalk { doubaoRequested = true }
-        send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
+        let speak = provider == LiveProviders.doubao ? speaksDoubaoReplies : speakLive
+        send(EventType.liveStart, LiveStart(provider: provider, speak: speak))
     }
 
     public func stopLive() {
@@ -1066,9 +1073,10 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
-        // Doubao Live returns text. Use only the opted-in local voice here.
-        let localReply = live?.provider == LiveProviders.doubao && speakLive && !(speaker is OpenAISpeech)
-        if !stopped && (live == nil || localReply) { speaker?.speak(text) }
+        // A late Doubao line must not reach a new voice while we wait for off.
+        let ordinary = live == nil && !doubaoRequested && pendingDoubaoStops == 0
+        let localReply = live?.provider == LiveProviders.doubao && speaksDoubaoReplies
+        if !stopped && (ordinary || localReply) { speaker?.speak(text) }
         events.say(text)
     }
 

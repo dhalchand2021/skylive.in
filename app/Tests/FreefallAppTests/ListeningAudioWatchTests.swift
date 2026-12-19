@@ -348,6 +348,59 @@ private func runOverlayErrorReset(_ state: AppState) {
     state.endLive(notify: false)
 }
 
+@MainActor @Test(arguments: [false, true])
+func doubaoVoiceChangesRequireAnExplicitRestart(initiallyOn: Bool) throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.provider = "Doubao"
+    state.model = BrainLaunch.provider(named: "Doubao").defaultModel
+    state.doubaoLive = true
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+    let session = try #require(state.session)
+    state.wire(session)
+    state.voiceOn = initiallyOn
+    state.setLive(true)
+    defer { state.setLive(false) }
+    try #require(state.live && mic.starts == 1)
+    state.voiceRate = 0.7
+    #expect(state.live && mic.stops == 0)
+    state.voiceOn.toggle()
+    #expect(!state.live && !state.wantsLive)
+    #expect(mic.starts == 1 && mic.stops == 1)
+    #expect(session.connection.sentEvents == 2)
+    #expect(state.overlay.model.bubble?.text.contains("Doubao Live") == true)
+}
+
+@MainActor @Test(arguments: [false, true])
+func doubaoStopsWhenTheEffectiveVoiceChanges(hasCloudVoice: Bool) throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.provider = "Doubao"
+    state.model = BrainLaunch.provider(named: "Doubao").defaultModel
+    state.doubaoLive = true
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+    var config = SessionConfig()
+    config.speechKey = { hasCloudVoice ? "fixture" : nil }
+    let session = ClientSession(config: config)
+    state.session = session
+    state.wire(session)
+    state.voiceEngine = .system
+    state.setLive(true)
+    defer { state.setLive(false) }
+    try #require(state.live && session.speaksDoubaoReplies)
+    state.voiceEngine = .openai
+    // Without a key the system voice remains active and the mic stays open.
+    #expect(session.speaksDoubaoReplies == !hasCloudVoice)
+    #expect(state.live == !hasCloudVoice)
+    #expect(mic.starts == 1 && mic.stops == (hasCloudVoice ? 1 : 0))
+    if hasCloudVoice {
+        state.setLive(true)
+        try #require(state.live && mic.starts == 2)
+        state.voiceEngine = .system
+        #expect(!state.live && mic.stops == 2)
+    }
+}
+
 /// The brain answers starts and stops in order, but the user can toggle
 /// Live again before the first run's acknowledgement or stop comes back.
 @MainActor @Test(arguments: [false, true])

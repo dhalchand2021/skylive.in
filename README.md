@@ -251,7 +251,8 @@ Live mode is a preview. Results with real models are still being measured, and t
 
 1. In **Settings > Models**, choose **Doubao** and its default Seed 2.2 Turbo model. Save your Beijing Ark key.
 2. In **Settings > Voice**, choose **Use Doubao Seed for Live**. The microphone stays closed until you turn on **Live** in the popover. Local speech recognition keeps Live off.
-3. Start in **Dry-run** with a test window. Wait for **Doubao · speak, then pause**, ask a question and pause for about 700 ms. To hear the model's `say` lines, turn on **Speak replies** and choose **On this Mac**. Headphones help prevent echoes.
+3. For spoken replies, turn on **Speak replies** and choose **On this Mac** before starting Live. Doubao Live shows text only when the cloud voice is active. Switching between spoken and text-only replies closes the microphone. Turn Live back on when ready.
+4. Start in **Dry-run** with a test window. Wait for **Doubao · speak, then pause**, ask a question and pause for about 700 ms. Headphones help prevent echoes.
 
 The brain detects speech locally and sends each complete clip to Ark for transcription and a check that you addressed the assistant. Background conversation can be uploaded and the check can make mistakes. The normal planner gets the newest screen only for accepted requests. Standard mode restrictions and confirmation settings apply. The configured decision model may also receive task context and images.
 

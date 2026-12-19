@@ -259,7 +259,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    // Spoken replies (Settings > Voice). Applied to the next session.
+    // Spoken replies (Settings > Voice).
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
@@ -273,10 +273,16 @@ final class AppState: ObservableObject {
         SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
     }
 
-    /// The running session keeps its engine; swap it for the new settings.
+    /// The brain learns whether to filter Doubao playback echoes at Live startup.
     func speechChanged() {
-        session?.speakLive = liveVoice
-        session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        guard let session else { return }
+        let wasSpeaking = session.speaksDoubaoReplies
+        session.speakLive = liveVoice
+        session.setSpeech(speechSettings, key: session.config.speechKey)
+        if live && usesDoubaoLive && wasSpeaking != session.speaksDoubaoReplies {
+            endDoubaoLive()
+            overlay.model.say("Spoken replies changed. Turn Doubao Live back on when ready.")
+        }
     }
 
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
@@ -440,10 +446,10 @@ final class AppState: ObservableObject {
     private var audioWatch = MicrophoneAudioWatch()
     private let audioWatchLock = NSLock()
     private var stopAudioWatch: (() -> Void)?
-    private var audioGeneration = 0
     /// Set only by a fresh Live acknowledgement for the current capture.
     /// The mic callback reads it under audioWatchLock.
     private weak var doubaoAudioSession: ClientSession?
+    private var audioGeneration = 0
     private var audioWarningShowing = false
     static let noAudioWarning = "No microphone audio"
     var confirmStarted: [String: Date] = [:]
