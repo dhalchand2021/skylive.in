@@ -1560,8 +1560,12 @@ final class AppState: ObservableObject {
             remember(task: t.title)
         }
         HistoryStore.save(tasks, session: brainSession)
-        applyPendingBrainRestartIfIdle()
+        // A First Look that just ended is cleared here before a deferred
+        // custom-words restart runs, so brainSettingsChanged() sees
+        // !disclosureAccepted && !firstLook and stops the Demo brain instead
+        // of connecting and opening the disclosure prematurely.
         demoProgress(t)
+        applyPendingBrainRestartIfIdle()
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {

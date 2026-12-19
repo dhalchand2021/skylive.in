@@ -129,6 +129,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "provider",
         "stt",
         "stt_early",
+        # Custom STT words go into transcription prompts and rewrite
+        # transcripts, so a cloned repo may not set them.
+        "stt_custom_words",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",

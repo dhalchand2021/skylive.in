@@ -25,6 +25,7 @@ import ipaddress
 import math
 import re
 import time
+import unicodedata
 import wave
 from typing import Protocol, Sequence
 
@@ -119,8 +120,40 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
 # often run without a key, like the openai-compatible planner provider.
 KEYLESS_VENDORS = {"openai-compatible"}
 
-_WORD_RE = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*[+#]*")
 _JOIN_CHARS = set(" \t\n\r-_.+/")
+
+
+def _is_word_char(ch: str) -> bool:
+    return ch != "_" and unicodedata.category(ch)[0] in "LNM"
+
+
+def _iter_words(text: str) -> list[tuple[int, int, str]]:
+    """Word spans: letters, numbers and combining marks (so marks stay with
+    their word), internal apostrophes before a word character, and trailing
+    +/# (C++, C#)."""
+    words: list[tuple[int, int, str]] = []
+    i, n = 0, len(text)
+    while i < n:
+        if not _is_word_char(text[i]):
+            i += 1
+            continue
+        start = i
+        i += 1
+        while i < n:
+            if _is_word_char(text[i]):
+                i += 1
+            elif text[i] in "'\u2019" and i + 1 < n and _is_word_char(text[i + 1]):
+                i += 1
+            else:
+                break
+        while i < n and text[i] in "+#":
+            i += 1
+        words.append((start, i, text[start:i]))
+    return words
+
+
+def _token_key(token: str) -> str:
+    return unicodedata.normalize("NFC", token).casefold()
 
 
 def _edit_distance(a: str, b: str) -> int:
@@ -167,26 +200,36 @@ _COMMON_WORDS = frozenset(
 )
 
 
-def _near_match(a: str, b: str) -> bool:
-    """Strict fuzzy match for custom-word post-correction.
+def _near_match_distance(a: str, b: str) -> int | None:
+    """Strict fuzzy match for custom-word post-correction; returns the edit
+    distance of a match, else None.
 
     Only 6+ letter words (counted before folding doubled letters) can
     fuzzy-match, and never common English words. Short names like Tess, Anna,
     Mike, Dave, Kate, Groq or Nest therefore only match exactly
     (case-insensitively). Doubled letters count once, but only after the
     length checks, so a word can never fold below the length guard."""
+    a = unicodedata.normalize("NFC", a)
+    b = unicodedata.normalize("NFC", b)
     if len(a) < 6 or len(b) < 6:
-        return False
-    if a.casefold() in _COMMON_WORDS or b.casefold() in _COMMON_WORDS:
-        return False
-    fa, fb = _fold_repeats(a.casefold()), _fold_repeats(b.casefold())
+        return None
+    ca, cb = a.casefold(), b.casefold()
+    if ca in _COMMON_WORDS or cb in _COMMON_WORDS:
+        return None
+    fa, fb = _fold_repeats(ca), _fold_repeats(cb)
     if min(len(fa), len(fb)) < 5:
-        return False
+        return None
+    if abs(len(fa) - len(fb)) > 2:
+        return None
     d = _edit_distance(fa, fb)
     longest = max(len(fa), len(fb))
-    if d <= 1:
-        return True
-    return d <= 2 and d * 4 <= longest
+    if d <= 1 or (d <= 2 and d * 4 <= longest):
+        return d
+    return None
+
+
+def _near_match(a: str, b: str) -> bool:
+    return _near_match_distance(a, b) is not None
 
 
 def _separators_ok(text: str, matches: list[tuple[int, int, str]]) -> bool:
@@ -212,12 +255,12 @@ def apply_custom_words(text: str, custom_words: Sequence[str]) -> str:
         return text
     entries: list[tuple[str, list[str]]] = []
     for word in words:
-        tokens = [m.group(0).casefold() for m in _WORD_RE.finditer(word)]
+        tokens = [_token_key(w) for _, _, w in _iter_words(word)]
         if tokens:
             entries.append((word, tokens))
     if not entries:
         return text
-    matches = [(m.start(), m.end(), m.group(0)) for m in _WORD_RE.finditer(text)]
+    matches = _iter_words(text)
     if not matches:
         return text
     max_n = max(len(tokens) for _, tokens in entries)
@@ -231,7 +274,7 @@ def apply_custom_words(text: str, custom_words: Sequence[str]) -> str:
             window = matches[i : i + n]
             if not _separators_ok(text, window):
                 continue
-            lowered = [m[2].casefold() for m in window]
+            lowered = [_token_key(m[2]) for m in window]
             for word, tokens in entries:
                 if len(tokens) == n and tokens == lowered:
                     found = (n, word)
@@ -244,7 +287,7 @@ def apply_custom_words(text: str, custom_words: Sequence[str]) -> str:
                 window = matches[i : i + n]
                 if not _separators_ok(text, window):
                     continue
-                lowered = [m[2].casefold() for m in window]
+                lowered = [_token_key(m[2]) for m in window]
                 if any(token in _COMMON_WORDS for token in lowered):
                     continue
                 target = " ".join(lowered)
@@ -255,8 +298,8 @@ def apply_custom_words(text: str, custom_words: Sequence[str]) -> str:
                     if len(tokens) != n:
                         continue
                     source = " ".join(tokens)
-                    if _near_match(source, target):
-                        d = _edit_distance(_fold_repeats(source), _fold_repeats(target))
+                    d = _near_match_distance(source, target)
+                    if d is not None:
                         if d < best_d:
                             best, best_d, tied = (n, word), d, False
                         elif d == best_d and best is not None and best[1] != word:

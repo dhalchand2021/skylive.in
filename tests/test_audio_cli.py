@@ -457,6 +457,37 @@ def test_apply_custom_words_phrase_fuzzy_tie_does_not_rewrite_shorter_word():
     )
 
 
+def test_apply_custom_words_keeps_combining_marks_with_their_word():
+    from freefall.audio.stt import apply_custom_words
+
+    assert apply_custom_words("रवि", ["रवि"]) == "रवि"
+    assert apply_custom_words("रवाना", ["रवि"]) == "रवाना"
+
+
+def test_apply_custom_words_matches_nfd_text_to_nfc_custom_word():
+    import unicodedata
+
+    from freefall.audio.stt import apply_custom_words
+
+    nfd = unicodedata.normalize("NFD", "open café")
+    assert nfd != "open café"
+    assert apply_custom_words(nfd, ["Café"]) == "open Café"
+
+
+def test_iter_words_keeps_c_plus_plus_c_sharp_and_apostrophes():
+    from freefall.audio.stt import _iter_words, apply_custom_words
+
+    assert [w for _, _, w in _iter_words("C++ C# don't don\u2019t Freefall")] == [
+        "C++",
+        "C#",
+        "don't",
+        "don\u2019t",
+        "Freefall",
+    ]
+    assert apply_custom_words("i use c++ and c#", ["C++", "C#"]) == "i use C++ and C#"
+    assert apply_custom_words("they say don't loudly", ["Don't"]) == "they say Don't loudly"
+
+
 def test_apply_custom_words_exact_case_insensitive_matches_adopt_spelling():
     from freefall.audio.stt import apply_custom_words
 
@@ -543,6 +574,27 @@ def test_config_custom_words_normalization_env_and_toml(tmp_path, monkeypatch):
     bad.write_text('stt_custom_words = "Jev"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="stt_custom_words"):
         load_config(bad)
+
+
+def test_a_cloned_repo_config_cannot_set_custom_words(tmp_path, monkeypatch, capsys):
+    import freefall.config as config
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    user = tmp_path / "user.toml"
+    user.write_text('stt_custom_words = ["UserWord"]\n', encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_PATHS", [user, config.CWD_CONFIG])
+    monkeypatch.chdir(repo)
+    monkeypatch.delenv("FREEFALL_STT_CUSTOM_WORDS", raising=False)
+    (repo / "freefall.toml").write_text('stt_custom_words = ["RepoWord"]\nmax_turns = 7\n', encoding="utf-8")
+    cfg = config.load_config()
+    assert cfg.stt_custom_words == ["UserWord"] and cfg.max_turns == 7
+    assert "stt_custom_words" in capsys.readouterr().err
+    # The user's own config (or --config) and the real environment still set it.
+    assert config.load_config(user).stt_custom_words == ["UserWord"]
+    assert config.load_config(repo / "freefall.toml").stt_custom_words == ["RepoWord"]
+    monkeypatch.setenv("FREEFALL_STT_CUSTOM_WORDS", "EnvWord")
+    assert config.load_config().stt_custom_words == ["EnvWord"]
 
 
 def test_only_stt_custom_words_env_splits_newlines(tmp_path, monkeypatch):

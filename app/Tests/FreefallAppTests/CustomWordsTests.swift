@@ -99,6 +99,81 @@ final class RestartCounter {
         #expect(restarts.value == 1)
     }
 
+    @Test func finishingFirstLookClearsItBeforeADeferredCustomWordsRestart() {
+        let previousHistory = HistoryStore.enabled
+        HistoryStore.enabled = false
+        defer { HistoryStore.enabled = previousHistory }
+        let (state, store, restarts, suite) = makeState()
+        defer { store.removePersistentDomain(forName: suite) }
+
+        // A custom-words save deferred behind a running task.
+        state.brainSession = "s1"
+        state.tasks = [
+            TaskRecord(id: "1", run: "s1/1", title: "Working", state: "active", started: Date(), mode: "background")
+        ]
+        state.sttCustomWordsText = "Tess"
+        state.applySttCustomWords()
+        #expect(state.pendingBrainRestart)
+
+        // The first look runs before the disclosure is accepted.
+        state.consent = Disclosure.Consent()
+        state.autoStartBrain = true
+        state.brainURL = "ws://127.0.0.1:8765/v1/session"
+        state.ensureBrain = { _, _ in }
+        state.runFirstLook()
+        #expect(state.firstLook && !state.disclosureAccepted)
+
+        var firstLookWhenApplied: Bool?
+        state.applyBrainSettings = {
+            firstLookWhenApplied = state.firstLook
+            restarts.value += 1
+        }
+        state.taskUpdated(TaskUpdated(taskID: "1", state: "done", title: "scroll down"))
+        #expect(firstLookWhenApplied == false, "the first look is cleared before the deferred restart runs")
+        #expect(!state.firstLook)
+        #expect(restarts.value == 1)
+        #expect(!state.pendingBrainRestart)
+    }
+
+    @Test func aDeferredCustomWordsRestartAfterFirstLookStopsTheBrainWithoutAskingForConsent() {
+        let previousHistory = HistoryStore.enabled
+        HistoryStore.enabled = false
+        defer { HistoryStore.enabled = previousHistory }
+        let (state, store, _, suite) = makeState()
+        defer { store.removePersistentDomain(forName: suite) }
+
+        state.brainSession = "s1"
+        state.tasks = [
+            TaskRecord(id: "1", run: "s1/1", title: "Working", state: "active", started: Date(), mode: "background")
+        ]
+        state.sttCustomWordsText = "Tess"
+        state.applySttCustomWords()
+        #expect(state.pendingBrainRestart)
+
+        state.consent = Disclosure.Consent()
+        state.autoStartBrain = true
+        state.brainURL = "ws://127.0.0.1:8765/v1/session"
+        var specs: [String] = []
+        state.ensureBrain = { [unowned state] _, _ in specs.append(state.brainProviderSpec) }
+        var stops = 0
+        state.brainIsRunning = { true }
+        state.stopOwnBrain = { stops += 1 }
+        var disclosures = 0
+        state.showDisclosure = { disclosures += 1 }
+        state.applyBrainSettings = { [unowned state] in state.brainSettingsChanged() }
+
+        state.runFirstLook()
+        state.taskUpdated(TaskUpdated(taskID: "1", state: "done", title: "scroll down"))
+
+        #expect(!state.firstLook)
+        #expect(!state.pendingBrainRestart)
+        #expect(!state.needsDisclosure)
+        #expect(disclosures == 0)
+        #expect(state.session == nil)
+        #expect(specs == ["fake:demo"], "no brain start for the saved words before the consent")
+        #expect(stops == 2, "endFirstLook and brainSettingsChanged both stop the own brain")
+    }
+
     @Test func savingCustomWordsWhenIdleAppliesImmediately() {
         let previousHistory = HistoryStore.enabled
         HistoryStore.enabled = false
