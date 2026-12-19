@@ -152,6 +152,10 @@ Run `opencode mcp list` and look for Freefall to show `connected`. On 2.6.0 the 
 }
 ```
 
+### MiMo Code 0.1.18
+
+Put either OpenCode V1 example above in [`~/.config/mimocode/mimocode.jsonc`](https://github.com/XiaomiMiMo/MiMo-Code/blob/v0.1.18/README.md) or `$XDG_CONFIG_HOME/mimocode/mimocode.jsonc` if set. Run `mimo mcp list` and look for `freefall connected`. With a missing, empty or incorrect HTTP token the CLI showed `401` and still exited 0. Freefall returned all nine tools over both transports. The CLI shows the connection status without listing the tool names.
+
 ## VS Code 1.151.0 (editor-managed servers)
 
 For an existing [editor-managed configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration#editor-managed-configuration-for-local-harness-compatibility), edit the profile's `mcp.json` (`User/mcp.json` under the user data directory for the default profile). The Local harness is deprecated. For a new native Copilot setup, use [Copilot's own configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) with `mcpServers`. The examples below use the editor's `servers` format.
@@ -233,3 +237,32 @@ Edit [`~/.kimi-code/mcp.json`](https://moonshotai.github.io/kimi-code/en/customi
 ```
 
 Run `/mcp` at the Kimi Code prompt. Look for **freefall**, **connected**, the chosen transport and **9 tools**. This check worked before signing in or starting a model session. An empty or missing variable produced a local error. A wrong token reached Freefall and returned HTTP 401. In all three cases the panel showed **failed** and **0 tools**.
+
+## GitHub Copilot CLI 1.0.129
+
+Edit [`~/.copilot/mcp-config.json`](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers) or `$COPILOT_HOME/mcp-config.json` if you set that directory. For HTTP, start Copilot from the shell where you exported `FREEFALL_MCP_TOKEN`. Leave the variable reference in the file.
+
+```json
+{
+  "mcpServers": {
+    "freefall": { "command": "/absolute/path/to/freefall", "args": ["mcp"], "tools": ["*"] }
+  }
+}
+```
+
+```json
+{
+  "mcpServers": {
+    "freefall": {
+      "type": "http",
+      "url": "http://127.0.0.1:8766/mcp",
+      "headers": { "Authorization": "Bearer $FREEFALL_MCP_TOKEN" },
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+Use a Copilot CLI setup that can already open an interactive session. In a folder you trust, start `COPILOT_MCP_TOOL_CACHE=false copilot` for a [fresh tool list](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#tool-snapshot-caching). Keep Manual Approval on.
+
+Enter `/mcp get freefall` at the interactive prompt and look for all nine tool names. A missing, empty or incorrect HTTP token produced `requires authentication`. The shell commands `copilot mcp list` and `copilot mcp get freefall` showed the configuration without contacting Freefall in our checks.
