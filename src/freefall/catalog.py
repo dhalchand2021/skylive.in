@@ -186,8 +186,15 @@ def _read_cache(path: Path) -> tuple[float, list[Model]] | None:
         if not isinstance(data["models"], list) or not all(_valid_cached_model(row) for row in data["models"]):
             return None
         models = [Model(**{k: m[k] for k in ("id", "name", "vision", "tools", "context")}) for m in data["models"]]
-        return float(data["fetched_at"]), models
-    except (OSError, ValueError, KeyError, TypeError):
+        fetched_at = float(data["fetched_at"])
+        # The rows above are checked; the date was taken on trust. float()
+        # accepts NaN, Infinity and a millisecond timestamp alike, and every
+        # one of those reaches `Catalog.date`, which raises there instead:
+        # OverflowError, ValueError or OSError by platform, none of them
+        # caught by `freefall models`. Read it the way it will be used.
+        datetime.fromtimestamp(fetched_at, timezone.utc)
+        return fetched_at, models
+    except (OSError, OverflowError, ValueError, KeyError, TypeError):
         return None
 
 
