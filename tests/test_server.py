@@ -179,6 +179,36 @@ def test_live_interruption_can_set_a_timestamp_without_running_stop(monkeypatch)
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("late", [False, True], ids=["first-frame-zero", "older-time-higher-sequence"])
+def test_fresh_frame_after_stop(monkeypatch, late):
+    async def run():
+        s = Session(Config(provider="fake", decider="fake"))
+        try:
+            tick = 2.0
+            monkeypatch.setattr(s.clock, "now", lambda: tick)
+            planner = s.brain(planning=True)
+            if late:
+                s.media(frame(17))
+            await s.stop(notify=False)
+            if late:
+                tick = 1.0
+                s.media(frame(18))
+                assert not planner.frame_ready(s.ring.newest())
+            # Let fresh scan the empty ring or the late frame before the next push.
+            waiting = asyncio.create_task(s.fresh())
+            await asyncio.sleep(0)
+            assert not waiting.done()
+            tick = 3.0 if late else 2.0
+            s.media(frame(19 if late else 0))
+            assert planner.frame_ready(s.ring.newest())
+            await asyncio.wait_for(waiting, 1)
+            assert s.fresh_after is None
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
     as_brain_host(monkeypatch, "macos")
 
