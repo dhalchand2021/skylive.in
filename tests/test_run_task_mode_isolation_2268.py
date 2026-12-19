@@ -6,11 +6,18 @@ import asyncio
 import json
 from io import BytesIO
 
+import pytest
 from PIL import Image
 
+from brain_host import as_brain_host
 from freefall.config import Config
 from freefall.providers.fake import FakeProvider
 from freefall.server.session import HEADER, Session
+
+
+@pytest.fixture(autouse=True)
+def _windows_brain(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
 
 
 class _FakeWS:
@@ -29,8 +36,9 @@ def _jpeg() -> bytes:
 
 async def _make_session(mode: str, *, consent: bool = False) -> tuple[Session, _FakeWS]:
     ws = _FakeWS()
-    cfg = Config(provider="fake:demo", decider="local", stt="off", drive_allowed=True)
-    s = Session(cfg, ws=ws, owner=True)
+    cfg = Config(provider="fake:demo", decider="fake", stt="off", drive_allowed=True)
+    s = Session(cfg, ws=ws)
+    s.owner = True
     await s.create(
         {
             "mode": mode,
@@ -53,21 +61,18 @@ async def _make_session(mode: str, *, consent: bool = False) -> tuple[Session, _
     return s, ws
 
 
-def test_run_task_dry_run_override_keeps_background_session_mode():
-    async def run():
-        s, ws = await _make_session("background")
-        assert s.mode == "background"
-        task = await s.start("show me a dry run", mode="dry-run")
-        assert task["state"] == "active"
-        assert s.mode == "background"
-        # Answer any dry-run commands so the task completes cleanly.
+async def _drain_commands(s: Session, ws: _FakeWS) -> tuple[list[str], list[str]]:
+    seen_modes: list[str] = []
+    seen_lines: list[str] = []
+    async with asyncio.timeout(5):
         while s.job is not None and not s.job.done():
             await asyncio.sleep(0.01)
             for ev in list(ws.sent):
                 if ev["type"] == "computer.commands":
                     ws.sent.remove(ev)
                     for cmd in ev["data"]["cmds"]:
-                        assert cmd["mode"] == "dry-run"
+                        seen_modes.append(cmd["mode"])
+                        seen_lines.append(cmd["line"])
                     await s.receive(
                         json.dumps(
                             {
@@ -81,6 +86,18 @@ def test_run_task_dry_run_override_keeps_background_session_mode():
                         )
                     )
         await s.job
+    return seen_modes, seen_lines
+
+
+def test_run_task_dry_run_override_keeps_background_session_mode():
+    async def run():
+        s, ws = await _make_session("background")
+        assert s.mode == "background"
+        task = await s.start("show me a dry run", mode="dry-run")
+        assert task["state"] == "active"
+        assert s.mode == "background"
+        seen_modes, _ = await _drain_commands(s, ws)
+        assert seen_modes and all(m == "dry-run" for m in seen_modes)
         assert s.mode == "background"
 
     asyncio.run(run())
@@ -89,7 +106,7 @@ def test_run_task_dry_run_override_keeps_background_session_mode():
 def test_run_task_drive_override_never_elevates_dry_run_session(monkeypatch):
     monkeypatch.setattr(
         "freefall.server.session.get_provider",
-        lambda spec, cfg: FakeProvider(['click 20 20\ndone "clicked"\n']),
+        lambda spec, cfg: FakeProvider(script='click 20 20\ndone "clicked"\n'),
     )
     monkeypatch.setattr("freefall.server.session.scripted", lambda spec: False)
 
@@ -98,28 +115,9 @@ def test_run_task_drive_override_never_elevates_dry_run_session(monkeypatch):
         assert s.mode == "dry-run"
         await s.start("click once", mode="drive")
         assert s.mode == "dry-run"
-        seen_modes = []
-        while s.job is not None and not s.job.done():
-            await asyncio.sleep(0.01)
-            for ev in list(ws.sent):
-                if ev["type"] == "computer.commands":
-                    ws.sent.remove(ev)
-                    for c in ev["data"]["cmds"]:
-                        seen_modes.append(c["mode"])
-                    await s.receive(
-                        json.dumps(
-                            {
-                                "type": "computer.command.results",
-                                "data": {
-                                    "results": [
-                                        {"cmd_id": c["cmd_id"], "ok": True, "at": 1.0} for c in ev["data"]["cmds"]
-                                    ]
-                                },
-                            }
-                        )
-                    )
-        await s.job
-        assert seen_modes == ["drive"]
+        seen_modes, seen_lines = await _drain_commands(s, ws)
+        assert seen_modes and all(m == "drive" for m in seen_modes)
+        assert "click 20 20" in seen_lines
         assert s.mode == "dry-run"
 
     asyncio.run(run())
@@ -131,27 +129,7 @@ def test_instant_command_mode_override_keeps_session_mode():
         assert s.mode == "background"
         await s.start("scroll down", mode="dry-run")
         assert s.mode == "background"
-        seen_modes = []
-        while s.job is not None and not s.job.done():
-            await asyncio.sleep(0.01)
-            for ev in list(ws.sent):
-                if ev["type"] == "computer.commands":
-                    ws.sent.remove(ev)
-                    for c in ev["data"]["cmds"]:
-                        seen_modes.append(c["mode"])
-                    await s.receive(
-                        json.dumps(
-                            {
-                                "type": "computer.command.results",
-                                "data": {
-                                    "results": [
-                                        {"cmd_id": c["cmd_id"], "ok": True, "at": 1.0} for c in ev["data"]["cmds"]
-                                    ]
-                                },
-                            }
-                        )
-                    )
-        await s.job
+        seen_modes, _ = await _drain_commands(s, ws)
         assert seen_modes == ["dry-run"]
         assert s.mode == "background"
 
