@@ -41,6 +41,35 @@ def _fake_helper(tmp_path) -> str:
     return str(path)
 
 
+# Sends ready, reads the offer command, then exits 0 without ever sending
+# an SDP or an error line: stdout just ends (EOF with an offer outstanding).
+EOF_HELPER = (
+    "#!"
+    + sys.executable
+    + """
+import json, sys
+print(json.dumps({"type": "ready"}), flush=True)
+sys.stdin.readline()
+"""
+)
+
+
+def test_offer_fails_fast_when_the_helper_exits_silently(tmp_path, monkeypatch):
+    async def run():
+        path = tmp_path / ("freefall-call-helper.py" if sys.platform == "win32" else "freefall-call-helper")
+        path.write_text(EOF_HELPER)
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setenv("FREEFALL_CALL_HELPER", str(path))
+        t = wk.WebKitCallTransport(silent=True)
+        try:
+            with pytest.raises(ProviderError, match="before sending an SDP offer"):
+                await asyncio.wait_for(t.offer(), timeout=5)
+        finally:
+            await t.close()
+
+    asyncio.run(run())
+
+
 def test_helper_path_missing_says_so(tmp_path, monkeypatch):
     monkeypatch.delenv("FREEFALL_CALL_HELPER", raising=False)
     with pytest.raises(ProviderError, match="helper not found"):

@@ -74,6 +74,11 @@ class WebKitCallTransport:
         proc.stdin.write((json.dumps(obj) + "\n").encode())
         await proc.stdin.drain()
 
+    def _fail_pending_offer(self, text: str) -> None:
+        fut = self._pending_offer
+        if fut is not None and not fut.done():
+            fut.set_exception(ProviderError(f"ChatGPT Live helper: {text}"))
+
     async def _pump(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
         try:
@@ -106,6 +111,10 @@ class WebKitCallTransport:
                         await self._events.put({"type": "error", "error": {"message": text}})
         except Exception:
             pass
+        # EOF (the helper exited, silently or not) must fail a pending offer
+        # at once: nothing more can arrive on its stdout, so waiting for the
+        # offer timeout would only hang the connect for a minute.
+        self._fail_pending_offer("stopped before sending an SDP offer")
         self._ready.set()
         await self._events.put(None)
 
@@ -181,6 +190,7 @@ class WebKitCallTransport:
                     await proc.wait()
             except TimeoutError:
                 proc.kill()
+        self._fail_pending_offer("closed before sending an SDP offer")
         if self._reader is not None:
             self._reader.cancel()
 
