@@ -49,7 +49,9 @@ struct PopoverView: View {
                 // Its natural height until the screen runs out; then only the
                 // answer, the steps and Recent scroll, and the controls stay.
                 ScrollView {
-                    activity.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { activityHeight = $0 }
+                    activity.background(GeometryReader { proxy in
+                        Color.clear.onChange(of: proxy.size.height, initial: true) { _, height in activityHeight = height }
+                    })
                 }
                 .frame(idealHeight: activityHeight, maxHeight: activityHeight)
                 .scrollBounceBehavior(.basedOnSize)

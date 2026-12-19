@@ -1,10 +1,10 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 5.10
 // Freefall macOS client. Builds with Command Line Tools only (no Xcode):
 //   swift build && swift test
 import Foundation
 import PackageDescription
 
-let v5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
+let v5: [SwiftSetting] = []
 
 // With Command Line Tools only, swift-testing's Testing.framework lives outside
 // the default search path. Add it only when xcode-select points at Command Line
