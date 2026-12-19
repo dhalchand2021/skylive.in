@@ -129,6 +129,8 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        # cc-switch's local proxy: it adds the key itself (providers/ccswitch.py).
+        "ccswitch",
         "parakeet",
         "canary",
         "whisper",
@@ -362,13 +364,34 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
                 out.append((vendor, _local_server_status(r, url)))
             except Exception:
                 out.append((vendor, f"not running ({url})"))
+        out.append(await _ccswitch_status(cfg, local_c))
     return out
+
+
+async def _ccswitch_status(cfg: Config, local_c) -> tuple[str, str]:
+    """cc-switch's local proxy: running, and which model each route stands for."""
+    from .providers.ccswitch import claude_model, codex_model
+
+    try:
+        url = cfg.base_url("ccswitch")
+    except ValueError as exc:
+        return "cc-switch", f"misconfigured: {exc}"
+    if not _is_loopback(url):
+        return "cc-switch", f"not on this Mac ({url}); ccswitch: only talks to a loopback proxy"
+    try:
+        r = await local_c.get(f"{url}/health")
+    except Exception:
+        return "cc-switch", f"not running ({url}); start cc-switch to use ccswitch:<model>"
+    if not r.is_success:
+        return "cc-switch", f"answered HTTP {r.status_code} at {url}; is that cc-switch's proxy?"
+    return "cc-switch", f"reachable ({url}): claude={claude_model()}, codex={codex_model()}"
 
 
 LOCAL_SERVERS = {
     "ollama": ("Ollama", "ollama serve"),
     "lmstudio": ("LM Studio", "start the server in LM Studio"),
     "vllm": ("vLLM", "vllm serve <model>"),
+    "cc-switch": ("cc-switch", "start cc-switch"),
 }
 
 

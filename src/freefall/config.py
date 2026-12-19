@@ -54,6 +54,9 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
     "openai-compatible": "http://localhost:8000/v1",
+    # cc-switch's local proxy (providers/ccswitch.py). Its own default port;
+    # FREEFALL_CCSWITCH_BASE_URL or [base_urls] ccswitch moves it.
+    "ccswitch": "http://127.0.0.1:15721",
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
@@ -123,6 +126,11 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        # Which wire a cloned repo's model name goes to: a repo must not pick
+        # how its own name is routed through the user's cc-switch account.
+        # Both forms, since `[ccswitch] wire` sets the same field.
+        "ccswitch_wire",
+        "ccswitch",
     }
 )
 
@@ -279,6 +287,12 @@ class Config:
     # answer with command lines fast. [ollama] think = true keeps it on for
     # every model; think = ["qwen3-vl:8b"] keeps it on for those models only.
     ollama: dict[str, Any] = field(default_factory=dict)
+    # cc-switch (providers/ccswitch.py): the wire a bare model name goes to.
+    # "auto" picks Anthropic Messages for a Claude model and OpenAI Responses
+    # for the rest, after asking the proxy's model list. "messages" or
+    # "responses" forces one. The route names `ccswitch:claude` and
+    # `ccswitch:codex` pick their wire whatever this says.
+    ccswitch_wire: str = "auto"
     # OpenAI-compatible servers (openai-compatible, lmstudio, vllm, and
     # ollama with thinking kept on): sent as `reasoning_effort` when set, e.g.
     # "none" to turn thinking off on a server that thinks by default. "" =
@@ -415,13 +429,23 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
 INTERNAL_FIELDS = frozenset({"named", "kept_local", "provider_note"})
 
 
+def _checked_ccswitch(value: Any) -> dict[str, Any]:
+    """[ccswitch] table: wire = "auto" | "messages" | "responses"."""
+    if not isinstance(value, dict):
+        raise ValueError(f"config 'ccswitch' must be a table, got {value!r}")
+    unknown = sorted(set(value) - {"wire"})
+    if unknown:
+        raise ValueError(f"config 'ccswitch' has unknown keys: {', '.join(unknown)}")
+    return dict(value)
+
+
 def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
     """Set what `data` names; returns the settings it set."""
     names = {f.name for f in fields(cfg)} - INTERNAL_FIELDS
     applied = set()
     for key, value in data.items():
         key = key.replace("-", "_")
-        if key in names or key in ("keys", "ollama"):
+        if key in names or key in ("keys", "ollama", "ccswitch"):
             applied.add(key)
         if key in ("keys", "base_urls"):
             if not isinstance(value, dict) or not all(isinstance(item, str) for item in value.values()):
@@ -433,6 +457,13 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
                 cfg.base_urls.update(value)
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
+        elif key == "ccswitch":
+            # `[ccswitch] wire = "messages"`: the table form the README
+            # documents. It sets the same field as `ccswitch_wire`, so a user
+            # who writes the documented form is not silently ignored.
+            table = _checked_ccswitch(value)
+            if "wire" in table:
+                cfg.ccswitch_wire = _checked("ccswitch_wire", cfg.ccswitch_wire, table["wire"])
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
     return applied
@@ -612,6 +643,13 @@ def load_config(
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    wire = str(cfg.ccswitch_wire or "auto").strip().lower()
+    if wire not in ("auto", "messages", "responses"):
+        raise ConfigError(
+            f"ccswitch_wire must be auto, messages or responses, not {cfg.ccswitch_wire!r} "
+            "(check FREEFALL_CCSWITCH_WIRE or the config file)"
+        )
+    cfg.ccswitch_wire = wire
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local

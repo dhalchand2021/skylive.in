@@ -12,9 +12,14 @@ enum KeyCheckPhase: Equatable {
 /// ChatGPT"), then Configure manually (a key into the login Keychain,
 /// checked before it is saved, or Ollama on this Mac), then the Demo model.
 extension OnboardingView {
+    /// The manual picker. Order chosen so it merges cleanly with the other
+    /// open provider PRs: cloud providers first in the order they arrived,
+    /// cc-switch after them (it is a local proxy, but not a local model), and
+    /// Ollama last because it is the one that runs on this Mac.
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"),
+        (BrainLaunch.ccSwitchName, "cc-switch"), ("Local", "Ollama"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -31,9 +36,17 @@ extension OnboardingView {
         return manualOpen ?? (signedInCLIs.isEmpty && !checkingAccounts || manual && hasKey)
     }
 
+    /// Whether the data line names a company for the chosen provider. cc-switch
+    /// forwards to whichever provider it has selected, so its line says that
+    /// instead of naming one company.
+    func ccSwitchDataLine() -> String {
+        "Data goes to whichever provider cc-switch has selected"
+    }
+
     /// Who receives data with this provider, from the same rule as the
     /// disclosure (Live off, as it is during setup).
     func dataLine(_ provider: String) -> String {
+        if BrainLaunch.provider(named: provider).vendor == "ccswitch" { return ccSwitchDataLine() }
         let model = provider == state.provider ? state.model : ModelChoice.preselectedModel(provider: provider)
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
@@ -47,6 +60,28 @@ extension OnboardingView {
         if state.provider != before {
             keyDraft = KeychainDraft()
             keyCheck = .idle
+        }
+    }
+
+    /// Pick a provider and the model it runs in one step (cc-switch's routes:
+    /// "cc-switch" with model `codex` or `claude`).
+    func pick(_ name: String, model: String) {
+        let before = state.provider, beforeModel = state.model
+        state.chooseModel(name, model: model)
+        if state.provider != before || state.model != beforeModel {
+            keyDraft = KeychainDraft()
+            keyCheck = .idle
+        }
+    }
+
+    /// A line under cc-switch's routes when the proxy is not answering, so the
+    /// user learns it before a turn fails.
+    var ccSwitchNote: String? {
+        switch state.ccSwitchProxy {
+        case .unknown: return nil
+        case .checking: return "Checking for cc-switch on this Mac"
+        case .running: return "cc-switch is running. Its routes follow the provider you picked there."
+        case .missing: return "cc-switch is not answering on this Mac. Start it, then check again."
         }
     }
 
@@ -91,6 +126,7 @@ extension OnboardingView {
     @ViewBuilder var agentStep: some View {
         VStack(alignment: .leading, spacing: 16) {
             firstLookSection
+            ccSwitchSection
             signedInSection
             manualSection
             if state.provider == "Demo" {
@@ -105,7 +141,45 @@ extension OnboardingView {
             }
         }
         // Ask each agent CLI whether it is signed in, once, when this page shows.
-        .onAppear { if state.agentAccounts.isEmpty && !isStatic { state.checkAgentAccounts() } }
+        .onAppear {
+            if state.agentAccounts.isEmpty && !isStatic { state.checkAgentAccounts() }
+            if !isStatic && state.ccSwitchProxy == .unknown { state.checkCCSwitch() }
+        }
+    }
+
+    // MARK: cc-switch
+
+    /// The cc-switch card, above the signed-in agents: one click takes the
+    /// proxy cc-switch already runs, and a second choice says which agent's
+    /// route to follow. Shown only once the proxy answers, so a user who does
+    /// not run cc-switch never sees a choice that cannot work.
+    @ViewBuilder var ccSwitchSection: some View {
+        if state.ccSwitchProxy == .running || state.provider == BrainLaunch.ccSwitchName {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("cc-switch").font(.system(.headline)).foregroundStyle(OB.ink)
+                        .obLabel("cc-switch").accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if state.provider == BrainLaunch.ccSwitchName {
+                        OBStatusTag(on: true, onText: "Selected")
+                    }
+                }
+                Text("Take the proxy cc-switch already runs for your agents. No API key: cc-switch adds it.")
+                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                VStack(spacing: 0) {
+                    ForEach(Array(BrainLaunch.ccSwitchRoutes.enumerated()), id: \.element.model) { i, route in
+                        if i > 0 { Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 58) }
+                        ccSwitchRouteRow(route)
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(OB.line, lineWidth: 1))
+                if let note = ccSwitchNote {
+                    Text(note).font(.caption).foregroundStyle(OB.ink2)
+                        .fixedSize(horizontal: false, vertical: true).obLabel(note)
+                }
+            }
+        }
     }
 
     // MARK: Signed in on this Mac
@@ -165,6 +239,8 @@ extension OnboardingView {
         let selected: Bool = {
             switch cli.route {
             case .provider(let name): return state.provider == name
+            case .providerModel(let name, let model):
+                return state.provider == name && state.model.lowercased() == model.lowercased()
             case .manual: return false
             }
         }()
@@ -202,6 +278,7 @@ extension OnboardingView {
     func use(_ cli: AgentCLI) {
         switch cli.route {
         case .provider(let name): pick(name)
+        case .providerModel(let name, let model): pick(name, model: model)
         case .manual(let name):
             pick(name)
             withAnimation(pageAnimation) { manualOpen = true }
@@ -224,13 +301,20 @@ extension OnboardingView {
                     OBSegments(label: "Provider", options: Self.manualProviders,
                                selection: Binding(get: { state.provider }, set: { pick($0) }))
                     if Self.manualProviders.contains(where: { $0.value == state.provider }) {
-                        if state.provider == "Local" {
+                        if state.provider == BrainLaunch.ccSwitchName {
+                            ccSwitchRoutes
+                            // A bare model name still goes through the same
+                            // field: the two routes are the common choices, not
+                            // the only ones the proxy serves.
+                            modelRow
+                        } else if state.provider == "Local" {
                             Text(BrainLaunch.localPullHint(model: state.model))
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                            modelRow
                         } else {
                             keyRow
+                            modelRow
                         }
-                        modelRow
                         ModelPicksNote(provider: state.provider, model: state.model)
                         Text(dataLine(state.provider)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
                     }
@@ -292,6 +376,58 @@ extension OnboardingView {
             Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
                 .font(.callout).foregroundStyle(OB.ink2)
         }
+    }
+
+    /// Under cc-switch: which agent's proxy route to take. The brain reads that
+    /// agent's own configuration for the model it uses now, so switching
+    /// provider in cc-switch switches Freefall too, with nothing to set here.
+    @ViewBuilder var ccSwitchRoutes: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Which agent's proxy route?")
+                .font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+            VStack(spacing: 0) {
+                ForEach(Array(BrainLaunch.ccSwitchRoutes.enumerated()), id: \.element.model) { i, route in
+                    if i > 0 { Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 46) }
+                    ccSwitchRouteRow(route)
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 12).fill(OB.surface))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(OB.line, lineWidth: 1))
+            Text("cc-switch adds the key. Freefall only reads the model name each agent's own settings file names.")
+                .font(.caption).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+            if let note = ccSwitchNote {
+                Label(note, systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    func ccSwitchRouteRow(_ route: BrainLaunch.CCSwitchRoute) -> some View {
+        let selected = state.model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == route.model
+        return HStack(spacing: 12) {
+            Image(systemName: route.model == "codex" ? "bubble.left.and.text.bubble.right.fill" : "asterisk")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(selected ? OB.actionText : OB.ink)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 8).fill(selected ? OB.action : OB.card))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(route.agent).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                Text(route.detail).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 8)
+            if selected {
+                Label("Selected", systemImage: "checkmark.circle.fill")
+                    .font(.system(.callout, weight: .semibold)).foregroundStyle(OB.accentText).labelStyle(.titleAndIcon)
+                    .obLabel("\(route.agent): selected")
+            } else {
+                Button("Use \(route.agent)") { pick(BrainLaunch.ccSwitchName, model: route.model) }
+                    .buttonStyle(OBSecondaryButton())
+                    .obControl("Use \(route.agent)", hint: route.cardLine)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
     }
 
     var modelRow: some View {

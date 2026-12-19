@@ -347,4 +347,16 @@ import Testing
         #expect(Disclosure.baseURL(vendor: "ollama", env: [:], configText: "base_urls.ollama = \"http://a/v1\"\n")
             == "http://a/v1")
     }
+
+    /// cc-switch is a proxy on this Mac, but it forwards the screen to
+    /// whichever provider it has selected, so it is never "on this Mac only".
+    @Test func ccSwitchIsNamedNotTreatedAsLocal() {
+        let recipients = Disclosure.recipients(provider: "cc-switch", liveProvider: nil, openAIKey: false)
+        #expect(recipients == ["your cc-switch provider"])
+        #expect(!recipients.isEmpty)  // the screen does leave this Mac, through the proxy
+        #expect(Disclosure.recipients(provider: "cc-switch", model: "claude", liveProvider: nil, openAIKey: false)
+            == ["your cc-switch provider"])
+        #expect(Disclosure.recipient(spec: "ccswitch:codex") == "your cc-switch provider")
+        #expect(Disclosure.company(vendor: "ccswitch") == "your cc-switch provider")
+    }
 }

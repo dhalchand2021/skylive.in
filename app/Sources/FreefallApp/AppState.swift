@@ -876,6 +876,77 @@ final class AppState: ObservableObject {
         applyBrainSettings()
     }
 
+    /// The same, with the model named in one step: cc-switch's routes
+    /// ("cc-switch" + `codex` or `claude`) pick both at once, since which
+    /// agent's proxy route to take is the choice the user is making.
+    func chooseModel(_ name: String, model chosen: String) {
+        providerPickedForMe = false
+        if name == ChatGPTPlan.providerName { setUseChatGPTPlan(true); return }
+        let m = chosen.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard provider != name || model != m else { return }
+        if name == "Demo" {
+            useDemoModel()
+        } else {
+            provider = name
+            model = m.isEmpty ? ModelChoice.preselectedModel(provider: name) : m
+        }
+        applyBrainSettings()
+        if name == BrainLaunch.ccSwitchName { checkCCSwitch() }
+    }
+
+    /// Whether cc-switch's local proxy answers, for the setup page's note.
+    enum CCSwitchProxy: Equatable { case unknown, checking, running, missing }
+    /// Published: the setup page's note must redraw when the answer lands,
+    /// which it does a second or more after the page appears.
+    @Published var ccSwitchProxy: CCSwitchProxy = .unknown
+    /// The health request in flight, and which check it belongs to. Cancelling
+    /// a task still runs its completion handler, and a finished one may have
+    /// queued its update already, so the handler also compares the generation:
+    /// an older answer never overwrites a newer one.
+    private var ccSwitchCheck: URLSessionDataTask?
+    private var ccSwitchGeneration = 0
+
+    /// Ask cc-switch's `/health` once. No key, no prompt, no screen: the
+    /// request carries nothing but a GET, and only to this Mac.
+    func checkCCSwitch() {
+        ccSwitchCheck?.cancel()
+        ccSwitchGeneration &+= 1
+        let generation = ccSwitchGeneration
+        let base = brainBaseURL(vendor: "ccswitch") ?? "http://127.0.0.1:15721"
+        // The same loopback rule the brain applies (providers/ccswitch.py):
+        // this check sends nothing to another host, and a remote base URL must
+        // not make the card advertise a proxy every request will refuse.
+        guard let url = URL(string: base + "/health"), Self.isLoopback(url) else {
+            ccSwitchProxy = .missing
+            return
+        }
+        ccSwitchProxy = .checking
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 3
+        // A proxy on this Mac never redirects; following one would take the
+        // check off loopback.
+        let session = URLSession(configuration: .ephemeral)
+        // The task holds this closure only until it finishes or is cancelled,
+        // so `self` is held for one request, never longer.
+        let task = session.dataTask(with: request) { [weak self] _, response, _ in
+            let ok = (response as? HTTPURLResponse)?.statusCode == 200
+            DispatchQueue.main.async {
+                guard let self, self.ccSwitchGeneration == generation else { return }
+                self.ccSwitchProxy = ok ? .running : .missing
+            }
+        }
+        ccSwitchCheck = task
+        task.resume()
+    }
+
+    /// 127.0.0.1, localhost or ::1, as the brain's `_is_loopback` reads them.
+    static func isLoopback(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        else { return false }
+        if host == "localhost" { return true }
+        return host == "127.0.0.1" || host == "::1"
+    }
+
     func failPending(_ why: String) {
         pendingText.removeAll()
         if firstLook {
@@ -1571,8 +1642,26 @@ enum HistoryStore {
 final class PermissionsModel: ObservableObject {
     @Published var screen = CGPreflightScreenCaptureAccess()
     @Published var accessibility = AXIsProcessTrusted()
+    /// The user went to System Settings for this permission during this
+    /// launch, and the process still does not have it: the grant is either
+    /// waiting for a relaunch or was never turned on. Both read as "check
+    /// System Settings"; neither is guessed from a true-to-false transition,
+    /// which only ever meant "a working grant was revoked".
+    @Published var screenAskedThisLaunch = false
+    @Published var accessibilityAskedThisLaunch = false
     // Microphone state lives in MicrophonePermission (FreefallClient/Audio.swift).
     private var timer: Timer?
+
+    /// The user is about to open the pane for `pane`: remember it, so a
+    /// permission that stays off after this reads as "turn it on", not as
+    /// "nothing happened".
+    func willOpen(_ pane: String) {
+        switch pane {
+        case "Privacy_ScreenCapture": screenAskedThisLaunch = true
+        case "Privacy_Accessibility": accessibilityAskedThisLaunch = true
+        default: break
+        }
+    }
 
     func poll() {
         stopPolling()
@@ -1586,6 +1675,9 @@ final class PermissionsModel: ObservableObject {
     func refresh() {
         screen = CGPreflightScreenCaptureAccess()
         accessibility = AXIsProcessTrusted()
+        // A grant that arrived clears the "asked" flag: nothing left to explain.
+        if screen { screenAskedThisLaunch = false }
+        if accessibility { accessibilityAskedThisLaunch = false }
     }
     /// This app's grants as `InputReadiness` reads them (no prompt).
     static var current: InputReadiness.Permissions {
@@ -1604,21 +1696,36 @@ final class PermissionsModel: ObservableObject {
             && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     }
     static func open(_ pane: String) {
-        // macOS lists an app under a privacy setting only after the app has asked for it.
         switch pane {
         case "Privacy_Microphone":
+            // macOS lists an app under Microphone only after it has asked once.
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
                 AVCaptureDevice.requestAccess(for: .audio) { _ in }
                 return
             }
-        case "Privacy_ScreenCapture":
-            if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
-        case "Privacy_Accessibility":
-            if !AXIsProcessTrusted() {
-                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-            }
+        case "Privacy_ScreenCapture", "Privacy_Accessibility":
+            // The app must have asked once to appear in these lists. The first
+            // visit here registers it (once per launch); asking on every click
+            // would be a second dialog right after the user said yes.
+            requestOnce()
         default: break
         }
         if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(u) }
+    }
+
+    /// Ask macOS for Screen Recording and Accessibility once per launch, so the
+    /// app appears in both System Settings lists. Never repeated: a second ask
+    /// is a second dialog for a grant the user is already giving. Called from
+    /// the permissions page on appear and from `open`, so a first click
+    /// registers the app however the user got to that page.
+    private static var askedThisLaunch = false
+
+    static func requestOnce() {
+        guard !askedThisLaunch else { return }
+        askedThisLaunch = true
+        if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+        if !AXIsProcessTrusted() {
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        }
     }
 }

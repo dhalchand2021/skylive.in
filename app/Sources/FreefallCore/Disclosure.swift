@@ -15,6 +15,11 @@ public enum Disclosure {
         case "anthropic", "claude": return "Anthropic"
         case "gemini", "google", "gemini-live", "gemini-duplex", "gemini-computer-use": return "Google"
         case "deepseek": return "DeepSeek"
+        // cc-switch's local proxy forwards to whichever provider it has
+        // selected, so the company is the one that provider names. Until the
+        // brain reports it, the honest answer is the proxy itself, which is
+        // where the screen goes first.
+        case "ccswitch", "cc-switch": return "your cc-switch provider"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
         case "vercel": return "Vercel"
         case "groq": return "Groq"  // speech-to-text

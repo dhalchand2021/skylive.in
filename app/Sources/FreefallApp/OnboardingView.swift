@@ -28,6 +28,8 @@ struct OnboardingView: View {
     @ViewState var guideTask: Task<Void, Never>?
     @ViewState var launchAtLogin = false
     @ViewState var launchNote: String?
+    /// A "Quit and reopen" that could not start the new copy, in plain words.
+    @ViewState var relaunchFailed: String?
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorScheme) var scheme
     @Environment(\.onboardingStatic) var isStatic
@@ -74,6 +76,9 @@ struct OnboardingView: View {
             launchAtLogin = state.loginItem.isOn
             launchNote = state.loginItem.note
             if !isStatic { remember(flow.step) }
+            // Once, so this app appears in both System Settings lists. Never
+            // again this launch: a second ask is a second dialog.
+            if flow.step == .permissions && !isStatic { PermissionsModel.requestOnce() }
         }
         .onDisappear {
             perms.stopPolling()
@@ -407,9 +412,57 @@ struct OnboardingView: View {
                 }
             }
         }
-        if grantedCount < 3 {
+        if grantedCount == 3 {
+            Label("All set. Freefall can see your screen, press buttons and hear you.", systemImage: "checkmark.seal.fill")
+                .font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ok)
+                .padding(.top, 12).fixedSize(horizontal: false, vertical: true)
+                .obLabel("All set. Freefall can see your screen, press buttons and hear you.")
+        } else if askedForPermissions {
+            // The user opened System Settings for one of these this launch and
+            // the process still does not have it: either the switch is still
+            // off, or it was turned on and macOS applies it to a new launch.
+            // Both read the same way, so nothing is guessed.
+            HStack(spacing: 10) {
+                Label("Opened System Settings. If you turned it on there, quit and reopen Freefall to apply it.",
+                      systemImage: "arrow.clockwise.circle.fill")
+                    .font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .obLabel("Opened System Settings. If you turned it on there, quit and reopen Freefall to apply it.")
+                Button("Quit and reopen") { relaunch() }
+                    .buttonStyle(OBSecondaryButton())
+                    .obControl("Quit and reopen", hint: "Quits Freefall and starts it again, so macOS applies a new permission")
+                if let why = relaunchFailed {
+                    Text(why).font(.caption).foregroundStyle(OB.ink2)
+                        .fixedSize(horizontal: false, vertical: true).obLabel(why)
+                }
+            }
+            .padding(.top, 12)
+        } else {
             Text("Not now? Continue, and turn them on later in Settings > Privacy. If macOS asks to quit and reopen, setup comes back here.")
                 .font(.callout).foregroundStyle(OB.ink2).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The user opened System Settings for a permission this launch and it is
+    /// still not in effect. Not "a grant was seen and lost": that only ever
+    /// means a working grant was revoked.
+    var askedForPermissions: Bool { perms.accessibilityAskedThisLaunch || perms.screenAskedThisLaunch }
+
+    /// Start a new process for this same app, so macOS applies a grant given
+    /// after the current one started. Keeps this one running if the launch
+    /// fails: quitting then would leave the user with no app and no reason.
+    func relaunch() {
+        let url = Bundle.main.bundleURL
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { app, error in
+            DispatchQueue.main.async {
+                guard app != nil, error == nil else {
+                    relaunchFailed = "Could not start a new copy of Freefall. Quit it yourself from the menu bar, then open it again."
+                    return
+                }
+                NSApp.terminate(nil)
+            }
         }
     }
 
@@ -452,6 +505,7 @@ struct OnboardingView: View {
                 .accessibilityElement(children: .ignore)
                 .obLabel("\(p.name): not allowed yet")
             Button(button) {
+                perms.willOpen(p.pane)
                 if isMic {
                     Task { await mic.resolve { PermissionsModel.open(p.pane) } }
                 } else {

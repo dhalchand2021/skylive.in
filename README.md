@@ -394,6 +394,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
+| `ccswitch:claude`, `ccswitch:codex`, `ccswitch:<model>` | the local proxy cc-switch already runs for Claude Code and Codex, with no key of its own ([below](#use-the-cc-switch-proxy)) |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
@@ -418,6 +419,35 @@ To remove a downloaded model, run `freefall speech-model remove <model>`, for ex
 Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
 
 Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `freefall doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `FREEFALL_DEXTER_KEY` (Freefall); `ws://` to another host is refused unless `FREEFALL_DEXTER_ALLOW_CLEARTEXT=1`.
+
+## Use the cc-switch proxy
+
+[cc-switch](https://github.com/farion1231/cc-switch) keeps the API keys and the provider list of Claude Code, Codex and other agent CLIs, and runs one local proxy that forwards each app's traffic to whichever provider is selected. Claude Code points at it with `ANTHROPIC_BASE_URL`, Codex with `base_url` in `~/.codex/config.toml`, and neither carries a key of its own: the proxy adds it.
+
+Freefall can use that same proxy, so a machine already set up for Claude Code or Codex needs no second key:
+
+```bash
+freefall run --provider ccswitch:codex --text "scroll down"    # the model Codex uses now
+freefall run --provider ccswitch:claude --text "scroll down"   # the model Claude Code uses now
+freefall run --provider ccswitch:glm-5.2 --text "scroll down"  # any model the proxy serves
+```
+
+| Spec | Model it runs | Wire |
+|---|---|---|
+| `ccswitch:codex` | `model` from `~/.codex/config.toml` | OpenAI Responses (`/v1/responses`) |
+| `ccswitch:claude` | `ANTHROPIC_MODEL`, else `ANTHROPIC_DEFAULT_SONNET_MODEL`, from `~/.claude/settings.json` | Anthropic Messages (`/v1/messages`) |
+| `ccswitch:<model>` | that model | Messages for `claude-*` and `anthropic/*`, Responses otherwise |
+
+A route name follows the app's own configuration, so switching provider in cc-switch switches Freefall too, with nothing to set here. Freefall reads only model names from those two files, never a key, and writes neither.
+
+The proxy's address is `http://127.0.0.1:15721`. Move it with `FREEFALL_CCSWITCH_BASE_URL` or `[base_urls] ccswitch` in `~/.config/freefall/config.toml`. `[ccswitch] wire = "messages"` or `"responses"` forces one wire for a bare model name (`auto`, the default, picks by name). `freefall doctor` shows the proxy's state and the model each route stands for.
+
+Three things to know:
+
+- **A loopback address only.** A remote proxy is refused: this provider sends no key, so a remote one would be a server acting as your Claude Code or Codex account with no authentication. For a remote gateway use `openai-compatible:<model>` with a key.
+- **The screen still leaves your Mac.** The proxy runs here, but it forwards your frames to whichever provider it has selected. The app names it as "your cc-switch provider" rather than calling it local.
+- **Screenshots cost time.** A turn's latency is mostly the image, not the proxy: measured against one upstream, a 1280 px frame (about 57 KB) took 11.8 s to first token, 1024 px about 6 s, and text alone about 5 s. Lower `max_edge` (or `FREEFALL_MAX_EDGE=1024`) for a faster turn at less detail.
+
 
 ## Why it feels fast
 

@@ -32,6 +32,11 @@ VENDORS: dict[str, str] = {
     "vllm": "openai_compatible",
     "chatgpt": "chatgpt",
     "codex": "chatgpt",
+    # cc-switch's local proxy: Claude Code's and Codex's keys, no key of ours.
+    # The hyphenated `cc-switch:` spelling belongs to the gateway adapter
+    # (PR #1629), so this one keeps the unbroken form only: two spellings for
+    # two different adapters would be a trap for anyone reading a spec.
+    "ccswitch": "ccswitch",
     "fake": "fake",
 }
 
@@ -60,7 +65,8 @@ def get_provider(spec: str, config: Config | None = None) -> Provider:
     mod_name = VENDORS.get(vendor)
     if mod_name is None:
         raise ConfigError(f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}")
-    if not model and vendor not in ("fake", "chatgpt", "codex"):  # chatgpt: = Codex's default model
+    if not model and vendor not in ("fake", "chatgpt", "codex", "ccswitch"):
+        # chatgpt: = Codex's default model; ccswitch: = the claude route.
         raise ConfigError(f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>")
     try:
         module = importlib.import_module(f"{__name__}.{mod_name}")

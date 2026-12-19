@@ -106,6 +106,10 @@ public enum AgentRoute: Equatable, Sendable {
     case provider(String)
     /// Open Configure manually with this provider's key field.
     case manual(String)
+    /// Switch to this provider now, with this model on it (no key needed).
+    /// Used for cc-switch's routes: the provider is "cc-switch" and the model
+    /// is the agent whose proxy route to take (`codex`, `claude`).
+    case providerModel(String, String)
 }
 
 public enum AgentAccount: Equatable, Sendable {

@@ -16,6 +16,26 @@ import Testing
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
 
+    /// cc-switch takes the proxy its agents already use: the provider is
+    /// `cc-switch`, and the model names which agent's route to follow.
+    @Test func ccSwitchSpecsNameTheAgentsRoute() {
+        #expect(BrainLaunch.provider(named: "cc-switch").vendor == "ccswitch")
+        #expect(BrainLaunch.provider(named: "cc-switch").keyAccount == nil)  // no key: cc-switch adds it
+        #expect(BrainLaunch.spec(provider: "cc-switch", model: "codex") == "ccswitch:codex")
+        #expect(BrainLaunch.spec(provider: "cc-switch", model: "claude") == "ccswitch:claude")
+        // An empty model falls back to the first route, never to a blank spec.
+        #expect(BrainLaunch.spec(provider: "cc-switch", model: "  ") == "ccswitch:codex")
+    }
+
+    @Test func ccSwitchRoutesAreTheAgentsItCanFollow() {
+        #expect(BrainLaunch.ccSwitchRoutes.map(\.model) == ["codex", "claude"])
+        #expect(BrainLaunch.ccSwitchRoutes.map(\.agent) == ["Codex", "Claude Code"])
+        #expect(BrainLaunch.ccSwitchRoute("codex")?.agent == "Codex")
+        #expect(BrainLaunch.ccSwitchRoute("CLAUDE")?.agent == "Claude Code")  // case does not matter
+        #expect(BrainLaunch.ccSwitchRoute("glm-5.2") == nil)  // a model name, not a route
+        #expect(BrainLaunch.ccSwitchRoute("") == nil)
+    }
+
     @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {
         #expect(BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: "gemini-live:gemini-4-live")
             == ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"])

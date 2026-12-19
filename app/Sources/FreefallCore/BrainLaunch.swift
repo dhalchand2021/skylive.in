@@ -51,6 +51,9 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        Provider(name: ccSwitchName, vendor: "ccswitch", keyAccount: nil,
+                 defaultModel: ccSwitchRoutes[0].model,
+                 keyHint: "Uses the proxy cc-switch already runs for Claude Code and Codex"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -58,6 +61,34 @@ public enum BrainLaunch {
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
+
+    /// cc-switch's provider name in the UI and in UserDefaults.
+    public static let ccSwitchName = "cc-switch"
+
+    /// The agents whose proxy route cc-switch can hand over, in the order the
+    /// setup page lists them. `model` is what goes after `ccswitch:`: the
+    /// brain reads that agent's own configuration for the model it uses now.
+    public struct CCSwitchRoute: Equatable, Sendable {
+        public let model: String
+        public let agent: String
+        public let detail: String
+        public let cardLine: String
+    }
+
+    public static let ccSwitchRoutes: [CCSwitchRoute] = [
+        CCSwitchRoute(model: "codex", agent: "Codex",
+                      detail: "The model ~/.codex/config.toml names, on the Responses wire",
+                      cardLine: "Through the proxy cc-switch already runs for Codex. No API key."),
+        CCSwitchRoute(model: "claude", agent: "Claude Code",
+                      detail: "The model Claude Code uses now, on the Messages wire",
+                      cardLine: "Through the proxy cc-switch already runs for Claude Code. No API key."),
+    ]
+
+    /// The route a `ccswitch:<model>` spec names, when it names one.
+    public static func ccSwitchRoute(_ model: String) -> CCSwitchRoute? {
+        let m = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ccSwitchRoutes.first { $0.model == m }
+    }
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
