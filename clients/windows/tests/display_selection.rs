@@ -11,6 +11,8 @@ fn invalid_display_choices_do_not_start_a_session() {
             &["--fake", "--display", "1", "--private", "Editor"],
             "either --private or --display",
         ),
+        (&["--text", "--fake", "--display", "1"], "--text needs a value"),
+        (&["--text", "--capture", "gdi", "--fake"], "--text needs a value"),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_freefall-windows"))
             .args(args)

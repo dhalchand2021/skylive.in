@@ -72,14 +72,18 @@ pub fn parse_windows_args_with_display(
         if arg == "--" {
             end_of_opts = true;
             forwarded.push(arg.clone());
-        } else if matches!(
-            arg.as_str(),
-            "--brain" | "--text" | "--mode" | "--private" | "--display" | "--seconds"
-        ) {
-            // Preserve the option's value verbatim so `--text "--capture=gdi"` is never
-            // hijacked as a Windows `--capture` flag.
+        } else if runner::takes_value(arg) {
+            // Preserve literal values (such as `--text "--capture=gdi"`) while
+            // rejecting bare Windows-only flags so a missing value never
+            // swallows `--capture`, `--version`, or standalone query flags (#1264).
             forwarded.push(arg.clone());
             if let Some(val) = it.next() {
+                if matches!(
+                    val.as_str(),
+                    "--capture" | "--version" | "--list-displays" | "--list-apps" | "--check-capture"
+                ) {
+                    return Err(format!("{arg} needs a value"));
+                }
                 forwarded.push(val.clone());
             }
         } else if let Some(val) = arg.strip_prefix("--capture=") {
@@ -482,7 +486,48 @@ mod tests {
         let (parsed_text, m) =
             parse_windows_args(&["--text".into(), "--capture=gdi".into(), "--fake".into()], None).unwrap();
         assert_eq!(parsed_text.text.as_deref(), Some("--capture=gdi"));
+        assert!(parsed_text.fake);
         assert_eq!(m, CaptureMode::Wgc);
+        // Missing values never swallow `--fake` or Windows-only bare flags (#1264).
+        let err_fake_display = parse_windows_args_with_display(
+            &["--text".into(), "--fake".into(), "--display".into(), "1".into()],
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err_fake_display, "--text needs a value");
+        let options = ["--brain", "--text", "--mode", "--private", "--display", "--seconds"];
+        let flags = [
+            "--brain",
+            "--text",
+            "--mode",
+            "--private",
+            "--display",
+            "--seconds",
+            "--fake",
+            "--help",
+            "-h",
+            "--capture",
+            "--version",
+            "--list-displays",
+            "--list-apps",
+            "--check-capture",
+        ];
+        for option in options {
+            for flag in flags {
+                assert_eq!(
+                    parse_windows_args_with_display(&[option.into(), flag.into()], None),
+                    Err(format!("{option} needs a value")),
+                    "option={option} flag={flag}"
+                );
+            }
+        }
+        assert_eq!(
+            parse_windows_args_with_display(
+                &["--text".into(), "--capture".into(), "gdi".into(), "--fake".into()],
+                None,
+            ),
+            Err("--text needs a value".into())
+        );
         // `--` stops option parsing so subsequent tokens are never consumed as `--capture`.
         let err_after_sep = parse_windows_args(&["--".into(), "--capture=gdi".into()], None).unwrap_err();
         assert!(err_after_sep.contains("--capture"), "{err_after_sep}");

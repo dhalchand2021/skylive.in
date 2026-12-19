@@ -30,6 +30,18 @@ pub struct Args {
     pub seconds: u64,
 }
 
+/// Options that require a following value argument (#1264).
+pub fn takes_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--brain" | "--text" | "--mode" | "--private" | "--display" | "--seconds"
+    )
+}
+
+fn is_client_flag(flag: &str) -> bool {
+    takes_value(flag) || matches!(flag, "--fake" | "--help" | "-h")
+}
+
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let (args, display) = parse_args_with_display(args)?;
     if display.is_some() {
@@ -52,11 +64,12 @@ pub fn parse_args_with_display(args: &[String]) -> Result<(Args, Option<u32>), S
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let mut value = || {
-            it.next()
-                .filter(|v| v.as_str() != "--display")
-                .cloned()
-                .ok_or_else(|| format!("{flag} needs a value"))
+        // A missing value must never consume `--fake` (or another client flag)
+        // and silently select real desktop backends (#1264).
+        let mut value = || match it.next() {
+            Some(v) if flag == "--text" && v.trim().is_empty() => Err("--text needs a non-empty request".into()),
+            Some(v) if !v.trim().is_empty() && !is_client_flag(v) => Ok(v.clone()),
+            _ => Err(format!("{flag} needs a value")),
         };
         match flag.as_str() {
             "--brain" => a.brain = value()?,
@@ -86,9 +99,6 @@ pub fn parse_args_with_display(args: &[String]) -> Result<(Args, Option<u32>), S
     // All are built and tested with fakes; none has run on Windows yet.
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
-    }
-    if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
-        return Err("--text needs a non-empty request".into());
     }
     if display.is_some() && a.private.is_some() {
         return Err("choose either --private or --display".into());
@@ -681,6 +691,57 @@ mod tests {
             s(&["--private", "Editor", "--display", "1"]),
         ] {
             assert!(parse_args_with_display(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn missing_values_cannot_swallow_client_flags() {
+        let flags = USAGE
+            .split([' ', '[', ']'])
+            .filter(|word| word.starts_with("--"))
+            .chain(["--display", "--help", "-h"]);
+        for flag in flags {
+            for option in ["--text", "--private", "--brain", "--mode", "--display", "--seconds"] {
+                assert_eq!(
+                    parse_args_with_display(&s(&[option, flag])),
+                    Err(format!("{option} needs a value")),
+                    "option={option} flag={flag}"
+                );
+            }
+        }
+        assert_eq!(
+            parse_args_with_display(&s(&["--text", "--fake", "--display", "1"])),
+            Err("--text needs a value".into())
+        );
+    }
+
+    #[test]
+    fn blank_option_values_are_rejected_without_trimming_valid_text() {
+        for blank in ["", " \t "] {
+            for option in ["--private", "--brain", "--mode", "--display", "--seconds"] {
+                let args = s(&["--fake", "--text", "hi", option, blank]);
+                assert_eq!(
+                    parse_args_with_display(&args),
+                    Err(format!("{option} needs a value")),
+                    "option={option} blank={blank:?}"
+                );
+            }
+            let args = s(&["--mode", "background", "--private", blank]);
+            assert_eq!(parse_args(&args), Err("--private needs a value".into()));
+            let args = s(&["--text", blank, "--text", "later"]);
+            assert_eq!(parse_args(&args), Err("--text needs a non-empty request".into()));
+        }
+        let args = parse_args(&s(&["--fake", "--private", "My Editor", "--text", "  hello  "])).unwrap();
+        assert_eq!(args.private.as_deref(), Some("My Editor"));
+        assert_eq!(args.text.as_deref(), Some("  hello  "));
+    }
+
+    #[test]
+    fn flags_inside_request_text_are_literal() {
+        for text in ["-1", "--example", "explain --fake"] {
+            let args = parse_args(&s(&["--text", text, "--fake"])).unwrap();
+            assert!(args.fake);
+            assert_eq!(args.text.as_deref(), Some(text));
         }
     }
 }
