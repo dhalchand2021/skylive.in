@@ -97,6 +97,14 @@ The app writes `readiness.json` when it opens and on every request (permissions,
 
 **Linux x86_64 preview.** The one-line installer puts the AppImage in `~/.local/bin/freefall`. Running it without arguments checks the connection and exits. For a downloaded AppImage, run `chmod +x Freefall-linux-x86_64.AppImage` and replace `freefall` below with `./Freefall-linux-x86_64.AppImage`.
 
+**Windows MSI preview.** Install the MSI from the [latest releases](https://github.com/walidboulanouar/freefall/releases/latest). After installation, open a new PowerShell window and run:
+
+```powershell
+freefall-windows --mode dry-run --text "scroll down"
+```
+
+Background mode requires a specific target application with `--private APP`. See the [Windows client guide](clients/windows/README.md) for setup, supported modes, privacy details and troubleshooting. The Windows CLI is separate from the Python `freefall run` command.
+
 To try the offline demo with a simulated screen, use two terminals. Start with no other Freefall brain running.
 
 1. Run `freefall brain --provider fake:demo --decider local` in the first terminal. Wait for `brain listening` and check that it says `provider=fake:demo`.
