@@ -151,13 +151,20 @@ def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
         trust_env=False,
         headers={"user-agent": USER_AGENT, "accept": "application/json"},
     ) as c:
-        resp = c.get(url)
-        if resp.status_code >= 400:
-            raise CatalogError(f"HTTP {resp.status_code} from {httpx.URL(url).host}")
-        if len(resp.content) > MAX_BYTES:
-            raise CatalogError(f"catalog from {httpx.URL(url).host} is larger than {MAX_BYTES // 2**20} MB")
+        # stream, not get: `len(resp.content)` can only be asked once the whole
+        # body is already in memory, so the cap bounded what was parsed and
+        # not what was allocated. base_url is configurable, so the endpoint is
+        # not always the vendor's. Stop reading at the cap instead.
+        with c.stream("GET", url) as resp:
+            if resp.status_code >= 400:
+                raise CatalogError(f"HTTP {resp.status_code} from {httpx.URL(url).host}")
+            body = bytearray()
+            for chunk in resp.iter_bytes():
+                body += chunk
+                if len(body) > MAX_BYTES:
+                    raise CatalogError(f"catalog from {httpx.URL(url).host} is larger than {MAX_BYTES // 2**20} MB")
         try:
-            return resp.json()
+            return json.loads(bytes(body))
         except ValueError:
             raise CatalogError(f"catalog from {httpx.URL(url).host} is not JSON") from None
 
