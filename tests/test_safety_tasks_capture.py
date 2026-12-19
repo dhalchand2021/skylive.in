@@ -1157,6 +1157,43 @@ def test_change_gate():
     assert g.check(white, 1.5)[:2] == (True, False)  # heartbeat
 
 
+def test_change_gate_detects_controls_and_slow_drift_across_heartbeats():
+    from PIL import ImageDraw
+
+    def screen(*boxes):
+        img = Image.new("RGB", (1920, 1080), (245, 245, 245))
+        d = ImageDraw.Draw(img)
+        for x, y, w, h, col in boxes:
+            d.rectangle([x, y, x + w, y + h], fill=col)
+        return img
+
+    # 1. Small control-sized changes (button and 16x16 checkbox) register as
+    # changed on a 1920x1080 screen, while a 2x14 cursor blink stays below threshold.
+    for box, expected in (
+        ((400, 500, 120, 32, (20, 90, 220)), True),
+        ((400, 500, 16, 16, (0, 0, 0)), True),
+        ((475, 535, 16, 16, (0, 0, 0)), True),
+        ((400, 500, 2, 14, (0, 0, 0)), False),
+    ):
+        g = ChangeGate()
+        assert g.check(screen(), 0.0)[:2] == (True, True)
+        _, changed, _ = g.check(screen(box), 0.1)
+        assert changed is expected, box
+
+    # 2. Heartbeat keeps do not reset the change baseline, so a slow gradual
+    # change eventually reports changed=True instead of being erased at 2 s.
+    g = ChangeGate(heartbeat_s=2.0)
+    t = 0.0
+    changed_steps = []
+    for pct in range(101):
+        bar = screen((400, 500, max(1, int(1200 * pct / 100)), 24, (20, 140, 20)))
+        _, changed, _ = g.check(bar, t)
+        if changed:
+            changed_steps.append(pct)
+        t += 0.1
+    assert len(changed_steps) > 1, changed_steps
+
+
 def test_ring_wait_for_change():
     async def go():
         ring = FrameRing(4)
