@@ -21,6 +21,19 @@ def test_voice_startup_propagates_missing_audio_file(tmp_path):
     asyncio.run(scenario())
 
 
+def test_coreml_cli_requests_the_mac_client_sample_rate(monkeypatch):
+    from freefall.config import Config
+
+    def mic(*, rate):
+        assert rate == 24_000
+        raise OSError("fake microphone")
+
+    monkeypatch.setattr(audio, "mic_chunks", mic)
+    cfg = Config(stt="parakeet:coreml")
+    with pytest.raises(OSError, match="fake microphone"):
+        asyncio.run(_voice_start(SimpleNamespace(voice_file=None), cfg, None, SimpleNamespace(), lambda _: None))
+
+
 def test_cancelling_voice_startup_stops_the_audio_worker(monkeypatch):
     async def scenario():
         started = asyncio.Event()

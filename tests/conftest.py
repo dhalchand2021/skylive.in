@@ -85,7 +85,9 @@ def _no_real_speech_models(tmp_path_factory: pytest.TempPathFactory, monkeypatch
     tests never see the real models folder, or a developer's downloaded model
     would answer where the test expects an error. Tests that need one set
     FREEFALL_MODELS_DIR themselves."""
-    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path_factory.mktemp("speech-models")))
+    root = tmp_path_factory.mktemp("speech-models")
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(root))
+    monkeypatch.setenv("FREEFALL_PARAKEET_COREML_DIR", str(root / "coreml"))
 
 
 @pytest.fixture(autouse=True)

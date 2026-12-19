@@ -1,12 +1,13 @@
-"""Speech-to-text on this computer: a small catalog of open models, run by
-ONNX Runtime on the CPU through onnx-asr.
+"""Speech-to-text on this computer. The downloadable models use onnx-asr
+and ONNX Runtime on the CPU. On Apple silicon, `parakeet:coreml` opts into
+a native helper and a separately provisioned, read-only model cache.
 
-Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
-A model is fetched once with `freefall speech-model install <spec>`, pinned to
+Downloadable specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
+Each is fetched once with `freefall speech-model install <spec>`, pinned to
 one revision and checked against the hashes below. After that nothing leaves
 the machine to transcribe.
 
-Needs the `local-stt` extra (onnx-asr, onnxruntime, numpy). Freefall.dmg's
+ONNX needs the `local-stt` extra (onnx-asr, onnxruntime, numpy). Freefall.dmg's
 brain ships with it (hashed in scripts/brain-lock.txt) and install.sh adds it
 on Python 3.12 or 3.13. Nothing installs Python packages at runtime: only
 the model files are downloaded, each checked against its SHA-256.
@@ -18,6 +19,7 @@ import asyncio
 import hashlib
 import importlib.metadata
 import os
+import platform
 import shutil
 import sys
 import tempfile
@@ -28,6 +30,8 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 import httpx
+
+from . import coreml_worker
 
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
@@ -168,10 +172,12 @@ MODELS = {
     ),
 }
 DEFAULT = "parakeet:v3"
+COREML = "parakeet:coreml"
+_COREML_HASHES = Path(__file__).with_name("parakeet_coreml.sha256")
 
 
 def is_local(spec: str) -> bool:
-    return spec in MODELS
+    return spec == COREML or spec in MODELS
 
 
 def models_root() -> Path:
@@ -208,8 +214,55 @@ def runtime_available() -> bool:
         return False
 
 
+def _coreml_setup(*, verify: bool) -> tuple[Path, Path]:
+    major = platform.mac_ver()[0].partition(".")[0]
+    if sys.platform != "darwin" or platform.machine() != "arm64" or not major.isdecimal() or int(major) < 14:
+        raise LocalSpeechError("Parakeet Core ML needs macOS 14 or later on Apple silicon.")
+
+    # Keep the venv's bin directory even when its Python is a symlink. Never
+    # search PATH or the working directory for a program that receives audio.
+    directory = Path(sys.executable).parent
+    if directory.parts[-5:] == ("Contents", "Resources", "brain", "python", "bin"):
+        directory = directory.parents[3] / "MacOS"
+    helper = directory / "freefall-parakeet"
+    if not helper.is_absolute() or not helper.is_file() or not os.access(helper, os.X_OK):
+        raise LocalSpeechError("Missing freefall-parakeet helper. For a source install run make parakeet-coreml.")
+
+    try:
+        location = os.environ.get("FREEFALL_PARAKEET_COREML_DIR")
+        folder = Path(location or "~/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3").expanduser()
+        lines = _COREML_HASHES.read_text(encoding="utf-8").splitlines()
+        files = {name: digest for digest, name in (line.split() for line in lines)}
+        if len(files) != 20:  # four compiled models and the vocabulary
+            raise ValueError
+        for name, digest in files.items():
+            path = folder / name
+            if not path.is_file():
+                raise ValueError
+            if verify:
+                with path.open("rb") as f:
+                    if hashlib.file_digest(f, "sha256").hexdigest() != digest:
+                        raise ValueError
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise LocalSpeechError("Check the pinned Parakeet model files in FREEFALL_PARAKEET_COREML_DIR.") from exc
+    return helper, folder
+
+
+def coreml_problem(*, verify: bool = False) -> str | None:
+    """Check native support alone. Hash the files at load time and on request."""
+    try:
+        _coreml_setup(verify=verify)
+    except LocalSpeechError as exc:
+        return str(exc)
+    return None
+
+
 def problem(spec: str) -> str | None:
     """Why this model cannot run now and what to do about it, or None."""
+    if spec == COREML:
+        if (issue := coreml_problem()) and (fallback := problem(DEFAULT)):
+            return f"{issue} Local fallback unavailable. {fallback}"
+        return None
     fix = f"Download it in Settings > Voice, or run: freefall speech-model install {spec}"
     if not python_supported():
         return UNSUPPORTED
@@ -366,7 +419,56 @@ class Model:
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
 
 
-_model: Model | None = None
+class _CoreMLModel:
+    """Keep one primed worker. After a failure, stay on local ONNX until a model switch."""
+
+    spec = COREML
+
+    def __init__(self) -> None:
+        self.worker: coreml_worker.Worker | None = None
+        self.onnx: Model | None = None
+        self.reason = "Core ML needs 0.1 to 15 seconds of mono PCM16 at 24 kHz."
+        self.reported = ""
+        try:
+            self.worker = coreml_worker.Worker(*_coreml_setup(verify=True))
+        except LocalSpeechError as exc:
+            self.reason = str(exc)
+        except coreml_worker.WorkerError:
+            self.reason = "Could not start the Core ML helper."
+
+    def close(self) -> None:
+        if self.worker is not None:
+            self.worker.close()
+            self.worker = None
+
+    def run(self, pcm: bytes | None, rate: int, language_hint: str) -> str:
+        if self.worker is not None:
+            if pcm is None:  # already priming
+                return ""
+            if coreml_worker.supports(pcm, rate):
+                try:
+                    return self.worker.transcribe(pcm).strip()
+                except coreml_worker.WorkerError:
+                    self.close()
+                    self.reason = "The Core ML helper failed."
+
+        # Retry the whole recording, never a truncated clip. An unsupported
+        # format leaves the worker available for the next short command.
+        if self.onnx is None and (why := problem(DEFAULT)):
+            raise LocalSpeechError(f"{self.reason} Local fallback unavailable. {why}")
+        try:
+            if self.onnx is None:
+                self.onnx = Model(DEFAULT)
+            text = self.onnx.transcribe(pcm, rate, language_hint) if pcm is not None else ""
+        except Exception as exc:
+            raise LocalSpeechError(f"{self.reason} Check the local {DEFAULT} model and try again.") from exc
+        if self.reason != self.reported:
+            print(f"{COREML}: {self.reason} Using {DEFAULT} on this computer.", file=sys.stderr, flush=True)
+            self.reported = self.reason
+        return text
+
+
+_model: Model | _CoreMLModel | None = None
 _lock = threading.Lock()  # one load, and one utterance at a time
 
 
@@ -376,15 +478,26 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
         if _model is None or _model.spec != spec:
             if why := problem(spec):
                 raise LocalSpeechError(why)
+            if isinstance(_model, _CoreMLModel):
+                _model.close()
             _model = None  # free the other one first
-            _model = Model(spec)
+            _model = _CoreMLModel() if spec == COREML else Model(spec)
+        if isinstance(_model, _CoreMLModel):
+            return _model.run(pcm, rate, language_hint)
         return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
 
 
 def preload(spec: str) -> None:
     """Load the model in the background, so the first request does not wait."""
+
+    def load() -> None:
+        try:
+            _run(spec, None)
+        except LocalSpeechError as exc:
+            print(f"{spec}: {exc.detail}", file=sys.stderr, flush=True)
+
     if problem(spec) is None:
-        threading.Thread(target=_run, args=(spec, None), name="speech-model", daemon=True).start()
+        threading.Thread(target=load, name="speech-model", daemon=True).start()
 
 
 class LocalTranscription:

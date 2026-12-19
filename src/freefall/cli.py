@@ -681,6 +681,14 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
             "or Settings > Voice, or set stt to choose a hosted one)",
             None,
         )
+    if cfg.stt == local_speech.COREML:
+        issue = local_speech.coreml_problem(verify=True)
+        status = "helper and model files ready"
+        if issue:
+            status = "Core ML unavailable"
+            if local_speech.problem(local_speech.DEFAULT) is None:
+                status += f", using local {local_speech.DEFAULT}"
+        return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
     if local_speech.is_local(cfg.stt):
         # Built-in on-device model: check the runtime and the weights, nothing is sent.
         issue = local_speech.problem(cfg.stt)
@@ -1127,7 +1135,7 @@ async def _run_async(args, cfg: Config) -> int:
 async def _voice_start(args, cfg: Config, decider, brain, out):
     """Start the voice pipeline; return the first utterance addressed to us
     (possibly a partial, before the user finished speaking)."""
-    from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
+    from .audio import VoicePipeline, local_speech, make_stt, mic_chunks, wav_chunks
     from .audio.stt import missing_key
     from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
     from .audio.early import early_enabled
@@ -1170,7 +1178,11 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         on_final=on_final,
         early=early_enabled(cfg),
     )
-    source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
+    if args.voice_file:
+        source = wav_chunks(args.voice_file, realtime=True)
+    else:
+        # Match the Mac client's input format when using the native encoder.
+        source = mic_chunks(rate=24_000) if cfg.stt == local_speech.COREML else mic_chunks()
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 
     async def mic_with_feedback():
@@ -1478,7 +1490,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument(
         "--stt",
-        help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, or parakeet:v3 or "
+        help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, parakeet:v3, "
+        "parakeet:coreml (Apple silicon, short commands), or "
         "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
@@ -1892,11 +1905,14 @@ def cmd_speech_model(args):
         if not local_speech.python_supported():
             print("unavailable", flush=True)
             print(local_speech.UNSUPPORTED, file=sys.stderr)
-            return 0
-        if not runtime:
-            print("needs-runtime", flush=True)
-        for spec in local_speech.MODELS:
-            print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
+        else:
+            if not runtime:
+                print("needs-runtime", flush=True)
+            for spec in local_speech.MODELS:
+                print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
+        # A separate, read-only cache. Never offer to install or remove it.
+        if local_speech.coreml_problem(verify=True) is None:
+            print(local_speech.COREML, "ready", flush=True)
         return 0
     # Cancel in the app is a SIGTERM: exit through the cleanup, which deletes
     # the partial file.
