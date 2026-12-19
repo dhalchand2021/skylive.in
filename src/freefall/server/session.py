@@ -292,7 +292,7 @@ class Session:
         self.stopping = False
         self.stopped = set()
         # Tasks whose last run ended on a question to the user (public #1164):
-        # MCP reports them as needing input, not completed.
+        # MCP and Live report that they need the user's answer.
         self.asked = set()
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
@@ -928,20 +928,19 @@ class Session:
         )
 
     def describe_mcp(self, t):
-        """`describe` plus `outcome`, for MCP clients only (the app's
-        task.updated schema stays as it is): how a finished task ended.
-        "needs_input" when its last run ended on a question to the user (a
-        say line, public #1164): the caller should bring the question back,
-        not read the task as done. "completed", "stopped", and None while it
-        is active or queued. state, notes and task_id are unchanged."""
+        """MCP and Live task status add the outcome. The app's task.updated stays unchanged."""
         d = self.describe(t)
-        if d["state"] == "stopped":
-            d["outcome"] = "stopped"
-        elif d["state"] == "done":
-            d["outcome"] = "needs_input" if t.id in self.asked else "completed"
-        else:
-            d["outcome"] = None
+        d["outcome"] = self.task_outcome(t.id, d["state"])
         return d
+
+    def task_outcome(self, task_id: int, state: str) -> str | None:
+        """A planner question (a say line, public #1164) ends the run but
+        still needs the user's answer. Never infer that from the text."""
+        if state == "stopped":
+            return "stopped"
+        if state == "done":
+            return "needs_input" if task_id in self.asked else "completed"
+        return None  # active or queued
 
     async def publish_tasks(self, completed=None, candidate=None):
         if self.ws is None:
