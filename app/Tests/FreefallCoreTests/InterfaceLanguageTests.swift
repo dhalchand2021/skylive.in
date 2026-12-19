@@ -1,4 +1,4 @@
-import FreefallCore
+@testable import FreefallCore
 import Testing
 
 @Test func interfaceLanguageFollowsSupportedSystemPreferences() {
@@ -31,4 +31,25 @@ import Testing
     #expect(L10n.format(key, language: .english, "Safari", "OpenAI", "") == "Private: sending only Safari to OpenAI")
     #expect(L10n.format(key, language: .simplifiedChinese, "Safari", "OpenAI", "") == "隐私模式：仅向 OpenAI 发送 Safari")
     #expect(L10n.format("Downloading %1$@%%", language: .simplifiedChinese, "95") == "正在下载 95%")
+}
+
+@Test func chineseResourceLookupPrefersCanonicalSpelling() {
+    var lookups: [String] = []
+    let path = L10n.simplifiedChineseResourcePath { name in
+        lookups.append(name)
+        return "/resources/\(name).lproj"
+    }
+    #expect(path == "/resources/zh-Hans.lproj")
+    #expect(lookups == ["zh-Hans"])
+}
+
+@Test func chineseResourceLookupAcceptsLowercaseOnCaseSensitiveFilesystems() {
+    var lookups: [String] = []
+    let path = L10n.simplifiedChineseResourcePath { name in
+        lookups.append(name)
+        return name == "zh-hans" ? "/resources/zh-hans.lproj" : nil
+    }
+    #expect(path == "/resources/zh-hans.lproj")
+    #expect(lookups == ["zh-Hans", "zh-hans"])
+    #expect(L10n.simplifiedChineseResourcePath { _ in nil } == nil)
 }

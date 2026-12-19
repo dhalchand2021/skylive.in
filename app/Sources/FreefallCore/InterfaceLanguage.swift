@@ -53,9 +53,14 @@ public enum L10n {
         current == .simplifiedChinese ? Locale(identifier: "zh-Hans") : Locale(identifier: "en")
     }
 
-    private static let chineseBundle: Bundle? =
-        Bundle.module.path(forResource: "zh-Hans", ofType: "lproj")
-            .flatMap(Bundle.init(path:))
+    /// SwiftPM may lowercase the localization directory on a case-sensitive filesystem.
+    static func simplifiedChineseResourcePath(_ lookup: (String) -> String?) -> String? {
+        lookup("zh-Hans") ?? lookup("zh-hans")
+    }
+
+    private static let chineseBundle: Bundle? = simplifiedChineseResourcePath {
+        Bundle.module.path(forResource: $0, ofType: "lproj")
+    }.flatMap(Bundle.init(path:))
 
     public static func text(_ key: String, language: InterfaceLanguage = current) -> String {
         guard language.resolved() == .simplifiedChinese else { return key }
