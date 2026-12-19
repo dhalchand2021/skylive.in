@@ -301,9 +301,21 @@ pub fn insert_into_focused(target: TargetBinding, text: &str) -> Result<&'static
         // Read the value once, and never fall back to an empty string: a failed
         // read would erase what is already there.
         let current = pattern.CurrentValue().map_err(err("read value"))?.to_string();
-        pattern
-            .SetValue(&BSTR::from(format!("{current}{text}").as_str()))
-            .map_err(err("set value"))?;
+        // The same control is read, written and read back. Two separate lookups
+        // would accept a write that landed in a different field, or one the control
+        // truncated (YichengQiao on #1309).
+        let expected = BSTR::from(format!("{current}{text}").as_str());
+        pattern.SetValue(&expected).map_err(err("set value"))?;
+        let observed = pattern
+            .CurrentValue()
+            .map_err(|_| "uia: could not verify the write".to_string())?;
+        if observed != expected {
+            return Err(
+                "uia: the field differs after writing; check it before retrying. \
+                 Part of the text may already be there."
+                    .into(),
+            );
+        }
     }
     Ok("ax-insert")
 }

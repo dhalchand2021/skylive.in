@@ -9,8 +9,6 @@
 use std::time::Duration;
 
 use freefall_client_core::backend::{Accessibility, Input};
-
-use super::delivery;
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
@@ -326,14 +324,10 @@ impl Input for WinInput {
                 // A window behind another ignores posted characters; UI Automation
                 // writes the text without focus (#1966). Read the field either side
                 // of the write so success is seen, not assumed (#214).
-                let before = crate::win::ax::focused_text(target).ok().flatten();
-                let via = crate::win::ax::insert_into_focused(target, &text)?;
-                let after = crate::win::ax::focused_text(target).ok().flatten();
-                match delivery::verdict(true, false, before.as_deref(), after.as_deref()) {
-                    delivery::Verdict::Delivered => Ok(via),
-                    delivery::Verdict::RetryWithRealInput => self.drive(events, Some(target)),
-                    delivery::Verdict::Failed(reason) => Err(reason.to_string()),
-                }
+                // The write reads the same control back and fails when the value
+                // is not what it set, so success is seen rather than assumed (#214).
+                // A mismatch is not retried: part of the text may already be there.
+                crate::win::ax::insert_into_focused(target, &text)
             }
             Mode::Drive => self.drive(events, target),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
