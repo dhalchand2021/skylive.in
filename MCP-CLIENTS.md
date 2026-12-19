@@ -19,6 +19,8 @@ freefall_mcp_pid=$!
 
 If authentication fails, check that the client and server have the same token. After testing, run `kill "$freefall_mcp_pid"` and `unset FREEFALL_MCP_TOKEN freefall_mcp_pid` in that shell.
 
+**Linux v0.3.0.** The [installer](https://github.com/walidboulanouar/freefall/blob/v0.3.0/docs/install.sh#L144-L157) also names the AppImage `freefall`. [That launcher](https://github.com/walidboulanouar/freefall/blob/v0.3.0/clients/linux/packaging/AppRun#L55-L69) cannot start MCP. After `make venv`, check `"$PWD/.venv/bin/freefall" mcp --help` from the source checkout. If `command -v freefall` finds the AppImage, use the absolute path to `.venv/bin/freefall` for either transport. For stdio, keep `mcp` as a separate argument.
+
 ## ZCode Preview 4.2.0
 
 The bundled CLI 0.18.4 reads `~/.zcode/cli/config.json`. Check [Settings → MCP Servers](https://zcode.z.ai/en/docs/mcp-services). The CLI's `app-server` reported nine tools via `mcp/list` on both transports.
