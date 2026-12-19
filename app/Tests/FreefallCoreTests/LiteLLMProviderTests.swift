@@ -14,6 +14,18 @@ import Testing
         #expect(BrainLaunch.baseURLEnv(vendor: "litellm") == "FREEFALL_LITELLM_BASE_URL")
     }
 
+    @Test func aClearedAddressLeavesNothingOfTheLastOneForTheNextLaunch() {
+        let name = "FREEFALL_LITELLM_BASE_URL"
+        for inherited in [nil, "https://inherited.example.com/v1"] {
+            var env = inherited.map { [name: $0, "PATH": "/usr/bin"] } ?? ["PATH": "/usr/bin"]
+            for typed in ["https://a.example.com/v1", "https://b.example.com/v1", nil] {
+                env = BrainLaunch.environment(env, vendor: "litellm", address: typed, inherited: inherited)
+                #expect(env[name] == (typed ?? inherited))  // set, changed, cleared: one instance throughout
+                #expect(env["PATH"] == "/usr/bin")
+            }
+        }
+    }
+
     @Test func theKeyIsCheckedAtTheAddressTheUserTypedAndNowhereElse() throws {
         // No address: nothing to check and the key goes nowhere.
         #expect(KeyCheck.plan(provider: "LiteLLM", key: "sk-virtual") == .none)
@@ -45,6 +57,12 @@ import Testing
         #expect(Disclosure.notesRecipient(provider: "LiteLLM", model: "m", localBaseURL: nil,
                                           liteLLMBaseURL: "https://llm.example.com/v1")
                 == "the LiteLLM server at llm.example.com")
+    }
+
+    @Test func theKeyIsOptionalBecauseAProxyWithoutAMasterKeyNeedsNone() {
+        #expect(!ModelChoice.needsRealModel(provider: "LiteLLM", keySaved: { _ in false }))
+        #expect(ModelChoice.offer(provider: "LiteLLM", chatgpt: .unchecked, keySaved: { _ in false }) == nil)
+        #expect(ModelChoice.needsRealModel(provider: "OpenAI", keySaved: { _ in false }))  // others unchanged
     }
 
     @Test func aSavedKeyNeverPicksLiteLLMForTheUser() {

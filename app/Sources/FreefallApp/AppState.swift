@@ -380,6 +380,8 @@ final class AppState: ObservableObject {
     let defaults: UserDefaults
     let overlay = OverlayController()
     let brain = BrainProcess()
+    /// FREEFALL_LITELLM_BASE_URL as this app was opened with it, before any address typed in the app.
+    let inheritedLiteLLMAddress = ProcessInfo.processInfo.environment[BrainLaunch.baseURLEnv(vendor: "litellm")]
     /// Keychain read for the brain we start; `--self-test` reads nothing.
     var brainKeys: ([String]) -> [String: String] = { KeychainStore.keys(for: $0) }
     /// The account names saved in the Keychain (no values); `--self-test` lists none.
@@ -826,13 +828,12 @@ final class AppState: ObservableObject {
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
         let accounts = self.brainAccounts
         let read = self.brainKeys
-        // The brain reads the proxy's address from its environment. Only the
-        // address typed in the app is set; without one, the user's own
-        // variable or config file is left as it is.
-        let env = BrainLaunch.baseURLEnv(vendor: "litellm")
-        if self.provider == "LiteLLM", let typed = Self.trimmedAddress(self.liteLLMBaseURL) {
-            self.brain.baseEnvironment[env] = typed
-        }
+        // The brain reads the proxy's address from its environment. The
+        // address typed in the app wins; cleared, the user's own variable (or
+        // config file) is back as it was, not the last address typed.
+        let typed = self.provider == "LiteLLM" ? Self.trimmedAddress(self.liteLLMBaseURL) : nil
+        self.brain.baseEnvironment = BrainLaunch.environment(
+            self.brain.baseEnvironment, vendor: "litellm", address: typed, inherited: self.inheritedLiteLLMAddress)
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
                           keys: { read(accounts) }, done: done)
     }

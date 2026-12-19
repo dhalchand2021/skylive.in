@@ -70,6 +70,24 @@ public enum BrainLaunch {
         "FREEFALL_\(vendor.uppercased().replacingOccurrences(of: "-", with: "_"))_BASE_URL"
     }
 
+    /// `env` with a vendor's base URL set to the address typed in the app, or,
+    /// with none typed, back to the value the app was opened with (`inherited`;
+    /// removed when there was none, so the brain's config file applies). Run
+    /// before every launch: a cleared field must not leave the last address behind.
+    public static func environment(_ env: [String: String], vendor: String, address: String?,
+                                   inherited: String?) -> [String: String] {
+        var out = env
+        let name = baseURLEnv(vendor: vendor)
+        if let address, !address.isEmpty {
+            out[name] = address
+        } else if let inherited {
+            out[name] = inherited
+        } else {
+            out.removeValue(forKey: name)
+        }
+        return out
+    }
+
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
 

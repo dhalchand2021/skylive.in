@@ -29,6 +29,7 @@ public enum ModelChoice {
     public static func needsRealModel(provider name: String, keySaved: (String) -> Bool) -> Bool {
         let p = BrainLaunch.provider(named: name)
         if p.scripted { return true }
+        if p.needsAddress { return false }  // a proxy of the user's: whether it wants a key is its own business
         if let account = p.keyAccount { return !keySaved(account) }
         return false
     }

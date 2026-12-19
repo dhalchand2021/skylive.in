@@ -518,3 +518,21 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_litellm_key_is_optional_for_doctor(monkeypatch):
+    from freefall.cli import _key_vendor, _vendor_has_key
+
+    monkeypatch.delenv("LITELLM_API_KEY", raising=False)
+    assert _key_vendor("litellm:my-model") is None  # the proxy decides whether a key is needed
+    assert _vendor_has_key(Config(), "litellm:my-model")
+
+
+def test_doctor_notes_a_litellm_call_with_no_key_without_calling_it_a_failure(monkeypatch):
+    from freefall.cli import doctor_notes
+
+    monkeypatch.delenv("LITELLM_API_KEY", raising=False)
+    notes = doctor_notes(Config(provider="litellm:my-model", decider="local"))
+    assert any("LITELLM_API_KEY" in n and "no master key" in n for n in notes)
+    monkeypatch.setenv("LITELLM_API_KEY", "sk-virtual")
+    assert not any("LITELLM" in n for n in doctor_notes(Config(provider="litellm:my-model", decider="local")))
