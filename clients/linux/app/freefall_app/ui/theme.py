@@ -101,7 +101,11 @@ def style(is_dark: bool) -> str:
     colours |= {"on_canopy": ON_CANOPY, "accent_bg_color": colours["canopy"], "accent_fg_color": ON_CANOPY}
     colours |= {"accent_color": colours["canopy_deep"]}
     names = "".join(f"@define-color {name} {value};\n" for name, value in colours.items())
-    return f"{names}:root {{ --accent-bg-color: @accent_bg_color; --accent-fg-color: @accent_fg_color; }}\n{CSS}"
+    # Newer libadwaita reads the accent from CSS variables. GTK before 4.16 has
+    # none and warns about the rule; the named colours above are enough there.
+    if Gtk.check_version(4, 16, 0) is None:
+        names += ":root { --accent-bg-color: @accent_bg_color; --accent-fg-color: @accent_fg_color; }\n"
+    return names + CSS
 
 
 def install(display: Gdk.Display) -> None:

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "clients/linux/app"))
 
 from freefall_app.application import Application  # noqa: E402
+from freefall_app.ui import theme  # noqa: E402
 from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 LOOP = GLib.MainContext.default()
@@ -98,6 +99,17 @@ class Portal:
     def key(self, signal, name):
         pressed = GLib.Variant("(osta{sv})", (self.SESSION, name, 0, {}))
         self.bus.emit_signal(None, self.PATH, "org.freedesktop.portal.GlobalShortcuts", signal, pressed)
+
+
+def style_sheet():
+    """GTK warns about each rule it cannot read; which ones depends on its version."""
+    wrong = []
+    for is_dark in (False, True):
+        sheet = Gtk.CssProvider()
+        sheet.connect("parsing-error", lambda _sheet, _section, error: wrong.append(error.message))
+        sheet.load_from_string(theme.style(is_dark))
+    assert not wrong, wrong
+    passed("style sheet")
 
 
 def onboarding():
@@ -227,6 +239,7 @@ app = Application()
 app.register(None)
 Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
 model = app.controller.model
+style_sheet()
 onboarding()
 dry_run()
 confirmation()
