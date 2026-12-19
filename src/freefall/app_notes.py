@@ -16,6 +16,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 try:
     import fcntl
@@ -157,6 +158,28 @@ class AppNotes:
                 out[name] = kept[:MAX_LINES]
         return out
 
+    def _stored(self) -> dict[str, Any]:
+        """Every app in the file as it is written, including what `_read`
+        would drop: entries past MAX_APPS, notes past MAX_LINES, and anything
+        `_check_line` refuses. Only for the write path. `add` and `remove`
+        write back what they read, so reading through the caps there deleted a
+        hand-edited file's extra apps instead of ignoring them, while `add`
+        itself refuses to go past the same caps ("remove one first").
+        Raises AppNotesError when the file is unreadable, as `_read` does."""
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            raise AppNotesError(f"cannot read {self.path}: {exc}") from exc
+        apps = raw.get("apps") if isinstance(raw, dict) else None
+        if not isinstance(apps, dict):
+            raise AppNotesError(f"cannot read {self.path}: no apps table")
+        version = raw.get("version", 1)
+        if type(version) is not int or version != 1:
+            raise AppNotesError(f"cannot read {self.path}: unsupported app-notes version")
+        return dict(apps)
+
     def all(self) -> dict[str, list[str]]:
         return self._read()
 
@@ -228,12 +251,14 @@ class AppNotes:
         added, so "mail.app" adds to "Mail") and its notes."""
         app, line = _check_app(app), _check_line(line)
         with self._locked():
-            notes = self._read()
+            notes = self._stored()
             stored = next((a for a in notes if app_key(a) == app_key(app)), None)
             if stored is None:
                 if len(notes) >= MAX_APPS:
                     raise AppNotesError(f"notes are kept for at most {MAX_APPS} apps; remove one first")
                 stored, notes[app] = app, []
+            if not isinstance(notes[stored], list):
+                raise AppNotesError(f"{stored} in {self.path} is not a list of notes; fix or remove it")
             if line in notes[stored]:
                 # Exact text only (case counts). Two equal notes add nothing,
                 # and a list that names one note twice confuses the screen.
@@ -250,7 +275,7 @@ class AppNotes:
         if not app_key(app):
             return None
         with self._locked():
-            notes = self._read()
+            notes = self._stored()
             stored = next((a for a in notes if app_key(a) == app_key(app)), None)
             if stored is None:
                 return None
