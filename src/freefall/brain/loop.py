@@ -1800,11 +1800,14 @@ class Brain:
             prompt += (
                 "\n\nGemini formatting reminder:\n"
                 "- Emit exactly one command per physical line.\n"
-                "- Never put an actual newline inside a quoted command argument. "
-                "Use the literal two-character escape \\n for line breaks in answer text.\n"
-                '- Keep the complete answer in one answer "..." command, '
-                'then put done "..." on its own line.\n'
+                '- Put done "..." on its own line.\n'
             )
+            if self.cfg.draw:
+                prompt += (
+                    "- Never put an actual newline inside a quoted command argument. "
+                    "Use the literal two-character escape \\n for line breaks in answer text.\n"
+                    '- Keep the complete answer in one answer "..." command.\n'
+                )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "

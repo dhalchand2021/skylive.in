@@ -48,6 +48,18 @@ def test_gemini_provider_gets_answer_formatting_reminder():
     assert "Gemini formatting reminder" in system_prompt
     assert "one command per physical line" in system_prompt
     assert "literal two-character escape" in system_prompt
+    assert 'one answer "' in system_prompt
+
+
+def test_gemini_provider_without_draw_does_not_get_answer_reminder():
+    brain, provider, _, _ = make('done "ok"\\n', draw=False)
+    provider.name = "gemini:gemini-3.1-flash-lite"
+
+    asyncio.run(brain.run("test"))
+
+    system_prompt = provider.calls[0]["messages"][0].content
+    assert "one command per physical line" in system_prompt
+    assert 'one answer "' not in system_prompt
 
 
 def test_non_gemini_provider_does_not_get_gemini_reminder():
