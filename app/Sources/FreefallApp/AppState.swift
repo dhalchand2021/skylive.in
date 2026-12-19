@@ -1270,9 +1270,13 @@ final class AppState: ObservableObject {
 
     private func clearAudioWarning() {
         guard audioWarningShowing else { return }
+        // Decide ownership before clearing the saved label: pillShowsMicState
+        // compares the displayed error against it, so clearing first would
+        // make every recovery look like someone else's error.
+        let pillIsOurs = pillShowsMicState
         audioWarningShowing = false
         audioWarningLabel = nil
-        if listening || live, pillShowsMicState {
+        if listening || live, pillIsOurs {
             overlay.model.set(state: .listening)
         }
     }
