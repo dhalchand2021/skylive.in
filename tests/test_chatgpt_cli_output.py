@@ -48,3 +48,20 @@ def test_stderr_stays_separate_so_a_warning_cannot_break_json():
 def test_a_cli_that_never_answers_gives_up_at_the_timeout():
     r = chatgpt._run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.2)
     assert r is None
+
+
+def test_a_valid_non_ascii_server_name_comes_back_exact():
+    # The UTF-8 bytes of a name like 测试 are also valid in several code pages,
+    # so a code-page decode changes the name without raising: on a cp936 Windows
+    # box main returned ["娴嬭瘯"] for this entry. Only reading the output as
+    # UTF-8 keeps the name, and a test that accepted any successful JSON parse
+    # would miss it.
+    # The child's own source stays ASCII, so the test does not depend on the
+    # codec the arguments are encoded with; the name it prints is non-ASCII.
+    child = (
+        "import json, sys; "
+        "names = ['\\u6d4b\\u8bd5', 'caf\\u00e9']; "
+        "sys.stdout.buffer.write(json.dumps([{'name': n} for n in names], ensure_ascii=False).encode())"
+    )
+    names = chatgpt.mcp_server_names(sys.executable, flags=("-c", child))
+    assert names == ["\u6d4b\u8bd5", "caf\u00e9"]
