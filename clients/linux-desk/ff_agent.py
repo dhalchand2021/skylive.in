@@ -551,6 +551,7 @@ class Agent:
         background: str = "",
         late: float = LATE,
         mine: set | None = None,
+        alone=None,
     ):
         self.call, self.chat, self.sleep, self.clock = call, chat, sleep, clock
         self.open_app = open_app
@@ -570,6 +571,7 @@ class Agent:
         self.inbox, self.said, self.on_say = inbox or ff_llm.Inbox(), [], on_say  # what the user says meanwhile
         self.clip, self.film_every = clip, film_every
         self.late = late
+        self.alone = alone or (lambda: True)  # no other agent works on this computer right now
         self.may_close = False  # the last action was Enter or a click: a dialog may be about to close
         self.began = time.time()
         self.background = background  # the conversation before this task
@@ -1046,8 +1048,17 @@ class Agent:
             f"on that small square). The canvas is x {CANVAS[0]} to {CANVAS[2]}, y {CANVAS[1]} to {CANVAS[3]}.\n"
         )
 
+    def wrote(self, since: float, most: int = 8) -> list[str]:
+        """Files written since then that can be ours. The home folder is shared: while other agents work, only those
+        that the task or a window here names."""
+        names = changed_files(since)
+        if names and not self.alone():
+            here = " ".join([self.task, *(str(w.get("title")) for w in self.call("List"))]).lower()
+            names = [n for n in names if os.path.basename(n).rsplit(".", 1)[0].lower() in here]
+        return names[:most]
+
     def _files_line(self) -> str:
-        return ", ".join(changed_files(self.began)) or "none"
+        return ", ".join(self.wrote(self.began)) or "none"
 
     def _messages(self, task: str, frame: Frame, history: list[str], note: str) -> list:
         home = os.path.expanduser("~").rstrip("/")
@@ -1304,7 +1315,7 @@ class Agent:
             saving = any(may_save(x) for x in acts[: len(results)])
             while (
                 not changed(before.digest, frame.digest)
-                and not (wrote := saving and changed_files(acted - 0.02, most=3))
+                and not (wrote := saving and self.wrote(acted - 0.02, most=3))
                 and not note_err
                 and self.clock() < late
                 and any(x["action"] in CLICKS | {"key", "type", "open"} for x in acts)
@@ -1313,7 +1324,7 @@ class Agent:
                 self.sleep(0.25)
                 frame = self.grab()
             moved = changed(before.digest, frame.digest)
-            wrote = wrote or saving and changed_files(acted - 0.02, most=3)
+            wrote = wrote or saving and self.wrote(acted - 0.02, most=3)
             sig = json.dumps(acts, sort_keys=True)
             stuck = stuck + 1 if (not moved and sig == last_sig) or note_err and sig == last_sig else 0
             only_wait = all(x["action"] == "wait" for x in acts)

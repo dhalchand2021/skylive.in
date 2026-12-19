@@ -1,6 +1,8 @@
-"""FreeFall's own desktop + its live picture (shown in the window as picture in picture, to watch and to take over).
+"""FreeFall's own desktops + their live picture (shown in the window as picture in picture, to watch and to take over).
 
-VirtualDesk  starts/stops freefall-desktop.service and hands out the env every app and tool must run in.
+Desktop 0 is the main one, the one in the window. Every agent gets one of its own, 1 and up (ff_desks.py).
+
+VirtualDesk  starts/stops one desktop (freefall-desktop.service, freefall-desktop@<N>.service) and hands out the env every app and tool must run in.
 DeskStream   Mutter RemoteDesktop + ScreenCast on the PRIVATE bus: a PipeWire node for the video and
              Notify* calls for the owner's own mouse/keyboard when the user works inside the picture.
 map_point    widget pixel -> desktop pixel (letterboxed picture), None outside the picture.
@@ -9,18 +11,25 @@ map_point    widget pixel -> desktop pixel (letterboxed picture), None outside t
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
 
 UNIT = "freefall-desktop.service"
+CURRENT = 0  # the desktop this process works on, see use()
 WAKE_POINT = (300, 300)  # never near the top-left: that is the hot corner
 BTN = {1: 0x110, 2: 0x112, 3: 0x111}  # GDK button -> evdev left/middle/right
 
 
 def runtime_dir() -> str:
     run = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    return run[: -len("/freefall-desk")] if run.endswith("/freefall-desk") else run
+    return re.sub(r"/freefall-desk(-\d+)?$", "", run)
+
+
+def use(no: int) -> None:
+    global CURRENT
+    CURRENT = no
 
 
 def parse_env(text: str) -> dict:
@@ -37,9 +46,11 @@ def map_point(x: float, y: float, wid: tuple, desk: tuple) -> tuple | None:
 
 
 class VirtualDesk:
-    def __init__(self, runtime: str | None = None, run=subprocess.run, sleep=time.sleep):
+    def __init__(self, runtime: str | None = None, run=subprocess.run, sleep=time.sleep, no: int | None = None):
         self.runtime = runtime or runtime_dir()
-        self.env_file = Path(self.runtime) / "freefall-desk" / "env"
+        self.no = CURRENT if no is None else no
+        self.unit = f"freefall-desktop@{self.no}.service" if self.no else UNIT
+        self.env_file = Path(self.runtime) / (f"freefall-desk-{self.no}" if self.no else "freefall-desk") / "env"
         self._run, self._sleep = run, sleep
 
     def _systemctl(self, *args: str) -> int:
@@ -53,7 +64,7 @@ class VirtualDesk:
         ).returncode
 
     def running(self) -> bool:
-        return self._systemctl("is-active", "--quiet", UNIT) == 0
+        return self._systemctl("is-active", "--quiet", self.unit) == 0
 
     def env(self, base: dict | None = None) -> dict | None:
         """Full process env for anything that must live on FreeFall's desktop; None when it is not up."""
@@ -76,11 +87,11 @@ class VirtualDesk:
 
     def start(self, ready=None, seconds: float = 20.0) -> dict:
         """Idempotent. ready(env) -> bool proves the shell answers (the extension on the private bus)."""
-        if not self.running() and self._systemctl("start", UNIT) != 0:
-            raise RuntimeError(f"{UNIT} did not start (journalctl --user -u {UNIT})")
+        if not self.running() and self._systemctl("start", self.unit) != 0:
+            raise RuntimeError(f"{self.unit} did not start (journalctl --user -u {self.unit})")
         for i in range(int(seconds / 0.2)):
             if i % 10 == 5 and not self.running():
-                raise RuntimeError(f"{UNIT} stopped while starting (journalctl --user -u {UNIT})")
+                raise RuntimeError(f"{self.unit} stopped while starting (journalctl --user -u {self.unit})")
             env = self.env()
             if env and (ready is None or ready(env)):
                 return env
@@ -88,7 +99,7 @@ class VirtualDesk:
         raise RuntimeError("FreeFall's desktop did not come up in time")
 
     def stop(self) -> None:
-        self._systemctl("stop", UNIT)
+        self._systemctl("stop", self.unit)
 
 
 class DeskStream:

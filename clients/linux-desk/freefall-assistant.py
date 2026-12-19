@@ -265,6 +265,7 @@ window.ff-overlay, window.ff-overlay.background {{ background-color: transparent
 .ff-panel button:checked {{ background-color: rgba(255, 255, 255, 0.08); color: #ffffff; }}
 .ff-panel .ff-picture {{ border-radius: 8px; border: 2px solid rgba(255, 255, 255, 0.12); background-color: #000000; }}
 .ff-panel .ff-picture:focus {{ border-color: #e95420; }}
+.ff-panel .ff-count {{ font-size: 11px; color: #ffffff; opacity: 0.85; font-feature-settings: "tnum"; }}
 .ff-panel .ff-title {{ font-size: 11px; font-weight: bold; color: #ffffff; opacity: 0.85; }}
 .ff-panel .ff-listening {{ background-color: rgba(233, 84, 32, 0.85); }}
 .ff-panel .ff-status {{ font-size: 10px; color: #ffffff; opacity: 0.65; }}
@@ -473,8 +474,29 @@ def desk_current() -> bool:
     return same_desk(desk.env()) and desk.running()
 
 
-def on_desk(environ: bytes) -> bool:
-    return b"FREEFALL_DESK=1" in environ.split(b"\0")
+def on_desk(environ: bytes, no: int | None = None) -> bool:
+    """Does this process belong to FreeFall's desktop no (default: the one we work on)?"""
+    import ff_vdesk
+
+    mine = str(ff_vdesk.CURRENT if no is None else no)
+    env = dict(v.split(b"=", 1) for v in environ.split(b"\0") if b"=" in v)
+    return env.get(b"FREEFALL_DESK") == b"1" and env.get(b"FREEFALL_DESK_NO", b"0").decode("ascii", "replace") == mine
+
+
+def alone() -> bool:
+    """No other agent is at work on this computer (they share the home folder)."""
+    import ff_desks
+    import ff_vdesk
+
+    return not ff_desks.others_busy(ff_vdesk.runtime_dir(), ff_vdesk.CURRENT)
+
+
+def desk_answers(env: dict) -> bool:
+    """Is the shell of that desktop up? (its extension answers on its bus)"""
+    try:
+        return bool(ff_desktop.gio_bus_call(env)("Geometry"))
+    except ff_desktop.DesktopError:
+        return False
 
 
 def start_desk() -> dict:
@@ -495,6 +517,17 @@ def start_desk() -> dict:
     if geo.get("display"):  # its own XWayland, for X11 apps
         env.update(DISPLAY=geo["display"], XAUTHORITY=geo.get("xauthority", ""))
     use_desk(env)
+    return {"env": env, "size": (int(geo["width"]), int(geo["height"]))}
+
+
+def watch_desk(no: int) -> dict:
+    """An agent's running desktop, only to show it: the tools stay on ours, and nothing is started."""
+    import ff_vdesk
+
+    env = ff_vdesk.VirtualDesk(no=no).env()
+    if env is None:
+        raise RuntimeError("that agent's desktop is closed")
+    geo = ff_desktop.gio_bus_call(env)("Geometry")
     return {"env": env, "size": (int(geo["width"]), int(geo["height"]))}
 
 
@@ -732,8 +765,9 @@ def tool_computer(args: dict, ctx: dict) -> dict:
         hold=ctx.get("hold") or ((lambda: False) if _DESK["env"] is not None else None),
         should_stop=ctx.get("should_stop"),
         gate=gate_of(ctx),
-        mine=_OPENED if _DESK["env"] is not None else None,
-    )  # only on FreeFall's own desktop
+        mine=_OPENED if _DESK["env"] is not None else None,  # only on FreeFall's own desktop
+        alone=ctx.get("alone") or alone,
+    )
     out = agent.run(task)
     out["log"] = list(out.get("log") or [])[-6:]
     if not out.get("ok") and not out.get("needs_confirmation"):
@@ -1775,6 +1809,18 @@ def build_ui(cfg: dict) -> int:
     def heard_or_typed(text: str) -> None:
         """What the user says is a new request, or steers the one that is running."""
         voice.hush()
+        agent = (
+            seats[desk_ui["view"]].busy()
+            if desk_on and desk_ui["view"] and desk_ui["view"] != desk_ui["mine"]
+            else None
+        )
+        if agent:  # the user is looking at an agent at work: the user's words are for that one
+            append("user", text)
+            done = interject(text, seats[desk_ui["view"]].inbox(), stop_all, tell)
+            journal_write("user", {"text": text, "to_desktop": desk_ui["view"], "while_working": done})
+            if done == "steer":
+                set_status(f"told {agent['who'].split(':')[0]}")
+            return
         if not state["busy"]:
             run_chat(text)
             return
@@ -1851,11 +1897,13 @@ def build_ui(cfg: dict) -> int:
             history.append({"role": "user", "content": text})
             journal_write("user", {"text": text})
         set_busy(True, "working")
+        no = desk_ui["mine"] = desk_ui["view"]  # it happens on the desktop the user is looking at
 
         def worker() -> None:
             started = time.perf_counter()
             error = None
             result: dict = {"reply": "", "tools": []}
+            main_desk = _DESK["env"]
 
             def on_tool(row: dict) -> None:
                 said = tool_line(row)
@@ -1865,10 +1913,14 @@ def build_ui(cfg: dict) -> int:
             try:
                 if desk_on:
                     with desk_lock:  # still starting: wait for it. Crashed, ended or restarted: bring it back.
-                        if not desk_current():
+                        if no:  # an agent's desktop the user is looking at: work there
+                            env = watch_desk(no)["env"]
+                            ff_vdesk.use(no)
+                            use_desk(env)
+                        elif not desk_current():
                             open_desk()
                 turn = (
-                    seat.take(
+                    seats[no].take(
                         f"the FreeFall window: {text}",
                         give_up=lambda: desk_ui["stop"],
                         on_wait=lambda who: GLib.idle_add(set_status, f"waiting for {who}"[:90]),
@@ -1894,6 +1946,10 @@ def build_ui(cfg: dict) -> int:
                     )
             except Exception as exc:  # noqa: BLE001
                 error = f"{type(exc).__name__}: {exc}"
+            if no:
+                ff_vdesk.use(0)
+                use_desk(main_desk, required=True)
+            desk_ui["mine"] = 0
 
             def finish() -> bool:
                 later = inbox.take()  # said in the last instant
@@ -2039,6 +2095,11 @@ def build_ui(cfg: dict) -> int:
         "agent": False,
         "healed": 0.0,
         "dead": False,
+        "view": 0,
+        "tabs": None,
+        "shown": None,
+        "env": None,
+        "mine": 0,
     }
 
     desk_lock = threading.Lock()
@@ -2049,22 +2110,55 @@ def build_ui(cfg: dict) -> int:
 
     seat = None
     if desk_on:
+        import ff_desks
         import ff_mcp
         import ff_vdesk
 
         use_desk(None, required=True)
         seat = ff_mcp.Seat(ff_vdesk.runtime_dir())
+        desks = ff_desks.from_config(cfg, ff_vdesk.runtime_dir())
+        seats = {0: seat, **{n: ff_mcp.Seat(ff_vdesk.runtime_dir(), n) for n in range(1, desks.count + 1)}}
 
     def show_agent() -> bool:
-        """Other agents work on this desktop too: say who, the user can watch, take over or stop them."""
+        """Other agents work on this desktop and on their own: say who, the user can watch, take over or stop them."""
+        tenants = desks.tenants()
+        show_count(tenants)
         if not state["busy"]:
-            user = seat.busy()
+            user = seats[desk_ui["view"]].busy() or next((t for t in tenants if t["no"] == desk_ui["view"]), None)
             if user:
                 set_status(f"{user['who']}"[:90])
             elif desk_ui["agent"]:
                 set_status("ready")
             desk_ui["agent"] = bool(user)
         return True
+
+    def look_at(no: int) -> None:
+        """Put another desktop in the picture; the user's mouse, keyboard and stop button then act on that one."""
+        if no == desk_ui["view"]:
+            return
+        desk_ui.update(view=no, shown=None)
+        set_status("one moment")
+        GLib.idle_add(lambda: show_agent() and False)
+        threading.Thread(target=first_open, daemon=True).start()
+
+    def page(by: int) -> None:
+        look_at(ff_desks.turn(ff_desks.views(desks.tenants()), desk_ui["view"], by))
+
+    def show_count(tenants: list) -> None:
+        """How many desktops there are and which one the user looks at; the arrows go through them."""
+        there, pager = ff_desks.views(tenants), desk_ui["tabs"]
+        if desk_ui["view"] not in there:
+            look_at(0)  # that agent is finished and its desktop is gone
+        who = {0: "FreeFall's main desktop", **{t["no"]: t["who"] for t in tenants if t["no"]}}
+        shown = (desk_ui["view"], there, who)
+        if pager is None or shown == desk_ui["shown"]:
+            return
+        desk_ui["shown"] = shown
+        back, count, on = pager
+        count.set_text(f"{there.index(desk_ui['view']) + 1} / {len(there)}")
+        count.set_tooltip_text("\n".join(f"{i}: {who[n]}"[:120] for i, n in enumerate(there, 1)))
+        for button in (back, on):
+            button.set_sensitive(len(there) > 1)
 
     def heal_desk() -> bool:
         """The user's desktop picture lives all day: a desktop that ended or restarted, or a dead picture, comes back by itself."""
@@ -2073,7 +2167,10 @@ def build_ui(cfg: dict) -> int:
         stream = desk_ui["stream"]
         if stream is None or desk_lock.locked() or time.monotonic() - desk_ui["healed"] < 15:
             return True
-        if desk_ui["dead"] or stream.bus.is_closed() or not same_desk(ff_vdesk.VirtualDesk().env()):
+        now = (ff_vdesk.VirtualDesk(no=desk_ui["view"]).env() or {}).get("DBUS_SESSION_BUS_ADDRESS")
+        if not now and (desk_ui["view"] or desk_ui["mine"]):
+            return True  # that agent just finished: show_count() goes back to the main one
+        if desk_ui["dead"] or stream.bus.is_closed() or now != desk_ui["env"]:
             desk_ui["healed"] = time.monotonic()
             journal_write("desk", {"healing": True})
             threading.Thread(target=first_open, daemon=True).start()
@@ -2090,14 +2187,14 @@ def build_ui(cfg: dict) -> int:
 
     def desk_held() -> bool:
         """The user clicked or typed in the picture within the last 2.5 s: FreeFall waits."""
-        return time.monotonic() - desk_ui["touched"] < 2.5
+        return desk_ui["view"] == desk_ui["mine"] and time.monotonic() - desk_ui["touched"] < 2.5
 
     def desk_input(kind: str, *args) -> None:
         stream = desk_ui["stream"]
         if stream is None:
             return
         if time.monotonic() - desk_ui["touched"] > 0.3:
-            seat.touch_owner()  # pauses an agent that is working here too
+            seats[desk_ui["view"]].touch_owner()  # pauses an agent that is working here too
             desk_ui["touched"] = time.monotonic()
         if kind == "key":
             (desk_ui["down"].add if args[1] else desk_ui["down"].discard)(args[0])
@@ -2168,8 +2265,10 @@ def build_ui(cfg: dict) -> int:
 
     def open_desk() -> None:
         """Worker thread: the window is already up; the picture appears when the desktop answers (~1 s)."""
+        no = desk_ui["view"]
         try:
-            got = start_desk()
+            # while the user has FreeFall work on another desktop its tools must stay there
+            got = watch_desk(no) if no or ff_vdesk.CURRENT else start_desk()
         except Exception as exc:  # noqa: BLE001
             GLib.idle_add(set_status, f"my desktop did not start: {exc}"[:120])
             return
@@ -2182,8 +2281,10 @@ def build_ui(cfg: dict) -> int:
             gi.require_version("Gst", "1.0")
             from gi.repository import Gst
 
+            if no != desk_ui["view"]:
+                return False  # the user has already chosen another one
             Gst.init(None)
-            desk_ui["size"] = got["size"]
+            desk_ui["size"], desk_ui["env"] = got["size"], got["env"].get("DBUS_SESSION_BUS_ADDRESS")
             if desk_ui["pipeline"] is not None:
                 desk_ui["pipeline"].set_state(Gst.State.NULL)
             if desk_ui["stream"] is not None:
@@ -2221,11 +2322,17 @@ def build_ui(cfg: dict) -> int:
     def close_desk(window) -> None:
         """Closing FreeFall ends its desktop; with windows still open there it takes a second click.
         While another agent works there, only this window goes."""
-        if not state["busy"] and seat.busy():
+        import ff_chrome
+        import ff_vdesk
+
+        if not state["busy"] and (
+            seat.busy() or any(t["no"] == 0 for t in desks.tenants()) or ff_chrome.agents_browsing()
+        ):
             window.destroy()
             return
         try:
-            left = [w for w in ff_desktop.gio_bus_call(session_env())("List")] if _DESK["env"] else []
+            env = ff_vdesk.VirtualDesk(no=0).env()
+            left = [w for w in ff_desktop.gio_bus_call(env)("List")] if env else []
         except ff_desktop.DesktopError:
             left = []
         if left and time.monotonic() - desk_ui["close_asked"] > 6:
@@ -2236,16 +2343,20 @@ def build_ui(cfg: dict) -> int:
             from gi.repository import Gst
 
             desk_ui["pipeline"].set_state(Gst.State.NULL)
-        import ff_vdesk
-
         desk_ui["stop"] = True
         desk_ui["healed"] = math.inf  # ended on purpose
         voice.hush()
-        ff_vdesk.VirtualDesk().stop()
+        ff_vdesk.VirtualDesk(no=0).stop()
         window.destroy()
 
     def stop_all(*_a) -> None:
         voice.hush()
+        if (
+            desk_ui["view"] != desk_ui["mine"] and seats[desk_ui["view"]].busy()
+        ):  # the user is looking at an agent at work: that one
+            seats[desk_ui["view"]].request_stop()
+            set_status("stopping this agent")
+            return
         desk_ui["stop"] = True
         question.answer(False)
         if desk_on:
@@ -2309,6 +2420,23 @@ def build_ui(cfg: dict) -> int:
         title = Gtk.Label(label="FreeFall", xalign=0, hexpand=True)
         title.add_css_class("ff-title")
         bar.append(title)
+        if desk_on:  # all desktops, the user's and the agents': how many, which one is shown, go through them
+            back, on = (
+                icon_button("go-previous-symbolic", "Previous desktop"),
+                icon_button("go-next-symbolic", "Next desktop"),
+            )
+            count = Gtk.Label(label="1 / 1")
+            count.add_css_class("ff-count")
+            back.connect("clicked", lambda *_a: page(-1))
+            on.connect("clicked", lambda *_a: page(1))
+            wheel = Gtk.EventControllerScroll(
+                flags=Gtk.EventControllerScrollFlags.VERTICAL | Gtk.EventControllerScrollFlags.DISCRETE
+            )
+            wheel.connect("scroll", lambda _c, _dx, dy: (page(1 if dy > 0 else -1), True)[1])
+            count.add_controller(wheel)
+            for part in (back, count, on):
+                bar.append(part)
+            desk_ui["tabs"] = (back, count, on)
         speak_switch = Gtk.ToggleButton(active=bool(cfg.get("speak_default", True)))
         speak_switch.add_css_class("flat")
 

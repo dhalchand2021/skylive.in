@@ -28,7 +28,7 @@ class FakeHost:
     def ready(self):
         self.log.append(("ready",))
 
-    def task(self, text, progress, should_stop, hold):
+    def task(self, text, progress, should_stop, hold, inbox=None):
         self.log.append(("task", text))
         progress({"step": 1, "saw": "a page"})
         return {"reply": "Saved.", "tools": [{"name": "computer", "ok": True}]}
@@ -151,7 +151,7 @@ class LongTask(FakeHost):
         super().__init__()
         self.started, self.ended = threading.Event(), None
 
-    def task(self, text, progress, should_stop, hold):
+    def task(self, text, progress, should_stop, hold, inbox=None):
         self.started.set()
         end = time.monotonic() + 10
         while not should_stop() and time.monotonic() < end:
@@ -269,8 +269,13 @@ class ToolTests(unittest.TestCase):
         )
         self.assertEqual(
             [x for x in host.log if x[0] != "ready"],
-            [("act", [{"action": "click", "x": 1, "y": 2}]), ("open", "Files"), ("web", ["open", "https://a.com"])],
-        )
+            [
+                ("act", [{"action": "click", "x": 1, "y": 2}]),
+                ("open", "Files"),
+                ("web", ["open", "https://a.com"]),
+                ("web", ["done"]),
+            ],
+        )  # it leaves: its tabs close
         self.assertTrue(talk(host, call("freefall_open", {"what": "nope"}))[0]["result"]["isError"])
 
     def test_an_exception_becomes_a_readable_error(self):

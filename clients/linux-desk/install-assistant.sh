@@ -141,8 +141,9 @@ if [ "$DESK_USER" != root ] && [ -d "$SRC/share/gnome-shell/freefall-windows" ];
   done
   as_user install -m 0644 "$SRC/share/systemd/freefall-ydotoold.service" \
     "$DESK_HOME/.config/systemd/user/freefall-ydotoold.service" || fail "copy ydotoold unit"
-  as_user install -m 0644 "$SRC/share/systemd/freefall-desktop.service" \
-    "$DESK_HOME/.config/systemd/user/freefall-desktop.service" || fail "copy desktop unit"
+  for u in freefall-desktop.service freefall-desktop@.service; do
+    as_user install -m 0644 "$SRC/share/systemd/$u" "$DESK_HOME/.config/systemd/user/$u" || fail "copy $u"
+  done
   as_user systemctl --user daemon-reload || true
   # someone else's ydotoold may already hold the socket: two of them only fight over it
   if [ -S "/run/user/$DESK_UID/.ydotool_socket" ] && ! as_user systemctl --user is-active --quiet freefall-ydotoold.service; then

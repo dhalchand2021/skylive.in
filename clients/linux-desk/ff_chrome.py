@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Chrome for FreeFall's own desktop, with a profile of its own.
+"""Chrome for FreeFall's own desktops, with profiles of its own.
 
 Chrome allows one running instance per profile, so FreeFall needs its own. A site signed in to here stays signed
 in. With "copy_logins": true in assistant.json, each start also takes the logins from the owner's profile: the first time cookies, site storage and saved passwords, later every
-cookie that is newer over there. The owner's profile is only ever read. Never copied: Google's cookies, payment
+cookie that is newer over there. The owner's profile is only ever read. An agent's desktop (1 and up) has a third
+profile, which also takes the sign-ins made in FreeFall's main one. Never copied: Google's cookies, payment
 cards and the Google account token (both in "Web Data"), history, open tabs, sync data.
 
   ff_chrome.py [URL ...]   start it, or open the URLs in the running one (the desktop's Chrome launcher)
@@ -30,6 +31,7 @@ OWN = Path.home() / ".config/freefall-chrome"
 PORT = int(os.environ.get("FREEFALL_CHROME_PORT", "9334"))
 CONFIG = Path(__file__).resolve().parent / "assistant.json"
 SEEDED = ".logins-copied"
+TABS = Path.home() / ".cache/agent-browser"
 SITE_STORAGE = ("Local Storage", "IndexedDB", "Login Data", "Login Data For Account")
 SIGNIN_OFF = {"allowed": False, "allowed_on_next_startup": False}
 
@@ -175,6 +177,31 @@ def _copy_if_there(src: str, dst: str) -> str:
     return dst
 
 
+def place(no: int | None = None) -> tuple[Path, int]:
+    """Profile and debugging port of the Chrome on desktop no."""
+    no = int(os.environ.get("FREEFALL_DESK_NO") or 0) if no is None else no
+    return (OWN.with_name(f"{OWN.name}-{no}"), PORT + no) if no else (OWN, PORT)
+
+
+def bring_logins(no: int = 0, copy: bool = True) -> dict:
+    """The newest sign-ins for the Chrome of desktop no: those made in FreeFall's main Chrome, then the owner's own."""
+    profile, _port = place(no)
+    if no and copy and _cookie_file(OWN).exists():
+        out = sync_logins(owner=OWN, own=profile)
+        if not out["ok"]:
+            return out
+    return sync_logins(own=profile, copy=copy)
+
+
+def agents_browsing(minutes: float = 10, now=time.time) -> bool:
+    """Is an agent working in a tab of the main Chrome? (the tab list of the web helper)"""
+    try:
+        tabs = json.loads((TABS / f"tabs-{PORT}.json").read_text()).values()
+        return any(t.get("owner") and now() - t.get("last", 0) / 1000 < minutes * 60 for t in tabs)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
 def _exe(pid: int) -> str:
     try:
         return os.readlink(f"/proc/{pid}/exe")
@@ -194,10 +221,14 @@ def running(profile: Path = OWN, exe=_exe) -> int:
 def command(urls: list, env: dict, profile: Path = OWN, port: int = PORT) -> tuple[list, dict]:
     if env.get("FREEFALL_DESK") != "1":
         raise RuntimeError("this Chrome only runs on FreeFall's own desktop")
-    run = env["XDG_RUNTIME_DIR"].removesuffix("/freefall-desk")
+    run = re.sub(r"/freefall-desk(-\d+)?$", "", env["XDG_RUNTIME_DIR"])
     # the window belongs to FreeFall's desktop, the cookie key lives in the keyring on the real session bus
     out = {k: v for k, v in env.items() if k not in ("DISPLAY", "XAUTHORITY")}
-    out.update(XDG_RUNTIME_DIR=run, DBUS_SESSION_BUS_ADDRESS=f"unix:path={run}/bus", WAYLAND_DISPLAY="wayland-7")
+    out.update(
+        XDG_RUNTIME_DIR=run,
+        DBUS_SESSION_BUS_ADDRESS=f"unix:path={run}/bus",
+        WAYLAND_DISPLAY=env.get("WAYLAND_DISPLAY") or "wayland-7",
+    )
     argv = [
         BINARY,
         f"--user-data-dir={profile}",
@@ -209,6 +240,11 @@ def command(urls: list, env: dict, profile: Path = OWN, port: int = PORT) -> tup
         "--disable-sync",
         "--allow-browser-signin=false",
         "--hide-crash-restore-bubble",
+        # agents work in tabs behind the visible one: those must go on loading and drawing
+        "--disable-backgrounding-occluded-windows",
+        "--disable-renderer-backgrounding",
+        "--disable-background-timer-throttling",
+        *(() if profile == OWN else ("--disk-cache-size=100000000", "--disable-component-update")),
         *urls,
     ]
     return argv, out
@@ -228,15 +264,21 @@ def quit_chrome(profile: Path = OWN, seconds: float = 6.0) -> bool:
 
 
 def main(argv: list) -> int:
+    no = int(os.environ.get("FREEFALL_DESK_NO") or 0)
+    profile, port = place(no)
     if argv[:1] == ["--quit"]:
-        return 0 if quit_chrome() else 1
+        return 0 if quit_chrome(profile) else 1
     if argv[:1] == ["--sync"]:
-        out = {"ok": False, "error": "FreeFall's Chrome is open"} if running() else sync_logins(copy=may_copy())
+        out = (
+            {"ok": False, "error": "FreeFall's Chrome is open"}
+            if running(profile)
+            else bring_logins(no, copy=may_copy())
+        )
         print(json.dumps(out))
         return 0 if out["ok"] else 1
-    cmd, env = command(argv, dict(os.environ))
-    if not running():
-        out = sync_logins(copy=may_copy())
+    cmd, env = command(argv, dict(os.environ), profile, port)
+    if not running(profile):
+        out = bring_logins(no, copy=may_copy())
         if not out["ok"]:  # still start: yesterday's logins beat no browser
             print(f"ff_chrome: logins not refreshed: {out['error']}", file=sys.stderr)
     os.execve(cmd[0], cmd, env)

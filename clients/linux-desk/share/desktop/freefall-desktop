@@ -1,18 +1,23 @@
 #!/bin/bash
 # FreeFall's own desktop: a second, headless GNOME Shell under the same user, with a PRIVATE runtime dir,
 # session bus and a11y bus, so the agent never shares mouse, keyboard, focus or windows with the real session.
-# Runs as freefall-desktop.service; stopping the unit ends every app in it (cgroup, no pattern signals).
+# Desktop 0 (freefall-desktop.service) is the main one, in the FreeFall window; every agent gets its own, 1 and up
+# (freefall-desktop@<N>.service, ff_desks.py). Nothing is shared between them but the home folder.
+# Stopping the unit ends every app in it (cgroup, no pattern signals).
 set -eu
 REAL_RUNTIME=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-DESK=$REAL_RUNTIME/freefall-desk
+NO=${FREEFALL_DESK_NO:-0}
+if [ "$NO" = 0 ]; then TAG=; else TAG=-$NO; fi
+DESK=$REAL_RUNTIME/freefall-desk$TAG
+SCREEN=wayland-7${TAG#-}
 SIZE=${FREEFALL_DESK_SIZE:-1280x720}
 APP=${FREEFALL_APP:-/opt/freefall/app}
 if [ "${1:-}" = snap ]; then
   # Snaps only run from the real user bus (their cgroup scope) and may only reach /run/user/UID/wayland-*:
   # give them those, plus this desktop's Wayland socket, which is moved there below.
   shift
-  exec env XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR%/freefall-desk}" WAYLAND_DISPLAY=wayland-7 \
-    DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR%/freefall-desk}/bus" "$@"
+  exec env XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR%/freefall-desk*}" WAYLAND_DISPLAY=$SCREEN \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR%/freefall-desk*}/bus" "$@"
 fi
 if [ "${1:-}" != inner ]; then
   # file-sharing mounts of the last run outlive it and block the cleanup
@@ -20,8 +25,8 @@ if [ "${1:-}" != inner ]; then
   rm -rf --one-file-system "$DESK"; install -d -m 700 "$DESK" "$DESK/cfg"
   # same settings as the real desktop at start, own copy from then on
   mkdir -p "$HOME/.config/dconf"
-  [ -f "$HOME/.config/dconf/user" ] && cp "$HOME/.config/dconf/user" "$HOME/.config/dconf/freefall"
-  printf 'user-db:freefall\n' > "$DESK/cfg/dconf-profile"
+  [ -f "$HOME/.config/dconf/user" ] && cp "$HOME/.config/dconf/user" "$HOME/.config/dconf/freefall${TAG/-/_}"
+  printf 'user-db:freefall%s\n' "${TAG/-/_}" > "$DESK/cfg/dconf-profile"
   # no portal in here (every GTK app would wait 25 s for it) and no second calendar service on the user's calendar data
   mkdir -p "$DESK/dbus-1/services"
   for n in org.gnome.Shell.CalendarServer org.freedesktop.LocalSearch3 org.freedesktop.LocalSearch3.Control org.freedesktop.Tracker3.Miner.Files org.freedesktop.Tracker3.Miner.Files.Control org.freedesktop.portal.Documents org.freedesktop.portal.Desktop org.freedesktop.impl.portal.desktop.gnome org.freedesktop.impl.portal.desktop.gtk; do
@@ -38,12 +43,43 @@ if [ "${1:-}" != inner ]; then
   for f in /var/lib/snapd/desktop/applications/*.desktop; do
     [ -f "$f" ] && sed -E "s#^Exec=(env [^/]*)?/snap/bin/#Exec=\1$(readlink -f "$0") snap /snap/bin/#" "$f" > "$DESK/applications/${f##*/}"
   done
-  mkdir -p "$HOME/snap/firefox/common/freefall-profile" 2>/dev/null || true
-  [ -f "$DESK/applications/firefox_firefox.desktop" ] && sed -i "s#/snap/bin/firefox#& --profile $HOME/snap/firefox/common/freefall-profile --no-remote#" "$DESK/applications/firefox_firefox.desktop"
+  mkdir -p "$HOME/snap/firefox/common/freefall-profile$TAG" 2>/dev/null || true
+  [ -f "$DESK/applications/firefox_firefox.desktop" ] && sed -i "s#/snap/bin/firefox#& --profile $HOME/snap/firefox/common/freefall-profile$TAG --no-remote#" "$DESK/applications/firefox_firefox.desktop"
+  # One running copy per profile too: LibreOffice and VS Code would open on the desktop where they already run, which
+  # can be the owner's. LibreOffice's lock files are hidden ones, which a snap may not write in the home folder: without
+  # this setting it cannot save there at all.
+  office=$HOME/snap/libreoffice/common/freefall$TAG/user
+  if [ -d "$HOME/snap/libreoffice" ] && [ ! -f "$office/registrymodifications.xcu" ]; then
+    mkdir -p "$office"
+    cp -r "$HOME/snap/libreoffice/current/.config/libreoffice/4/user/." "$office/" 2>/dev/null || true
+    [ -f "$office/registrymodifications.xcu" ] || printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+      '<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' \
+      '</oor:items>' > "$office/registrymodifications.xcu"
+    sed -i 's#</oor:items>#<item oor:path="/org.openoffice.Office.Common/Misc"><prop oor:name="UseLocking" oor:op="fuse"><value>false</value></prop></item></oor:items>#' "$office/registrymodifications.xcu"
+  fi
+  for f in "$DESK"/applications/libreoffice_*.desktop; do
+    [ -f "$f" ] && sed -i -E "s#(/snap/bin/libreoffice[a-z.]*)#\1 -env:UserInstallation=file://${office%/user}#" "$f"
+  done
+  code=$HOME/snap/code/common/freefall$TAG
+  if [ -f "$DESK/applications/code_code.desktop" ]; then
+    mkdir -p "$code/User"
+    for f in settings.json keybindings.json; do
+      [ -f "$HOME/.config/Code/User/$f" ] && cp -n "$HOME/.config/Code/User/$f" "$code/User/$f" || true
+    done
+    sed -i "s#/snap/bin/code#& --user-data-dir $code#" "$DESK/applications/code_code.desktop"
+  fi
+  if [ -n "$TAG" ]; then
+    # An agent that died cannot give its desktop back: end it when nobody has held it for a minute
+    ( free=0
+      while sleep 20; do
+        if flock -n "$REAL_RUNTIME/freefall-seat$TAG/lease" true; then free=$((free + 1)); else free=0; fi
+        [ "$free" -ge 3 ] && exec systemctl --user --no-block stop "freefall-desktop@$NO.service"
+      done ) &
+  fi
   unset DISPLAY WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS DESKTOP_STARTUP_ID XDG_ACTIVATION_TOKEN INVOCATION_ID NOTIFY_SOCKET
   export XDG_RUNTIME_DIR=$DESK DCONF_PROFILE=$DESK/cfg/dconf-profile
   export PIPEWIRE_RUNTIME_DIR=$REAL_RUNTIME PULSE_SERVER=unix:$REAL_RUNTIME/pulse/native
-  export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME FREEFALL_DESK=1 MOZ_CRASHREPORTER_DISABLE=1
+  export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME FREEFALL_DESK=1 FREEFALL_DESK_NO=$NO MOZ_CRASHREPORTER_DISABLE=1
   export XDG_DATA_DIRS=$DESK:/usr/share/ubuntu:/usr/share/gnome:/usr/local/share:/usr/share:/var/lib/snapd/desktop
   exec dbus-run-session -- "$0" inner
 fi
@@ -65,12 +101,12 @@ if gsettings list-schemas | grep -qx com.github.maoschanz.drawing; then
   gsettings set com.github.maoschanz.drawing disabled-tools "['brush', 'color_select', 'points', 'picker']"
 fi
 umask 077
-dbus-update-activation-environment WAYLAND_DISPLAY=wayland-7 XDG_RUNTIME_DIR DCONF_PROFILE XDG_DATA_DIRS FREEFALL_DESK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
-( for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wayland-7" ] && break; sleep 0.1; done
+dbus-update-activation-environment WAYLAND_DISPLAY=$SCREEN XDG_RUNTIME_DIR DCONF_PROFILE XDG_DATA_DIRS FREEFALL_DESK FREEFALL_DESK_NO XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+( for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/$SCREEN" ] && break; sleep 0.1; done
   # AppArmor checks where the socket file LIVES, so move it and leave a link (a hard link is still denied)
-  mv -f "$XDG_RUNTIME_DIR/wayland-7" "${XDG_RUNTIME_DIR%/freefall-desk}/wayland-7" && \
-    ln -s "${XDG_RUNTIME_DIR%/freefall-desk}/wayland-7" "$XDG_RUNTIME_DIR/wayland-7" ) &
-{ echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"; echo "WAYLAND_DISPLAY=wayland-7"
-  for v in XDG_RUNTIME_DIR DCONF_PROFILE PIPEWIRE_RUNTIME_DIR PULSE_SERVER XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_DATA_DIRS FREEFALL_DESK MOZ_CRASHREPORTER_DISABLE; do echo "$v=${!v}"; done
+  mv -f "$XDG_RUNTIME_DIR/$SCREEN" "${XDG_RUNTIME_DIR%/freefall-desk*}/$SCREEN" && \
+    ln -s "${XDG_RUNTIME_DIR%/freefall-desk*}/$SCREEN" "$XDG_RUNTIME_DIR/$SCREEN" ) &
+{ echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"; echo "WAYLAND_DISPLAY=$SCREEN"
+  for v in XDG_RUNTIME_DIR DCONF_PROFILE PIPEWIRE_RUNTIME_DIR PULSE_SERVER XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_DATA_DIRS FREEFALL_DESK FREEFALL_DESK_NO MOZ_CRASHREPORTER_DISABLE; do echo "$v=${!v}"; done
 } > "$XDG_RUNTIME_DIR/env.new" && mv "$XDG_RUNTIME_DIR/env.new" "$XDG_RUNTIME_DIR/env"
-exec gnome-shell --headless --wayland --mode=ubuntu --wayland-display=wayland-7 --virtual-monitor "$SIZE"
+exec gnome-shell --headless --wayland --mode=ubuntu --wayland-display=$SCREEN --virtual-monitor "$SIZE"

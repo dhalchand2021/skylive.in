@@ -32,6 +32,8 @@
   },
   "action_max_tokens": 2500,
   "desk": {
-    "enabled": true
+    "enabled": true,
+    "agents": 3,
+    "agent_idle_minutes": 15
   }
 }

@@ -60,6 +60,7 @@ about 4 MB. That includes text you asked it to type, so do not dictate passwords
 | `ff_desktop.py` | window list, focus, pointer and keys over D-Bus |
 | `ff_chrome.py` | the agent's own Chrome profile |
 | `ff_mcp.py` | `freefall-agent`: the connection for other agents |
+| `ff_desks.py` | which agent has which desktop: leases held by a kernel lock |
 | `ff_voice.py`, `bin/ffs-say`, `bin/ffs-hear` | local speech out (Kokoro, else eSpeak) and microphone in |
 | `share/gnome-shell/freefall-windows` | the GNOME extension: Wayland gives normal apps no window list or input |
 
@@ -109,6 +110,7 @@ from another computer without opening a port:
 | `freefall_task` | one job in plain words; returns what happened and a picture |
 | `freefall_see` | a picture of the desktop |
 | `freefall_open` | opens an app or a web page, without the model |
+| `freefall_desk` | says which desktop the agent has and who else is at work; `done` gives it back |
 | `freefall_logins` | with `copy_logins` on: closes that Chrome and copies your newest sign-ins |
 
 Two more are off until you switch them on, because an agent then acts without
@@ -121,8 +123,27 @@ the model in between:
   **What that tool does in the page is not checked by the safety gate.**
 
 A slow, thinking model plans and checks; the fast vision model does the
-clicking. One agent holds the desk at a time, your own requests go first, and
-the stop button stops whoever is working.
+clicking.
+
+### Several agents at once
+
+Each connected agent gets a desktop of its own with its first call: its own
+headless GNOME Shell, pointer, keyboard, windows and browser profile. They work
+side by side and cannot take the keyboard from each other, or from the main
+desktop you use in the window.
+
+- **You see all of them.** The window shows a counter such as `2/4`, with arrows
+  to go through the desktops. On any of them you can watch, click in and take
+  over, type a request, or stop the agent.
+- `"agents": 3` under `desk` in `assistant.json` sets how many there may be,
+  at least one. A further agent waits up to two minutes for a free one, and is
+  then told who has them. A new desktop starts only with 4 GB of memory free,
+  and each may use at most 6 GB.
+- An agent gives its desktop back with `freefall_desk done`. It is also freed
+  when the agent disconnects or crashes, or after `"agent_idle_minutes": 15`
+  without a call. A lock in the kernel holds the claim, so a crash never leaves
+  one blocked.
+- Files are shared: two agents that write the same file overwrite each other.
 
 The same from a shell: `freefall-agent do "make a folder named invoices"`.
 
