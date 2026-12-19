@@ -45,25 +45,46 @@ def diff_score(a: Image.Image | None, b: Image.Image) -> float:
     return float(ImageStat.Stat(ImageChops.difference(a, b)).mean[0])
 
 
+def _grid_max_diff(raw: bytes, w: int, h: int, cols: int, rows: int, tw: int, th: int, ox: int, oy: int) -> float:
+    best = 0.0
+    n_rows = rows - 1 if oy and rows > 1 else rows
+    n_cols = cols - 1 if ox and cols > 1 else cols
+    for r in range(n_rows):
+        y0 = oy + r * th
+        y1 = h if r == n_rows - 1 else y0 + th
+        ch = y1 - y0
+        for c in range(n_cols):
+            x0 = ox + c * tw
+            x1 = w if c == n_cols - 1 else x0 + tw
+            cw = x1 - x0
+            total = sum(sum(raw[i : i + cw]) for i in range(y0 * w + x0, y1 * w + x0, w))
+            s = total / (cw * ch)
+            if s > best:
+                best = s
+    return best
+
+
 def max_tile_diff_score(a: Image.Image | None, b: Image.Image, grid: tuple[int, int] = TILE_GRID) -> float:
-    """Highest tile mean absolute difference across `grid`, 0..255. None -> 255."""
+    """Highest tile mean absolute difference across `grid` and a half-tile
+    offset grid (so changes on tile corners/edges are not split below threshold),
+    0..255. None -> 255."""
     if a is None:
         return 255.0
     diff = ImageChops.difference(a, b)
+    if diff.mode != "L":
+        diff = diff.convert("L")
+    w, h = diff.size
     cols, rows = grid
-    tw, th = diff.width // cols, diff.height // rows
+    tw, th = w // cols, h // rows
     if tw <= 0 or th <= 0:
         return float(ImageStat.Stat(diff).mean[0])
-    best = 0.0
-    for r in range(rows):
-        y0 = r * th
-        y1 = diff.height if r == rows - 1 else y0 + th
-        for c in range(cols):
-            x0 = c * tw
-            x1 = diff.width if c == cols - 1 else x0 + tw
-            s = float(ImageStat.Stat(diff.crop((x0, y0, x1, y1))).mean[0])
-            if s > best:
-                best = s
+    raw = diff.tobytes()
+    best = _grid_max_diff(raw, w, h, cols, rows, tw, th, 0, 0)
+    ox, oy = tw // 2, th // 2
+    if ox > 0 or oy > 0:
+        shifted = _grid_max_diff(raw, w, h, cols, rows, tw, th, ox, oy)
+        if shifted > best:
+            best = shifted
     return best
 
 
