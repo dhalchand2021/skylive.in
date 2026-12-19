@@ -29,11 +29,16 @@ final class SpeechModels: ObservableObject {
     var working: String? { flow.working ?? removing }
 
     func refresh() {
+        guard process == nil else { return }
         needsRuntime = false
+        flow.beginStatus()
         run(["status"]) { [weak self] line in
             if line == "unavailable" { self?.available = false }
             if line == "needs-runtime" { self?.needsRuntime = true }
-            if LocalSpeechModel.status(line: line) != nil { self?.available = true; self?.flow.status(line: line) }
+            if let status = LocalSpeechModel.status(line: line) {
+                if status.id != LocalSpeechModel.coreML.id { self?.available = true }
+                self?.flow.status(line: line)
+            }
         } end: { _ in }
     }
 
@@ -49,7 +54,7 @@ final class SpeechModels: ObservableObject {
     }
 
     func remove(_ id: String) {
-        guard process == nil, working == nil else { return }
+        guard process == nil, working == nil, LocalSpeechModel.downloadable(id) != nil else { return }
         removing = id
         removalErrors[id] = nil
         var output: [String] = []
@@ -122,9 +127,12 @@ struct SpeechRecognitionSection: View {
         Section(header: FormHeader("Speech recognition")) {
             Picker("Understand speech with", selection: $state.speechModel) {
                 Text("Cloud").tag("")
-                ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
-                    Text($0.name + " (on this Mac)").tag($0.id)
+                ForEach(models.flow.choices(selected: state.speechModel)) { model in
+                    Text(model.name + (model == .coreML ? " · Experimental" : " (on this Mac)")).tag(model.id)
                 }
+            }
+            if state.speechModel == LocalSpeechModel.coreML.id {
+                Text(LocalSpeechModel.coreML.note).font(T.callout).foregroundStyle(P.ink2)
             }
             Text(note).font(T.callout).foregroundStyle(P.ink2)
         }
@@ -132,12 +140,12 @@ struct SpeechRecognitionSection: View {
         Section(header: FormHeader("Models on this Mac")) {
             if models.available {
                 if models.needsRuntime {
-                    Text("On-device speech is not part of this brain. Freefall.dmg includes it; for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app")
+                    Text("These downloads need the speech engine included in Freefall.dmg. For a source install with Python 3.12 or 3.13, run make app in the Freefall folder.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
                 ForEach(LocalSpeechModel.all) { row($0) }
             } else {
-                Text("On-device speech needs Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app")
+                Text("Downloadable speech models need Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run make app.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }

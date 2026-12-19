@@ -70,6 +70,29 @@ private func ended(_ s: inout SpeechInstall) -> String? { s.ended() }
         #expect(s.states.isEmpty)
     }
 
+    @Test func coreMLIsAnOptionalChoiceOutsideTheDownloadList() {
+        var s = SpeechInstall()
+        let id = "parakeet:coreml"
+        #expect(LocalSpeechModel.defaultID == "parakeet:v3")
+        #expect(LocalSpeechModel.named(id) == .coreML)
+        #expect(!LocalSpeechModel.all.contains(.coreML))
+        #expect(!begin(&s, id))
+        #expect(s.choices(selected: "").isEmpty)
+        s.status(line: "parakeet:v3 ready")
+        s.status(line: "parakeet:coreml ready")
+        #expect(s.choices(selected: "").map(\.id) == ["parakeet:v3", id])
+        #expect(s.installed == ["parakeet:v3"])
+        s.removed(id)
+        #expect(s.state(id) == .ready)
+
+        // A later status check omitted Core ML. Keep a saved choice local.
+        s.beginStatus()
+        #expect(s.choices(selected: "").map(\.id) == ["parakeet:v3"])
+        #expect(s.choices(selected: id).contains(.coreML))
+        #expect(BrainLaunch.Voice(local: true, model: id).serveArguments == ["--stt", id])
+        #expect(BrainLaunch.Voice(model: "parakeet:other").serveArguments.isEmpty)
+    }
+
     @Test func theDefaultIsTheBrainsDefault() {
         #expect(LocalSpeechModel.named(LocalSpeechModel.defaultID)?.isDefault == true)
         #expect(LocalSpeechModel.all.filter(\.isDefault).count == 1)

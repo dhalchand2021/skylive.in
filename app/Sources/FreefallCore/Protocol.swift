@@ -158,6 +158,7 @@ public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
     public let size: String
     public let note: String
 
+    /// The models Freefall can download or remove.
     public static let all: [LocalSpeechModel] = [
         .init(id: "parakeet:v3", name: "Parakeet v3", size: "670 MB",
               note: "Recommended. Accurate and quick, 25 European languages."),
@@ -169,8 +170,17 @@ public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
               note: "Accurate, 99 languages. Slow without a recent Mac: about 10 s a sentence on Intel. Uses up to 4 GB of memory."),
     ]
 
-    /// The saved choice, or nil (cloud) when it names no model here.
-    public static func named(_ id: String?) -> LocalSpeechModel? { all.first { $0.id == id } }
+    /// The brain checks this separately installed model. Freefall never manages its files.
+    public static let coreML = LocalSpeechModel(
+        id: "parakeet:coreml", name: "Parakeet v3 (Core ML)", size: "",
+        note: "Core ML handles recordings up to 15 seconds. For longer recordings or when Core ML is unavailable, Freefall tries Parakeet v3 on this Mac if you’ve downloaded it.")
+
+    public static func downloadable(_ id: String?) -> LocalSpeechModel? { all.first { $0.id == id } }
+
+    /// A saved local choice stays local even if its files go missing.
+    public static func named(_ id: String?) -> LocalSpeechModel? {
+        id == coreML.id ? coreML : downloadable(id)
+    }
 
     /// `speech-model status` lines: "<spec> ready" or "<spec> missing".
     public static func status(line: String) -> (id: String, state: SpeechModelState)? {

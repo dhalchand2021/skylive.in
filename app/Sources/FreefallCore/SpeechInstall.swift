@@ -24,6 +24,16 @@ public struct SpeechInstall: Equatable, Sendable {
     /// Downloaded and checked on this Mac.
     public var installed: [String] { LocalSpeechModel.all.map(\.id).filter { states[$0] == .ready } }
 
+    /// Settings also offers Core ML when verified or already selected.
+    public func choices(selected: String) -> [LocalSpeechModel] {
+        (LocalSpeechModel.all + [.coreML]).filter { state($0.id) == .ready || $0.id == selected }
+    }
+
+    /// The brain omits Core ML when its helper or model is unavailable.
+    public mutating func beginStatus() {
+        states[LocalSpeechModel.coreML.id] = nil
+    }
+
     /// A `speech-model status` line ("<spec> ready" or "<spec> missing").
     /// The model being downloaded keeps its progress.
     public mutating func status(line: String) {
@@ -35,7 +45,7 @@ public struct SpeechInstall: Equatable, Sendable {
     /// downloading, for an unknown model, or for one already here.
     @discardableResult
     public mutating func begin(_ id: String) -> Bool {
-        guard working == nil, LocalSpeechModel.named(id) != nil, states[id] != .ready else { return false }
+        guard working == nil, LocalSpeechModel.downloadable(id) != nil, states[id] != .ready else { return false }
         working = id
         states[id] = .downloading(0)
         return true
@@ -72,7 +82,7 @@ public struct SpeechInstall: Equatable, Sendable {
 
     /// The model was removed from disk.
     public mutating func removed(_ id: String) {
-        guard id != working else { return }
+        guard id != working, LocalSpeechModel.downloadable(id) != nil else { return }
         states[id] = .missing
     }
 
