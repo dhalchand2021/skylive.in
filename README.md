@@ -97,6 +97,16 @@ The app writes `readiness.json` when it opens and on every request (permissions,
 
 **Linux x86_64 preview.** The one-line installer puts the AppImage in `~/.local/bin/freefall`. Running it without arguments checks the connection and exits. For a downloaded AppImage, run `chmod +x Freefall-linux-x86_64.AppImage` and replace `freefall` below with `./Freefall-linux-x86_64.AppImage`.
 
+`freefall app` opens the desktop app: a tray icon and a panel to ask, pick a mode and watch the steps, the Drop on your desktop, push to talk, history and settings. It starts its own brain, names who receives your screen and sends nothing before you agree. It uses your distribution's GTK 4, libadwaita 1.4 or newer and PyGObject:
+
+| Distribution | Install |
+|---|---|
+| Debian 13, Ubuntu 24.04 | `sudo apt install python3-gi python3-gi-cairo gir1.2-adw-1` |
+| Fedora | `sudo dnf install python3-gobject libadwaita` |
+| Arch | `sudo pacman -S python-gobject python-cairo libadwaita` |
+
+On Wayland the Drop also needs `gtk4-layer-shell` and a desktop with the layer-shell protocol (KDE, Sway, Hyprland, COSMIC). GNOME has neither that nor a tray by default: there the panel is a window and shows the rest. Drive mode is not available on Linux yet.
+
 To try the offline demo with a simulated screen, use two terminals. Start with no other Freefall brain running.
 
 1. Run `freefall brain --provider fake:demo --decider local` in the first terminal. Wait for `brain listening` and check that it says `provider=fake:demo`.
@@ -497,7 +507,7 @@ For models that use a 0–1000 grid, Guide scales each point of a pen or marker 
 
 While Freefall runs, it streams your screen to the model you pick, like other screen agents. The first time, one screen says so before any frame is sent: "Freefall sends your screen, your voice and the text of the app you are using to <provider>, while it is running." You accept it once. While it is connected, the menu bar shows what goes where: "Screen → OpenAI" while it works for you, "Shared with OpenAI when you ask" while idle, and "OpenRouter (Google model)" when a router passes your request on.
 
-The Windows and Linux previews do the same in the terminal. A run with `--text` prints the hosted services the brain reports and waits for Enter before the first frame; `--yes` accepts on the command line. The answer is kept in `~/.freefall/client-consent.json`, and a run that names a service you have not accepted asks again. A run without `--text` only checks the connection and sends no frame. `--fake` sends a test image, never your screen, and does not ask.
+The Linux desktop app shows the same names before its first frame and asks again when a new one appears. The Windows and Linux terminal clients do the same in the terminal. A run with `--text` prints the hosted services the brain reports and waits for Enter before the first frame; `--yes` accepts on the command line. The answer is kept in `~/.freefall/client-consent.json`, and a run that names a service you have not accepted asks again. A run without `--text` only checks the connection and sends no frame. `--fake` sends a test image, never your screen, and does not ask.
 
 | What | Whole screen (default) | Private mode (one app) |
 |---|---|---|

@@ -85,6 +85,10 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Told about each command right before it runs, with the global point it acts
+/// on when it has one, so a desktop app can show it as it happens.
+pub type CommandObserver = Box<dyn FnMut(&WireCommand, Option<(f64, f64)>)>;
+
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -144,6 +148,10 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    observer: Option<CommandObserver>,
+    /// The question a person has not answered yet (`ConfirmPolicy::Ask`).
+    confirm: Option<String>,
+    audio_seq: u32,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -175,6 +183,9 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            observer: None,
+            confirm: None,
+            audio_seq: 0,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -287,6 +298,72 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Push to talk: PCM16, 24 kHz, mono, while the user holds the key.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        self.t
+            .send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm))
+    }
+
+    /// The talk key was released: the brain transcribes what it got.
+    pub fn end_audio(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
+    /// The user's answer to the open question. An answer to any other
+    /// question (one that closed meanwhile) is dropped and returns false.
+    pub fn answer_confirm(&mut self, id: &str, approved: bool) -> Result<bool, String> {
+        if self.stopped || self.confirm.as_deref() != Some(id) {
+            return Ok(false);
+        }
+        self.confirm = None;
+        self.reply_confirm(id, approved)?;
+        Ok(true)
+    }
+
+    fn reply_confirm(&mut self, id: &str, approved: bool) -> Result<(), String> {
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: id.to_string(),
+                approved,
+            },
+        )
+    }
+
+    /// The app's Stop button: the same as Esc twice. Nothing runs until the
+    /// user's next request ([`Client::resume`]).
+    pub fn stop(&mut self) -> Result<(), String> {
+        self.stopped = true;
+        self.arbiter.kill.trigger("Stop pressed");
+        self.interrupt(NackScope::Escape)
+    }
+
+    /// The user asked for something new after a stop. Only their own
+    /// request may call this: nothing the brain sends lifts a stop.
+    pub fn resume(&mut self) {
+        self.stopped = false;
+        self.arbiter.kill.reset();
+    }
+
+    pub fn set_command_observer(&mut self, observer: CommandObserver) {
+        self.observer = Some(observer);
+    }
+
+    /// Where `c` acts, in global points: its element's centre or its target.
+    fn point_of(&self, c: &WireCommand) -> Option<(f64, f64)> {
+        if let Some(r) = &c.element {
+            let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table)?;
+            let e = table.iter().find(|e| e.n == Some(r.n))?;
+            let (_, m) = self.frames.back()?;
+            return m.to_global(e.x + e.w / 2, e.y + e.h / 2).ok();
+        }
+        let target = c.target?;
+        let seq = c.frame_seq.or(c.seq)?;
+        let (_, m) = self.frames.iter().find(|(s, _)| *s == seq)?;
+        m.to_global(target.x as i64, target.y as i64).ok()
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -416,6 +493,7 @@ impl<T: Transport> Client<T> {
                     // nothing stays held; the brain forgets its holds here too.
                     self.queue.clear();
                     self.wake = None;
+                    self.confirm = None;
                     self.release_input();
                 }
                 self.labels.push(l.label.clone());
@@ -426,16 +504,13 @@ impl<T: Transport> Client<T> {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+                self.confirm = Some(r.confirm_id.clone());
+            }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
-                self.send(
-                    ev::CONFIRM_REPLY,
-                    &ConfirmReply {
-                        confirm_id: r.confirm_id.clone(),
-                        approved,
-                    },
-                )?;
+                self.reply_confirm(&r.confirm_id, approved)?;
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
@@ -482,6 +557,12 @@ impl<T: Transport> Client<T> {
                     break;
                 }
                 self.wake = None;
+            }
+            if self.observer.is_some() {
+                let point = self.point_of(&c);
+                if let Some(observer) = &mut self.observer {
+                    observer(&c, point);
+                }
             }
             let result = self.execute(&c);
             self.finished.push(result);
@@ -735,8 +816,15 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        self.interrupt(scope)?;
+        Ok(d)
+    }
+
+    /// Let go of everything and NACK what is in flight; the brain ends the task.
+    fn interrupt(&mut self, scope: NackScope) -> Result<(), String> {
         let released = self.release_input();
         self.wake = None;
+        self.confirm = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();
         self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
@@ -752,8 +840,7 @@ impl<T: Transport> Client<T> {
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
-        Ok(d)
+        self.send_results()
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the

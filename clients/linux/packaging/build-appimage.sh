@@ -63,6 +63,8 @@ install -m 0755 "$CARGO_TARGET_DIR/release/freefall-linux" "$APPDIR/usr/bin/free
 install -m 0755 "$ROOT/clients/linux/packaging/AppRun" "$APPDIR/AppRun"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.desktop" "$APPDIR/freefall.desktop"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.svg" "$APPDIR/freefall.svg"
+# The desktop app: Python source, run by the distribution's Python and GTK (AppRun app).
+(cd "$ROOT/clients/linux/app" && find freefall_app -name '*.py' -exec install -D -m 0644 {} "$APPDIR/usr/share/freefall/app/{}" \;)
 if [ -n "$FEATURES" ]; then
   # AppRun checks for the host's libpipewire before it starts the client
   # and prints the install command when it is missing.
