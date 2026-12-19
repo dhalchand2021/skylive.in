@@ -417,7 +417,10 @@ public final class ClientSession {
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
                 self?.events.log(e)
-                if e.contains("target app exited") { self?.capturing = false }
+                if e.contains("target app exited") {
+                    self?.capturing = false
+                    if self?.followed != nil { self?.unfollow("followed app quit") }
+                }
                 if e == ScreenCapturer.needsAccessibility {
                     self?.overlay?.model.showError("Allow Accessibility to share the screen")
                     self?.events.error(ErrorEvent(code: "accessibility", message: e))
@@ -443,6 +446,11 @@ public final class ClientSession {
     func captureStartFailed(_ source: ScreenCapturer, error: Error, permitted: Bool) {
         guard capturer === source, !source.stopped else { return }
         capturing = false
+        if followed != nil {
+            // The followed app has no window to capture: show the whole screen again.
+            unfollow("followed app has no capturable window")
+            return
+        }
         let cause = error as NSError
         let message: String
         if !permitted {
@@ -491,7 +499,61 @@ public final class ClientSession {
         o.mode = config.captureMode
         // Screen mode: the display the user is working on (the pointer's).
         if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
+        if let f = followed {
+            // Only the followed app's windows, masked and bound like Private mode.
+            o.mode = .app
+            o.targetApp = String(f.pid)
+        }
         return o
+    }
+
+    // MARK: - Following an app opened behind other windows (CaptureFollow)
+
+    /// The app capture follows, and the last frame seq of the whole-screen
+    /// view before the switch.
+    var followed: (pid: pid_t, name: String, from: UInt32)?
+    var followTicket = 0
+
+    /// After a Background `open` succeeded: once the app is running, follow
+    /// it when it is not the app in front.
+    func followOpened(_ target: String) {
+        followTicket += 1
+        let ticket = followTicket
+        func attempt(_ left: Int) {
+            guard ticket == followTicket, !stopped else { return }
+            guard let app = Apps.find(target), app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+                if left > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { attempt(left - 1) } }
+                return
+            }
+            let pid = app.processIdentifier
+            if followed?.pid == pid { return }
+            guard CaptureFollow.shouldFollow(mode: config.mode, capture: config.captureMode, sharedApp: config.targetApp,
+                                             openedPID: pid, frontmostPID: Apps.frontmost?.processIdentifier) else {
+                if followed != nil { unfollow("opened app is in front") }
+                return
+            }
+            followed = (pid, app.localizedName ?? target, lastFrameSeq)
+            executor.followPID = pid
+            events.log("capture: following \(app.localizedName ?? target), behind other windows, until the task ends")
+            restartCapture()
+        }
+        attempt(20)  // up to 5 s for an app still launching
+    }
+
+    func unfollow(_ why: String) {
+        followTicket += 1
+        guard let f = followed else { return }
+        followed = nil
+        executor.followPID = nil
+        events.log("capture: whole screen again (\(why)); was following \(f.name)")
+        if !stopped { restartCapture() }
+    }
+
+    func restartCapture() {
+        guard config.captureEnabled, connection.isOpen else { return }
+        capturer?.stop()
+        lastCaptureFailure = nil
+        startCapture()
     }
 
     // MARK: - Outgoing
@@ -910,6 +972,7 @@ public final class ClientSession {
                     takeoverPending = false
                     halt(nack: nil)
                 }
+                if CaptureFollow.ends(label: l.label) { unfollow("task ended") }
                 overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
                 events.label(l)
             }
@@ -1244,6 +1307,11 @@ public final class ClientSession {
         // own frame: a screen that changed since is not a reason to fail it
         // (public #938).
         let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
+        if !readsItsFrame, command.point != nil, CaptureFollow.predates(frameSeq: cmd.frame_seq, followFrom: followed?.from) {
+            // Written for the whole-screen view before capture followed an app.
+            finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+            return
+        }
         if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
@@ -1330,6 +1398,10 @@ public final class ClientSession {
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
+        if out.ok, config.mode == .background, config.captureMode == .screen, config.targetApp == nil,
+           case .open(let target)? = CommandParser.parse(cmd.line, width: nil, height: nil)?.command {
+            followOpened(target)
+        }
         // The local note may name another app: log and show it, never send it.
         // While the model may see Freefall the pill can land in a frame, so
         // it then shows the error without the name.

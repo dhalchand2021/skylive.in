@@ -345,6 +345,11 @@ def build_context(
         unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
         screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
     screen += f", captured at t={frame.t:.2f}s"
+    if frame.meta.get("region") and frame.meta.get("windows"):
+        # Cropped to one app (Private mode, or Background following an app it
+        # opened behind other windows): say so, or the model takes the crop for
+        # the whole screen and the app for the one in front.
+        screen += "; it shows only the windows of the app your input goes to (other apps are left out)"
     if grid:
         screen += "; write every X Y on the 0-1000 grid"
     lines.append(screen)
