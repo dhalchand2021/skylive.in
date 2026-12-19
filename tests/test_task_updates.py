@@ -166,3 +166,39 @@ def test_routine_payload_goes_out_even_after_done_was_sent():
             assert take_updates(s) == []
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("op", ["task.activate", "task.dismiss", "task.finish"])
+@pytest.mark.parametrize("bad_id", [True, 1.5, " 1", "+1", "0_1", "１", "0", 2**63, str(2**63), "9" * 20])
+def test_invalid_task_action_never_stops_or_changes_the_current_task(op, bad_id):
+    async def run():
+        async with session() as s:
+            task = s.tasks.add("first")
+            assert task.id == 1
+            s.current = task.id
+            with (
+                patch.object(s, "stop", new_callable=AsyncMock) as stop,
+                patch.object(s, "start", new_callable=AsyncMock) as start,
+            ):
+                with pytest.raises(ValueError, match="unknown task"):
+                    await s.receive(json.dumps({"type": op, "data": {"task_id": bad_id}}))
+                stop.assert_not_awaited()
+                start.assert_not_awaited()
+            assert s.tasks.active() == task
+            assert not s.stopped
+            assert take_updates(s) == []
+
+    asyncio.run(run())
+
+
+def test_task_status_rejects_out_of_range_ids_and_accepts_decimal_task_actions():
+    async def run():
+        async with session() as s:
+            task = s.tasks.add("first")
+            for key in (2**63 - 1, 2**63, -(2**63) - 1, True, 1.0):
+                with pytest.raises(ValueError, match="unknown task: not started in this app session"):
+                    await s.call("task_status", id=key)
+            await s.receive(json.dumps({"type": "task.finish", "data": {"task_id": str(task.id)}}))
+            assert (await s.call("task_status", id=task.id))["state"] == "done"
+
+    asyncio.run(run())
