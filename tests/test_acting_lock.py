@@ -4,6 +4,7 @@ however it was started."""
 
 import asyncio
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -19,12 +20,12 @@ from test_brain import make
 real_lock_path = acting.lock_path  # before the per-test fixture swaps it
 
 HOLDER = """
-import sys
+import os, sys
 from pathlib import Path
 from freefall.safety import acting
 acting.lock_path = lambda: Path(sys.argv[1])
 with acting.acting():
-    print("held", flush=True)
+    print(f"held {os.getpid()}", flush=True)
     sys.stdin.read()
 """
 
@@ -44,16 +45,29 @@ def test_another_process_holds_it_until_it_dies():
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
         env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
     )
+    child_pid = None
     try:
-        assert holder.stdout.readline().strip() == "held"
+        line = holder.stdout.readline().strip()
+        assert line.startswith("held "), line
+        child_pid = int(line.split()[1])
         with pytest.raises(AgentActing):
             with acting.acting():
                 pass
     finally:
+        if holder.stdin is not None:
+            holder.stdin.close()
+        if holder.stdout is not None:
+            holder.stdout.close()
         holder.kill()  # no clean exit: the OS lets go of the lock
         holder.wait(10)
+        if child_pid and child_pid != holder.pid:
+            try:
+                os.kill(child_pid, signal.SIGTERM)
+            except OSError:
+                pass
     with acting.acting():
         pass
 
@@ -161,3 +175,12 @@ def test_the_cli_says_why_it_refused(monkeypatch, capsys):
     args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:s"])
     assert cli.cmd_run(args) == 2
     assert "Another Freefall agent is acting" in capsys.readouterr().err
+
+
+def test_windows_acquire_retries_transient_release(monkeypatch):
+    attempts = iter([False, False, True])
+    monkeypatch.setattr(acting, "fcntl", None)
+    monkeypatch.setattr(acting, "msvcrt", object())
+    monkeypatch.setattr(acting, "_try_lock", lambda _fd: next(attempts))
+    monkeypatch.setattr(acting.time, "sleep", lambda _s: None)
+    assert acting._acquire(0) is True

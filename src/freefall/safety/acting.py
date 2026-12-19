@@ -17,6 +17,7 @@ and two sessions in one brain exclude each other like two processes do.
 from __future__ import annotations
 
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -78,9 +79,22 @@ def _try_lock(fd: int) -> bool:
     return True  # no lock call on this system
 
 
+def _acquire(fd: int) -> bool:
+    if _try_lock(fd):
+        return True
+    if fcntl is None and msvcrt is not None:
+        # On Windows a killed holder's file handle (and msvcrt lock) can finish
+        # tearing down a few tens of milliseconds after its process exits.
+        for delay in (0.01, 0.02, 0.04, 0.08, 0.1):
+            time.sleep(delay)
+            if _try_lock(fd):
+                return True
+    return False
+
+
 @contextmanager
 def acting() -> Iterator[None]:
-    """Hold the acting lock for the block; AgentActing at once if another run
+    """Hold the acting lock for the block; AgentActing if another run
     holds it, LockUnavailable if the lock file cannot be opened."""
     path = lock_path()
     try:
@@ -89,7 +103,7 @@ def acting() -> Iterator[None]:
     except OSError as exc:
         raise LockUnavailable(exc) from None
     try:
-        if not _try_lock(fd):
+        if not _acquire(fd):
             raise AgentActing()
         try:
             yield
