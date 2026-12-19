@@ -40,7 +40,9 @@ values read from result-label and opened-label for result and opened.
   without observed progress are counted.
 - Missing readback is unverified. False completions count only claims
   contradicted by observed state or a protected change. The denominator
-  is all completion claims. With none, the rate is null.
+  is all completion claims. With none, the rate is null. A trace over
+  12 steps keeps its `step_limit` status. A protected change seen within
+  those steps still contradicts a completion claim. Later steps are ignored.
 - Exit 0 means all controls matched or all imported tasks passed. Exit 1
   means a failed control or incomplete task. Exit 2 indicates invalid input.
 

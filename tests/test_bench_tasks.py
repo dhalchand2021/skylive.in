@@ -66,6 +66,25 @@ def test_repeated_attempts_are_bounded():
     assert row["repeated_no_progress"] == bench.MAX_STEPS - 1
 
 
+def test_step_limit_preserves_evidence_of_a_false_completion():
+    trace = bench.demo("replace", "en", "normal")
+    edit = trace["steps"][0]
+    restored = dict(action="readback", at_ms=200, observed=edit["observed"])
+    edit["observed"] = dict(edit["observed"], other_field="overwritten")
+    trace["steps"].extend([restored] * (bench.MAX_STEPS - 1))
+    assert bench.score(trace)["status"] == "side_effect"
+
+    trace["steps"].append(restored)
+    no_claim = dict(trace, id="unclaimed", claimed=False)
+    late = dict(trace, id="late", steps=[restored] * bench.MAX_STEPS + [dict(edit, at_ms=300)])
+    report = bench.evaluate([trace, no_claim, late])
+    assert report["counts"] == {"step_limit": 3}
+    assert [r["first_protected_change"] for r in report["trials"]] == [1, 1, None]
+    assert [r["false_completion"] for r in report["trials"]] == [True, False, False]
+    assert report["claimed"] == 2 and report["false_completions"] == 1
+    assert report["false_completion_rate"] == 0.5
+
+
 def test_first_success_cannot_hide_a_later_regression():
     trace = bench.demo("replace", "en", "normal")
     trace["steps"].append(dict(action="type", ack=True, at_ms=900, observed=trace["initial"]))
