@@ -323,7 +323,7 @@ pub fn insert_into_focused(target: TargetBinding, text: &str) -> Result<&'static
             // Prefer the field that already has the caret inside the target; with
             // none, take the largest editable area. The address bar is short and
             // wide, a chat box or document is not (#1966).
-            let mut best: Option<(bool, i64, IUIAutomationValuePattern, String)> = None;
+            let mut best: Option<(bool, i64, IUIAutomationValuePattern)> = None;
             for i in 0..all.Length().unwrap_or(0) {
                 let Ok(e) = all.GetElement(i) else { continue };
                 let Ok(kind) = e.CurrentControlType() else { continue };
@@ -342,20 +342,22 @@ pub fn insert_into_focused(target: TargetBinding, text: &str) -> Result<&'static
                     .CurrentBoundingRectangle()
                     .map(|r| (r.right - r.left) as i64 * (r.bottom - r.top) as i64)
                     .unwrap_or(0);
-                let current = pattern.CurrentValue().map(|v| v.to_string()).unwrap_or_default();
                 let better = match &best {
                     None => true,
-                    Some((best_focused, best_area, _, _)) => match (focused, *best_focused) {
+                    Some((best_focused, best_area, _)) => match (focused, *best_focused) {
                         (true, false) => true,
                         (false, true) => false,
                         _ => area > *best_area,
                     },
                 };
                 if better {
-                    best = Some((focused, area, pattern, current));
+                    best = Some((focused, area, pattern));
                 }
             }
-            if let Some((_, _, pattern, current)) = best {
+            if let Some((_, _, pattern)) = best {
+                // Read the value only for the chosen control, and never fall back to
+                // an empty string: a failed read would erase what is already there.
+                let current = pattern.CurrentValue().map_err(err("read value"))?.to_string();
                 pattern
                     .SetValue(&BSTR::from(format!("{current}{text}").as_str()))
                     .map_err(err("set value"))?;
