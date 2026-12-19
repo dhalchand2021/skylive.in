@@ -316,7 +316,7 @@ fn straighten_delimiters(line: &str) -> String {
 
 fn straight_of(c: char) -> Option<char> {
     match c {
-        '“' | '”' | '„' => Some('"'),
+        '“' | '„' => Some('"'),
         '‘' | '’' => Some('\''),
         _ => None,
     }
