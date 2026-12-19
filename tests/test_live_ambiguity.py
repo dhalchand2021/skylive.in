@@ -265,6 +265,18 @@ def test_ordered_rows_can_be_matched_but_do_not_supply_a_live_point():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("width,expected_y", [(80, 140), (None, None), (0, 160)], ids=["visible", "missing", "hidden"])
+def test_missing_width_does_not_renumber_the_next_field(width, expected_y):
+    rows = [dict(role="AXTextField", title="City", x=10, y=20 * i, w=80, h=16) for i in range(1, 9)]
+    if width is None:
+        del rows[6]["w"]
+    else:
+        rows[6]["w"] = width
+    for controls in (rows, rows[::-1]):
+        match = match_ax("seventh field named City", controls)
+        assert (match[0]["y"] if match else None) == expected_y
+
+
 @pytest.mark.parametrize("missing", ["x", "y", "w", "h"])
 @pytest.mark.parametrize("present", [False, True], ids=["missing", "null"])
 def test_an_incomplete_row_never_shifts_the_ordinal_or_reuses_a_saved_point(missing, present):
