@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import sys
 
-PLATFORMS = ("macos", "windows", "linux")
-PLATFORM_NAMES = {"macos": "macOS", "windows": "Windows", "linux": "Linux"}
+PLATFORMS = ("macos", "windows", "linux", "android")
+PLATFORM_NAMES = {"macos": "macOS", "windows": "Windows", "linux": "Linux", "android": "Android"}
 
 
 def local_platform() -> str:
