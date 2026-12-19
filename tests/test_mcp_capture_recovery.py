@@ -7,6 +7,7 @@ The recovered screen is deliberately identical to the last good one.
 import asyncio
 import json
 from functools import partial
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -60,6 +61,8 @@ def test_local_mcp_recovers_after_a_capture_outage(monkeypatch, tmp_path, failur
     monkeypatch.setattr("freefall.capture.backends.make_backend", screen.make)
     monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: DisplayGeometry(1, 0, 0, 64, 40, 1))
     monkeypatch.setattr(Capturer, "start", start)
+    # This fixture models local capture on macOS, even when pytest runs on Linux.
+    monkeypatch.setattr("freefall.server.session.sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr("freefall.server.session.log", lambda *_: None)
 
     async def run():
