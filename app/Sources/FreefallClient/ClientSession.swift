@@ -910,7 +910,12 @@ public final class ClientSession {
                     takeoverPending = false
                     halt(nack: nil)
                 }
-                overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
+                // The brain can acknowledge a local stop with Paused. Keep the hint on the pill only.
+                if stopped && l.label == AgentLabel.paused.rawValue {
+                    showStoppedHint()
+                } else {
+                    overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
+                }
                 events.label(l)
             }
         case EventType.commands:
@@ -1345,6 +1350,10 @@ public final class ClientSession {
 
     // MARK: - Stop paths
 
+    private func showStoppedHint() {
+        overlay?.model.set(state: .paused, text: "Stopped. Talk or type a new request.")
+    }
+
     func userInput(_ d: InputArbiter.Decision) {
         switch d {
         case .ignore: return
@@ -1352,7 +1361,7 @@ public final class ClientSession {
         case .killAll:
             halt(nack: .escape)
             stopped = true
-            overlay?.model.set(state: .paused, text: "Stopped")
+            showStoppedHint()
         }
     }
 

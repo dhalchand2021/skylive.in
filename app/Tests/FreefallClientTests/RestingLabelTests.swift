@@ -24,6 +24,38 @@ import Testing
         s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": .bool(on)]))
     }
 
+    /// Esc twice stops input locally. The brain may send Paused later or already be paused.
+    @Test func escapeTwiceShowsHowToStartANewRequest() throws {
+        let s = session()
+        let model = try #require(s.overlay?.model)
+        let hint = "Stopped. Talk or type a new request."
+        var labels: [String] = []
+        s.events.label = { labels.append($0.label) }
+        label(s, "Working")
+
+        s.userInput(.killAll)
+        #expect(s.stopped && model.state == .paused)
+        #expect(model.labelText == hint)
+
+        label(s, "Paused")
+        #expect(s.stopped && model.state == .paused)
+        #expect(model.labelText == hint)
+        #expect(labels == ["Working", "Paused"])
+    }
+
+    @Test func aPauseWithoutALocalStopKeepsItsLabel() throws {
+        let s = session()
+        let model = try #require(s.overlay?.model)
+        label(s, "Paused")
+        #expect(!s.stopped && model.labelText == "Paused")
+
+        s.userInput(.killAll)
+        #expect(model.labelText == "Stopped. Talk or type a new request.")
+        s.sendText("What changed?")
+        label(s, "Paused")
+        #expect(!s.stopped && model.labelText == "Paused")
+    }
+
     @Test func restingLabelWithTheMicrophoneClosedShowsIdleNotListening() throws {
         let s = session()
         let model = try #require(s.overlay?.model)
