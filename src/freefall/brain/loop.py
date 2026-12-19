@@ -444,8 +444,9 @@ class Brain:
         self._pointer_at: tuple[int, int] | None = None
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
         self._focus_from_client = False  # True when _focus was carried from client_focus for this turn only
+        self._focus_carried_app: str | None = None  # frontmost app when carried focus was captured
         self._focus_not_run_gen = 0  # incremented when a focus-moving line does not run
-        self._carried_plans: dict[int, tuple[int, dict]] = {}  # id(cmd) -> (not_run_gen, carried_el)
+        self._carried_plans: dict[int, tuple[int, dict, str | None]] = {}  # id(cmd) -> (gen, el, app)
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
         # Bundle id of the app in front when the turn began, until a planned
@@ -697,6 +698,7 @@ class Brain:
         if moves_focus(cmd):
             self._focus = None
             self._focus_from_client = False
+            self._focus_carried_app = None
             self._focus_not_run_gen += 1
 
     def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
@@ -884,9 +886,15 @@ class Brain:
         (client.state `ax_focus`), as an element dict; None here."""
         return None
 
-    def _carried_focus_override(self, carried_el: dict) -> list[dict] | None:
+    def _focus_app(self) -> str | None:
+        """The client's currently reported frontmost app name, or None."""
+        return None
+
+    def _carried_focus_override(self, carried_el: dict, carried_app: str | None) -> list[dict] | None:
         """Return replacement `targets` if the client's current focus moved
         away from a carried address/search bar since `_plan`, else None."""
+        if carried_app is not None and self._focus_app() != carried_app:
+            return []
         cf = self.client_focus()
         if cf is not None and cf != carried_el:
             return [cf]
@@ -950,7 +958,7 @@ class Brain:
             out += self._focused()
         targets = [e for e in out if e]
         if used_carried_focus and self._focus is not None:
-            self._carried_plans[id(cmd)] = (self._focus_not_run_gen, self._focus)
+            self._carried_plans[id(cmd)] = (self._focus_not_run_gen, self._focus, self._focus_carried_app)
         # Planned state after this line.
         if v in ("move", "click", "double", "scroll") and "x" in a:
             self._pointer_at = (a["x"], a["y"])
@@ -970,6 +978,7 @@ class Brain:
             # before the next line runs: never carry client focus across `wait`.
             self._focus = None
             self._focus_from_client = False
+            self._focus_carried_app = None
         if moves_focus(cmd):
             was_stale = self._client_stale
             self._client_stale = True
@@ -994,9 +1003,11 @@ class Brain:
                     and not was_stale
                     and (cf := self.client_focus()) is not None
                     and search_or_address_field(cf)
+                    and not cf.get("dialog")
                 ):
                     self._focus = cf
                     self._focus_from_client = True
+                    self._focus_carried_app = self._focus_app()
             elif v in ("el_press", "click", "double") or focus_key:
                 # A text field keeps focus once clicked; a button may open a
                 # dialog whose default button takes it. Carried client focus
@@ -1440,15 +1451,19 @@ class Brain:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             plan = self._plan(cmd)
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
+        recheck = False
         carried = self._carried_plans.pop(id(cmd), None)
         if carried is not None:
-            carried_gen, carried_el = carried
-            override = [] if self._focus_not_run_gen != carried_gen else self._carried_focus_override(carried_el)
+            carried_gen, carried_el, carried_app = carried
+            override = (
+                [] if self._focus_not_run_gen != carried_gen else self._carried_focus_override(carried_el, carried_app)
+            )
             if override is not None:
                 assessment.cancel()
                 plan = {**(plan or {}), "targets": override}
-                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
-                assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
+                if "app" in plan:
+                    plan["app"] = None
+                recheck = True
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
         hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
         held = set(self.gate.held)  # restored if a stop skips this line after finalize
@@ -1461,7 +1476,12 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self._finalize(cmd, await assessment)
+            if recheck:
+                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                assessed = await self.gate.assess(cmd, frame, context, **(plan or {}))
+            else:
+                assessed = await assessment
+            verdict = await self._finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1798,6 +1818,7 @@ class Brain:
         if self._focus_from_client:
             self._focus = None
             self._focus_from_client = False
+            self._focus_carried_app = None
         self._carried_plans.clear()
         self._client_stale = False
         self._planned_held = set(self.gate.held)

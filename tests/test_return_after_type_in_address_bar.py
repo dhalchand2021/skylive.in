@@ -169,3 +169,38 @@ def test_repeat_skipped_type_never_lets_preplanned_return_run(monkeypatch):
         delay_s=0.0,
     )
     assert asked == ["press return (the focused element is unknown)"] and "press return" not in ran
+
+
+def test_search_field_inside_dialog_is_never_carried(monkeypatch):
+    lag(monkeypatch)
+    dialog_search = dict(role="AXSearchField", title="Search", context="Confirm preferences")
+    ran, asked = run(
+        monkeypatch,
+        [],
+        ['type "foo"\npress return\ndone "x"\n'],
+        focus=dialog_search,
+        step_done=0.0,
+    )
+    assert asked == ["press return (the focused element is unknown)"] and "press return" not in ran
+
+
+def test_same_reply_app_switch_to_matching_search_field_asks(monkeypatch):
+    lag(monkeypatch)
+    search = dict(role="AXSearchField", title="Search")
+
+    async def switch_app(ws, c, ran):
+        if c["line"] == 'type "you"':
+            state = dict(STATE, frontmost_app="OtherApp", ax_focus=dict(search, after_cmd=c["cmd_id"]))
+            await send(ws, "client.state", **state)
+            await asyncio.sleep(0.05)
+
+    ran, asked = run(
+        monkeypatch,
+        [],
+        ['type "you"\ntype "tube.com"\npress return\ndone "x"\n'],
+        focus=search,
+        on_cmd=switch_app,
+        step_done=0.0,
+        delay_s=0.0,
+    )
+    assert asked == ["press return (the focused element is unknown)"] and "press return" not in ran

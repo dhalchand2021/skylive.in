@@ -507,12 +507,19 @@ class SessionBrain(Brain):
             return None
         return _parse_ax_focus(f)
 
-    def _carried_focus_override(self, carried_el: dict) -> list[dict] | None:
-        """Re-check the client's latest `ax_focus` at dispatch time before
-        trusting a pre-assessed line that relied on carried address-bar focus
-        (#2048). Any newer state that drops focus or moves it away from the
-        carried bar fails closed immediately."""
+    def _focus_app(self) -> str | None:
+        return self.frontmost_app()
+
+    def _carried_focus_override(self, carried_el: dict, carried_app: str | None) -> list[dict] | None:
+        """Re-check the client's latest `ax_focus` and frontmost app at dispatch
+        time before trusting a pre-assessed line that relied on carried
+        address-bar focus (#2048). Any newer state that switches apps, drops
+        focus, or moves away from the carried bar fails closed immediately."""
         latest = _parse_ax_focus(self.executor.s.state.get("ax_focus"))
+        if carried_app is not None and self.frontmost_app() != carried_app:
+            if latest is not None and (not search_or_address_field(latest) or latest.get("dialog")):
+                return [latest]
+            return []
         if latest == carried_el:
             return None
         if latest is None:
