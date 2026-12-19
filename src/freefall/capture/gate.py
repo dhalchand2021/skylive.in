@@ -45,29 +45,22 @@ def diff_score(a: Image.Image | None, b: Image.Image) -> float:
     return float(ImageStat.Stat(ImageChops.difference(a, b)).mean[0])
 
 
-def _grid_max_diff(raw: bytes, w: int, h: int, cols: int, rows: int, tw: int, th: int, ox: int, oy: int) -> float:
-    best = 0.0
-    n_rows = rows - 1 if oy and rows > 1 else rows
-    n_cols = cols - 1 if ox and cols > 1 else cols
-    for r in range(n_rows):
-        y0 = oy + r * th
-        y1 = h if r == n_rows - 1 else y0 + th
-        ch = y1 - y0
-        for c in range(n_cols):
-            x0 = ox + c * tw
-            x1 = w if c == n_cols - 1 else x0 + tw
-            cw = x1 - x0
-            total = sum(sum(raw[i : i + cw]) for i in range(y0 * w + x0, y1 * w + x0, w))
-            s = total / (cw * ch)
-            if s > best:
-                best = s
-    return best
+def _window_starts(size: int, win: int, step: int) -> list[int]:
+    """Fixed-size window starts covering [0, size) at `step`, anchoring a final
+    window at `size - win` when `size` does not divide cleanly."""
+    if step <= 0 or size <= win:
+        return [0]
+    starts = list(range(0, size - win + 1, step))
+    if starts[-1] < size - win:
+        starts.append(size - win)
+    return starts
 
 
 def max_tile_diff_score(a: Image.Image | None, b: Image.Image, grid: tuple[int, int] = TILE_GRID) -> float:
-    """Highest tile mean absolute difference across `grid` and a half-tile
-    offset grid (so changes on tile corners/edges are not split below threshold),
-    0..255. None -> 255."""
+    """Highest mean absolute difference over fixed-size tiles covering `grid`
+    at half-tile stride on both axes (primary grid plus x-shifted, y-shifted,
+    and diagonally shifted grids, so changes on corners and edge midpoints are
+    never split or diluted), 0..255. None -> 255."""
     if a is None:
         return 255.0
     diff = ImageChops.difference(a, b)
@@ -79,13 +72,29 @@ def max_tile_diff_score(a: Image.Image | None, b: Image.Image, grid: tuple[int, 
     if tw <= 0 or th <= 0:
         return float(ImageStat.Stat(diff).mean[0])
     raw = diff.tobytes()
-    best = _grid_max_diff(raw, w, h, cols, rows, tw, th, 0, 0)
-    ox, oy = tw // 2, th // 2
-    if ox > 0 or oy > 0:
-        shifted = _grid_max_diff(raw, w, h, cols, rows, tw, th, ox, oy)
-        if shifted > best:
-            best = shifted
-    return best
+    sx = max(1, tw // 2)
+    sy = max(1, th // 2)
+    xs = _window_starts(w, tw, sx)
+    ys = _window_starts(h, th, sy)
+    area = tw * th
+    # When tile height is even and bands tile the frame cleanly (including the
+    # default 96x60 / 12x10 -> 8x6 tiles at stride 4x3), sum each tw x (th // 2)
+    # band once and add adjacent bands for each window.
+    if th % 2 == 0 and h % sy == 0:
+        bands = [
+            [sum(sum(raw[i : i + tw]) for i in range(y * w + x, (y + sy) * w + x, w)) for x in xs]
+            for y in range(0, h, sy)
+        ]
+        best = max(a_s + b_s for j in range(len(bands) - 1) for a_s, b_s in zip(bands[j], bands[j + 1], strict=True))
+        return best / area
+    best = 0
+    for y0 in ys:
+        y1 = y0 + th
+        for x0 in xs:
+            total = sum(sum(raw[i : i + tw]) for i in range(y0 * w + x0, y1 * w + x0, w))
+            if total > best:
+                best = total
+    return best / area
 
 
 class ChangeGate:

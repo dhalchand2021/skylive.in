@@ -1168,19 +1168,22 @@ def test_change_gate_detects_controls_and_slow_drift_across_heartbeats():
             d.rectangle([x, y, x + w - 1, y + h - 1], fill=col)
         return img
 
-    # 1. Small control-sized changes (button and 16x16 checkbox, including one
-    # centered on a tile corner at 480,540) register as changed on a 1920x1080
-    # screen, while a 2x14 cursor blink stays below threshold.
+    # 1. Small control-sized changes (button, 16x16 black checkbox, and 16x16
+    # gray squares at a tile corner, final row/column intersection, and edge
+    # midpoint) register as changed on a 1920x1080 screen, while a 2x14 cursor
+    # blink stays below threshold.
     for box, expected in (
         ((400, 500, 120, 32, (20, 90, 220)), True),
         ((400, 500, 16, 16, (0, 0, 0)), True),
         ((472, 532, 16, 16, (0, 0, 0)), True),
         ((475, 535, 16, 16, (0, 0, 0)), True),
+        ((152, 154, 16, 16, (120, 120, 120)), True),
+        ((1752, 964, 16, 16, (120, 120, 120)), True),
         ((400, 500, 2, 14, (0, 0, 0)), False),
     ):
         g = ChangeGate()
-        assert g.check(screen(), 0.0)[:2] == (True, True)
-        _, changed, _ = g.check(screen(box), 0.1)
+        assert g.check(downscale(screen(), 1280), 0.0)[:2] == (True, True)
+        _, changed, _ = g.check(downscale(screen(box), 1280), 0.25)
         assert changed is expected, box
 
     # 2. Heartbeat keeps must not reset last_changed_thumb, so sub-threshold
