@@ -632,7 +632,10 @@ class SessionBrain(Brain):
             table = await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.2)
             if table is None:
                 table = self.elements.for_frame(frame.width, frame.height)
-        commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
+        commands = [
+            parse_line(line, width=frame.width, height=frame.height, elements=table, platform=self.cfg.platform)
+            for line in lines
+        ]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
