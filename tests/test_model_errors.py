@@ -132,6 +132,21 @@ def test_error_text_names_the_host_and_hides_urls():
     assert error_text(ProviderError("HTTP 500 from api.example.com")) == "HTTP 500 from api.example.com"
 
 
+@pytest.mark.parametrize(
+    "url, shown",
+    [
+        ("http://[::1]:11434/v1/chat?key=abc", "http://[::1]:11434/…"),
+        ("https://[2001:db8::1]/v1", "https://[2001:db8::1]/…"),
+        ("ws://user:pw" + AT + "[::1]:9000", "ws://[::1]:9000"),
+        ("http://127.0.0.1:11434/v1", "http://127.0.0.1:11434/…"),
+    ],
+)
+def test_error_text_keeps_the_brackets_of_an_ipv6_host(url, shown):
+    # Without them "http://::1:11434" reads as no host at all, and a local
+    # server on [::1] cannot be told from its port in the error.
+    assert error_text(RuntimeError(f"cannot reach {url} now")) == f"RuntimeError: cannot reach {shown} now"
+
+
 def test_error_text_scrubs_before_cutting(monkeypatch):
     # From public #276 (5aranx): a key at the cut-off is never half visible.
     monkeypatch.setenv("OPENAI_API_KEY", FAKE_KEY)

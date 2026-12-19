@@ -315,6 +315,8 @@ def _url_origin(match: re.Match[str]) -> str:
         return "[url]" + tail
     if not host:
         return "[url]" + tail
+    if ":" in host:  # urlsplit drops an IPv6 literal's brackets; "::1:8080" names no host
+        host = f"[{host}]"
     rest = "/…" if parts.path.strip("/") or parts.query or parts.fragment else ""
     return f"{parts.scheme}://{host}{f':{port}' if port else ''}{rest}{tail}"
 
