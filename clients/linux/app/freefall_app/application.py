@@ -12,7 +12,8 @@ import time
 from gi.repository import Gio, GLib
 
 from .controller import Controller
-from .shortcuts import APP_ID, Shortcuts
+from .launch import APP_ID
+from .shortcuts import Shortcuts
 from .tray import Tray
 from .ui import Adw, drop, theme
 from .ui.companion import Companion

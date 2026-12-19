@@ -14,9 +14,10 @@ from collections.abc import Callable
 
 from gi.repository import Gio, GLib
 
+from .launch import portal_app_id
+
 PORTAL, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
 IFACE = "org.freedesktop.portal.GlobalShortcuts"
-APP_ID = "ai.freefall.app"
 WANTED = {
     "talk": ("Hold to talk to Freefall", "CTRL+space"),
     "open": ("Open Freefall", "CTRL+SHIFT+space"),
@@ -45,7 +46,7 @@ class Shortcuts:
             self._bus.signal_subscribe(PORTAL, IFACE, name, PATH, None, Gio.DBusSignalFlags.NONE, told)
 
     def bind(self) -> None:
-        who = GLib.Variant("(sa{sv})", (APP_ID, {}))
+        who = GLib.Variant("(sa{sv})", (portal_app_id(os.environ), {}))
         registry = "org.freedesktop.host.portal.Registry"
         # Best effort, as in the client (portal_dbus.rs): older portals have none.
         self._bus.call(PORTAL, PATH, registry, "Register", who, None, Gio.DBusCallFlags.NONE, -1, None, None)

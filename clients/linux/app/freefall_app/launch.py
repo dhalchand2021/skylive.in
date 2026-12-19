@@ -15,6 +15,7 @@ from pathlib import Path
 from .settings import Settings
 
 ROOT = Path(__file__).resolve().parents[4]
+APP_ID = "ai.freefall.app"
 OWNER_VARS = ("FREEFALL_OWNER_TOKEN", "FREEFALL_OWNER_BRAIN")
 
 
@@ -40,6 +41,12 @@ def missing(command: list[str]) -> str:
         f"{command[0]} is not there. From a checkout, run make venv and "
         "cargo build --release --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire"
     )
+
+
+def portal_app_id(env: Mapping[str, str]) -> str:
+    """The id the app's shortcuts are registered under. The client's rule for its
+    stop shortcut (monitor::app_id), so one FREEFALL_APP_ID covers all three."""
+    return env.get("FREEFALL_APP_ID", "").strip() or APP_ID
 
 
 def free_port() -> int:

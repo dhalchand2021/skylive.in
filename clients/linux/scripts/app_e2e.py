@@ -80,8 +80,8 @@ class Portal:
         Gio.bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop", Gio.BusNameOwnerFlags.NONE, None, None)
 
     def called(self, _bus, sender, _path, _iface, method, args, reply):
-        self.calls.setdefault(sender, []).append(method)
         args = args.unpack()
+        self.calls.setdefault(sender, []).append(f"Register {args[0]}" if method == "Register" else method)
         if method == "Register":
             reply.return_value(None)
             return
@@ -177,9 +177,10 @@ def push_to_talk(portal):
     """Hold the shortcut, speak, let go. The recorder is a stand-in on PATH and
     the brain's speech model is scripted, so nothing leaves this computer."""
     told = []
+    os.environ["FREEFALL_APP_ID"] = "io.example.Freefall"
     app.bind_shortcuts(told.append)
     until("the shortcuts", lambda: bool(told))
-    assert ["Register", "CreateSession", "BindShortcuts"] in portal.calls.values(), portal.calls
+    assert ["Register io.example.Freefall", "CreateSession", "BindShortcuts"] in portal.calls.values(), portal.calls
     assert told == ["talk: Ctrl+Space, open: Ctrl+Space"], told
 
     switch("OpenAI", "openai:gpt-4o-mini-transcribe")
