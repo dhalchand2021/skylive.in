@@ -41,6 +41,17 @@ def test_without_http_the_flag_stays_off():
     assert build_parser().parse_args(["mcp"]).http is None
 
 
+@pytest.mark.parametrize("argv", [["mcp", "--http", ""], ["mcp", "--http="]])
+def test_an_empty_address_is_an_argument_error(argv, capsys):
+    # main read an empty --http as "no flag" and started stdio, so the flag now
+    # means an address and an empty one is a mistake worth naming. Both spellings
+    # of the empty value are refused.
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args(argv)
+    assert exc.value.code == 2
+    assert "--http" in capsys.readouterr().err
+
+
 def test_a_missing_token_is_reported_as_an_error(monkeypatch, capsys):
     """The other half of #240: the HTTP server needs FREEFALL_MCP_TOKEN, and a
     missing one raised from inside the SDK's startup, so it read as a crash."""
