@@ -84,6 +84,8 @@ def test_without_a_picks_file_the_static_defaults_still_hold():
 def test_vision_model_prefers_the_local_default_then_a_vision_name():
     assert first_model.vision_model(["gemma3:4b", "qwen3-vl:4b-instruct"]) == "qwen3-vl:4b-instruct"
     assert first_model.vision_model(["llama3:8b", "qwen2.5vl:7b"]) == "qwen2.5vl:7b"
+    assert first_model.vision_model(["llama3:8b", "qwen4:35b-a3b"]) == "qwen4:35b-a3b"
+    assert first_model.vision_model(["llama3:8b", "gemma4:12b"]) == "gemma4:12b"
     assert first_model.vision_model(["ahmadwaqar/holo-3.1:4b-q4"]) == "ahmadwaqar/holo-3.1:4b-q4"
     assert first_model.vision_model(["llama3:8b", " "]) is None
 
