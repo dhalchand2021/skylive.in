@@ -23,7 +23,7 @@ If authentication fails, check that the client and server have the same token. A
 
 ## ZCode Preview 4.2.0
 
-The bundled CLI 0.18.4 reads `~/.zcode/cli/config.json`. Check [Settings → MCP Servers](https://zcode.z.ai/en/docs/mcp-services). The CLI's `app-server` reported nine tools via `mcp/list` on both transports.
+The bundled CLI 0.18.4 reads `~/.zcode/cli/config.json`. Keep your user servers together under `mcp.servers`. With Freefall configured here, `mcp/list` missed a second stdio server listed only in `~/.agents/mcp.json`. Both appeared when we put them together under `mcp.servers`. Check [Settings → MCP Servers](https://zcode.z.ai/en/docs/mcp-services). The CLI's `app-server` reported nine Freefall tools on both transports.
 
 In Plan mode, even `freefall_tasks` can require [approval](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/docs/usage/05-permissions.md). In our noninteractive stdio check, the CLI exited with code 0 after a permission error and Freefall received no call. Check the tool result. In an interactive session, choose **Allow once** only if you intend to share the task list.
 
@@ -67,7 +67,7 @@ Prefer stdio to avoid storing a token. For HTTP, replace `<token>` in a private 
 
 Edit [`~/.pi/agent/mcp.json`](https://docs.pi.dev/latest/mcp) and run `pi mcp list --json`. Both transports listed nine tools. A wrong token produced an authentication error.
 
-Pi uses [`codemode` by default](https://github.com/earendil-works/pi/blob/23b38e60d3506a7fefc2b31db65e680f4d7a8350/packages/coding-agent/docs/mcp.md#L218-L259). A tool can appear in this list without being declared directly to the model. Use Pi's `toolExposure` setting if you need direct access to a specific tool.
+Pi uses [`codemode` by default](https://github.com/earendil-works/pi/blob/23b38e60d3506a7fefc2b31db65e680f4d7a8350/packages/coding-agent/docs/mcp.md#L218-L263). A listed tool may still need Pi's `toolExposure` setting for direct access. In a `codemode` script, check the MCP result's `isError` flag. With an unknown task ID, `freefall_task_status` returned an error even though the script completed.
 
 ```json
 {
