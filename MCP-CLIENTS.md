@@ -98,6 +98,8 @@ Edit [`~/.openclaw/openclaw.json`](https://docs.openclaw.ai/tools/mcp) and run `
 }
 ```
 
+For stdio on a non-default brain port, add `"env": {"FREEFALL_PORT": "8766"}` next to `"args"` in `mcp.servers.freefall`. Replace `8766` with the brain's port. When we set the variable only on the OpenClaw parent process, the probe still listed nine tools, but a separate `freefall_tasks` call reached the default port (8765).
+
 ```json
 {
   "mcp": {
