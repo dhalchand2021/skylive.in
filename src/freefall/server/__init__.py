@@ -49,9 +49,34 @@ OWNER_APP_ROLE = b"freefall owner app\n"
 OWNER_BRAIN_ROLE = b"freefall owner brain\n"
 
 
-def take_owner_token() -> str | None:
-    token = os.environ.pop(OWNER_TOKEN_ENV, None)
-    return token if token and len(token) >= 32 else None
+_UNSET = object()
+
+
+def take_owner_token(stdin=None, *, from_stdin: bool = False) -> str | None:
+    """Read the launch owner token once and remove any legacy env entry.
+
+    With `from_stdin=True` (#2275), read one bounded line from `stdin` so the
+    secret never enters the process environment block (which OS tools can read
+    for the life of the process). Fails closed with ValueError if stdin closes
+    or delivers a malformed token, so an owner-only launch can never downgrade
+    into an open brain.
+    """
+    env_token = os.environ.pop(OWNER_TOKEN_ENV, None)
+    if from_stdin:
+        stream = stdin if stdin is not None else sys.stdin.buffer
+        raw = stream.readline(4096)
+        if isinstance(raw, bytes):
+            try:
+                line = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                raise ValueError("invalid owner token on stdin") from None
+        else:
+            line = raw
+        token = line.rstrip("\r\n")
+        if not (32 <= len(token) <= 256 and token.isascii() and token.isprintable()):
+            raise ValueError("missing or invalid owner token on stdin")
+        return token
+    return env_token if env_token and len(env_token) >= 32 else None
 
 
 def owner_proof(token: str, role: bytes, nonce: str) -> str:
@@ -268,8 +293,9 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg, on_ready=None):
-    hub = Hub(cfg, owner_token=take_owner_token())
+async def serve(host, port, cfg, on_ready=None, owner_token=_UNSET):
+    token = take_owner_token() if owner_token is _UNSET else owner_token
+    hub = Hub(cfg, owner_token=token)
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":

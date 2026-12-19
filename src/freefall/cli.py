@@ -1445,6 +1445,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
+    serve.add_argument(
+        "--owner-token-stdin",
+        action="store_true",
+        help="read the launch owner token as one line from stdin instead of the environment",
+    )
     serve.set_defaults(func=cmd_serve)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
@@ -1711,8 +1716,13 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
-    from .server import serve
+    from .server import serve, take_owner_token
 
+    try:
+        owner_token = take_owner_token(from_stdin=bool(getattr(args, "owner_token_stdin", False)))
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
@@ -1748,7 +1758,7 @@ def cmd_serve(args):
         # Ctrl+C, never while asyncio.run is still building the loop.
         if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
             exit_with_app()
-        await serve(args.host, args.port, cfg, on_ready=_announce_listening)
+        await serve(args.host, args.port, cfg, on_ready=_announce_listening, owner_token=owner_token)
 
     # The watcher's interrupt is a KeyboardInterrupt that can land anywhere
     # below, the port-in-use handler included: the outer try catches it.

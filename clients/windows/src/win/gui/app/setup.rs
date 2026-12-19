@@ -307,6 +307,7 @@ impl App {
         let _ = std::fs::create_dir_all(system::data_dir());
         let log = std::fs::File::create(Self::log_path()).ok();
         let err = log.as_ref().and_then(|f| f.try_clone().ok());
+        use std::io::Write;
         use std::os::windows::process::CommandExt;
         let mut cmd = std::process::Command::new(&python);
         cmd.args(&flags)
@@ -317,10 +318,12 @@ impl App {
                 stt_spec.as_deref(),
                 (!self.settings.voice_language.is_empty()).then_some(self.settings.voice_language.as_str()),
             ))
+            .arg("--owner-token-stdin")
             .envs(brain::child_environment(&keys))
-            .env(freefall_client_core::owner::OWNER_TOKEN_ENV, &token)
+            .env_remove(freefall_client_core::owner::OWNER_TOKEN_ENV)
             .creation_flags(0x0800_0000 /* CREATE_NO_WINDOW */)
-            // The brain quits when this pipe closes: with the app, even after a crash.
+            // The brain reads the owner token as the first line on stdin (#2275)
+            // and quits when this pipe closes: with the app, even after a crash.
             .stdin(Stdio::piped())
             .stdout(log.map_or_else(Stdio::null, Stdio::from))
             .stderr(err.map_or_else(Stdio::null, Stdio::from));
@@ -345,7 +348,17 @@ impl App {
             }
         }
         match cmd.spawn() {
-            Ok(child) => {
+            Ok(mut child) => {
+                if let Some(stdin) = child.stdin.as_mut()
+                    && let Err(e) = writeln!(stdin, "{token}").and_then(|()| stdin.flush())
+                {
+                    drop(child.stdin.take());
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    self.brain_failed = true;
+                    self.model.brain_note = Some(format!("The brain did not accept its owner token: {e}"));
+                    return false;
+                }
                 self.brain = Some(child);
                 self.brain_started = Some(Instant::now());
                 self.brain_fingerprint = Some(self.wanted_fingerprint());

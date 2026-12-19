@@ -10,7 +10,7 @@
 //!
 //! OS-neutral: the tests stand a shell script in for the brain's Python.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -60,11 +60,12 @@ pub fn command(python: &Path, addr: SocketAddr) -> Command {
     cmd
 }
 
-/// Same as [`command`], with a per-launch owner token so another local user or
-/// program cannot attach to the bundled brain this launch started (#1739).
-pub fn command_owned(python: &Path, addr: SocketAddr, token: &str) -> Command {
+/// Same as [`command`], asking the brain to read its per-launch owner token
+/// from the first line of stdin instead of the process environment block
+/// (#1739, #2275).
+pub fn command_owned(python: &Path, addr: SocketAddr) -> Command {
     let mut cmd = command(python, addr);
-    cmd.env(owner::TOKEN_ENV, token);
+    cmd.arg("--owner-token-stdin");
     cmd
 }
 
@@ -83,7 +84,23 @@ pub struct StartedBrain {
 impl StartedBrain {
     /// Start `cmd` and wait up to `wait` for it to listen at `addr`. The
     /// error says why it did not, with what the brain printed.
-    pub fn start(mut cmd: Command, addr: SocketAddr, wait: Duration) -> Result<Self, String> {
+    pub fn start(cmd: Command, addr: SocketAddr, wait: Duration) -> Result<Self, String> {
+        Self::start_inner(cmd, addr, wait, None)
+    }
+
+    /// Start `cmd` (which carries `--owner-token-stdin`), deliver `token` on
+    /// the first line of stdin while keeping stdin open for exit-with-app, and
+    /// wait up to `wait` for it to listen at `addr` (#2275).
+    pub fn start_owned(cmd: Command, addr: SocketAddr, wait: Duration, token: &str) -> Result<Self, String> {
+        Self::start_inner(cmd, addr, wait, Some(token))
+    }
+
+    fn start_inner(
+        mut cmd: Command,
+        addr: SocketAddr,
+        wait: Duration,
+        stdin_token: Option<&str>,
+    ) -> Result<Self, String> {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -95,6 +112,15 @@ impl StartedBrain {
                     cmd.get_program().to_string_lossy()
                 )
             })?;
+        if let Some(token) = stdin_token
+            && let Some(stdin) = child.stdin.as_mut()
+            && let Err(e) = writeln!(stdin, "{token}").and_then(|()| stdin.flush())
+        {
+            drop(child.stdin.take());
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("cannot pass owner token to the bundled brain: {e}"));
+        }
         let output = Arc::new(Mutex::new(Vec::new()));
         let mut readers = Vec::new();
         if let Some(out) = child.stdout.take() {
@@ -307,7 +333,7 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
             }
             eprintln!("Starting the bundled brain on {addr}. It stops when this run ends.");
             let token = owner::random_hex()?;
-            let started = StartedBrain::start(command_owned(&python, addr, &token), addr, wait)?;
+            let started = StartedBrain::start_owned(command_owned(&python, addr), addr, wait, &token)?;
             Ok(Ensured {
                 started: Some(started),
                 url: owner::url(addr),
@@ -370,6 +396,15 @@ mod tests {
         let envs: Vec<_> = cmd.get_envs().collect();
         assert!(envs.contains(&("FREEFALL_EXIT_WITH_APP".as_ref(), Some("1".as_ref()))));
         assert!(envs.contains(&("FREEFALL_OWNER_TOKEN".as_ref(), None)));
+
+        let owned = command_owned(Path::new("python.exe"), addr);
+        let owned_args: Vec<_> = owned.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(owned_args.contains(&"--owner-token-stdin".to_string()));
+        let owned_envs: Vec<_> = owned.get_envs().collect();
+        assert!(
+            owned_envs.contains(&("FREEFALL_OWNER_TOKEN".as_ref(), None)),
+            "owner token must not enter child process environment (#2275)"
+        );
     }
 
     #[test]
