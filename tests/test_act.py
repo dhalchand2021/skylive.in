@@ -325,3 +325,140 @@ def test_input_monitor_logic():
     assert not ks.stopped
     mon.handle("key_down", ESC_KEYCODE, tagged=False, now=3.2)
     assert ks.stopped and killed == [1]
+
+
+def _make_stub_quartz(visible: bool, cursor=(640.0, 400.0)):
+    from types import SimpleNamespace
+
+    from freefall.act.quartz import QuartzBackend
+
+    backend = QuartzBackend.__new__(QuartzBackend)
+    backend.source = None
+    backend.buttons_down = set()
+    backend.down_codes = {}
+    backend.down_flags = {}
+    backend._last_pos = None
+    backend._locked_anchor = None
+    backend._cg = None
+
+    def make_mouse(_src, etype, pos, btn):
+        return {"type": etype, "pos": pos, "btn": btn, "fields": {}}
+
+    def set_field(ev, field, val):
+        ev["fields"][field] = val
+
+    backend.Q = SimpleNamespace(
+        kCGEventMouseMoved="moved",
+        kCGEventLeftMouseDown="ldown",
+        kCGEventLeftMouseUp="lup",
+        kCGEventLeftMouseDragged="ldrag",
+        kCGMouseButtonLeft="left",
+        kCGEventRightMouseDown="rdown",
+        kCGEventRightMouseUp="rup",
+        kCGEventRightMouseDragged="rdrag",
+        kCGMouseButtonRight="right",
+        kCGEventOtherMouseDown="mdown",
+        kCGEventOtherMouseUp="mup",
+        kCGEventOtherMouseDragged="mdrag",
+        kCGMouseButtonCenter="center",
+        kCGMouseEventClickState=1,
+        kCGMouseEventDeltaX=4,
+        kCGMouseEventDeltaY=5,
+        CGEventCreateMouseEvent=make_mouse,
+        CGEventSetIntegerValueField=set_field,
+    )
+    sent = []
+    sleeps = []
+    backend._post = lambda ev, flags: sent.append((ev, flags))
+    backend._cursor = lambda: cursor
+    backend._cursor_visible = lambda: visible
+    backend._sleep = lambda s: sleeps.append(s)
+    return backend, sent, sleeps
+
+
+def test_quartz_hidden_cursor_move_sets_anchor_then_posts_chunked_deltas():
+    from freefall.act.events import OSEvent
+    from freefall.act.quartz import MAX_RELATIVE_STEP, UNACCELERATED_DELTA_X, UNACCELERATED_DELTA_Y
+
+    backend, sent, sleeps = _make_stub_quartz(visible=False, cursor=(640.0, 400.0))
+
+    # First move under Pointer Lock anchors without posting a jump.
+    backend.post(OSEvent("mouse_move", x=900.0, y=420.0))
+    assert sent == []
+    assert backend._locked_anchor == (900.0, 420.0)
+
+    # Sleep preserves the anchor; next move (-110, +25) splits into 3 steps at locked cursor.
+    backend.post(OSEvent("sleep", ms=15))
+    backend.post(OSEvent("mouse_move", x=790.0, y=445.0))
+    assert len(sent) == 3
+    assert len(sleeps) == 3  # 15ms + 2 inter-step sleeps
+
+    sum_dx = 0
+    sum_dy = 0
+    for ev, _flags in sent:
+        assert ev["type"] == "moved"
+        assert ev["pos"] == (640.0, 400.0)
+        dx = ev["fields"][4]
+        dy = ev["fields"][5]
+        assert ev["fields"][UNACCELERATED_DELTA_X] == dx
+        assert ev["fields"][UNACCELERATED_DELTA_Y] == dy
+        assert abs(dx) <= MAX_RELATIVE_STEP and abs(dy) <= MAX_RELATIVE_STEP
+        sum_dx += dx
+        sum_dy += dy
+    assert (sum_dx, sum_dy) == (-110, 25)
+
+    # Non-move event resets the anchor.
+    backend.post(OSEvent("mouse_down", x=500.0, y=300.0))
+    assert backend._locked_anchor is None
+
+
+def test_quartz_drag_writes_both_delta_pairs_visible_and_hidden():
+    from freefall.act.events import OSEvent
+    from freefall.act.quartz import UNACCELERATED_DELTA_X, UNACCELERATED_DELTA_Y
+
+    # Visible cursor (e.g. desktop or transparent-cursor 3D app): moves coordinates + sets deltas.
+    backend, sent, _ = _make_stub_quartz(visible=True)
+    backend.post(OSEvent("mouse_down", x=800.0, y=420.0))
+    backend.post(OSEvent("mouse_drag", x=700.0, y=450.0))
+    drags = [ev for ev, _ in sent if ev["type"] == "ldrag"]
+    assert len(drags) == 3
+    assert drags[-1]["pos"] == (700.0, 450.0)
+    assert sum(ev["fields"][4] for ev in drags) == -100
+    assert sum(ev["fields"][5] for ev in drags) == 30
+    assert all(ev["fields"][UNACCELERATED_DELTA_X] == ev["fields"][4] for ev in drags)
+    assert all(ev["fields"][UNACCELERATED_DELTA_Y] == ev["fields"][5] for ev in drags)
+
+    # Hidden cursor: stays at locked location while emitting deltas.
+    backend2, sent2, _ = _make_stub_quartz(visible=False, cursor=(500.0, 350.0))
+    backend2.post(OSEvent("mouse_down", x=800.0, y=420.0))
+    backend2.post(OSEvent("mouse_drag", x=740.0, y=430.0))
+    drags2 = [ev for ev, _ in sent2 if ev["type"] == "ldrag"]
+    assert len(drags2) == 2
+    assert all(ev["pos"] == (500.0, 350.0) for ev in drags2)
+    assert sum(ev["fields"][4] for ev in drags2) == -60
+    assert sum(ev["fields"][5] for ev in drags2) == 10
+
+
+def test_quartz_visible_move_zero_drag_and_mouse_up():
+    from freefall.act.events import OSEvent
+    from freefall.act.quartz import UNACCELERATED_DELTA_X, UNACCELERATED_DELTA_Y
+
+    backend, sent, _ = _make_stub_quartz(visible=True)
+
+    # Visible moves write deltas from previous position (0 on the first move).
+    backend.post(OSEvent("mouse_move", x=100.0, y=200.0))
+    backend.post(OSEvent("mouse_move", x=125.0, y=190.0))
+    assert sent[0][0]["fields"][4] == 0 and sent[0][0]["fields"][5] == 0
+    assert sent[1][0]["pos"] == (125.0, 190.0)
+    assert sent[1][0]["fields"][4] == 25 and sent[1][0]["fields"][5] == -10
+    assert sent[1][0]["fields"][UNACCELERATED_DELTA_X] == 25
+    assert sent[1][0]["fields"][UNACCELERATED_DELTA_Y] == -10
+
+    # Zero-distance drag still posts a drag event with 0 deltas; mouse_up clears button state.
+    backend.post(OSEvent("mouse_down", x=125.0, y=190.0, click_state=1))
+    assert "left" in backend.buttons_down
+    backend.post(OSEvent("mouse_drag", x=125.0, y=190.0))
+    assert sent[-1][0]["type"] == "ldrag"
+    assert sent[-1][0]["fields"][4] == 0 and sent[-1][0]["fields"][5] == 0
+    backend.post(OSEvent("mouse_up", x=125.0, y=190.0, click_state=1))
+    assert sent[-1][0]["type"] == "lup" and "left" not in backend.buttons_down
