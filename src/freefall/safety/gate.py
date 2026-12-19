@@ -853,6 +853,47 @@ _SENSITIVE_OTHER = (
     "소유자|명의|복구|시드|문구|비밀"
 )
 SENSITIVE_FIELD = re.compile(rf"{_SENSITIVE_LATIN}|{_SENSITIVE_OTHER}|\b(pin|key|keys|id|ids|dob|otp)\b")
+# Narrower list of unambiguous credential, payment-detail and recovery field
+# stems enforced by SafetyGate.floor() for TEXT_VERBS (#2290 candidate 2):
+# unlike SENSITIVE_FIELD (fast-path guard only), false matches here cost a user
+# confirmation, so generic words like "id", "key", "number" or "name" stay out.
+_SENSITIVE_FLOOR_LATIN = (
+    r"\b(?:"
+    r"pass(?:word|code|phrase)|pwd|kennwort|wachtwoord|has[lł]o|contrase[nñ]a|senha|mot de passe|"
+    r"card\s*(?:number|no|num)|credit\s*card|debit\s*card|kreditkarte|kartennummer|num[eé]ro de carte|"
+    r"n[uú]mero de tarjeta|numero carta|kaartnummer|"
+    r"cvv2?|cvc2?|csc|cvn|cryptogramme|pr[uü]fziffer|"
+    r"iban|swift(?:\s*code)?|routing\s*(?:number|no)|sort\s*code|account\s*(?:number|no)|"
+    r"security\s*code|verification\s*code|authenticator\s*code|one[\s-]*time(?:\s*(?:code|password|pin))?|"
+    r"otp|2fa|mfa|two[\s-]*factor|"
+    r"seed\s*(?:phrase|words?)|recovery\s*(?:phrase|code|key|words?)|backup\s*(?:code|phrase|key)|mnemonic|"
+    r"(?:private|secret|api|access|ssh)\s*key|(?:access|bearer|api|refresh|auth)\s*token|"
+    r"social\s*security(?:\s*number)?|ssn|"
+    r"pin\s*code|bank\s*pin|atm\s*pin"
+    r")\b"
+)
+_SENSITIVE_FLOOR_OTHER = (
+    # zh (simplified & traditional)
+    r"银行卡|銀行卡|信用卡|借记卡|借記卡|卡号|卡號|安全码|安全碼|验证码|驗證碼|动态码|動態碼|"
+    r"密码|密碼|口令|支付密码|支付密碼|助记词|助記詞|恢复短语|恢復短語|恢复码|恢復碼|私钥|私鑰|密钥|密鑰|"
+    # ja
+    r"カード番号|クレジットカード|セキュリティコード|暗証番号|パスワード|認証コード|ワンタイム|シードフレーズ|リカバリーフレーズ|秘密鍵|"
+    # ko
+    r"카드\s*번호|신용카드|보안\s*코드|비밀번호|암호|인증\s*코드|복구\s*문구|시드\s*문구|개인\s*키|"
+    # ru
+    r"номер\s*карты|кредитн\w*\s*карт|пароль|код\s*подтвержден|код\s*безопасн|фраза\s*восстановлен|приватн\w*\s*ключ|секретн\w*\s*ключ|"
+    # ar
+    r"رقم\s*البطاق|بطاقة\s*ائتمان|كلمة\s*المرور|كلمة\s*السر|رمز\s*التحقق|رمز\s*الأمان|عبارة\s*الاسترداد|المفتاح\s*الخاص|"
+    # hi
+    r"कार्ड\s*नंबर|क्रेडिट\s*कार्ड|पासवर्ड|ओटीपी|सुरक्षा\s*कोड|सत्यापन\s*कोड|पुनर्प्राप्ति\s*वाक्यांश"
+)
+SENSITIVE_FLOOR = re.compile(rf"{_SENSITIVE_FLOOR_LATIN}|{_SENSITIVE_FLOOR_OTHER}")
+
+
+def sensitive_floor(text: str) -> bool:
+    """True when `text` unambiguously names a credentials, payment-detail or
+    recovery field that must always ask before typing (#2290)."""
+    return any(SENSITIVE_FLOOR.search(r) for r in readings(text))
 # Scripts of the languages the word lists cover. A name in any other script
 # (Greek, Thai, Hebrew ...) is not understood, so it takes the normal path.
 _KNOWN_SCRIPTS = ("LATIN", "CYRILLIC", "ARABIC", "DEVANAGARI", "CJK", "HIRAGANA", "KATAKANA", "HANGUL")
@@ -1122,14 +1163,17 @@ class SafetyGate:
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
         """Why the action asks whatever the score, or "". A target whose own
         names are a risky word (button "Delete selected", an icon button with
-        help "Move to Trash", a Submit button); or a button in a dialog whose
-        title or text is risky (OK under "Delete Report 12?"), unless the
-        button backs out (Cancel, No)."""
-        if under and risky(under):
+        help "Move to Trash", a Submit button); an unambiguous credentials,
+        payment-detail or recovery field when typing (Card number, CVV, OTP,
+        Recovery phrase, #2290); or a button in a dialog whose title or text is
+        risky (OK under "Delete Report 12?"), unless the button backs out
+        (Cancel, No)."""
+        typing = cmd.verb in TEXT_VERBS
+        if under and (risky(under) or (typing and sensitive_floor(under))):
             return f"target is {under}"
         for el in SafetyGate._elements(cmd, targets):
             names = element_names(el)
-            if any(risky(n) for n in names):
+            if any(risky(n) or (typing and sensitive_floor(n)) for n in names):
                 return f"target is {element_describe(el)}"
             dialog = element_dialog(el)
             if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):
