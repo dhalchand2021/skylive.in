@@ -65,19 +65,19 @@ LABELS = {
     REBASE: ("fbca04", "Conflicts with main (pr-tidy)"),
 }
 
-# DRAFT: Luisa and Walid rewrite these. While any message still holds DRAFT_MARK,
-# the script refuses to write, whatever PR_TIDY says.
+# The messages the job posts. While any of them holds DRAFT_MARK, the script
+# refuses to write, whatever PR_TIDY says: mark one that way while rewriting it.
 DRAFT_MARK = "[DRAFT"
 REMIND = {
     INFO: (
-        "[DRAFT: rewrite before PR_TIDY is on] Thanks for this pull request. Its description is missing "
+        "Thanks for this pull request. Its description is missing "
         '{missing}. Please fill in the template\'s "What and why" and "How it was tested" ("Summary" and '
         '"Test plan" headings work too); for anything a user sees or does, add a screenshot, a short video '
         "or the exact steps. If it is still missing {days} days from now, this pull request will be closed. "
         'More in CONTRIBUTING.md, "How we review contributions".'
     ),
     REBASE: (
-        "[DRAFT: rewrite before PR_TIDY is on] Thanks for this pull request. It conflicts with `main` now, "
+        "Thanks for this pull request. It conflicts with `main` now, "
         "so it can't be reviewed as it is. Please rebase it on `main` (or merge `main` into it) and push. "
         "If it still conflicts {days} days from now, this pull request will be closed."
     ),
@@ -86,17 +86,17 @@ REMIND = {
 # anyone's needs the triage role), so each closing message points to a new one.
 CLOSE = {
     INFO: (
-        "[DRAFT: rewrite before PR_TIDY is on] Closing this pull request: its description still misses "
+        "Closing this pull request: its description still misses "
         "{missing}, {days} days after the reminder. Your branch stays in your fork. When it is ready, open "
         "a new pull request with those parts filled in and link this one; only a maintainer can reopen this one."
     ),
     REBASE: (
-        "[DRAFT: rewrite before PR_TIDY is on] Closing this pull request: it still conflicts with `main`, "
+        "Closing this pull request: it still conflicts with `main`, "
         "{days} days after the reminder. Your branch stays in your fork: rebase it on `main` and open a new "
         "pull request that links this one; only a maintainer can reopen this one."
     ),
     IN_MAIN: (
-        "[DRAFT: rewrite before PR_TIDY is on] Thank you! Merging this pull request into `main` today would "
+        "Thank you! Merging this pull request into `main` today would "
         "change nothing: what it changes is already in `main`. So it is closed. If something is still "
         "missing, open a new pull request that links this one."
     ),

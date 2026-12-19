@@ -91,9 +91,8 @@ class Fake:
 
 
 @pytest.fixture
-def live(monkeypatch):
-    """Write mode with messages that are no longer drafts."""
-    monkeypatch.setattr(pr_tidy, "DRAFT_MARK", "\0never")
+def live():
+    """Write mode."""
 
     def run(nodes, cap=pr_tidy.MAX_WRITES, **kw):
         fake = Fake(nodes)
@@ -250,7 +249,12 @@ def test_a_dry_run_reads_plans_and_sends_no_write():
     assert "dry run" in report.markdown()
 
 
+def test_messages_are_final():
+    assert not pr_tidy.drafts()
+
+
 def test_drafts_are_never_written(monkeypatch, capsys):
+    monkeypatch.setitem(pr_tidy.REMIND, pr_tidy.INFO, "[DRAFT] " + pr_tidy.REMIND[pr_tidy.INFO])
     monkeypatch.setenv("PR_TIDY", "on")
     monkeypatch.setattr(pr_tidy, "urlopen", lambda req: pytest.fail("no request while the messages are drafts"))
     assert pr_tidy.main(["--repo", REPO]) == 1
