@@ -75,6 +75,7 @@ impl Capture for FakeCapture {
             width: FIXTURE_SIZE[0],
             height: FIXTURE_SIZE[1],
             owner,
+            captured_at: None,
         })
     }
 }

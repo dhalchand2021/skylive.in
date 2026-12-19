@@ -61,6 +61,7 @@ mod tests {
             width: 2,
             height: 1,
             owner: None,
+            captured_at: None,
         }
     }
 

@@ -11,12 +11,13 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
     IDirect3D11CaptureFramePoolStatics2, IGraphicsCaptureSessionStatics,
@@ -49,7 +50,7 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
-use windows::core::{BOOL, Interface, w};
+use windows::core::{BOOL, IInspectable, Interface, w};
 
 use super::jpeg::Jpeg;
 use super::probe;
@@ -325,6 +326,12 @@ struct Stream {
     session: GraphicsCaptureSession,
     size: SizeInt32,
     last: Option<Bgra>,
+    /// Instant recorded on WGC's free-threaded capture worker when the newest
+    /// frame entered the pool, before `grab()` drained it (#1733).
+    arrived: Arc<Mutex<Option<Instant>>>,
+    arrived_token: Option<i64>,
+    /// Acquisition instant of `last`.
+    captured_at: Option<Instant>,
     /// Kept per stream: Private mode reads windows of different sizes in
     /// turn, and one shared texture would be recreated on every read.
     staging: Option<StagingTexture>,
@@ -334,6 +341,15 @@ impl Stream {
     fn open(d3d: &D3d, item: GraphicsCaptureItem) -> Result<Stream, String> {
         let size = item.Size().map_err(err("item size"))?;
         let pool = create_free_threaded(d3d.winrt()?, FORMAT, 2, size)?;
+        let arrived: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+        let slot = arrived.clone();
+        let handler = TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(Instant::now());
+            }
+            Ok(())
+        });
+        let arrived_token = pool.FrameArrived(&handler).ok();
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
         session.StartCapture().map_err(err("start"))?;
         Ok(Stream {
@@ -341,6 +357,9 @@ impl Stream {
             session,
             size,
             last: None,
+            arrived,
+            arrived_token,
+            captured_at: None,
             staging: None,
         })
     }
@@ -358,6 +377,7 @@ impl Stream {
             };
         let mut changed = false;
         loop {
+            let polled_at = Instant::now();
             let mut newest = None;
             while let Ok(f) = self.pool.TryGetNextFrame() {
                 if let Some(old) = newest.replace(f) {
@@ -365,6 +385,12 @@ impl Stream {
                 }
             }
             if let Some(f) = newest {
+                let arrived_at = self
+                    .arrived
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take())
+                    .map_or(polled_at, |t| t.min(polled_at));
                 // Always Close() the WinRT frame even on `?` errors, so the 2-slot
                 // Direct3D11CaptureFramePool never leaks a buffer slot.
                 struct FrameGuard(Direct3D11CaptureFrame);
@@ -390,6 +416,7 @@ impl Stream {
                         self.size = content;
                     }
                     self.last = Some(img?);
+                    self.captured_at = Some(arrived_at);
                     changed = true;
                 }
             }
@@ -408,6 +435,9 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
+        if let Some(token) = self.arrived_token {
+            let _ = self.pool.RemoveFrameArrived(token);
+        }
         let _ = self.session.Close();
         let _ = self.pool.Close();
     }
@@ -474,6 +504,7 @@ struct DuplStream {
     dupl: IDXGIOutputDuplication,
     rotation_cw_deg: u16,
     last: Option<Bgra>,
+    captured_at: Option<Instant>,
     staging: Option<StagingTexture>,
 }
 
@@ -525,6 +556,7 @@ impl DuplStream {
                     dupl,
                     rotation_cw_deg,
                     last: None,
+                    captured_at: None,
                     staging: None,
                 });
             }
@@ -589,6 +621,7 @@ impl DuplStream {
                         .map_err(DuplError::Fatal)?;
                     let upright = frame::orient_dxgi_frame(&raw, self.rotation_cw_deg, expected_size);
                     self.last = Some(upright);
+                    self.captured_at = Some(Instant::now());
                     changed = true;
                     break;
                 }
@@ -1004,13 +1037,16 @@ impl WinCapture {
                             if let Some(frame) = self.last.reuse(&cache_key, changed) {
                                 return Ok(frame);
                             }
-                            let img = streams
+                            let stream = streams
                                 .get(&stream_key)
-                                .and_then(|s| s.last.as_ref())
+                                .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".to_string())?;
+                            let img = stream
+                                .last
+                                .as_ref()
                                 .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".to_string())?;
                             let mut img = frame::crop(img, origin, plan.region)?;
                             frame::mask(&mut img, plan.region, &plan.mask);
-                            let frame = encode(&self.jpeg, img, None)?;
+                            let frame = encode(&self.jpeg, img, None, stream.captured_at)?;
                             self.last.remember(cache_key, &frame);
                             return Ok(frame);
                         }
@@ -1041,13 +1077,16 @@ impl WinCapture {
                                 if let Some(frame) = self.last.reuse(&cache_key, changed) {
                                     return Ok(frame);
                                 }
-                                let img = streams
+                                let stream = streams
                                     .get(&stream_key)
-                                    .and_then(|s| s.last.as_ref())
+                                    .ok_or_else(|| "capture: DXGI Desktop Duplication sent no frame".to_string())?;
+                                let img = stream
+                                    .last
+                                    .as_ref()
                                     .ok_or_else(|| "capture: DXGI Desktop Duplication sent no frame".to_string())?;
                                 let mut img = frame::crop(img, origin, plan.region)?;
                                 frame::mask(&mut img, plan.region, &plan.mask);
-                                let frame = encode(&self.jpeg, img, None)?;
+                                let frame = encode(&self.jpeg, img, None, stream.captured_at)?;
                                 self.last.remember(cache_key, &frame);
                                 return Ok(frame);
                             }
@@ -1078,7 +1117,7 @@ impl WinCapture {
                     let mut img = frame::crop(&img, origin, plan.region)?;
                     frame::mask(&mut img, plan.region, &plan.mask);
                     self.last.clear();
-                    return encode(&self.jpeg, img, None);
+                    return encode(&self.jpeg, img, None, None);
                 }
             };
             self.last.clear();
@@ -1144,13 +1183,14 @@ impl WinCapture {
     }
 }
 
-fn encode(jpeg: &Jpeg, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
+fn encode(jpeg: &Jpeg, img: Bgra, owner: Option<TargetBinding>, captured_at: Option<Instant>) -> Result<Frame, String> {
     let img = frame::fit(img, frame::MAX_EDGE);
     Ok(Frame {
         jpeg: jpeg.encode(&img)?,
         width: img.width,
         height: img.height,
         owner,
+        captured_at,
     })
 }
 
@@ -1301,9 +1341,13 @@ impl WinCapture {
                 })
             })
             .collect::<Result<Vec<Layer>, String>>()?;
+        let captured_at = layers_meta
+            .iter()
+            .filter_map(|(hwnd, _, _)| streams.get(hwnd).and_then(|s| s.captured_at))
+            .max();
         let mut img = frame::composite(plan.region, &layers);
         frame::mask(&mut img, plan.region, &plan.mask);
-        let frame = encode(jpeg, img, Some(target))?;
+        let frame = encode(jpeg, img, Some(target), captured_at)?;
         last.remember(key, &frame);
         Ok(frame)
     }
