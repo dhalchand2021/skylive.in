@@ -300,7 +300,20 @@ pub fn run_with_output(
                     .join("; ")
             })
             .unwrap_or_default();
+        // Which route produced this result: a post, real input, an element
+        // action, a no-op. Without it, one "ok=true" cannot be told from
+        // another and a run cannot be compared with the next (#1966).
+        let route = r
+            .observed
+            .as_ref()
+            .and_then(|o| o.get("via"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
         let mut line = format!("{} ok={}", r.cmd_id, r.ok);
+        if !route.is_empty() {
+            line.push_str(" via=");
+            line.push_str(route);
+        }
         if let Some(error) = &r.error {
             line.push(' ');
             line.push_str(error);
