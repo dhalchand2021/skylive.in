@@ -97,10 +97,10 @@ def _reported_name(name: str) -> str:
 
 
 class WireGate(SafetyGate):
-    def __init__(self, session, decider):
+    def __init__(self, session, decider, mode=None):
         self.s = session
         cfg = session.cfg
-        live = session.mode != "dry-run"
+        live = (mode or session.mode) != "dry-run"
         super().__init__(
             decider,
             live=live,
@@ -234,9 +234,10 @@ def scripted(spec: str | None) -> bool:
 
 
 class WireSink(Executor):
-    def __init__(self, session, scripted=False):
+    def __init__(self, session, scripted=False, mode=None):
         super().__init__(DryRunBackend(), session.clock)
         self.s = session
+        self.mode = mode
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
@@ -244,11 +245,16 @@ class WireSink(Executor):
         # last await before a line is posted.
         self.stopping = lambda: False
 
+    @property
+    def effective_mode(self):
+        return self.mode or self.s.mode
+
     async def execute(self, cmd, frame):
         s = self.s
-        if self.scripted and not s.scripted_ok(s.mode):
+        mode = self.effective_mode
+        if self.scripted and not s.scripted_ok(mode):
             return ExecResult(cmd, error="dry_run_only")
-        if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
+        if mode == "guide" and cmd.verb not in GUIDE_VERBS:
             # The brain refuses these first; this holds even if a caller skips it.
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
@@ -261,7 +267,7 @@ class WireSink(Executor):
             if cmd.verb == "scroll" and res.error is None:
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
-        s.validate_mode(s.mode)
+        s.validate_mode(mode)
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
@@ -271,7 +277,7 @@ class WireSink(Executor):
             line=cmd.raw,
             seq=frame.seq,
             frame_seq=frame.seq,
-            mode=s.mode,
+            mode=mode,
         )
         if point := target(cmd, frame):
             item["target"] = point
@@ -312,7 +318,7 @@ class WireSink(Executor):
                     acked_t=acked,
                 )
             )
-        if cmd.verb == "copy" and s.mode != "dry-run" and not self.clipboard_said:
+        if cmd.verb == "copy" and mode != "dry-run" and not self.clipboard_said:
             # The picture replaced whatever the user had copied: say so, once per task.
             self.clipboard_said = True
             await s.emit("say", text=CLIPBOARD_NOTICE)
@@ -324,7 +330,7 @@ class WireSink(Executor):
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
-        if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
+        if cmd.verb == "open" and mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
                 result.opened_app = display
@@ -525,7 +531,8 @@ class SessionBrain(Brain):
         # Where the line will act, so the overlay can fly there while the gate
         # decides (feedback only: nothing is posted before the gate allows it,
         # and a denied or stopped line never reaches the client).
-        preview = target(cmd, frame) if cmd.verb in MUTATING and cmd.verb != "copy" and s.mode != "guide" else None
+        mode = self.executor.effective_mode
+        preview = target(cmd, frame) if cmd.verb in MUTATING and cmd.verb != "copy" and mode != "guide" else None
         cmd_id = s.cmd_id
         if preview:
             await s.emit("computer.safety.started", cmd_id=cmd_id, target=preview, frame_seq=frame.seq)
@@ -562,7 +569,7 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+            elif (hint := recoverable(error, mode)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
@@ -664,5 +671,11 @@ class SessionBrain(Brain):
             return
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
-        item = dict(cmd_id=s.cmd_id, line="release mouse", seq=frame.seq, frame_seq=frame.seq, mode=s.mode)
+        item = dict(
+            cmd_id=s.cmd_id,
+            line="release mouse",
+            seq=frame.seq,
+            frame_seq=frame.seq,
+            mode=self.executor.effective_mode,
+        )
         await s.emit("computer.commands", cmds=[item])

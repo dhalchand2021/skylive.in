@@ -900,10 +900,11 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
+    def brain(self, provider=None, decider=None, planning=False, model=None, mode=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
+        task_mode = mode or self.mode
         if model is None:
             decision = get_decider(decider or cfg.decider, cfg)
         else:
@@ -911,9 +912,9 @@ class Session:
                 decision = get_decider(decider or cfg.decider, cfg)
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
-        sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
+        sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider), mode=task_mode)
         sink.held.keys = list(self.state.get("held", []))
-        guide = self.mode == "guide"
+        guide = task_mode == "guide"
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,
@@ -921,7 +922,7 @@ class Session:
             executor=sink,
             clock=self.clock,
             tasks=self.tasks,
-            gate=WireGate(self, decision),
+            gate=WireGate(self, decision, mode=task_mode),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
@@ -929,8 +930,8 @@ class Session:
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
             config=BrainConfig(
-                dry_run=self.mode == "dry-run",
-                max_turns=cfg.turns_for(self.mode),
+                dry_run=task_mode == "dry-run",
+                max_turns=cfg.turns_for(task_mode),
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
@@ -940,8 +941,8 @@ class Session:
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
-                background=self.mode == "background",
-                private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
+                background=task_mode == "background",
+                private_drive=task_mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
@@ -951,10 +952,11 @@ class Session:
                 reasoning_effort_high=getattr(cfg, "reasoning_effort_high", "medium"),
             ),
         )
+        b.task_mode = task_mode
         if (
             planning
             and not self.local
-            and self.mode == "background"
+            and task_mode == "background"
             and resolve_platform(self.platform) in ("macos", "windows")
         ):
             b.hints.append(background_hint(self.platform))
@@ -971,7 +973,7 @@ class Session:
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
-        if planning and not guide and (earlier := self.history):
+        if planning and not guide and (earlier := self.history_for(task_mode)):
             hint = history_hint(earlier)
             b.hints.append(hint)
             b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log
@@ -982,24 +984,34 @@ class Session:
             )
         return b
 
+    def history_for(self, mode):
+        """(request, result, from_user) of earlier tasks for `mode` without
+        clobbering the session's own mode history during a one-off task (#2268)."""
+        now = self.clock.now()
+        if not self.memory:
+            self._history.clear()
+        if mode == self.mode:
+            self._history = [h for h in self._history if h[1] == self.mode and now - h[0] <= HISTORY_TTL_S]
+            return [(q, a, user) for _, _, q, a, user in self._history]
+        return [(q, a, user) for ts, m, q, a, user in self._history if m == mode and now - ts <= HISTORY_TTL_S]
+
     @property
     def history(self):
         """(request, result, from_user) of earlier tasks that still count:
         none with Memory off, none from another mode, none older than
         HISTORY_TTL_S. Whatever no longer counts is dropped for good."""
-        now = self.clock.now()
-        if not self.memory:
-            self._history.clear()
-        self._history = [h for h in self._history if h[1] == self.mode and now - h[0] <= HISTORY_TTL_S]
-        return [(q, a, user) for _, _, q, a, user in self._history]
+        return self.history_for(self.mode)
 
-    def remember(self, t, outcome):
+    def remember(self, t, outcome, mode=None):
         """Keep a finished acting task for follow-ups, only while Memory is on."""
         if not self.memory:
             self._history.clear()
             return
+        task_mode = mode or self.mode
+        if task_mode != self.mode:
+            return  # one-off per-task override does not overwrite session history
         _ = self.history  # expire first
-        self._history.append((self.clock.now(), self.mode, t.title[:300], outcome[:400], t.id in self.user_tasks))
+        self._history.append((self.clock.now(), task_mode, t.title[:300], outcome[:400], t.id in self.user_tasks))
         del self._history[:-TASK_HISTORY]
 
     def turn_busy(self):
@@ -1026,13 +1038,12 @@ class Session:
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
-        self.validate_mode(mode or self.mode)
+        task_mode = mode or self.mode
+        self.validate_mode(task_mode)
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
-            if routine and (
-                not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
-            ):
+            if routine and (not self.private_capture or routine.target != self.target_app or task_mode == "guide"):
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
@@ -1046,22 +1057,18 @@ class Session:
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider, user=user)
+                return self.start_instant(text, intent, task_mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
-        if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
+        if scripted(provider or self.cfg.provider) and not self.scripted_ok(task_mode):
             raise DryRunOnly()
-        previous = self.mode
-        self.mode = mode or self.mode
-        try:
-            b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
-        except Exception:
-            self.mode = previous
-            raise
+        # Keep self.mode as the user's session mode only; pass task_mode down
+        # to the task's brain and executor (#2268 candidate 2).
+        b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None, mode=task_mode)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
+            self.telemetry.event("task_start", task_id=t.id, mode=task_mode)
         if user:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
@@ -1120,7 +1127,8 @@ class Session:
                             if self.guard_tripped() or self.stopping:
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
-                            b = self.planning = self.brain(planning=True)
+                            task_mode = getattr(b, "task_mode", self.mode)
+                            b = self.planning = self.brain(planning=True, mode=task_mode)
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)
@@ -1139,7 +1147,7 @@ class Session:
                         if outcome != result.status
                         else f"not finished ({result.status})"
                     )
-                self.remember(t, outcome)
+                self.remember(t, outcome, mode=getattr(b, "task_mode", self.mode))
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
@@ -1195,15 +1203,16 @@ class Session:
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
-        self.mode = mode or self.mode
+        task_mode = mode or self.mode
+        self.validate_mode(task_mode)
         t = self.tasks.add(text, activate=True)
         if user:
             self.user_tasks.add(t.id)
         if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
+            self.telemetry.event("task_start", task_id=t.id, mode=task_mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, mode=task_mode))
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -1213,7 +1222,7 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None):
+    async def run_instant(self, t, intent, decider=None, mode=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
@@ -1221,7 +1230,7 @@ class Session:
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
-                b = self.brain(decider=decider, model=NoModel())
+                b = self.brain(decider=decider, model=NoModel(), mode=mode)
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
