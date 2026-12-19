@@ -167,9 +167,11 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   check and speech-to-text use a hosted model only when you named one
   (`decider` / `stt` in the brain's config file, `FREEFALL_DECIDER` /
   `FREEFALL_STT`, or `--decider` / `--stt` to `freefall-brain.cmd`).
-  Otherwise the safety check is the offline `local` checker and push to talk
-  is off, even with `OPENAI_API_KEY` set, and the brain prints a `note:`
-  saying so (public #1250). Every run then prints which hosted services the
+  Otherwise the safety check is the offline `local` checker, even with
+  `OPENAI_API_KEY` set. Push to talk uses a speech model downloaded on this
+  computer (`freefall speech-model install parakeet:v3`), with Live mode off
+  while it does, or is off when none is downloaded. The brain prints a
+  `note:` saying which (public #1250, #2321). Every run then prints which hosted services the
   brain sends the screen, text or audio to, from its `session.created`, for
   example `hosted services the brain sends screen, text or audio to:
   Anthropic (planner)`. A self-hosted server is named when its
