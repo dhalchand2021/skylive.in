@@ -229,6 +229,22 @@ def test_local_stt_url_must_be_loopback():
     assert any("refused" in n for n in serve_notes(cfg))
 
 
+def test_local_stt_url_errors_never_echo_credentials():
+    secret = "s3cr3t-whisper-token"
+    for bad in (
+        f"http://user:{secret}@127.0.0.1:8178/v1",
+        f"ftp://user:{secret}@127.0.0.1:8178/v1",
+        f"http://user:{secret}@127.0.0.1:notaport/v1",
+        f"http://user:{secret}@192.168.1.20:8178/v1",
+        f"ftp://127.0.0.1:8178/v1?api_key={secret}",
+        f"http://127.0.0.1:notaport/v1?token={secret}",
+    ):
+        with pytest.raises(LocalURLError) as info:
+            loopback_url(bad)
+        assert secret not in str(info.value), bad
+        assert info.value.__cause__ is None, bad
+
+
 def test_cleartext_override_never_lets_local_stt_leave_the_mac(monkeypatch):
     """FREEFALL_ALLOW_CLEARTEXT_BASE_URL relaxes the general provider URL
     check; voice that stays on this Mac keeps its own loopback-only rule."""
