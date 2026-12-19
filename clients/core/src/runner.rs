@@ -89,7 +89,6 @@ pub const FAKE_TARGET: TargetBinding = TargetBinding {
     pid: 4242,
     start_time: 1,
 };
-const TASK_TIMEOUT: &str = "timed out before the task ended";
 /// Brain errors that refuse the request itself: the model has no key, or a
 /// scripted demo model was asked to act outside dry-run.
 const REFUSED_REQUEST: [&str; 2] = ["missing_key", "dry_run_only"];
@@ -207,7 +206,7 @@ pub fn run_with_output(
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
     if a.text.is_some() && a.seconds == 0 {
-        return Err(TASK_TIMEOUT.into());
+        return Err("no task submitted: --seconds must be positive with --text".into());
     }
     let mut cfg = ClientConfig::new(client_name);
     // A brain this launch started proves its token before anything is sent
@@ -367,7 +366,10 @@ fn wait_for_task<T: Transport>(
             last_frame = elapsed();
         }
     }
-    Err(TASK_TIMEOUT.into())
+    Err(format!(
+        "timed out before the task ended (client limit: {}s). To wait longer, increase --seconds on the client",
+        budget.as_secs()
+    ))
 }
 
 #[cfg(test)]
@@ -746,7 +748,15 @@ mod tests {
         };
         check(&["done"], u64::MAX, Ok(()), 1);
         check(&["stopped"], 2, Err("task stopped".into()), 1);
-        check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
+        check(
+            &["active"],
+            1,
+            Err(
+                "timed out before the task ended (client limit: 1s). To wait longer, increase --seconds on the client"
+                    .into(),
+            ),
+            1,
+        );
         check(&["active", "done"], 2, Ok(()), 2);
     }
 

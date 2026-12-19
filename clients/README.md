@@ -36,6 +36,12 @@ the bound app), guide (explain, point and draw; the client refuses every
 acting command itself) and drive (needs the app's consent flow, so the
 headless binaries refuse it).
 
+With `--text`, the Windows and Linux clients wait up to 30 seconds for the
+task by default. A local vision model can take longer to read the first
+frame. Set `--seconds 120` on the client to allow two minutes for the task.
+This is separate from the brain's model request timeout. A client timeout
+does not tell you which actions already ran. Check before repeating a task.
+
 ## Linux client
 
 ```

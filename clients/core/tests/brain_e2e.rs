@@ -142,7 +142,10 @@ fn runner_distinguishes_a_connection_check_from_an_unfinished_request() {
     args.seconds = 0;
     assert!(request(&args).is_ok());
     args.text = Some("show me a dry run".into());
-    assert_eq!(request(&args).unwrap_err(), "timed out before the task ended");
+    assert_eq!(
+        request(&args).unwrap_err(),
+        "no task submitted: --seconds must be positive with --text"
+    );
 
     // A typed click has no pointer. The brain stops this instant task before it can act.
     args.text = Some("click".into());
