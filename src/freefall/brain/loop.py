@@ -113,10 +113,12 @@ BACKGROUND_OPENED = (
 # Told when an inspect asks for the box of the last inspect and the box still
 # shows the same picture. A local model sent the same inspect for ten turns
 # instead of clicking the link it had already found.
+# It names no image and no command: which image carries the coordinates and
+# which commands a mode allows (Guide never clicks) are said elsewhere.
 INSPECT_REPEATED = (
     "inspect {box} shows the same picture as your last inspect of this region: nothing changed there, and "
-    "another inspect of it will show nothing new. Do not inspect it again. Act now on what you already saw, "
-    "with coordinates from image 1 (for example click X Y), or write done."
+    "another inspect of it will show nothing new. Do not inspect it again. Use what you already saw to take "
+    "the next step this mode allows, or say what is still unclear."
 )
 # Mean grey-level difference (0-255, on a 32 x 32 thumbnail) under which two
 # zooms of one box count as the same picture.
@@ -533,7 +535,7 @@ class Brain:
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
         # Repeated-inspect guard: the last inspected box, a thumbnail of what
         # it showed, and how many times in a row it came back unchanged.
-        self._last_inspect: tuple[tuple[int, int, int, int], bytes] | None = None
+        self._last_inspect: tuple[tuple, bytes] | None = None
         self._inspect_streak = 0
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
@@ -1664,7 +1666,7 @@ class Brain:
         try:
             img = Image.open(BytesIO(frame.jpeg))
             crop = img.crop(box)
-            if self._same_inspect(box, crop):
+            if self._same_inspect(box, crop, frame):
                 # A planner that cannot decide asks for the same zoom until the
                 # turn limit. Say that it shows nothing new; from the second
                 # repeat send no picture, so the turn stops looking the same.
@@ -1695,12 +1697,18 @@ class Brain:
             if chain:
                 self.feedback.append(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
 
-    def _same_inspect(self, box: tuple[int, int, int, int], crop: Any) -> bool:
+    def _same_inspect(self, box: tuple[int, int, int, int], crop: Any, frame: Frame | None = None) -> bool:
         """Record this inspect; True when the last one asked for the same box
-        and the box still shows the same picture (JPEG noise aside)."""
+        of the same display and the box still shows the same picture (JPEG
+        noise aside). Another display, or a frame of another size, is another
+        place even when its pixels match: its first inspect is a new zoom."""
+        where: tuple = (box,)
+        if frame is not None:
+            shown = frame.display.display_id if frame.display is not None else frame.meta.get("display")
+            where = (box, shown, frame.width, frame.height)
         thumb = crop.convert("L").resize((32, 32)).tobytes()
-        last, self._last_inspect = self._last_inspect, (box, thumb)
-        if last is None or last[0] != box:
+        last, self._last_inspect = self._last_inspect, (where, thumb)
+        if last is None or last[0] != where:
             return False
         return sum(abs(a - b) for a, b in zip(last[1], thumb)) / len(thumb) < INSPECT_SAME_DIFF
 
