@@ -13,6 +13,91 @@ use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 
 use crate::keys::{self, Vk};
+use crate::winlist;
+
+/// Opt-in env var (`1`, `true`, `yes`, `on`) that makes Background mode refuse
+/// input to recognized terminal apps unless the target is frontmost with an
+/// on-screen window (#2234). Focus is never stolen.
+pub const GUARD_TERMINALS_ENV: &str = "FREEFALL_BG_GUARD_TERMINALS";
+
+/// Opt-in comma-separated executable names (with or without `.exe`) that
+/// Background mode refuses input to unless frontmost with an on-screen window
+/// (#2234).
+pub const GUARD_APPS_ENV: &str = "FREEFALL_BG_GUARD_APPS";
+
+/// Recognized Windows terminal and console host executables for
+/// [`GUARD_TERMINALS_ENV`].
+pub const TERMINAL_EXES: [&str; 10] = [
+    "WindowsTerminal",
+    "conhost",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "OpenConsole",
+    "alacritty",
+    "wezterm-gui",
+    "mintty",
+    "kitty",
+];
+
+/// Returns true when an env value enables [`GUARD_TERMINALS_ENV`].
+pub fn parse_guard_flag(raw: Option<&str>) -> bool {
+    raw.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
+/// Parses comma-separated executable names from [`GUARD_APPS_ENV`].
+pub fn parse_guard_apps(raw: Option<&str>) -> Vec<String> {
+    raw.map(|s| {
+        s.split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Returns whether `image_path` matches a guarded terminal (when enabled) or a
+/// user-specified executable name.
+pub fn is_guarded_app(image_path: &str, guard_terminals: bool, extra_apps: &[String]) -> bool {
+    (guard_terminals && TERMINAL_EXES.iter().any(|t| winlist::exe_matches(image_path, t)))
+        || extra_apps.iter().any(|a| winlist::exe_matches(image_path, a))
+}
+
+/// Checks whether Background mode may post to a target without stealing focus
+/// (#2234). Unguarded apps always pass; guarded apps must be both frontmost
+/// and have an on-screen window.
+pub fn guard_frontmost_visible(guarded: bool, is_frontmost: bool, has_on_screen_window: bool) -> Result<(), String> {
+    if !guarded || (is_frontmost && has_on_screen_window) {
+        return Ok(());
+    }
+    Err(
+        "off_target_window: guarded app is not frontmost with an on-screen window; \
+         bring it to the front to allow input"
+            .into(),
+    )
+}
+
+/// Runs `post_one` over `msgs`, checking the frontmost+visible guard before
+/// every non-sleep message when `guarded` is true.
+pub fn post_with_guard<F>(
+    msgs: &[Msg],
+    guarded: bool,
+    mut check: impl FnMut() -> (bool, bool),
+    mut post_one: F,
+) -> Result<(), String>
+where
+    F: FnMut(&Msg) -> Result<(), String>,
+{
+    for m in msgs {
+        if guarded && !matches!(m, Msg::Sleep { .. }) {
+            let (frontmost, on_screen) = check();
+            guard_frontmost_visible(true, frontmost, on_screen)?;
+        }
+        post_one(m)?;
+    }
+    Ok(())
+}
 
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
@@ -303,5 +388,92 @@ mod tests {
                 Msg::Char { unit: b'c' as u16 },
             ]
         );
+    }
+
+    #[test]
+    fn guard_config_matches_terminals_and_custom_apps() {
+        assert!(parse_guard_flag(Some("1")));
+        assert!(parse_guard_flag(Some(" True ")));
+        assert!(parse_guard_flag(Some("yes")));
+        assert!(parse_guard_flag(Some("on")));
+        assert!(!parse_guard_flag(None));
+        assert!(!parse_guard_flag(Some("0")));
+        assert!(!parse_guard_flag(Some("false")));
+
+        let extra = parse_guard_apps(Some(" Code.exe, , customterm "));
+        assert_eq!(extra, vec!["Code.exe", "customterm"]);
+        assert!(is_guarded_app(r"C:\Windows\System32\cmd.exe", true, &[]));
+        assert!(is_guarded_app(r"C:\Program Files\PowerShell\7\pwsh.exe", true, &[]));
+        assert!(!is_guarded_app(r"C:\Windows\System32\cmd.exe", false, &[]));
+        assert!(is_guarded_app(r"C:\Apps\Code.exe", false, &extra));
+        assert!(is_guarded_app(r"D:\bin\CUSTOMTERM.EXE", false, &extra));
+        assert!(!is_guarded_app(r"C:\Windows\System32\notepad.exe", true, &extra));
+    }
+
+    #[test]
+    fn post_with_guard_refuses_when_not_frontmost_or_hidden() {
+        let msgs = [Msg::Char { unit: b'a' as u16 }, Msg::Char { unit: b'b' as u16 }];
+
+        // Not visible/frontmost at the first check: posts 0 messages.
+        let mut posted = 0usize;
+        let err = post_with_guard(
+            &msgs,
+            true,
+            || (false, true),
+            |_| {
+                posted += 1;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.starts_with("off_target_window"));
+        assert_eq!(posted, 0);
+
+        // True then false: posts 1 message, then refuses the second.
+        let mut checks = [true, false].into_iter();
+        let mut posted = 0usize;
+        let err = post_with_guard(
+            &msgs,
+            true,
+            || {
+                let ok = checks.next().unwrap_or(false);
+                (ok, ok)
+            },
+            |_| {
+                posted += 1;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.starts_with("off_target_window"));
+        assert_eq!(posted, 1);
+
+        // True twice: posts both messages.
+        let mut posted = 0usize;
+        post_with_guard(
+            &msgs,
+            true,
+            || (true, true),
+            |_| {
+                posted += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(posted, 2);
+
+        // Unguarded: never checks and posts both.
+        let mut posted = 0usize;
+        post_with_guard(
+            &msgs,
+            false,
+            || panic!("unguarded must not check"),
+            |_| {
+                posted += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(posted, 2);
     }
 }

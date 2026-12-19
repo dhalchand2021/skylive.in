@@ -85,9 +85,20 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
 
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
+    let guard_terminals = background::parse_guard_flag(std::env::var(background::GUARD_TERMINALS_ENV).ok().as_deref());
+    let guard_apps = background::parse_guard_apps(std::env::var(background::GUARD_APPS_ENV).ok().as_deref());
+    let guarded = (guard_terminals || !guard_apps.is_empty())
+        && probe::image_path(target.pid).is_some_and(|p| background::is_guarded_app(&p, guard_terminals, &guard_apps));
     let mut focus: Option<HWND> = None;
-    for m in msgs {
-        match m {
+    let check_guard = || {
+        // SAFETY: plain read of the foreground window.
+        let front = unsafe { GetForegroundWindow() };
+        let is_front = owned_by(front, target);
+        let visible = probe::windows().iter().any(|(_, w)| w.owner == target && w.on_screen);
+        (is_front, visible)
+    };
+    background::post_with_guard(&msgs, guarded, check_guard, |m| {
+        match *m {
             Msg::Mouse { msg, x, y, wparam } => {
                 let screen = POINT {
                     x: x.floor() as i32,
@@ -141,7 +152,8 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
             }
             Msg::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
         }
-    }
+        Ok(())
+    })?;
     Ok("pid-events")
 }
 
