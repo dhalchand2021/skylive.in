@@ -83,9 +83,12 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
 #[cfg(test)]
 mod tests {
     use super::initialize_com;
-    use windows::Win32::System::Com::{APTTYPE, APTTYPE_MTA, APTTYPEQUALIFIER, CoGetApartmentType};
+    use windows::Win32::System::Com::{
+        APTTYPE, APTTYPE_MTA, APTTYPEQUALIFIER, APTTYPEQUALIFIER_IMPLICIT_MTA, APTTYPEQUALIFIER_NONE,
+        CoGetApartmentType,
+    };
 
-    fn current_apartment() -> windows::core::Result<i32> {
+    fn current_apartment() -> windows::core::Result<(i32, i32)> {
         let mut apartment_type = APTTYPE(0);
         let mut qualifier = APTTYPEQUALIFIER(0);
 
@@ -93,34 +96,49 @@ mod tests {
         unsafe {
             CoGetApartmentType(&mut apartment_type, &mut qualifier)?;
         }
-        Ok(apartment_type.0)
+
+        Ok((apartment_type.0, qualifier.0))
+    }
+
+    fn assert_uninitialized_or_implicit_mta() {
+        match current_apartment() {
+            Err(error) => assert_eq!(
+                error.code(),
+                windows::core::HRESULT(0x800401F0u32 as i32),
+                "unexpected error querying COM apartment"
+            ),
+            Ok(state) => assert_eq!(
+                state,
+                (APTTYPE_MTA.0, APTTYPEQUALIFIER_IMPLICIT_MTA.0),
+                "expected an implicit MTA"
+            ),
+        }
     }
 
     #[test]
     fn com_apartment_guards_balance_nested_initialization() {
+        let _other = initialize_com().expect("parent COM initialization");
+
         std::thread::spawn(|| {
-            assert!(
-                current_apartment().is_err(),
-                "a fresh thread should not have initialized COM"
-            );
+            assert_uninitialized_or_implicit_mta();
 
             let first = initialize_com().expect("first COM initialization");
-            assert_eq!(current_apartment().expect("COM should be initialized"), APTTYPE_MTA.0);
 
-            // A second initialization on the same MTA thread returns S_FALSE.
+            assert_eq!(
+                current_apartment().expect("COM should be initialized"),
+                (APTTYPE_MTA.0, APTTYPEQUALIFIER_NONE.0)
+            );
+
             let second = initialize_com().expect("nested COM initialization");
             drop(second);
 
             assert_eq!(
                 current_apartment().expect("first guard should keep COM initialized"),
-                APTTYPE_MTA.0
+                (APTTYPE_MTA.0, APTTYPEQUALIFIER_NONE.0)
             );
 
             drop(first);
-            assert!(
-                current_apartment().is_err(),
-                "dropping the final guard should uninitialize COM"
-            );
+            assert_uninitialized_or_implicit_mta();
         })
         .join()
         .expect("COM lifecycle test thread panicked");
