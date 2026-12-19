@@ -105,10 +105,17 @@ class Lane:
             last = self.cursor
             if last is None or abs(last[0] - x) + abs(last[1] - y) >= MOVE_MIN_PX:
                 out.append(f"move {x} {y}")
-                # Only a sent move changes where the pointer really is; a
-                # dropped step must stay measured from the last one sent.
+                # A dropped step must stay measured from the last point the
+                # pointer was actually sent to.
                 self.cursor = (x, y)
-        else:
+        if g.kind != "move":
+            # A click, a double, a right click and a scroll all position the
+            # pointer before acting ("Mouse down/up and scroll act at the
+            # cursor: position it first", act/windows.py; QuartzBackend
+            # matches), so they move it as surely as a `move` does. Recording
+            # only moves left the lane believing the pointer was still where it
+            # last moved to, and the next small move was dropped as
+            # unnecessary while the pointer sat on whatever was clicked.
             self.cursor = (x, y)
         self.sent.extend(out)
         return out
