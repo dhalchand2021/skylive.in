@@ -1796,6 +1796,15 @@ class Brain:
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
+        if self.provider.name.startswith("gemini:"):
+            prompt += (
+                "\n\nGemini formatting reminder:\n"
+                "- Emit exactly one command per physical line.\n"
+                "- Never put an actual newline inside a quoted command argument. "
+                "Use the literal two-character escape \\n for line breaks in answer text.\n"
+                '- Keep the complete answer in one answer "..." command, '
+                'then put done "..." on its own line.\n'
+            )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
