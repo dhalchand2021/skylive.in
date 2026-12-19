@@ -1,6 +1,6 @@
 # Connect a local agent to Freefall
 
-Freefall offers [nine MCP tools](README.md#use-it-from-other-agents-mcp). Each client controls which ones its model can call directly. Commands go through Freefall's safety gate. Drive requires consent in the app. A dry run can still capture the screen, so only connect clients you trust. Use the checks below to verify discovery without calling a tool.
+Check the [MCP tool list](README.md#use-it-from-other-agents-mcp) for the version of Freefall running the server. Freefall v0.3.0 lists nine tools. Each client controls which ones its model can call directly. Commands go through Freefall's safety gate. Drive requires consent in the app. A dry run can still capture the screen, so only connect clients you trust. Use the checks below to verify discovery without calling a tool.
 
 **Mac sessions.** If it's safe to share your task list with the agent, look for a distinctive task in both the app and `freefall_tasks`. An empty list is inconclusive. A match helps identify the session. The modes available to that session depend on how the app connected. A session opened in Background offers Dry-run and Background, so Drive can report `mode unavailable on this client` even with **Allow Drive mode** on.
 
@@ -188,7 +188,7 @@ For HTTP, start a fresh VS Code process from the shell where you exported `FREEF
 }
 ```
 
-Run **MCP: List Servers** in the Command Palette, choose **freefall**, then **Start Server** if stopped. Open **Show Configuration** from the same server menu and look for **9 tools**. We saw **Running** even with a wrong token, while the server returned HTTP 401 and the tool count was absent. Both examples passed discovery without a tool call or a signed-in Copilot session.
+Run **MCP: List Servers** in the Command Palette, choose **freefall**, then **Start Server** if stopped. Open **Show Configuration** from the same server menu and check the tool count. In our tests **9 tools** appeared on a successful connection. With a wrong token, VS Code still showed **Running**, but the server returned HTTP 401 and the tool count was absent. Both examples passed discovery without a tool call or a signed-in Copilot session.
 
 ## Qwen Code 0.30.6
 
@@ -238,7 +238,7 @@ Edit [`~/.kimi-code/mcp.json`](https://moonshotai.github.io/kimi-code/en/customi
 }
 ```
 
-Run `/mcp` at the Kimi Code prompt. Look for **freefall**, **connected**, the chosen transport and **9 tools**. This check worked before signing in or starting a model session. An empty or missing variable produced a local error. A wrong token reached Freefall and returned HTTP 401. In all three cases the panel showed **failed** and **0 tools**.
+Run `/mcp` at the Kimi Code prompt. Look for **freefall**, **connected**, the chosen transport and the tool count. We saw **9 tools** before signing in or starting a model session. An empty or missing variable produced a local error. A wrong token reached Freefall and returned HTTP 401. In all three cases the panel showed **failed** and **0 tools**.
 
 ## GitHub Copilot CLI 1.0.129
 
@@ -267,4 +267,4 @@ Edit [`~/.copilot/mcp-config.json`](https://docs.github.com/en/copilot/how-tos/c
 
 Use a Copilot CLI setup that can already open an interactive session. In a folder you trust, start `COPILOT_MCP_TOOL_CACHE=false copilot` for a [fresh tool list](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#tool-snapshot-caching). Keep Manual Approval on.
 
-Enter `/mcp get freefall` at the interactive prompt and look for all nine tool names. A missing, empty or incorrect HTTP token produced `requires authentication`. The shell commands `copilot mcp list` and `copilot mcp get freefall` showed the configuration without contacting Freefall in our checks.
+Enter `/mcp get freefall` at the interactive prompt and compare the names with the server's tool list. We saw all nine names. A missing, empty or incorrect HTTP token produced `requires authentication`. The shell commands `copilot mcp list` and `copilot mcp get freefall` showed the configuration without contacting Freefall in our checks.
