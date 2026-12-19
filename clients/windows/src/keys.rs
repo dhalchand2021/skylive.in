@@ -175,18 +175,67 @@ pub fn typed(text: &str) -> Vec<Typed> {
     out
 }
 
-/// Drive mode's pause between typed characters, in milliseconds (public
+/// Minimum and default pause between typed characters, in milliseconds (public
 /// #939). One `SendInput` burst of KEYEVENTF_UNICODE records dropped and
 /// repeated characters in Windows 11 Notepad while SendInput accepted every
 /// record (a classic EDIT control took the same burst exactly). On the
 /// reporter's machine, 1 character per call with a ~15 ms pause was exact in
 /// 30 of 30 runs (and 9 of 9 on `main`), 8-character batches in 14 of 30,
 /// one batch in 3 of 10, and squeezing long lines down to 6 ms corrupted 1
-/// of 3 2,000-character runs (1,993/2,000 chars, edit distance 10). Keep the
-/// full 15 ms pause at every length. The brain refuses a Windows Drive `type`
+/// of 3 2,000-character runs (1,993/2,000 chars, edit distance 10). Keep at
+/// least 15 ms at every length. The brain refuses a Windows Drive `type`
 /// line over 1,000 characters (`WINDOWS_DRIVE_TYPE_CHARS` in `dispatch.py`), so
-/// a line takes at most about 15 s, inside its 30 s wait for the command.
+/// a line at the default gap takes at most about 15 s, inside its 30 s wait.
 pub const TYPE_GAP_MS: u64 = 15;
+
+/// Upper bound for an opt-in per-character typing delay (`TYPE_DELAY_ENV`).
+/// `dispatch.py` waits 30 s for a command reply and caps Windows Drive `type`
+/// lines at 1,000 characters, so delays above ~30 ms can time out max-length
+/// lines while still allowing slower, easier-to-interrupt typing on short ones.
+pub const MAX_TYPE_GAP_MS: u64 = 250;
+
+/// Environment variable that lets a user increase (never decrease) Drive's
+/// per-character typing pause, in milliseconds (#2231).
+pub const TYPE_DELAY_ENV: &str = "FREEFALL_TYPE_DELAY_MS";
+
+/// Environment variable for an opt-in cancellable pause before Drive types the
+/// first character of a batch, in milliseconds (#2231).
+pub const PRE_TYPE_PAUSE_ENV: &str = "FREEFALL_PRE_TYPE_PAUSE_MS";
+
+/// Upper bound on the opt-in pre-typing pause (5 s), keeping it well inside
+/// `dispatch.py`'s 30 s wait for a command reply.
+pub const MAX_PRE_TYPE_PAUSE_MS: u64 = 5_000;
+
+/// Slice size used when breaking up a pre-typing pause so `TypingWatch` stops
+/// promptly on user input, Esc, or a focus change.
+const PRE_TYPE_SLICE_MS: u64 = 50;
+
+/// Parses a per-character delay in milliseconds: defaults to [`TYPE_GAP_MS`],
+/// clamps values below [`TYPE_GAP_MS`] up (never weakens #939), and caps at
+/// [`MAX_TYPE_GAP_MS`].
+pub fn parse_type_gap_ms(raw: Option<&str>) -> u64 {
+    raw.and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|ms| ms.clamp(TYPE_GAP_MS, MAX_TYPE_GAP_MS))
+        .unwrap_or(TYPE_GAP_MS)
+}
+
+/// Parses an opt-in pre-typing pause in milliseconds: defaults to `0`, caps at
+/// [`MAX_PRE_TYPE_PAUSE_MS`].
+pub fn parse_pre_type_pause_ms(raw: Option<&str>) -> u64 {
+    raw.and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|ms| ms.min(MAX_PRE_TYPE_PAUSE_MS))
+        .unwrap_or(0)
+}
+
+/// Reads Drive's per-character typing delay from [`TYPE_DELAY_ENV`].
+pub fn type_gap_ms_from_env() -> u64 {
+    parse_type_gap_ms(std::env::var(TYPE_DELAY_ENV).ok().as_deref())
+}
+
+/// Reads Drive's opt-in pre-typing pause from [`PRE_TYPE_PAUSE_ENV`].
+pub fn pre_type_pause_ms_from_env() -> u64 {
+    parse_pre_type_pause_ms(std::env::var(PRE_TYPE_PAUSE_ENV).ok().as_deref())
+}
 
 /// Drive mode types one character per SendInput call, with [`TYPE_GAP_MS`]
 /// between characters: each `Unicode` event becomes one event per character
@@ -197,6 +246,17 @@ pub const TYPE_GAP_MS: u64 = 15;
 /// clusters of several characters (ZWJ emoji, flags, combining accents) do
 /// go out over several calls.
 pub fn pace_typing(events: &[PlannedEvent]) -> (Vec<PlannedEvent>, Vec<bool>) {
+    pace_typing_with(events, TYPE_GAP_MS, 0)
+}
+
+/// Like [`pace_typing`], with a clamped per-character delay
+/// (`TYPE_GAP_MS..=MAX_TYPE_GAP_MS`) and an optional cancellable pause
+/// (`0..=MAX_PRE_TYPE_PAUSE_MS`) before the first non-empty `Unicode` event.
+/// The pre-typing pause is split into slices of at most [`PRE_TYPE_SLICE_MS`]
+/// marked as typing pauses so `drive` checks `TypingWatch` during the wait.
+pub fn pace_typing_with(events: &[PlannedEvent], gap_ms: u64, pre_pause_ms: u64) -> (Vec<PlannedEvent>, Vec<bool>) {
+    let gap_ms = gap_ms.clamp(TYPE_GAP_MS, MAX_TYPE_GAP_MS);
+    let mut pre_pending = pre_pause_ms.min(MAX_PRE_TYPE_PAUSE_MS);
     let mut out = Vec::with_capacity(events.len());
     let mut gap = Vec::with_capacity(events.len());
     for e in events {
@@ -206,9 +266,18 @@ pub fn pace_typing(events: &[PlannedEvent]) -> (Vec<PlannedEvent>, Vec<bool>) {
             continue;
         };
         let text = text.replace("\r\n", "\n");
+        if text.is_empty() {
+            continue;
+        }
+        while pre_pending > 0 {
+            let slice = pre_pending.min(PRE_TYPE_SLICE_MS);
+            out.push(PlannedEvent::Sleep { ms: slice });
+            gap.push(true);
+            pre_pending -= slice;
+        }
         for (i, ch) in text.chars().enumerate() {
             if i > 0 {
-                out.push(PlannedEvent::Sleep { ms: TYPE_GAP_MS });
+                out.push(PlannedEvent::Sleep { ms: gap_ms });
                 gap.push(true);
             }
             out.push(PlannedEvent::Unicode { text: ch.to_string() });
@@ -381,7 +450,24 @@ pub fn drive(
     sleep: &mut dyn FnMut(u64),
     pause: &mut dyn FnMut(u64, &Held) -> Result<(), String>,
 ) -> Result<(), String> {
-    let (paced, gaps) = pace_typing(events);
+    drive_with(events, screen, layout, held, send, sleep, pause, TYPE_GAP_MS, 0)
+}
+
+/// Like [`drive`], with configurable clamped typing delay and opt-in
+/// cancellable pre-typing pause (`pace_typing_with`).
+#[allow(clippy::too_many_arguments)]
+pub fn drive_with(
+    events: &[PlannedEvent],
+    screen: VirtualScreen,
+    layout: &dyn Fn(char) -> Option<i16>,
+    held: &mut Held,
+    send: &mut dyn FnMut(&[Record]) -> usize,
+    sleep: &mut dyn FnMut(u64),
+    pause: &mut dyn FnMut(u64, &Held) -> Result<(), String>,
+    gap_ms: u64,
+    pre_pause_ms: u64,
+) -> Result<(), String> {
+    let (paced, gaps) = pace_typing_with(events, gap_ms, pre_pause_ms);
     let events = &paced[..];
     let per_event: Vec<Vec<Record>> = events
         .iter()
@@ -1446,5 +1532,102 @@ mod tests {
                 unit(b'c', KEYEVENTF_KEYUP),
             ]
         );
+    }
+
+    #[test]
+    fn typing_delay_env_parser_keeps_floor_and_caps() {
+        assert_eq!(parse_type_gap_ms(None), TYPE_GAP_MS);
+        assert_eq!(parse_type_gap_ms(Some("")), TYPE_GAP_MS);
+        assert_eq!(parse_type_gap_ms(Some("abc")), TYPE_GAP_MS);
+        assert_eq!(parse_type_gap_ms(Some("-5")), TYPE_GAP_MS);
+        assert_eq!(parse_type_gap_ms(Some("0")), TYPE_GAP_MS);
+        assert_eq!(parse_type_gap_ms(Some("6")), TYPE_GAP_MS);
+        assert_eq!(parse_type_gap_ms(Some("15")), 15);
+        assert_eq!(parse_type_gap_ms(Some(" 30 ")), 30);
+        assert_eq!(parse_type_gap_ms(Some("500")), MAX_TYPE_GAP_MS);
+
+        assert_eq!(parse_pre_type_pause_ms(None), 0);
+        assert_eq!(parse_pre_type_pause_ms(Some("")), 0);
+        assert_eq!(parse_pre_type_pause_ms(Some("bad")), 0);
+        assert_eq!(parse_pre_type_pause_ms(Some("-1")), 0);
+        assert_eq!(parse_pre_type_pause_ms(Some("0")), 0);
+        assert_eq!(parse_pre_type_pause_ms(Some(" 120 ")), 120);
+        assert_eq!(parse_pre_type_pause_ms(Some("99999")), MAX_PRE_TYPE_PAUSE_MS);
+    }
+
+    #[test]
+    fn pace_typing_with_clamps_gap_and_slices_pre_type_pause_before_first_char() {
+        let (paced, gaps) = pace_typing_with(&[PlannedEvent::Unicode { text: "ab".into() }], 1, 120);
+        assert_eq!(
+            paced,
+            vec![
+                PlannedEvent::Sleep { ms: 50 },
+                PlannedEvent::Sleep { ms: 50 },
+                PlannedEvent::Sleep { ms: 20 },
+                PlannedEvent::Unicode { text: "a".into() },
+                PlannedEvent::Sleep { ms: TYPE_GAP_MS },
+                PlannedEvent::Unicode { text: "b".into() },
+            ]
+        );
+        assert_eq!(gaps, vec![true, true, true, false, true, false]);
+
+        let (custom, custom_gaps) = pace_typing_with(
+            &[
+                PlannedEvent::Unicode { text: String::new() },
+                PlannedEvent::Unicode { text: "x".into() },
+                PlannedEvent::Unicode { text: "y".into() },
+            ],
+            30,
+            60,
+        );
+        assert_eq!(
+            custom,
+            vec![
+                PlannedEvent::Sleep { ms: 50 },
+                PlannedEvent::Sleep { ms: 10 },
+                PlannedEvent::Unicode { text: "x".into() },
+                PlannedEvent::Unicode { text: "y".into() },
+            ]
+        );
+        assert_eq!(custom_gaps, vec![true, true, false, false]);
+    }
+
+    #[test]
+    fn pre_type_pause_can_stop_a_single_character_before_sending() {
+        let mut held = Held::default();
+        held.apply(&PlannedEvent::KeyDown { key: "shift".into() });
+        let mut sent = 0usize;
+        let mut pauses = Vec::new();
+        let err = drive_with(
+            &[PlannedEvent::Unicode { text: "x".into() }],
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |b| {
+                // Only the release of held shift should ever be sent.
+                assert!(
+                    b.iter()
+                        .all(|r| matches!(r, Record::Key { flags, .. } if flags & KEYEVENTF_KEYUP != 0))
+                );
+                sent += b.len();
+                b.len()
+            },
+            &mut |_| panic!("pre-type pause slices go through pause"),
+            &mut |ms, _| {
+                pauses.push(ms);
+                if pauses.len() == 2 {
+                    Err("interrupted: Esc pressed during pre-type pause".into())
+                } else {
+                    Ok(())
+                }
+            },
+            30,
+            120,
+        )
+        .unwrap_err();
+        assert_eq!(pauses, vec![50, 50]);
+        assert_eq!(err, "interrupted: Esc pressed during pre-type pause");
+        assert!(held.names().is_empty());
+        assert_eq!(sent, 1, "only held shift keyup was sent, never 'x'");
     }
 }

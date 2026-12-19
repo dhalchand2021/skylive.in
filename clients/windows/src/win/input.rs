@@ -257,7 +257,7 @@ impl WinInput {
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
         let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
-        let driven = keys::drive(
+        let driven = keys::drive_with(
             events,
             screen,
             &layout_fn(layout),
@@ -268,6 +268,8 @@ impl WinInput {
                 std::thread::sleep(Duration::from_millis(ms));
                 watch.check(held)
             },
+            keys::type_gap_ms_from_env(),
+            keys::pre_type_pause_ms_from_env(),
         );
         self.held_layout.after_batch(&self.held, layout);
         driven?;
