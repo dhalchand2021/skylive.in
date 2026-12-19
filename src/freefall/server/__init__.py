@@ -1,5 +1,8 @@
 import asyncio
+import functools
+import hashlib
 import hmac
+import itertools
 import json
 import logging
 import os
@@ -38,16 +41,48 @@ def socket_path(port):
 # starts never inherit it; never logged, never written anywhere.
 OWNER_TOKEN_ENV = "FREEFALL_OWNER_TOKEN"
 
+# The token itself never crosses the socket. The app sends a fresh nonce and
+# HMAC(token, APP_ROLE + nonce); the brain answers HMAC(token, BRAIN_ROLE +
+# nonce) in session.created. Each side proves it holds the token, and the
+# two labels keep one side's proof from being replayed as the other's.
+OWNER_APP_ROLE = b"freefall owner app\n"
+OWNER_BRAIN_ROLE = b"freefall owner brain\n"
+
 
 def take_owner_token() -> str | None:
     token = os.environ.pop(OWNER_TOKEN_ENV, None)
     return token if token and len(token) >= 32 else None
 
 
+def owner_proof(token: str, role: bytes, nonce: str) -> str:
+    return hmac.new(token.encode(), role + nonce.encode(), hashlib.sha256).hexdigest()
+
+
+def _valid_nonce(nonce) -> bool:
+    return isinstance(nonce, str) and 32 <= len(nonce) <= 128 and nonce.isascii() and nonce.isalnum()
+
+
+# Task ids stay numeric and fit a JSON safe integer, but each brain process
+# starts in its own block: a random 35-bit prefix times the block size. A
+# reconnect keeps counting from the same Hub, while an id from before a brain
+# restart never names a newer task (public #1159). Hubs in one process get
+# successive blocks so their ids cannot collide either.
+_TASK_ID_BLOCK = 100_000
+_TASK_ID_PREFIX_BITS = 35  # max id ~3.4e15, below 2**53
+_PROCESS_TASK_BASE = secrets.randbelow(1 << _TASK_ID_PREFIX_BITS) * _TASK_ID_BLOCK
+_HUB_TASK_BLOCKS = itertools.count()
+
+
+def _task_id_start() -> int:
+    # +1: never 0, even when the random prefix is 0 (code reads a task id 0 as no task).
+    return _PROCESS_TASK_BASE + next(_HUB_TASK_BLOCKS) * _TASK_ID_BLOCK + 1
+
+
 class Hub:
     def __init__(self, cfg, owner_token=None):
         self.cfg = cfg
         self.sessions = set()
+fix-issue-1007-command-box-clipping
  fix-issue-1007-command-box-clipping
         self._active_control_handlers = set()
         self._is_shutting_down = False
@@ -56,21 +91,56 @@ class Hub:
         # that started the brain: it may set the user's settings (Drive,
         # confirmations, the Live provider). Every other session can only
         # make them stricter than the brain's own config.
-        self._owner_token = owner_token
 
-    def is_owner(self, data) -> bool:
-        presented = data.pop("owner_token", None)
+        # A session that proves this token in session.create is the app that
+        # started the brain: it may set the user's settings (Drive,
+        # confirmations, the Live provider). A brain started with a token
+        # serves that app only; a brain started by hand (no token) serves any
+        # local client, and those can only make settings stricter.
+main
+        self._owner_token = owner_token
+        # Task ids for every session of this brain: a reconnect starts a new
+        # session but never reuses an id, so an MCP client polling an id from
+        # before it gets "unknown task", not a newer task (public #1039). The
+        # starting block is per process, so a task id from before a brain
+        # restart cannot name a task of the new process either (public #1159).
+        self.task_ids = functools.partial(next, itertools.count(_task_id_start()))
+        self._nonces = set()  # owner nonces already used: a proof is good once
+        self._control_tasks: set[asyncio.Task] = set()  # control requests in flight
+
+    @property
+    def owner_only(self) -> bool:
+        return self._owner_token is not None
+
+    def owner_proof(self, data) -> str | None:
+        """The brain's answer when `data` proves the owner token, else None.
+        Pops the owner fields so nothing after this sees them."""
+        nonce = data.pop("owner_nonce", None)
+        presented = data.pop("owner_proof", None)
+        data.pop("owner_token", None)  # the old form: the raw token is no longer accepted
         token = self._owner_token
+fix-issue-1007-command-box-clipping
         if token is None or not isinstance(presented, str):
             return False
         return hmac.compare_digest(presented.encode(), token.encode())
+ main
+
+        if token is None or not _valid_nonce(nonce) or not isinstance(presented, str) or nonce in self._nonces:
+            return None
+        if not hmac.compare_digest(presented.encode(), owner_proof(token, OWNER_APP_ROLE, nonce).encode()):
+            return None
+        self._nonces.add(nonce)
+        return owner_proof(token, OWNER_BRAIN_ROLE, nonce)
+
+    def is_owner(self, data) -> bool:
+        return self.owner_proof(data) is not None
  main
 
     async def websocket(self, ws):
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
-        s = Session(self.cfg, ws)
+        s = Session(self.cfg, ws, task_ids=self.task_ids)
         try:
             async with asyncio.timeout(10):
                 raw = await ws.recv()
@@ -81,7 +151,14 @@ class Hub:
                 raise ValueError
             if first["type"] != "session.create":
                 raise ValueError
-            s.owner = self.is_owner(first["data"])  # pops the token before anything sees the data
+            proof = self.owner_proof(first["data"])  # pops the owner fields before anything sees the data
+            if proof is None and self.owner_only:
+                # The app's brain: another local process or user gets no
+                # session, so no planning on the user's keys and no notes.
+                await ws.close(1008, "this brain serves only the app that started it")
+                return
+            s.owner = proof is not None
+            s.owner_proof = proof
             await s.create(first["data"])
             self.sessions.add(s)
             async for msg in ws:
@@ -116,17 +193,28 @@ class Hub:
             await s.close()
 
     async def control(self, reader, writer, *, token=None):
+fix-issue-1007-command-box-clipping
         task = asyncio.current_task()
         self._active_control_handlers.add(task)
         try:
             if self._is_shutting_down:
                 return
 
+
+        # Tracked so a brain shutdown can cancel it (cancel_control).
+        task = asyncio.current_task()
+        self._control_tasks.add(task)
+        try:
+ main
             try:
                 async with asyncio.timeout(5):
                     line = await reader.readline()
                 req = json.loads(line)
+fix-issue-1007-command-box-clipping
                 if token is not None:
+
+                if token is not None:  # Windows loopback port: anyone local can connect
+main
                     presented = req.pop("token", None) if isinstance(req, dict) else None
                     if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
                         raise ValueError("unauthorized")
@@ -136,12 +224,16 @@ class Hub:
                     raise ValueError("connect only one app for MCP control")
                 else:
                     result = {"value": await next(iter(self.sessions)).call(**req)}
+fix-issue-1007-command-box-clipping
             except asyncio.CancelledError:
                 return
+
+ main
             except ValueError as exc:
                 result = {"error": str(exc)}
             except Exception:
                 result = {"error": "control request failed"}
+ fix-issue-1007-command-box-clipping
 
             try:
                 writer.write(json.dumps(result).encode() + b"\n")
@@ -150,11 +242,30 @@ class Hub:
                 pass
         finally:
             self._active_control_handlers.discard(task)
+
+            writer.write(json.dumps(result).encode() + b"\n")
+            await writer.drain()
+        finally:
+            # Also on cancellation, which propagates: nothing is answered then.
+            self._control_tasks.discard(task)
+ main
             writer.close()
             try:
                 await writer.wait_closed()
             except Exception:
                 pass
+
+    async def cancel_control(self) -> None:
+        """Brain shutdown: cancel the control requests still running and wait
+        for them to end. Without this, closing the control server waits for
+        each one (Python 3.12 waits for open connections), so a request that
+        waits on the app (observe before the first frame) held the shutdown
+        for seconds before the app sessions closed (public #974)."""
+        tasks = [t for t in self._control_tasks if t is not asyncio.current_task() and not t.done()]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 class _WindowsControl:
@@ -225,6 +336,7 @@ async def serve(host, port, cfg):
             control = await _start_windows_control(hub, path)
         else:
             control = await asyncio.start_unix_server(hub.control, path)
+ fix-issue-1007-command-box-clipping
 
         try:
             await asyncio.Future()
@@ -248,3 +360,11 @@ async def serve(host, port, cfg):
             else:
                 control.close()
                 await control.wait_closed()
+
+        async with control:
+            try:
+                await asyncio.Future()
+            finally:
+                # Before the control server closes: it would wait for them.
+                await hub.cancel_control()
+ main
