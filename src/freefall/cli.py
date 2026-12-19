@@ -1882,9 +1882,10 @@ def cmd_serve(args):
 
 
 def cmd_speech_model(args):
-    """Short lines Freefall.app reads. status: "unavailable" (wrong Python), or
-    "needs-runtime" if the local-stt extra is missing, then "<spec>
-    ready|missing" per model. install: "progress 0.42" lines, then "ready"
+    """Short lines Freefall.app reads. status: "unavailable" (no ONNX wheels),
+    or "needs-runtime" if the local-stt extra is missing, then "<spec>
+    ready|missing" per model. Native readiness is reported independently.
+    install: "progress 0.42" lines, then "ready"
     or "error <why>". The local-stt extra ships with the brain; nothing here
     installs Python packages."""
     import signal
@@ -1902,16 +1903,17 @@ def cmd_speech_model(args):
         return 0
     runtime = local_speech.runtime_available()
     if args.action == "status":
+        coreml_ready = local_speech.coreml_problem(verify=True) is None
         if not local_speech.python_supported():
             print("unavailable", flush=True)
-            print(local_speech.UNSUPPORTED, file=sys.stderr)
+            print(local_speech.ONNX_REQUIREMENTS if coreml_ready else local_speech.UNSUPPORTED, file=sys.stderr)
         else:
             if not runtime:
                 print("needs-runtime", flush=True)
             for spec in local_speech.MODELS:
                 print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
         # A separate, read-only cache. Never offer to install or remove it.
-        if local_speech.coreml_problem(verify=True) is None:
+        if coreml_ready:
             print(local_speech.COREML, "ready", flush=True)
         return 0
     # Cancel in the app is a SIGTERM: exit through the cleanup, which deletes

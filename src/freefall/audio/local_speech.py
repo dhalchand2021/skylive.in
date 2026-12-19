@@ -174,6 +174,7 @@ MODELS = {
 DEFAULT = "parakeet:v3"
 COREML = "parakeet:coreml"
 _COREML_HASHES = Path(__file__).with_name("parakeet_coreml.sha256")
+ONNX_REQUIREMENTS = "The ONNX fallback needs Python 3.12 or 3.13 and the local-stt extra."
 
 
 def is_local(spec: str) -> bool:
@@ -257,10 +258,17 @@ def coreml_problem(*, verify: bool = False) -> str | None:
     return None
 
 
+def _fallback_problem() -> str | None:
+    # A working native installation can use a Python without ONNX wheels.
+    # Don't advise deleting its virtual environment to enable fallback.
+    issue = problem(DEFAULT)
+    return ONNX_REQUIREMENTS if issue in (UNSUPPORTED, NO_RUNTIME) else issue
+
+
 def problem(spec: str) -> str | None:
     """Why this model cannot run now and what to do about it, or None."""
     if spec == COREML:
-        if (issue := coreml_problem()) and (fallback := problem(DEFAULT)):
+        if (issue := coreml_problem()) and (fallback := _fallback_problem()):
             return f"{issue} Local fallback unavailable. {fallback}"
         return None
     fix = f"Download it in Settings > Voice, or run: freefall speech-model install {spec}"
@@ -458,7 +466,7 @@ class _CoreMLModel:
 
         # Retry the whole recording, never a truncated clip. An unsupported
         # format leaves the worker available for the next short command.
-        if self.onnx is None and (why := problem(DEFAULT)):
+        if self.onnx is None and (why := _fallback_problem()):
             raise LocalSpeechError(f"{self.reason} Local fallback unavailable. {why}")
         try:
             if self.onnx is None:

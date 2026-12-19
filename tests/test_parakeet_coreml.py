@@ -154,6 +154,14 @@ def test_failure_without_local_fallback_gives_actionable_error(native):
     native.model.assert_not_called()
 
 
+def test_native_does_not_advise_deleting_a_working_python_when_onnx_lacks_wheels(native, monkeypatch):
+    monkeypatch.setattr(local_speech, "python_supported", lambda: False)
+    with pytest.raises(LocalSpeechError, match="ONNX fallback") as exc:
+        local_speech._run(COREML, PCM, 16_000)
+    assert "delete" not in str(exc.value)
+    assert local_speech._run(COREML, PCM, RATE) == "native"
+
+
 def test_worker_failure_is_reported_even_after_an_unsupported_clip(fallback, capsys):
     assert local_speech._run(COREML, PCM, 16_000) == "cpu"
     assert "24 kHz" in capsys.readouterr().err

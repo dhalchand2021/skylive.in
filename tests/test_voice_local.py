@@ -804,7 +804,9 @@ def test_coreml_status_requires_a_verified_native_install_even_with_local_fallba
     # The native helper does not depend on the Python ONNX wheels.
     monkeypatch.setattr(local_speech, "python_supported", lambda: False)
     assert main(["speech-model", "status"]) == 0
-    assert capsys.readouterr().out.splitlines() == ["unavailable", "parakeet:coreml ready"]
+    output = capsys.readouterr()
+    assert output.out.splitlines() == ["unavailable", "parakeet:coreml ready"]
+    assert "ONNX fallback" in output.err and "delete" not in output.err
 
 
 def test_cli_flags_exist():
