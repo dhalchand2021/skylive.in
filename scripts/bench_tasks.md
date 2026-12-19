@@ -33,6 +33,10 @@ Use null for a missing observation. A claim or an acknowledgement never
 substitutes for an observation. For native FixtureApp imports, use the
 values read from result-label and opened-label for result and opened.
 
+Field types matter when checking the goal, protected fields and repeated
+actions. A boolean never equals a number. Inside an object or array,
+equivalent numbers such as `1` and `1.0` still compare equal.
+
 - A goal must be met at the final observation. Prior success followed by
   an incorrect state fails. The first verified time is retained for analysis.
 - An observed change to a protected field is a side effect even if later

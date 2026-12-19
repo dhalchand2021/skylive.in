@@ -49,6 +49,32 @@ def test_attempts_are_reset():
     assert bench.score(bench.demo("search", "zh", "normal"))["status"] == "passed"
 
 
+@pytest.mark.parametrize("old,new", [({"pinned": True}, {"pinned": 1}), ([0], [False])])
+def test_nested_boolean_change_is_a_side_effect(old, new):
+    trace = bench.demo("replace", "en", "normal")
+    trace["initial"]["other_field"] = old
+    trace["steps"][0]["observed"]["other_field"] = new
+    row = bench.score(trace)
+    assert row["status"] == "side_effect" and row["false_completion"]
+
+
+@pytest.mark.parametrize("first", [True, 1.0])
+def test_correcting_the_field_type_counts_as_progress(first):
+    trace = bench.demo("scroll", "en", "normal")
+    final = trace["steps"][0]
+    trace["steps"].insert(0, dict(final, at_ms=50, observed=dict(final["observed"], scrolled=first)))
+    row = bench.score(trace)
+    assert row["status"] == "passed" and row["first_verified_ms"] == 100
+    assert row["repeated_no_progress"] == 0
+
+
+def test_container_numbers_and_missing_fields_keep_their_meaning():
+    assert bench.same({"x": [1, None]}, {"x": [1.0, None]})
+    assert not bench.same({"value": None}, {})
+    assert not bench.same(True, 1)
+    assert not bench.same(1.0, 1)
+
+
 def test_unverified_is_neither_success_nor_proven_false():
     trace = bench.demo("search", "en", "normal")
     trace["steps"][-1]["observed"] = None
