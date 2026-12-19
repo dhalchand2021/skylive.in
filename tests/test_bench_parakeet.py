@@ -83,6 +83,18 @@ def test_all_modes_send_the_same_pcm_and_only_reuse_keeps_a_warm_worker(bench, t
     assert next(line for line in lines if line.startswith("primed")).split()[-1] == "4"
 
 
+@pytest.mark.parametrize("blank", ["", " \t\n"])
+def test_blank_onnx_warmup_cannot_count_as_first_text(bench, monkeypatch, blank):
+    from freefall.audio import local_speech
+
+    replies = iter([blank])
+    model = SimpleNamespace(transcribe=lambda pcm, rate: next(replies, "Scroll down."))
+    monkeypatch.setattr(local_speech, "Model", lambda spec: model)
+    monkeypatch.setattr(bench, "helper", lambda _: pytest.fail("Core ML started after a blank ONNX warm-up"))
+    with pytest.raises(RuntimeError, match="No ONNX transcript"):
+        asyncio.run(bench.benchmark([], runs=1, compare=True))
+
+
 def test_bad_frames_never_reach_the_worker_and_both_limits_are_inclusive(bench):
     async def check():
         async with bench.helper([*PYTHON, ECHO]) as proc:

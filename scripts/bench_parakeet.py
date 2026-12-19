@@ -122,6 +122,15 @@ def child_cpu() -> float:
     return times.ru_utime + times.ru_stime
 
 
+def onnx_transcript(onnx, pcm: bytes) -> tuple[str, float]:
+    """Use the same completion time and success criterion for warmup and measured clips."""
+    text = onnx.transcribe(pcm, RATE)
+    done = time.perf_counter()
+    if not text.strip():
+        raise RuntimeError("No ONNX transcript for a voiced fixture")
+    return text, done
+
+
 async def measure(mode: str, pcm: bytes, command: list[str], worker, onnx) -> dict:
     """All paths get the complete clip at release. Only process preparation can overlap playback."""
     extra = 0.0
@@ -130,10 +139,7 @@ async def measure(mode: str, pcm: bytes, command: list[str], worker, onnx) -> di
     if mode == "onnx":
         import resource
 
-        text = onnx.transcribe(pcm, RATE)
-        done = time.perf_counter()
-        if not text.strip():
-            raise RuntimeError("No ONNX transcript for a voiced fixture")
+        text, done = onnx_transcript(onnx, pcm)
         result = {"text": text, "peakRSS": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}
     elif mode == "reuse":
         result = await request(worker, pcm)
@@ -166,8 +172,8 @@ async def benchmark(command: list[str], runs: int, compare: bool) -> dict:
 
         start = time.perf_counter()
         onnx = local_speech.Model(SPEC)
-        onnx.transcribe(warmup, RATE)
-        first["onnx"] = (time.perf_counter() - start) * 1000
+        _, done = onnx_transcript(onnx, warmup)
+        first["onnx"] = (done - start) * 1000
     start = time.perf_counter()
     async with helper(command) as initial:
         await request(initial, warmup)

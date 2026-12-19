@@ -47,7 +47,8 @@ mode order reverses every other repetition.
 | `reuse` | Warm a single helper on `scroll.wav` before each batch and reset decoder state per request. |
 
 - **First load through text** times model creation through the first
-  `scroll.wav` transcript separately. File caches and Core ML compilation
+  `scroll.wav` transcript separately. Either backend returning blank text
+  for this voiced clip stops the run. File caches and Core ML compilation
   caches may already be warm. This is one observation per backend.
 - **Release** is elapsed time from simulated release through text, including
   shutdown for a fresh helper. **Speech** also includes trailing silence
