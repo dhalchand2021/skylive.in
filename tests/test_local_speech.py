@@ -43,6 +43,49 @@ def web(data, seen=None):
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
+def test_install_retries_only_the_file_interrupted_mid_download(files, monkeypatch):
+    folder = local_speech.model_dir(SPEC)
+    first, second = files["a.onnx"], files["vocab.txt"]
+    prefix = second[: len(second) // 2]
+    # Force httpx to deliver some bytes to the installer before the timeout.
+    monkeypatch.setattr(local_speech, "CHUNK", len(prefix))
+    progress, seen, events = [], [], []
+
+    class Interrupted(httpx.SyncByteStream):
+        def __iter__(self):
+            yield prefix
+            assert list(folder.glob("*.part"))
+            events.append("timeout")
+            raise httpx.ReadTimeout("transfer interrupted")
+
+        def close(self):
+            events.append("closed")
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path.endswith("/a.onnx"):
+            return httpx.Response(200, content=first)
+        return httpx.Response(200, stream=Interrupted())
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(local_speech.LocalSpeechError):
+            local_speech.install(SPEC, progress.append, copies=[], http=client)
+        assert events == ["timeout", "closed"]
+    assert progress[-1] == pytest.approx((len(first) + len(prefix)) / (len(first) + len(second)))
+
+    assert seen == ["/org/tiny/resolve/abc123/onnx/a.onnx", "/org/tiny/resolve/abc123/vocab.txt"]
+    assert (folder / "a.onnx").read_bytes() == first
+    assert not (folder / "vocab.txt").exists() and not local_speech.installed(SPEC)
+    assert not list(folder.glob("*.part"))
+
+    seen.clear()
+    with web(files, seen) as client:
+        local_speech.install(SPEC, copies=[], http=client)
+    assert seen == ["https://huggingface.co/org/tiny/resolve/abc123/vocab.txt"]
+    assert local_speech.installed(SPEC) and not list(folder.glob("*.part"))
+    assert all((folder / name).read_bytes() == data for name, data in files.items())
+
+
 def test_install_downloads_a_pinned_revision_and_reports_progress(files):
     seen, steps = [], []
     assert not local_speech.installed(SPEC)
