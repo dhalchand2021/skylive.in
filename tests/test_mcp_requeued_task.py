@@ -49,11 +49,14 @@ def test_mcp_keeps_notes_and_outcomes_by_id_when_the_planner_switches_tasks(monk
 
     expected, listed, statuses = asyncio.run(run())
     assert not listed.isError
-    rows = [json.loads(item.text) for item in listed.content]
-    assert len(rows) == len(expected) == 3
+    text = [json.loads(item.text) for item in listed.content]
+    structured = (listed.structuredContent or {}).get("result")
+    assert isinstance(structured, list)
+    assert len(text) == len(structured) == len(expected) == 3
     for key, status in statuses.items():
         assert not status.isError
         task = json.loads(status.content[0].text)
-        assert [row for row in rows if row["task_id"] == key] == [task]
+        for rows in (text, structured):
+            assert [row for row in rows if row["task_id"] == key] == [task]
         assert task["title"] == title
         assert (task["state"], task["outcome"], task["notes"]) == expected[key]
