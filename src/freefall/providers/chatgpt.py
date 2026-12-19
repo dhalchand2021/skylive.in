@@ -220,16 +220,41 @@ def windows_acl_trusted(owner_sid: str | None, allowed: Sequence[tuple[str, int]
     return not any(sid in _WINDOWS_UNTRUSTED_WRITERS and mask & _WINDOWS_WRITE_MASK for sid, mask in allowed)
 
 
+def _windows_prototypes(advapi32: Any, kernel32: Any) -> None:
+    """ctypes signatures for every Win32 call below. Without them ctypes
+    passes handles and pointers as 32-bit ints: on 64-bit Windows
+    GetCurrentProcess() truncates and OpenProcessToken fails with
+    ERROR_INVALID_HANDLE, so no CLI was ever trusted."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.GetNamedSecurityInfoW.argtypes = [ctypes.c_wchar_p, wintypes.DWORD, wintypes.DWORD] + [ctypes.POINTER(ctypes.c_void_p)] * 5
+
+
 def _windows_sid_string(advapi32: Any, sid: Any) -> str | None:
     import ctypes
 
+    _windows_prototypes(advapi32, ctypes.windll.kernel32)
     text = ctypes.c_wchar_p()
     if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
         return None
     try:
         return text.value
     finally:
-        ctypes.windll.kernel32.LocalFree(text)
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(text, ctypes.c_void_p))
 
 
 def _windows_user_sid() -> str | None:
@@ -238,6 +263,7 @@ def _windows_user_sid() -> str | None:
     from ctypes import wintypes
 
     advapi32, kernel32 = ctypes.windll.advapi32, ctypes.windll.kernel32
+    _windows_prototypes(advapi32, kernel32)
     token = wintypes.HANDLE()
     if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
         return None
@@ -259,6 +285,7 @@ def _windows_safe_owner(path: Path) -> bool:
     from ctypes import wintypes
 
     advapi32, kernel32 = ctypes.windll.advapi32, ctypes.windll.kernel32
+    _windows_prototypes(advapi32, kernel32)
     owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
     # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
     rc = advapi32.GetNamedSecurityInfoW(str(path), 1, 0x00000001 | 0x00000004, ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(descriptor))
@@ -421,7 +448,10 @@ def command_argv(argv: list[str]) -> list[str]:
     cannot be CreateProcess'd directly, so it runs through cmd.exe with the
     launcher as one quoted argument; everything else runs as itself."""
     if sys.platform == "win32" and argv and Path(argv[0]).suffix.lower() in (".cmd", ".bat"):
-        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", subprocess.list2cmdline(argv)]
+        # /s makes cmd.exe strip exactly the outer quote pair and keep the
+        # inner quoting, so a launcher under a folder with a space
+        # (C:\Users\First Last\...\codex.cmd) still reaches the shim.
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c", '"' + subprocess.list2cmdline(argv) + '"']
     return argv
 
 

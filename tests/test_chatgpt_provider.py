@@ -907,8 +907,36 @@ def test_windows_cmd_launcher_runs_through_cmd_exe(monkeypatch):
     """npm's codex.cmd cannot be CreateProcess'd directly; codex.exe can."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
-    argv = chatgpt.command_argv([r"C:\Users\u\AppData\Roaming\npm\codex.cmd", "login", "status"])
-    assert argv[:3] == [r"C:\Windows\System32\cmd.exe", "/d", "/c"]
-    assert "codex.cmd" in argv[3] and "login" in argv[3]
+    argv = chatgpt.command_argv([r"C:\Users\First Last\AppData\Roaming\npm\codex.cmd", "login", "status"])
+    # /s + one outer quote pair: cmd.exe strips the outer pair and keeps the
+    # quoted launcher path intact despite the space in the folder name.
+    assert argv == [
+        r"C:\Windows\System32\cmd.exe",
+        "/d",
+        "/s",
+        "/c",
+        r'""C:\Users\First Last\AppData\Roaming\npm\codex.cmd" login status"',
+    ]
     exe = [r"C:\Program Files\Codex\codex.exe", "login", "status"]
     assert chatgpt.command_argv(exe) == exe
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="launches a real .cmd shim; Windows only")
+def test_windows_cmd_shim_in_folder_with_space_actually_runs(tmp_path):
+    """Reviewer-found: argv assertions passed while cmd.exe never reached a
+    shim under a folder with a space. Launch one for real, both ways."""
+    folder = tmp_path / "With Space"
+    folder.mkdir()
+    shim = folder / "codex.cmd"
+    shim.write_text("@echo off\r\necho shim-ran %1\r\n")
+    done = chatgpt._run([str(shim), "status"])
+    assert done is not None and done.returncode == 0 and "shim-ran status" in done.stdout
+
+    async def go():
+        transport = chatgpt.ProcessTransport([str(shim), "status"])
+        await transport.start()
+        out, _ = await transport.proc.communicate()
+        return transport.proc.returncode, out.decode()
+
+    code, out = asyncio.run(go())
+    assert code == 0 and "shim-ran status" in out
