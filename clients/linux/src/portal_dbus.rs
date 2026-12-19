@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use freefall_client_core::backend::{Capture, Frame, Input};
+use freefall_client_core::backend::{Accessibility, Capture, Frame, Input};
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
@@ -425,9 +425,10 @@ impl Input for RemoteInput {
         events: &[PlannedEvent],
         mode: Mode,
         target: Option<TargetBinding>,
+        _ax: &mut dyn Accessibility,
     ) -> Result<&'static str, String> {
         if mode != Mode::Drive {
-            return input::ElementsOnly.post(events, mode, target);
+            return input::ElementsOnly.post(events, mode, target, ax);
         }
         let s = &self.session;
         let handle = ObjectPath::from(&s.handle);

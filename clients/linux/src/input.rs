@@ -6,7 +6,7 @@
 //! posts system input through XTest (X11) or the RemoteDesktop portal
 //! (Wayland); both use the operations below.
 
-use freefall_client_core::backend::Input;
+use freefall_client_core::backend::{Accessibility, Input};
 use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::TargetBinding;
@@ -92,6 +92,7 @@ impl Input for ElementsOnly {
         _events: &[PlannedEvent],
         mode: Mode,
         _target: Option<TargetBinding>,
+        _ax: &mut dyn Accessibility,
     ) -> Result<&'static str, String> {
         match mode {
             Mode::Background => Err(BACKGROUND_REFUSAL.into()),
@@ -188,8 +189,9 @@ mod tests {
     #[test]
     fn background_never_posts_coordinates() {
         let mut i = ElementsOnly;
-        let r = i.post(&[PlannedEvent::MouseMove { x: 1.0, y: 1.0 }], Mode::Background, None);
+        let mut ax = freefall_client_core::fakes::FakeAccessibility::default();
+        let r = i.post(&[PlannedEvent::MouseMove { x: 1.0, y: 1.0 }], Mode::Background, None, &mut ax);
         assert_eq!(r, Err(BACKGROUND_REFUSAL.into()));
-        assert!(i.post(&[], Mode::Guide, None).is_err());
+        assert!(i.post(&[], Mode::Guide, None, &mut ax).is_err());
     }
 }

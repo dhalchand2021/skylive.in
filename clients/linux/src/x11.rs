@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use freefall_client_core::backend::{Capture, Frame, Input};
+use freefall_client_core::backend::{Accessibility, Capture, Frame, Input};
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
@@ -682,9 +682,10 @@ impl Input for XTestInput {
         events: &[PlannedEvent],
         mode: Mode,
         target: Option<TargetBinding>,
+        _ax: &mut dyn Accessibility,
     ) -> Result<&'static str, String> {
         if mode != Mode::Drive {
-            return input::ElementsOnly.post(events, mode, target);
+            return input::ElementsOnly.post(events, mode, target, ax);
         }
         if self.user_holds_modifier()? {
             return Err("bad_command: the user holds a modifier key".into());
