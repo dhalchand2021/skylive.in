@@ -80,3 +80,60 @@ def test_a_pump_that_fails_after_the_stop_is_retrieved():
         assert seen == [], seen
 
     asyncio.run(asyncio.wait_for(run(), 12))
+
+
+def test_a_blocked_pump_exits_once_its_send_returns():
+    """A pump left behind by the bounded close must not keep running: when the
+    send it was stuck in finally returns, the pump sees the agent closed and
+    exits instead of going back for more work."""
+
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        agent = s.live
+        audio = agent.loops[2]
+        released = asyncio.Event()
+
+        async def deaf(pcm, rate):
+            try:
+                await released.wait()
+            except asyncio.CancelledError:
+                # Swallows the cancellation and keeps waiting, so the pump is
+                # still inside its send after the stop has given up on it.
+                await released.wait()
+
+        agent.backend.send_audio = deaf
+        agent.feed_audio(tone(0.1))
+        await asyncio.sleep(0.05)
+        await asyncio.wait_for(s.live_stop(), 6)
+        assert not audio.done(), "the pump is still inside its send"
+        released.set()
+        await asyncio.sleep(0.05)
+        assert audio.done() and not audio.cancelled(), "the pump exited on its own"
+
+    asyncio.run(asyncio.wait_for(run(), 12))
+
+
+def test_a_backend_that_never_closes_does_not_hold_the_stop():
+    """The provider's close is bounded as well: a cleanup that stalls must not
+    keep Esc twice (or a client disconnect) waiting."""
+
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        agent = s.live
+        never = asyncio.Event()
+
+        async def stuck():
+            await never.wait()
+
+        agent.backend.close = stuck
+        try:
+            await asyncio.wait_for(s.live_stop(), 6)
+        finally:
+            never.set()
+            await asyncio.sleep(0)
+        assert s.live is None
+        assert any(e.startswith("close: the provider did not close") for e in agent.metrics.errors)
+
+    asyncio.run(asyncio.wait_for(run(), 12))

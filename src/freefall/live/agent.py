@@ -327,7 +327,13 @@ class LiveAgent:
         if others:
             # Bounded: a send that never comes back must not hold the stop.
             await asyncio.wait(others, timeout=PUMP_CLOSE_WAIT_S)
-        await self.backend.close()
+        try:
+            # The provider's own close is bounded too: cleanup that stalls (a
+            # socket retrying, a library that will not let go) must not hold
+            # the stop either.
+            await asyncio.wait_for(self.backend.close(), PUMP_CLOSE_WAIT_S)
+        except TimeoutError:
+            self.metrics.errors.append(f"close: the provider did not close in {PUMP_CLOSE_WAIT_S:g} s")
 
     def cancel_tools(self) -> list[asyncio.Task]:
         """Cancel the running tool calls and return them, so a caller can wait
@@ -349,7 +355,7 @@ class LiveAgent:
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
-        while True:
+        while not self.closed:
             pcm = await self.audio_q.get()
             if pcm is None:
                 return
@@ -370,7 +376,7 @@ class LiveAgent:
         crops of small changes for backends that bill each image separately."""
         ring = self.s.ring
         last_seq, last_sent, prev = 0, -1e9, None
-        while True:
+        while not self.closed:
             f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
             if f is None:
                 f = ring.newest()
@@ -424,8 +430,8 @@ class LiveAgent:
                 raise
             except Exception as exc:
                 self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
-            if ev.kind == "closed":
-                if self.s.live is self:
+            if ev.kind == "closed" or self.closed:
+                if self.s.live is self and not self.closed:
                     await self.s.live_stop(disconnected=True)
                 return
 
