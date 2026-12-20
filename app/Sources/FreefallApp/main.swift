@@ -108,6 +108,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
                         down: { [weak self] in self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.state.reconnectIfIdleDisconnected()
+        }
         if !state.onboarded { show("onboarding") } else { state.connect() }
         refreshIndicator()
     }
@@ -139,7 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             b.toolTip = "Freefall is starting. Hold \(Freefall.talkShortcut) to talk."
             b.setAccessibilityLabel("Freefall\(word), starting")
         case .reconnecting(let attempt):
-            b.toolTip = "Freefall is reconnecting, attempt \(attempt) of 3."
+            b.toolTip = "Freefall is reconnecting, attempt \(attempt) of \(AppState.maxReconnectAttempts)."
             b.setAccessibilityLabel("Freefall\(word), reconnecting, attempt \(attempt)")
         case .needsSetup(let sharingOnly):
             b.toolTip = sharingOnly ? "Review what Freefall sends." : "Finish setup to start Freefall."

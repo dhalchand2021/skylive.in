@@ -181,7 +181,19 @@ def ws_logger() -> logging.Logger:
 async def serve(host, port, cfg):
     hub = Hub(cfg)
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    # Disable server-side WebSocket keepalive pings on the local loopback server:
+    # macOS App Nap pauses menu-bar timers and pongs when idle, causing false
+    # disconnects. Loopback TCP resets immediately if the app actually exits.
+    async with listen(
+        hub.websocket,
+        host,
+        port,
+        max_size=8 << 20,
+        origins=[None],
+        ping_interval=None,
+        ping_timeout=None,
+        logger=ws_logger(),
+    ):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:

@@ -623,22 +623,39 @@ final class AppState: ObservableObject {
         reconnectWork = nil
     }
 
-    private func scheduleReconnect() {
-        guard autoStartBrain, reconnectAttempt < 3, disclosureAccepted,
+    static let maxReconnectAttempts = 5
+
+    @discardableResult
+    private func scheduleReconnect() -> Bool {
+        guard autoStartBrain, reconnectAttempt < Self.maxReconnectAttempts, disclosureAccepted,
               BrainLaunch.localEndpoint(brainURL) != nil else {
             isReconnecting = false
-            return
+            return false
         }
         cancelReconnect()
         reconnectAttempt += 1
         isReconnecting = true
-        let delay = pow(2.0, Double(reconnectAttempt - 1))
+        let delays: [TimeInterval] = [1, 2, 4, 8, 15]
+        let delay = delays[min(reconnectAttempt - 1, delays.count - 1)]
         let work = DispatchWorkItem { [weak self] in
             guard let self, case .unreachable = self.status else { return }
             self.connect()
         }
         reconnectWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        return true
+    }
+
+    /// Quietly heals an idle or post-sleep drop when the Mac wakes or the user
+    /// opens Freefall.
+    func reconnectIfIdleDisconnected() {
+        guard onboarded, disclosureAccepted, !isReconnecting,
+              case .unreachable(let why) = status,
+              !why.contains("Input Monitoring"),
+              !why.contains("invalid session.create"),
+              !why.contains("Invalid service address") else { return }
+        reconnectAttempt = 0
+        connect()
     }
 
     static let startingLocalServiceNote = "Starting the local service"
@@ -772,14 +789,16 @@ final class AppState: ObservableObject {
             // A session we closed on purpose (reconnect, dry run) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
             self.status = .unreachable(why)
-            self.lastError = ConnectionCopy.plain(rawError: why).detail
             self.lastDiagnostic = why
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
-            if !why.contains("Input Monitoring"), !why.contains("invalid session.create") {
-                self.scheduleReconnect()
+            let retryable = !why.contains("Input Monitoring") && !why.contains("invalid session.create")
+            if retryable && self.scheduleReconnect() {
+                // Keep idle/transient reconnects calm; only surface an error if retries exhaust.
+                self.lastError = nil
             } else {
                 self.isReconnecting = false
+                self.lastError = ConnectionCopy.plain(rawError: why).detail
             }
         }
         s.events.error = { [weak self, weak s] err in

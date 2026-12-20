@@ -18,6 +18,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     private let lock = NSLock()
     private var _isOpen = false
     private var _closed = false
+    private var consecutivePingFailures = 0
     public var isOpen: Bool { lock.withLock { _isOpen } }
     public private(set) var sentFrames = 0
     public private(set) var sentEvents = 0
@@ -37,7 +38,11 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public func connect() {
         let t: URLSessionWebSocketTask? = lock.withLock {
             guard !_closed, task == nil else { return nil }
-            let s = session ?? URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = .greatestFiniteMagnitude
+            cfg.timeoutIntervalForResource = .greatestFiniteMagnitude
+            cfg.waitsForConnectivity = false
+            let s = session ?? URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
             session = s
             let created = s.webSocketTask(with: url)
             created.maximumMessageSize = 16 << 20
@@ -108,6 +113,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
             case .failure(let e):
                 self.closed(e.localizedDescription)
             case .success(let msg):
+                self.lock.withLock { self.consecutivePingFailures = 0 }
                 switch msg {
                 case .string(let s):
                     do {
@@ -134,7 +140,18 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     private func sendPing() {
         let t = lock.withLock { (_closed || !_isOpen) ? nil : task }
         t?.sendPing { [weak self] err in
-            if let err { self?.closed("ping failed: \(err.localizedDescription)") }
+            guard let self else { return }
+            if let err {
+                let failures: Int = self.lock.withLock {
+                    self.consecutivePingFailures += 1
+                    return self.consecutivePingFailures
+                }
+                if failures >= 2 {
+                    self.closed("ping failed: \(err.localizedDescription)")
+                }
+            } else {
+                self.lock.withLock { self.consecutivePingFailures = 0 }
+            }
         }
     }
 
@@ -176,7 +193,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isOpen else { return }
             self.pingTimer?.invalidate()
-            self.pingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            self.pingTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
                 self?.sendPing()
             }
             self.onOpen?()

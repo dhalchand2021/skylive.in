@@ -47,6 +47,7 @@ struct PopoverView: View {
         .background(P.surface.opacity(accessibility.reduceTransparency ? 1 : 0))
         .onAppear {
             refreshAll()
+            state.reconnectIfIdleDisconnected()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshAll()
