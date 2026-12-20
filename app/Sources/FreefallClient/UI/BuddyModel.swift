@@ -61,10 +61,12 @@ public final class BuddyModel: ObservableObject {
 
         // The visible countdown ends in cancellation, never automatic approval.
         static func voiceOverPrompt(_ summary: String, remaining: Double, paused: Bool = false) -> String {
+            guard remaining > 0 else { return "Freefall confirmation timed out." }
             let seconds = Int(remaining.rounded(.up))
             let time = seconds == 1 ? "1 second" : "\(seconds) seconds"
             let timer = paused ? "Freefall's timer is paused. \(time) until cancellation." : "Freefall cancels in \(time)."
-            let question = summary.hasSuffix("?") || summary.hasSuffix("？") ? summary : summary + "?"
+            let action = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            let question = action.hasSuffix("?") || action.hasSuffix("？") ? action : action + "?"
             return "\(question) \(timer)"
         }
 
