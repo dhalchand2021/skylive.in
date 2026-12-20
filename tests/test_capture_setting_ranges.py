@@ -9,7 +9,33 @@ no screen.
 
 import pytest
 
+import freefall.config as config
 from freefall.config import ConfigError, load_config
+
+# Every setting these tests move: an environment value left over from the
+# machine the tests run on would otherwise answer for the one a test sets.
+SETTINGS = (
+    "FPS",
+    "JPEG_QUALITY",
+    "MAX_EDGE",
+    "DISPLAY",
+    "CHANGE_THRESHOLD",
+    "HEARTBEAT_S",
+    "MAX_SECONDS",
+    "APP_RESPONSE_TIMEOUT_S",
+    "RISK_TIMEOUT_S",
+)
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    """No installed config file and no capture setting from the environment, so
+    a test that calls `load_config()` with no path reads nothing of the machine
+    it runs on, and a TOML case is answered by its file rather than by an env
+    var that outranks it (a valid FREEFALL_FPS masking a bad fps in the file)."""
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "installed.toml"])
+    for name in SETTINGS:
+        monkeypatch.delenv(f"FREEFALL_{name}", raising=False)
 
 
 @pytest.mark.parametrize("value", ["0", "-4"])
