@@ -54,6 +54,17 @@ def test_a_fresh_store_opens_and_round_trips(tmp_path):
             "type",
         ),
         ({"people": "id INTEGER PRIMARY KEY, name TEXT"}, "foreign"),
+        (
+            {"tasks": "id INTEGER, title TEXT NOT NULL, status TEXT NOT NULL, created REAL, updated REAL"},
+            "no generated ids",
+        ),
+        (
+            {
+                "tasks": "id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, status TEXT NOT NULL, "
+                "created REAL NOT NULL, updated REAL NOT NULL, priority INTEGER NOT NULL"
+            },
+            "required column this build does not write",
+        ),
     ],
 )
 def test_a_database_this_build_did_not_write_is_refused_by_name(tmp_path, tables, why):
@@ -65,6 +76,28 @@ def test_a_database_this_build_did_not_write_is_refused_by_name(tmp_path, tables
     assert str(path) in message  # names the file
     assert "Move it aside" in message  # names the way out
     assert isinstance(caught.value, sqlite3.Error)  # a caller that catches sqlite3.Error still reports it
+
+
+def test_a_refusal_leaves_the_file_as_it_was_and_free_to_rename(tmp_path):
+    """Nothing is stamped or created on the way out, and the handle is closed:
+    the message tells the user to move the file aside, which an open handle
+    would stop on Windows."""
+    path = tmp_path / "tasks.sqlite"
+    make_db(path, {"tasks": "id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, created REAL, updated REAL"})
+    before = path.read_bytes()
+
+    with pytest.raises(sqlite3.Error):
+        TaskStore(path)
+
+    assert path.read_bytes() == before, "a refused database is not written to"
+    db = sqlite3.connect(path)
+    try:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 0, "no version is stamped on a refusal"
+    finally:
+        db.close()
+    moved = path.with_suffix(".sqlite.bak")
+    path.rename(moved)
+    assert moved.exists()
 
 
 def test_a_newer_schema_with_extra_columns_still_opens(tmp_path):

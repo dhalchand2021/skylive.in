@@ -89,12 +89,32 @@ def _check_schema(db: sqlite3.Connection, path: str | Path) -> None:
         for table, wanted in EXPECTED_COLUMNS.items():
             if table not in tables:
                 continue  # a new database: the schema below creates it
-            have = {row[1]: (row[2] or "").upper() for row in db.execute(f"PRAGMA table_info({table})")}
+            # name, declared type, NOT NULL, default, primary-key position
+            columns = list(db.execute(f"PRAGMA table_info({table})"))
+            have = {row[1]: (row[2] or "").upper() for row in columns}
             missing = [f"{name} {kind}" for name, kind in wanted.items() if have.get(name) != kind]
             if missing:
                 raise TaskStoreError(
                     f"the task database at {path} was written by another version of Freefall "
                     f"(table {table} has no {', '.join(missing)}). "
+                    "Move it aside (rename it) and start Freefall again to make a new one."
+                )
+            # Task ids come from the table: every INSERT here leaves `id` out.
+            # Only `id INTEGER PRIMARY KEY` makes SQLite fill one in.
+            if not any(row[1] == "id" and row[5] for row in columns):
+                raise TaskStoreError(
+                    f"the task database at {path} was written by another version of Freefall "
+                    f"(table {table} does not generate its own ids). "
+                    "Move it aside (rename it) and start Freefall again to make a new one."
+                )
+            # A column this build does not write is fine while it is optional:
+            # every INSERT here names the columns above and nothing else. One
+            # that is required and has no default would fail the first write.
+            required = [row[1] for row in columns if row[1] not in wanted and row[3] and row[4] is None]
+            if required:
+                raise TaskStoreError(
+                    f"the task database at {path} was written by another version of Freefall "
+                    f"(table {table} requires {', '.join(required)}, which this build does not write). "
                     "Move it aside (rename it) and start Freefall again to make a new one."
                 )
         if version > SCHEMA_VERSION:
@@ -134,7 +154,13 @@ class TaskStore:
             # Private like the brain's control socket, which shares this folder.
             Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = _connect(path)
-        _check_schema(self.db, path)
+        try:
+            _check_schema(self.db, path)
+        except BaseException:
+            # A refused file must be free to rename: the message tells the user
+            # to move it aside, and on Windows an open handle stops them.
+            self.db.close()
+            raise
         self.db.executescript(SCHEMA)
         self.session = session
         self.next_id = next_id
