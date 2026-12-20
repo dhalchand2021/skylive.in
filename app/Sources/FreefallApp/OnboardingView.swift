@@ -21,7 +21,8 @@ struct OnboardingView: View {
     @StateObject var speech: SpeechModels
     @ViewState var flow: OnboardingFlow
     @ViewState var keyDraft = KeychainDraft()
-    @ViewState var keyCheck: KeyCheckPhase = .idle
+    @ViewState var keyRun = KeyCheckRun()
+    var keyCheck: KeyCheckPhase { keyRun.phase }
     @ViewState var manualOpen: Bool?
     @ViewState var apps: [String] = []
     @ViewState var guide: GuidePhase
@@ -48,7 +49,7 @@ struct OnboardingView: View {
         _flow = State(initialValue: flow)
         _guide = State(initialValue: guide)
         _speech = StateObject(wrappedValue: SpeechModels(preview: speechPreview))
-        _keyCheck = State(initialValue: keyCheck)
+        _keyRun = State(initialValue: KeyCheckRun(phase: keyCheck))
         _manualOpen = State(initialValue: manualOpen)
         self.previewGrants = previewGrants
         self.finish = finish
