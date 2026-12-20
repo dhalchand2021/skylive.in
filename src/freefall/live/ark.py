@@ -45,6 +45,8 @@ async def recognize(provider: ArkProvider, pcm: bytes, rate: int) -> str:
         or set(data) != {"addressed", "transcript"}
         or type(data["addressed"]) is not bool
         or not isinstance(data["transcript"], str)
+        # A valid UTF-8 stream can still carry a lone surrogate escape in this inner JSON.
+        or re.search(r"[\ud800-\udfff]", data["transcript"])
     ):
         raise ProviderError("Invalid Ark speech response")
     return clean_transcript(data["transcript"]) if data["addressed"] else ""

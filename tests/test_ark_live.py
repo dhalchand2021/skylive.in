@@ -185,7 +185,7 @@ def test_only_an_addressed_utterance_reaches_the_planner_on_the_current_frame(se
     responses = iter(
         [
             '{"transcript":"下午见","addressed":false}',
-            '{"transcript":"请指出搜索框","addressed":true}',
+            r'{"transcript":"请指出搜索框\ud83d\udd0d","addressed":true}',
             'say "在左边"\ndone "已指出"\n',
         ]
     )
@@ -210,7 +210,7 @@ def test_only_an_addressed_utterance_reaches_the_planner_on_the_current_frame(se
             for i in range(0, len(SENTENCE), 314):
                 microphone(s, SENTENCE[i : i + 314])
             await asyncio.wait_for(s.live.turn, 3)
-            assert [t["text"] for t in events(s, "live.transcript")] == ["请指出搜索框"]
+            assert [t["text"] for t in events(s, "live.transcript")] == ["请指出搜索框🔍"]
             assert len(requests) == 3
             for body in requests[:2]:
                 parts = body["input"][-1]["content"]
@@ -234,6 +234,8 @@ def test_only_an_addressed_utterance_reaches_the_planner_on_the_current_frame(se
         '{"transcript":"send","addressed":false,"addressed":true}',
         '{"transcript":"send","addressed":true,"lines":["click 1 1"]}',
         '{"transcript":null,"addressed":true}',
+        r'{"transcript":"send \ud800","addressed":true}',
+        r'{"transcript":"send \udfff","addressed":true}',
         "not json",
     ],
 )
