@@ -215,7 +215,9 @@ Edit [`~/.qwen/settings.json`](https://qwenlm.github.io/qwen-code-docs/en/users/
 }
 ```
 
-Run `qwen mcp list` and look for **Connected**. A missing or wrong token showed **Disconnected** even though the command exited with code 0. To check discovery, run `/mcp` in a Qwen Code session, select **freefall**, then **View tools**. Both setups listed nine Freefall tools. No tool was called.
+Run `qwen mcp list` and look for **Connected**. A missing or wrong token showed **Disconnected** even though the command exited with code 0. To check discovery, run `/mcp` in a Qwen Code session, select **freefall**, then **View tools**. Both setups listed nine Freefall tools. These discovery steps do not call a tool.
+
+Qwen can ask for approval even for `freefall_tasks` and `freefall_task_status` in default mode. If you want to share that task information, check the server, tool and arguments, then choose **Yes, allow once** for a single read. Look for the task result. A connection error after approval leaves delivery uncertain.
 
 ## Kimi Code CLI 2.10.1
 
