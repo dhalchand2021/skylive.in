@@ -42,6 +42,7 @@ def run_with_key(monkeypatch, keycode, host="windows", confirm_keys=True, tagged
         # Only reached when the keyboard path is not in charge (macOS, or
         # confirm_keys off). With `confirm_keys` on Windows this must not run.
         asked.append(c.verb)
+        printed.append(brain_loop.confirm_prompt(c, v))
         return False
 
     brain.gate.live = True
@@ -68,7 +69,9 @@ def run_with_key(monkeypatch, keycode, host="windows", confirm_keys=True, tagged
 
 def test_f8_approves_the_confirmation_without_a_terminal(monkeypatch):
     result, backend, printed, asked, brain = run_with_key(monkeypatch, VK_F8)
-    assert any("[confirm]" in line and "F8" in line for line in printed)
+    prompt = next(line for line in printed if "[confirm]" in line)
+    assert "F8" in prompt and "F9" in prompt
+    assert "[y/N]" not in prompt, "the key path must not offer a typed answer"
     assert asked == [], "the blocking terminal prompt must not run"
     assert "".join(e.text for e in backend.posted if e.kind == "unicode") == "sample"
     assert result.timings[0].extra["verdict"] == "allow"
@@ -106,6 +109,14 @@ def test_off_windows_the_confirmation_callback_still_runs(monkeypatch):
     result, backend, printed, asked, _ = run_with_key(monkeypatch, VK_F8, host="macos")
     assert asked == ["type"]
     assert backend.posted == []
+
+
+def test_the_terminal_prompt_still_asks_for_y_or_n(monkeypatch):
+    # The keyboard path is unchanged: the same question, and no key named.
+    result, backend, printed, asked, _ = run_with_key(monkeypatch, VK_F8, host="macos")
+    prompt = next(line for line in printed if "[confirm]" in line)
+    assert "[y/N]" in prompt
+    assert "F8" not in prompt and "F9" not in prompt
 
 
 def test_the_key_sets_are_the_windows_f8_and_f9():
