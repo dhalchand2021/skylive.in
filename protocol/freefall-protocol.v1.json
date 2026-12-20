@@ -383,7 +383,7 @@
     },
     "PairingUpdated": {
       "x-events": ["pairing.updated"], "x-direction": "brain-to-client", "x-swift": "PairingUpdated",
-      "description": "Phone pairing state on the Mac's private LAN: one-time pair URL (token in fragment, sent only to the owner session), expiry and paired device names. Never frames. Confirmations stay on the Mac.",
+      "description": "Phone pairing state on the Mac's private LAN: one-time pair URL (token in fragment, sent only to the session that turned Phone access on), expiry and paired device names. Never frames. Confirmations stay on the Mac.",
       "type": "object", "required": ["on", "devices"], "additionalProperties": false,
       "properties": {
         "on": {"type": "boolean"},

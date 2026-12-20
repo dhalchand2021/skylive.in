@@ -905,16 +905,22 @@ class Session:
             case "draw.event":
                 self.draw_event(d)
             case "pairing.start":
+                if not self.owner:
+                    raise ValueError("pairing requires the owner session")
                 if self.pairing is None:
                     raise ValueError("pairing unavailable")
                 await self.pairing.start_pairing(self)
                 await self.pairing.broadcast_pairing()
             case "pairing.stop":
+                if not self.owner:
+                    raise ValueError("pairing requires the owner session")
                 if self.pairing is None:
                     raise ValueError("pairing unavailable")
                 await self.pairing.stop_pairing()
                 await self.pairing.broadcast_pairing()
             case "pairing.revoke":
+                if not self.owner:
+                    raise ValueError("pairing requires the owner session")
                 device_id = d.get("device_id")
                 if not isinstance(device_id, str) or not 1 <= len(device_id) <= 64:
                     raise ValueError("invalid device id")

@@ -46,13 +46,13 @@ def socket_path(port):
 
 
 class _HubLink:
-    """What a paired phone can reach on the active brain session."""
+    """What a paired phone can reach on the session that turned phone access on."""
 
     def __init__(self, hub):
         self.hub = hub
 
     def _session(self):
-        return next(iter(self.hub.sessions), None)
+        return self.hub.pairing_owner
 
     def snapshot(self):
         s = self._session()
