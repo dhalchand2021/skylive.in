@@ -746,6 +746,9 @@ public final class Executor {
 
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
+    /// The browser in front for a web link, or nil for the default browser.
+    /// The app session sets it; tests and other callers keep the default.
+    public var frontBrowser: (URL) -> URL? = { _ in nil }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
 
     /// With a target app, `open` may only bring that app forward.
@@ -774,6 +777,10 @@ public final class Executor {
                         return fail("off_target_app")
                     }
                     browser = app
+                } else if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                    // "open Safari, then the page": the page belongs in the
+                    // browser just brought forward, not the default browser.
+                    browser = frontBrowser(url)
                 }
                 target = .link(url: url, browser: browser)
             } else {

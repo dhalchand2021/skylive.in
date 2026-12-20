@@ -230,6 +230,13 @@ public final class ClientSession {
             return bundle
         }
         executor.targetBrowser = browser
+        // "open Safari", then a page: the page opens in the browser in front,
+        // not in the default browser.
+        executor.frontBrowser = { url in
+            guard let front = NSWorkspace.shared.frontmostApplication?.bundleURL?.standardizedFileURL else { return nil }
+            let browsers = NSWorkspace.shared.urlsForApplications(toOpen: url).map { $0.standardizedFileURL }
+            return browsers.contains(front) ? front : nil
+        }
         // Private Drive types only while the app capture is bound to is in front.
         executor.boundTarget = { [weak self] in
             guard let self, self.config.isPrivate else { return nil }

@@ -67,6 +67,23 @@ import Testing
         #expect(opens.calls.first?.0 == .link(url: url, browser: browser))
     }
 
+    @Test func webLinksOpenInTheBrowserInFront() throws {
+        let opens = Opens()
+        let e = executor(.drive, opens: opens)
+        let safari = URL(fileURLWithPath: "/Applications/Safari.app")
+        e.frontBrowser = { _ in safari }
+        let page = try #require(URL(string: "https://de.wikipedia.org/wiki/One_Piece"))
+        #expect(e.execute(.open(target: page.absoluteString), mapping: nil).ok)
+        #expect(opens.calls.last?.0 == .link(url: page, browser: safari))
+        // Mail links keep their handler, and no browser in front means the default.
+        let mail = try #require(URL(string: "mailto:a@example.com"))
+        #expect(e.execute(.open(target: mail.absoluteString), mapping: nil).ok)
+        #expect(opens.calls.last?.0 == .link(url: mail, browser: nil))
+        e.frontBrowser = { _ in nil }
+        #expect(e.execute(.open(target: page.absoluteString), mapping: nil).ok)
+        #expect(opens.calls.last?.0 == .link(url: page, browser: nil))
+    }
+
     @Test func invalidLinksNeverReachTheWorkspace() {
         let opens = Opens()
         let e = executor(.drive, opens: opens)
