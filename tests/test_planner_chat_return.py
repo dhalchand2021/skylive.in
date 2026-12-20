@@ -100,9 +100,7 @@ PRESS_THEN_RETURN = ['press #3\ntype "on my way"\npress return\ndone "sent"\n']
 def test_return_in_a_chat_box_asks_when_the_decider_scores_it_low(monkeypatch, script):
     ran, asked = run(monkeypatch, [MESSAGE, SEND], script, task="Reply to Bob: on my way", decider="fake", risk=0.1)
     # After the click and the typing, before the Return, and the user is told why.
-    assert asked == [
-        (2, 'press return (the focused element is textarea "Message", where Return may send (the target matches))')
-    ]
+    assert asked == [(2, 'press return (the focused element is textarea "Message", where Return may send)')]
     assert "press return" not in ran
     assert ran[:2] in (["click 20 78", 'type "on my way"'], ["press #3", 'type "on my way"'])
 
@@ -124,7 +122,7 @@ def test_return_with_unknown_focus_still_asks(monkeypatch):
         decider="fake",
         risk=0.1,
     )
-    assert asked == [(1, "press return (the focused element is unknown (the target matches))")]
+    assert asked == [(1, "press return (the focused element is unknown)")]
     assert "press return" not in ran
 
 

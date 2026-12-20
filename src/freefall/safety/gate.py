@@ -110,6 +110,12 @@ from .terminal import ask_line
 # the target's own, about 0.7 s (now under 1 ms). The slowest input found
 # (`sh$(` repeated, every group left open) takes about 10-12 ms at the
 # 2,000-character `type` cap (Apple M-series, Python 3.11 and 3.13).
+# How sure the target check has to be before the question says the target
+# matches. The offline answer is 1.0, 0.5 or 0.0; a decider can land anywhere
+# in between. Below this the screen is not known to be the right one, so the
+# line asks exactly as it did before the check rather than claiming a match.
+TARGET_MATCH = 0.8
+
 _SHELL = r"(?:(?:ba|z|da|k|a|c|tc|mk|ya)?sh|fish)\b"
 _FETCH = r"\b(?:curl|wget)\b"
 # Script interpreters. After a pipe they run the fetched text when they read
@@ -1724,7 +1730,7 @@ class SafetyGate:
                         ms,
                         backend,
                     )
-                elif probability is not None:
+                elif probability is not None and probability >= TARGET_MATCH:
                     named = f": {evidence}" if evidence else ""
                     v = Verdict("confirm", f"{v.reason} (the target matches{named})", score, ms, backend)
         return v or Verdict("allow")

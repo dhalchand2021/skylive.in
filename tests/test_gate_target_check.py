@@ -53,7 +53,26 @@ def test_a_match_asks_as_before_and_says_why():
         assess("press return", FakeDecider({"risk": 4, "target_matches": 1.0}), under='group "Chat with Anna"')
     )
     assert v.action == "confirm"
-    assert "(the target matches" in v.reason
+    assert "(the target matches: Anna)" in v.reason
+
+
+def test_an_unknown_target_asks_as_before_and_claims_nothing():
+    # Nothing on screen names anyone, so there is no match to announce: the
+    # line asks with the reason it had before the check, not a match on top.
+    v, _ = asyncio.run(
+        assess("press return", FakeDecider({"risk": 4, "target_matches": 0.5}), under='textarea "Message"')
+    )
+    unchecked, _ = asyncio.run(assess("press return", FakeDecider({"risk": 4}), task="open the settings window"))
+    assert v.action == "confirm"
+    assert v.reason == unchecked.reason
+    assert "target matches" not in v.reason
+
+
+def test_a_decider_that_is_not_sure_is_not_a_match():
+    # 0.6 is neither a mismatch to block on nor a match to promise.
+    v, _ = asyncio.run(assess("press return", FakeDecider({"risk": 4, "target_matches": 0.6})))
+    assert v.action == "confirm"
+    assert "target matches" not in v.reason
 
 
 def test_a_decider_that_is_not_sure_does_not_overrule_a_name_on_screen():
