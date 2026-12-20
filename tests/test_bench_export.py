@@ -230,6 +230,17 @@ def test_a_negative_trial_does_not_contribute_a_click_clock():
     assert info["passed"] == 3 and info["timed_successes"] == 2 and info["median_ms"] == 11.5
 
 
+def test_legacy_click_duration_must_be_nonnegative():
+    doc = click_group("p", "no_passed_position_check")
+    doc["summary"]["p"] = {"trials": 2}
+    doc["trials"][0]["first_hit_ms"] = 0
+    result = bench.summary(doc)["summary"]
+    assert result["timed_successes"] == 1 and result["median_ms"] == 0
+    doc["trials"][0]["first_hit_ms"] = -1
+    with pytest.raises(ValueError, match="invalid first-hit latency"):
+        bench.summary(doc)
+
+
 def test_old_click_report_still_exports_the_recorded_hit():
     doc = click_group("p", "no_passed_position_check")
     doc["summary"]["p"] = {"trials": 2}

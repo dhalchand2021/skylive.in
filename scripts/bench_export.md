@@ -44,7 +44,9 @@ summary digest used for matching.
 
 - For speed, success uses the fixture result. For endpoint-only runs it
   means a detected end without an early cut. Live uses the verified outcome.
-  Click uses the final trial verdict. A missing clock is not zero.
+  Click uses the final trial verdict. A recorded first-hit time must
+  be finite and nonnegative, including in older click-v1 reports.
+  Zero counts as a sample. A missing time does not.
 - Click-v1 timing is checked separately for each provider. A provider
   without a passed position check contributes no times. All its trials
   still count toward success and failure totals. Invalid or inconsistent
