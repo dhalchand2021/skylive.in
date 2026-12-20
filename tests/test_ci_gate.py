@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -172,3 +174,61 @@ def test_a_job_key_written_plainly_still_needs_a_timeout(gate, tmp_path, key):
     text = GOOD.replace("  a:\n", key).replace("    timeout-minutes: 5\n", "")
     problems = problems_of(gate, tmp_path, text)
     assert any("job a has no timeout-minutes" in p for p in problems), problems
+
+
+# ---------------------------------------------------------------- tree scans
+# Both scans read every tracked text file, the website under docs/ included, and
+# they say so when a file cannot be read instead of skipping it in silence.
+GIT = shutil.which("git")
+needs_git = pytest.mark.skipif(GIT is None, reason="needs git")
+
+
+def tracked_repo(tmp_path, monkeypatch, gate, files):
+    """A throwaway repository with these files tracked, and gate.ROOT pointing at it."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for name, data in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    subprocess.run([GIT, "init", "-q", str(repo)], check=True)
+    subprocess.run([GIT, "-C", str(repo), "add", "-A"], check=True)
+    monkeypatch.setattr(gate, "ROOT", repo)
+    return repo
+
+
+@needs_git
+def test_the_website_is_scanned_like_every_other_file(gate, tmp_path, monkeypatch):
+    """docs/ was skipped as generated; a personal path there was invisible to both scans."""
+    page = "docs/index.html"
+    home = "/" + "Users/" + "someone/project"
+    repo = tracked_repo(tmp_path, monkeypatch, gate, {page: f"<p>open {home}</p>\n".encode()})
+    # Both sides as posix paths: a Windows Path str() uses a backslash, and the
+    # diagnostic in the problem is built from a Path too.
+    assert page in [p.relative_to(repo).as_posix() for p in gate.tracked_text_files()]
+    problems = gate.leaks()
+    assert [Path(p.split(": ", 1)[0]).as_posix() for p in problems] == [f"{page}:1"]
+
+
+@needs_git
+def test_a_text_file_the_scan_cannot_read_is_reported(gate, tmp_path, monkeypatch):
+    """Latin-1 is text, and a machine path in it used to be skipped without a word."""
+    tracked_repo(tmp_path, monkeypatch, gate, {"notes.txt": b"caf\xe9\n"})
+    problems = gate.leaks()
+    assert len(problems) == 1 and "cannot read it" in problems[0]
+    conflicts = gate.conflicts()
+    assert len(conflicts) == 1 and "cannot read it" in conflicts[0]
+
+
+@needs_git
+def test_a_binary_file_is_still_skipped(gate, tmp_path, monkeypatch):
+    tracked_repo(tmp_path, monkeypatch, gate, {"logo.png": b"\x89PNG\x00\x01\x02"})
+    assert gate.leaks() == []
+    assert gate.conflicts() == []
+
+
+@needs_git
+def test_a_clean_tree_has_no_problems(gate, tmp_path, monkeypatch):
+    tracked_repo(tmp_path, monkeypatch, gate, {"README.md": b"nothing to see\n"})
+    assert gate.leaks() == []
+    assert gate.conflicts() == []

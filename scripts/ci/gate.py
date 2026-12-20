@@ -3,7 +3,8 @@
 
     python3 scripts/ci/gate.py pins [--out FILE]   every Python dependency is pinned exactly;
                                                    writes them (markers dropped) for pip-audit
-    python3 scripts/ci/gate.py leaks               no machine paths or personal emails in tracked text files
+    python3 scripts/ci/gate.py leaks               no machine paths or personal emails in tracked text files,
+                                                   the website under docs/ included
     python3 scripts/ci/gate.py conflicts           no merge conflict markers in any tracked text file
     python3 scripts/ci/gate.py workflows           workflow policy: no pull_request_target, actions
                                                    pinned by commit, read-only token by default,
@@ -59,14 +60,14 @@ MACHINE_PATH = re.compile(
 )
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z][\w.-]*")
 EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com)$")
-SKIP_DIRS = ("docs/",)  # the website: generated from a template the export already scanned
 
 
-def tracked_text_files(skip: tuple[str, ...] = SKIP_DIRS) -> list[Path]:
+def tracked_text_files() -> list[Path]:
+    """Every tracked file that is not a symlink. The website under docs/ is one of them."""
     res = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True)
     files = []
     for rel in res.stdout.decode().split("\0"):
-        if not rel or (skip and rel.startswith(skip)):
+        if not rel:
             continue
         p = ROOT / rel
         if p.is_file() and not p.is_symlink():
@@ -74,14 +75,35 @@ def tracked_text_files(skip: tuple[str, ...] = SKIP_DIRS) -> list[Path]:
     return files
 
 
+def file_kind(data: bytes) -> str:
+    """What the tree scans can do with a file: read it, or say why they cannot.
+
+    'binary' holds a NUL byte and is not text (images, archives, the DMG's
+    fixtures). 'unreadable' is text in an encoding these scans do not read:
+    skipping it silently, as they used to, left a machine path in a Latin-1 file
+    invisible to the scan that exists to catch exactly that.
+    """
+    if b"\0" in data:
+        return "binary"
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "unreadable"
+    return "text"
+
+
 def leaks() -> list[str]:
     problems = []
     for p in tracked_text_files():
-        try:
-            text = p.read_bytes().decode("utf-8")
-        except UnicodeDecodeError:
-            continue  # binary
+        data = p.read_bytes()
+        kind = file_kind(data)
         rel = p.relative_to(ROOT)
+        if kind == "binary":
+            continue
+        if kind == "unreadable":
+            problems.append(f"{rel}: not UTF-8 and not binary, so the leak scan cannot read it")
+            continue
+        text = data.decode("utf-8")
         for i, line in enumerate(text.splitlines(), start=1):
             if MACHINE_PATH.search(line):
                 problems.append(f"{rel}:{i}: machine path: {line.strip()[:160]}")
@@ -110,12 +132,16 @@ def conflict_problems(text: str, rel: str) -> list[str]:
 def conflicts() -> list[str]:
     """Every tracked text file, the website under docs/ included."""
     problems = []
-    for p in tracked_text_files(skip=()):
-        try:
-            text = p.read_bytes().decode("utf-8")
-        except UnicodeDecodeError:
-            continue  # binary
-        problems += conflict_problems(text, str(p.relative_to(ROOT)))
+    for p in tracked_text_files():
+        data = p.read_bytes()
+        kind = file_kind(data)
+        rel = str(p.relative_to(ROOT))
+        if kind == "binary":
+            continue
+        if kind == "unreadable":
+            problems.append(f"{rel}: not UTF-8 and not binary, so the conflict scan cannot read it")
+            continue
+        problems += conflict_problems(data.decode("utf-8"), rel)
     return problems
 
 
