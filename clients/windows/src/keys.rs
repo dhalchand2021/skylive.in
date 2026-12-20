@@ -206,6 +206,19 @@ pub const PRE_TYPE_PAUSE_ENV: &str = "FREEFALL_PRE_TYPE_PAUSE_MS";
 /// `dispatch.py`'s 30 s wait for a command reply.
 pub const MAX_PRE_TYPE_PAUSE_MS: u64 = 5_000;
 
+/// Upper bound on total scheduled sleep time in one Drive batch (25 s),
+/// reserving 5 s for dispatch and acknowledgement inside `dispatch.py`'s
+/// 30 s command reply timeout (#2231).
+pub const MAX_TYPING_BUDGET_MS: u64 = 25_000;
+
+/// Sums all `PlannedEvent::Sleep` durations in a paced event slice.
+pub fn scheduled_sleep_ms(events: &[PlannedEvent]) -> u64 {
+    events.iter().fold(0u64, |acc, e| match e {
+        PlannedEvent::Sleep { ms } => acc.saturating_add(*ms),
+        _ => acc,
+    })
+}
+
 /// Slice size used when breaking up a pre-typing pause so `TypingWatch` stops
 /// promptly on user input, Esc, or a focus change.
 const PRE_TYPE_SLICE_MS: u64 = 50;
@@ -469,6 +482,15 @@ pub fn drive_with(
 ) -> Result<(), String> {
     let (paced, gaps) = pace_typing_with(events, gap_ms, pre_pause_ms);
     let events = &paced[..];
+    let wait_ms = scheduled_sleep_ms(events);
+    let custom_pacing = gap_ms > TYPE_GAP_MS || pre_pause_ms > 0;
+    if (custom_pacing && wait_ms > MAX_TYPING_BUDGET_MS) || wait_ms >= 30_000 {
+        return Err(format!(
+            "type refused: scheduled wait of {wait_ms} ms exceeds the {MAX_TYPING_BUDGET_MS} ms Drive budget \
+             (reserving time inside the 30 s reply timeout); nothing was sent. Shorten the text or lower \
+             {TYPE_DELAY_ENV} / {PRE_TYPE_PAUSE_ENV}."
+        ));
+    }
     let per_event: Vec<Vec<Record>> = events
         .iter()
         .map(|e| records_with(std::slice::from_ref(e), screen, layout))
@@ -1629,5 +1651,60 @@ mod tests {
         assert_eq!(err, "interrupted: Esc pressed during pre-type pause");
         assert!(held.names().is_empty());
         assert_eq!(sent, 1, "only held shift keyup was sent, never 'x'");
+    }
+
+    #[test]
+    fn over_budget_typing_is_refused_before_any_record_is_sent() {
+        let check_budget = |chars: usize, gap: u64, pre: u64| -> (u64, Result<(), String>, usize) {
+            let events = [PlannedEvent::Unicode {
+                text: "a".repeat(chars),
+            }];
+            let (paced, _) = pace_typing_with(&events, gap, pre);
+            let wait_ms = scheduled_sleep_ms(&paced);
+            let mut held = Held::default();
+            let mut sent = 0usize;
+            let res = drive_with(
+                &events,
+                SCREEN,
+                &no_layout,
+                &mut held,
+                &mut |b| {
+                    sent += b.len();
+                    b.len()
+                },
+                &mut |_| {},
+                &mut |_, _| Ok(()),
+                gap,
+                pre,
+            );
+            (wait_ms, res, sent)
+        };
+
+        // Exact cases from #2231 review: default 1,000 chars fits comfortably,
+        // while combined pre-pause + per-char delay over 25 s is refused with 0 records sent.
+        let (wait, res, sent) = check_budget(1_000, 15, 0);
+        assert_eq!(wait, 14_985);
+        assert!(res.is_ok() && sent > 0);
+
+        let (wait, res, sent) = check_budget(1_000, 25, 5_000);
+        assert_eq!(wait, 29_975);
+        assert!(res.unwrap_err().contains("exceeds") && sent == 0);
+
+        let (wait, res, sent) = check_budget(1_000, 26, 5_000);
+        assert_eq!(wait, 30_974);
+        assert!(res.unwrap_err().contains("exceeds") && sent == 0);
+
+        let (wait, res, sent) = check_budget(100, 250, 5_000);
+        assert_eq!(wait, 29_750);
+        assert!(res.unwrap_err().contains("exceeds") && sent == 0);
+
+        let (wait, res, sent) = check_budget(101, 250, 5_000);
+        assert_eq!(wait, 30_000);
+        assert!(res.unwrap_err().contains("exceeds") && sent == 0);
+
+        // Highest allowed count at max delay + max pre-pause: 5,000 + 80 * 250 = 25,000 ms.
+        let (wait, res, sent) = check_budget(81, 250, 5_000);
+        assert_eq!(wait, MAX_TYPING_BUDGET_MS);
+        assert!(res.is_ok() && sent > 0);
     }
 }
