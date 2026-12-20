@@ -141,12 +141,20 @@ def full_delegate_text(delegated: str, heard: str) -> str:
     heard = " ".join(str(heard or "").split())
     if not text:
         return heard
-    if heard and len(heard) > len(text):
-        low_text, low_heard = text.lower(), heard.lower()
+    # Only a clipped delegation ("ikipedia-Seite.") is replaced. A clean
+    # request the voice model wrote itself stays as it is: the transcript can
+    # hold several things the user said, and gluing them together gave the
+    # planner requests like "how are you ... open the page".
+    if not heard or not text[0].islower():
+        return text
+    low_text = text.lower()
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", heard) if p.strip()]
+    for part in reversed(parts):
+        low_part = part.lower()
         for drop in range(0, 4):
             core = low_text[drop:].rstrip(".!?")
-            if core and core in low_heard:
-                return heard
+            if core and core in low_part and len(part) > len(text):
+                return part
     return text
 
 

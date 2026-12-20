@@ -1009,6 +1009,14 @@ def test_delegate_while_a_planner_job_runs_is_queued_not_dropped():
 
 
 def test_delegate_fragment_uses_the_full_heard_sentence_and_url():
+    from freefall.live.agent import full_delegate_text
+
+    # A clean request is never glued to other things the user said.
+    heard = "Bro, hörst du mich? Wie sieht die Arbeit aus. Öffne die One-Piece-Seite in Safari."
+    assert full_delegate_text("Öffne die One-Piece-Seite in Safari", heard) == "Öffne die One-Piece-Seite in Safari"
+    # A clipped one takes only the sentence it was cut from.
+    assert full_delegate_text("ne-Piece-Seite in Safari.", heard) == "Öffne die One-Piece-Seite in Safari."
+
     """A clipped delegation tail ("...ikipedia-Seite.") must not starve the
     planner of the article name. The full heard sentence wins, and a spoken
     Wikipedia request carries the exact article URL so the planner opens it
