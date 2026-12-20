@@ -26,6 +26,36 @@ import Testing
         return e
     }
 
+    /// #2488: opening our own app can leave its process as the target for the next keys.
+    @Test(arguments: [false, true])
+    func aBackgroundOpenNeverPostsToOurOwnProcess(late: Bool) {
+        let poster = RecordingPoster()
+        let e = Executor(mode: .background, poster: poster)
+        e.preferAX = false  // event fallback must also refuse
+        e.resolveOpen = { _ in .app(path: "/tmp/Freefall.app") }
+        e.performOpen = { _, _ in nil }
+        let own = ProcessInfo.processInfo.processIdentifier
+        var ready = !late
+        e.runningPID = { _ in ready ? own : nil }
+        #expect(e.execute(.open(target: "Freefall"), mapping: nil).ok)
+        ready = true
+        for cmd in [Command.press(keys: ["cmd", ","]), .type(text: "hello")] {
+            let result = e.execute(cmd, mapping: nil)
+            #expect(!result.ok && result.via == "none" && result.error?.contains("own controls") == true)
+            #expect(e.lastPID == own)  // the next key must not fall through to another app
+        }
+        #expect(poster.log.isEmpty && e.held.isEmpty)
+    }
+
+    @MainActor @Test func anOwnAXHitRefusesInsteadOfFallingBackToAClick() {
+        let poster = RecordingPoster()
+        let e = Executor(mode: .background, poster: poster)
+        let own = AXNode.application(pid: ProcessInfo.processInfo.processIdentifier)
+        let result = e.axClick(own, planned: [], cursor: .zero)
+        #expect(result?.ok == false && result?.via == "none")
+        #expect(poster.log.isEmpty)
+    }
+
     @Test func webAndDraftUseOnlyTheWorkspace() throws {
         let opens = Opens()
         for (address, kind) in [("https://example.com", "url"), ("http://example.com/a", "url"),
