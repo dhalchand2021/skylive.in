@@ -1,10 +1,15 @@
-"""Every provider failure arrives as one named error, from every adapter.
+"""A provider failure names the backend that failed.
 
-Before this, a refused connection or a timeout escaped the shared HTTP path as
-a raw `httpx.ConnectError` / `httpx.ReadTimeout`: the planner and the user saw
-"ConnectError: nodename nor servname provided" with no provider named and no
-way to know whether trying again could help. The matrix below runs the same
-five failures through every adapter that streams over `_http.sse_json`.
+Main already classifies a failure for retry (blip_delay, next_step, the model
+name in the report) from the HTTP status and the transport exception. What it
+could not say is *which* backend failed: a 503 from an OpenAI-compatible
+server and a 503 from Gemini both arrived as "the model", and the adapter that
+knew its own name had no way to pass it on. That is the whole of this file:
+`ProviderError.provider`, set by the shared HTTP path from the adapter's name,
+and by the Codex adapter for the failures it raises itself.
+
+The retry rules stay main's: nothing here wraps a transport error, so
+blip_delay still sees the httpx exception it classifies on.
 """
 
 import asyncio
@@ -12,9 +17,8 @@ import asyncio
 import httpx
 import pytest
 
-from freefall.providers import _http, anthropic, gemini, openai_compatible, openrouter, vercel
-from freefall.providers.base import ProviderError
-from freefall.server.session import failure_message
+from freefall.providers import _http, anthropic, chatgpt, gemini, openai_compatible, openrouter, vercel
+from freefall.providers.base import BLIP_WAIT_S, ProviderError, blip_delay
 from freefall.types import Message
 
 KEY = "sk-taxonomy-0123456789abcdef"
@@ -65,100 +69,50 @@ def stream_error(monkeypatch, make, transport) -> ProviderError:
 
 
 @pytest.mark.parametrize("name", sorted(ADAPTERS))
-@pytest.mark.parametrize(
-    ("exc", "retryable"),
-    [
-        (httpx.ConnectError("nodename nor servname provided"), True),
-        (httpx.ReadTimeout("timed out"), True),
-        (httpx.RemoteProtocolError("server disconnected"), True),
-    ],
-)
-def test_a_transport_failure_is_named_and_retryable(monkeypatch, name, exc, retryable):
-    error = stream_error(monkeypatch, ADAPTERS[name], Failing(exc))
-    assert error.retryable is retryable
+@pytest.mark.parametrize("status", [401, 429, 503])
+def test_a_failed_reply_names_the_provider_that_failed(monkeypatch, name, status):
+    error = stream_error(monkeypatch, ADAPTERS[name], answering(status))
+    # The adapter's own name, not "the model": the report can say which one.
     assert error.provider == ADAPTERS[name]().name
-    assert "api.example.test could not be reached" in str(error)
-    assert type(exc).__name__ in str(error)
-    assert KEY not in str(error)
+    assert error.status == status
 
 
 @pytest.mark.parametrize("name", sorted(ADAPTERS))
-@pytest.mark.parametrize(("status", "retryable"), [(401, False), (404, False), (429, True), (500, True), (503, True)])
-def test_a_status_is_classified(monkeypatch, name, status, retryable):
-    error = stream_error(monkeypatch, ADAPTERS[name], answering(status))
-    assert error.retryable is retryable
-    assert error.provider == ADAPTERS[name]().name
-    assert f"HTTP {status}" in str(error)
-    assert "api.example.test" in str(error)
-    assert KEY not in str(error)
+def test_the_retry_rules_are_still_mains(monkeypatch, name):
+    """Classified from the status, exactly as before: 429 and 5xx are a blip,
+    a refused key is not."""
+    assert blip_delay(stream_error(monkeypatch, ADAPTERS[name], answering(429))) == BLIP_WAIT_S
+    assert blip_delay(stream_error(monkeypatch, ADAPTERS[name], answering(503))) == BLIP_WAIT_S
+    assert blip_delay(stream_error(monkeypatch, ADAPTERS[name], answering(401))) is None
 
 
-def test_a_permanent_transport_error_is_not_retryable(monkeypatch):
-    error = stream_error(monkeypatch, ADAPTERS["anthropic"], Failing(httpx.UnsupportedProtocol("ftp")))
-    assert error.retryable is False
-
-
-def test_the_provider_is_named_even_when_the_adapter_raises_its_own_error(monkeypatch):
-    # The vendor's own protocol error keeps its message; the name comes from
-    # the adapter, so the caller never has to guess which backend failed.
-    body = b'data: {"error": {"status": "INVALID_ARGUMENT", "message": "bad model"}}\n\n'
-    transport = httpx.MockTransport(lambda _: httpx.Response(200, content=body))
-    error = stream_error(monkeypatch, ADAPTERS["gemini"], transport)
-    assert "Gemini error: INVALID_ARGUMENT" in str(error)
-    assert KEY not in str(error)
-
-
-def test_the_user_is_told_when_retrying_can_help():
-    class Result:
-        status = "error"
-        error = "HTTP 429 from api.example.test: slow down"
-        failed_model = "openai:gpt-6.1-terra"
-        retryable = True
-        turns = 1
-        summary = ""
-
-    text = failure_message(Result())
-    assert text.startswith("Model call failed (openai:gpt-6.1-terra)")
-    assert text.endswith(". This can be retried")
-
-    class Permanent(Result):
-        retryable = False
-        error = "HTTP 401 from api.example.test: invalid_api_key"
-
-    assert "retried" not in failure_message(Permanent())
-
-    class Unknown(Result):
-        retryable = None
-
-    assert "retried" not in failure_message(Unknown())
-
-
-# --------------------------------------------------------------- Codex adapter
-def test_the_codex_adapter_names_itself_and_classifies():
-    """providers/chatgpt.py raises ProviderError about twenty times; none of
-    them named the provider or said whether a retry could help."""
-    from freefall.providers import chatgpt
-
-    class Peer(chatgpt.Transport):
-        async def send(self, msg):
-            raise AssertionError("closed client must not send")
+@pytest.mark.parametrize("name", sorted(ADAPTERS))
+def test_a_transport_failure_stays_the_httpx_error_the_blip_check_reads(monkeypatch, name):
+    """Not wrapped: blip_delay classifies a refused connection or a timeout by
+    its type, so the shared path hands it on untouched."""
 
     async def run():
-        client = chatgpt.CodexClient(Peer())
-        client.closed = True
-        with pytest.raises(ProviderError) as excinfo:
-            await client.request("thread/start", {}, timeout=1)
-        return excinfo.value
+        client = httpx.AsyncClient(transport=Failing(httpx.ConnectError("nodename nor servname provided")))
+        monkeypatch.setattr(_http, "client", lambda base_url="": client)
+        try:
+            provider = ADAPTERS[name]()
+            async for _ in provider.stream([Message("user", "hi")]):
+                pass
+        finally:
+            await client.aclose()
 
-    error = asyncio.run(run())
-    assert error.provider == "chatgpt"
-    assert error.retryable is True  # the CLI died: a new turn can start another
-    assert "not running" in str(error)
+    with pytest.raises(httpx.ConnectError) as excinfo:
+        asyncio.run(run())
+    assert blip_delay(excinfo.value) == BLIP_WAIT_S
 
 
-def test_a_codex_that_cannot_be_locked_down_is_not_retryable():
-    from freefall.providers import chatgpt
+# ------------------------------------------------------------------ Codex cases
+# The Codex adapter raises its own errors before any HTTP request (a CLI that
+# cannot be locked down), so it names itself at the raise, apart from the
+# shared HTTP path above.
 
+
+def _codex_that_cannot_be_locked_down():
     from types import SimpleNamespace
 
     def run(argv, *args, **kwargs):
@@ -167,25 +121,25 @@ def test_a_codex_that_cannot_be_locked_down_is_not_retryable():
 
     with pytest.raises(ProviderError) as excinfo:
         chatgpt.launch_argv("/usr/local/bin/codex", run=run)
-    error = excinfo.value
+    return excinfo.value
+
+
+def test_a_codex_that_cannot_be_locked_down_names_itself():
+    error = _codex_that_cannot_be_locked_down()
     assert error.provider == "chatgpt"
-    assert error.retryable is False  # the CLI cannot be locked down: update it
     assert "cannot turn off" in str(error)
 
 
-def test_a_codex_mcp_server_still_on_is_not_retryable():
-    from freefall.providers import chatgpt
+def test_a_codex_that_cannot_be_locked_down_is_not_a_blip():
+    # The CLI cannot be locked down: updating it is the fix, not trying again.
+    assert blip_delay(_codex_that_cannot_be_locked_down()) is None
 
-    async def run():
-        class Client:
-            async def request(self, method, params, timeout=0):
-                return {"data": [{"name": "plugin-server", "tools": ["x"]}]}
 
-        with pytest.raises(ProviderError) as excinfo:
-            await chatgpt.verify_no_mcp(Client(), {"other-server"})
-        return excinfo.value
+def test_a_codex_mcp_server_still_on_names_itself():
+    class Client:
+        async def request(self, method, params, timeout=0):
+            return {"data": [{"name": "plugin-server", "tools": ["x"]}]}
 
-    error = asyncio.run(run())
-    assert error.provider == "chatgpt"
-    assert error.retryable is False
-    assert "still on" in str(error)
+    with pytest.raises(ProviderError) as excinfo:
+        asyncio.run(chatgpt.verify_no_mcp(Client(), {"other-server"}))
+    assert excinfo.value.provider == "chatgpt" and "still on" in str(excinfo.value)

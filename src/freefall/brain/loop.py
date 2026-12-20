@@ -323,9 +323,6 @@ class RunResult:
     # call itself failed (bad key, rate limit, network, a reply that could not
     # be read); "" for any other failure.
     failed_model: str = ""
-    # status "error": whether planning the turn again can help (a refused
-    # connection, a timeout, 429, 5xx), when the failure says so.
-    retryable: bool | None = None
 
 
 class Printer:
@@ -2332,7 +2329,6 @@ class Brain:
                 elif getattr(exc, "provider", ""):
                     # The adapter named the backend it could not reach.
                     result.failed_model = str(exc.provider)[:80]
-                result.retryable = getattr(exc, "retryable", None)
                 break
             reread = False
             result.commands += n
