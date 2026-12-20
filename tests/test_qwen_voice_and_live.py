@@ -604,3 +604,74 @@ def test_openai_compatible_loopback_ws_skips_ssl_and_proxy_and_errors_are_saniti
     with pytest.raises(RuntimeError) as exc:
         asyncio.run(rec.transcribe(VOICED, 16000))
     assert secret not in str(exc.value)
+
+
+def test_qwen_live_reuses_qwen_stt_url_and_key_without_cross_vendor_leak(monkeypatch):
+    monkeypatch.delenv("FREEFALL_DASHSCOPE_BASE_URL", raising=False)
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.setenv("FREEFALL_STT_BASE_URL", "wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime")
+    monkeypatch.setenv("FREEFALL_STT_API_KEY", "stt-qwen-key")
+
+    # When STT is Qwen, Qwen Live reuses the Qwen STT WebSocket URL and dedicated voice key.
+    cfg = Config(stt="qwen:qwen3.8-omni-flash-realtime")
+    backend = make_backend("qwen:qwen3.8-omni-flash-realtime", cfg)
+    assert isinstance(backend, QwenOmniBackend)
+    assert backend._key == "stt-qwen-key"
+    assert (
+        backend.url() == "wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime"
+    )
+
+    # HTTP compatible-mode Qwen STT URL is remapped to wss://.../api-ws/v1/realtime for Live.
+    monkeypatch.setenv("FREEFALL_STT_BASE_URL", "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1")
+    backend_http = make_backend("qwen:qwen3.8-omni-flash-realtime", cfg)
+    assert (
+        backend_http.url()
+        == "wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime"
+    )
+
+    # Explicit FREEFALL_DASHSCOPE_BASE_URL takes precedence over FREEFALL_STT_BASE_URL.
+    monkeypatch.setenv("FREEFALL_DASHSCOPE_BASE_URL", "wss://dashscope.aliyuncs.com/api-ws/v1/realtime")
+    backend_explicit = make_backend("qwen:qwen3.8-omni-flash-realtime", cfg)
+    assert backend_explicit.url() == "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime"
+    monkeypatch.delenv("FREEFALL_DASHSCOPE_BASE_URL", raising=False)
+
+    # Non-Qwen STT (e.g. OpenAI) must NEVER leak its URL or key into Qwen Live.
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "dashscope-only-key")
+    monkeypatch.setenv("FREEFALL_STT_BASE_URL", "https://api.openai.com/v1")
+    monkeypatch.setenv("FREEFALL_STT_API_KEY", "openai-voice-key")
+    non_qwen_cfg = Config(stt="openai:gpt-4o-mini-transcribe")
+    backend_isolated = make_backend("qwen:qwen3.8-omni-flash-realtime", non_qwen_cfg)
+    assert backend_isolated._key == "dashscope-only-key"
+    assert (
+        backend_isolated.url()
+        == "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime"
+    )
+
+
+def test_realtime_live_connect_skips_ssl_for_ws_urls(monkeypatch):
+    from freefall.live import openai as openai_live_mod
+
+    captured: dict = {}
+
+    class _FakeWS:
+        async def send(self, payload: str):
+            captured.setdefault("sent", []).append(json.loads(payload))
+
+    class _FakeCM:
+        async def __aenter__(self):
+            return _FakeWS()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    def _connect(url, **kwargs):
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return _FakeCM()
+
+    monkeypatch.setattr(openai_live_mod, "connect", _connect)
+    b = QwenOmniBackend("qwen3.8-omni-flash-realtime", api_key=TEST_KEY, base_url="ws://127.0.0.1:8080/api-ws/v1")
+    asyncio.run(b.connect("sys", []))
+    assert captured["url"] == "ws://127.0.0.1:8080/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime"
+    assert captured["kwargs"]["ssl"] is None
+    assert captured["kwargs"]["proxy"] is None

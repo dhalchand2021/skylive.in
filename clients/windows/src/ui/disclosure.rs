@@ -190,7 +190,12 @@ pub fn cloud_stt_recipient(
                     "api.groq.com" => "Groq".into(),
                     "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com" => "Alibaba Cloud".into(),
                     "ark.cn-beijing.volces.com" => "ByteDance".into(),
-                    _ if clean.ends_with(".maas.aliyuncs.com") => "Alibaba Cloud".into(),
+                    _ if clean.ends_with(".maas.aliyuncs.com")
+                        || clean.ends_with(".qianwenaiapi.com")
+                        || clean == "qianwenaiapi.com" =>
+                    {
+                        "Alibaba Cloud".into()
+                    }
                     _ if clean.ends_with(".volces.com") => "ByteDance".into(),
                     _ => format!(
                         "the speech server at {}",
@@ -692,6 +697,15 @@ mod tests {
             cloud_stt_recipient(
                 super::super::store::VoiceSttProvider::Qwen,
                 "wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime",
+                false,
+                true,
+            ),
+            Some("Alibaba Cloud".into())
+        );
+        assert_eq!(
+            cloud_stt_recipient(
+                super::super::store::VoiceSttProvider::Qwen,
+                "wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime",
                 false,
                 true,
             ),

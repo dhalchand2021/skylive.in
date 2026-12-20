@@ -172,8 +172,8 @@ def _is_qwen_ws_target(base_url: str, model: str) -> bool:
     host = (urlsplit(base_url).hostname or "").lower().rstrip(".")
     return (
         "qwen" in model.lower()
-        or host in {"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"}
-        or host.endswith(".maas.aliyuncs.com")
+        or host in {"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "qianwenaiapi.com"}
+        or host.endswith((".maas.aliyuncs.com", ".qianwenaiapi.com"))
     )
 
 

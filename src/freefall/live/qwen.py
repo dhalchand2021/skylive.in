@@ -27,10 +27,11 @@ import json
 import time
 from io import BytesIO
 from typing import Callable, Sequence
+from urllib.parse import urlsplit, urlunsplit
 
 from PIL import Image
 
-from ..config import realtime_ws_url
+from ..config import realtime_ws_url, split_spec
 from ..providers.base import ProviderError
 from ..types import Frame, ToolSpec
 from .openai import OpenAIRealtimeBackend
@@ -182,10 +183,36 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
         await super().close()
 
 
+def _is_qwen_stt(config) -> bool:
+    return split_spec(getattr(config, "stt", ""))[0] in {"qwen", "dashscope"}
+
+
+def _resolve_base_url(config) -> str:
+    explicit = config.base_url("dashscope")
+    if explicit:
+        return explicit
+    has_override = getattr(config, "has_stt_base_url_override", None)
+    if _is_qwen_stt(config) and callable(has_override) and has_override():
+        url = config.stt_base_url_for("qwen")
+        parts = urlsplit(url)
+        if parts.path.rstrip("/").lower() in {"", "/compatible-mode/v1"}:
+            scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}.get(parts.scheme.lower(), "wss")
+            return urlunsplit((scheme, parts.netloc, "/api-ws/v1", "", ""))
+        return url
+    return DEFAULT_BASE_URL
+
+
+def _resolve_api_key(config) -> str | None:
+    stt_key = getattr(config, "stt_api_key", None)
+    if _is_qwen_stt(config) and callable(stt_key):
+        return stt_key("dashscope")
+    return config.api_key("dashscope")
+
+
 def create(model: str, config, **kw) -> QwenOmniBackend:
     return QwenOmniBackend(
         model or DEFAULT_MODEL,
-        api_key=config.api_key("dashscope"),
-        base_url=config.base_url("dashscope") or DEFAULT_BASE_URL,
+        api_key=_resolve_api_key(config),
+        base_url=_resolve_base_url(config),
         **kw,
     )
