@@ -84,12 +84,11 @@ menu-bar popover:
 - **Spoken replies.** Off by default; when on, replies are spoken with the
   Windows voice on this computer (no network). The talk keys or Stop
   silence it.
-- **Offline English dictation.** The desktop selects `windows-speech:en-US`:
-  the installed Windows System.Speech recognizer transcribes the recorded
-  WAV locally, without an API key. .NET Framework's compiler prepares the
-  packaged helper once under LocalAppData. Audio crosses stdin only. Other
-  languages require an installed matching recognizer. Unlike macOS partial
-  transcription, recognition completes after you release the shortcut.
+- **Offline dictation.** The desktop prefers a downloaded Freefall speech
+  model when the brain has the `local-stt` extra. The MSI uses the installed
+  Windows English System.Speech recognizer when no Freefall model is available.
+  Both transcribe without an API key. Recognition completes after you release
+  the shortcut. [Set up a local model for a source build](../../docs/windows-desktop-integration.md#local-speech-model).
 - **Guide ink.** `circle`, `arrow`, `highlight` and `clear` are drawn on a
   click-through layer over all monitors, until `clear`, the next ask or Stop.
 - **Install.** The MSI puts `freefall-app.exe` next to `freefall-windows.exe`

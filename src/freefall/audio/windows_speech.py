@@ -58,7 +58,8 @@ class WindowsSpeech:
             raise ValueError("Windows dictation requires PCM16 mono audio of at most 60 seconds")
         helper = await asyncio.to_thread(helper_path)
         process = await asyncio.create_subprocess_exec(
-            str(helper), self.culture,
+            str(helper),
+            self.culture,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -68,7 +69,9 @@ class WindowsSpeech:
             async with asyncio.timeout(30):
                 stdout, _stderr = await process.communicate(pcm_to_wav(pcm, rate))
             if process.returncode:
-                raise RuntimeError(f"Windows offline dictation failed; check that the {self.culture} speech recognizer is installed")
+                raise RuntimeError(
+                    f"Windows offline dictation failed; check that the {self.culture} speech recognizer is installed"
+                )
             return stdout.decode("utf-8-sig").strip()
         finally:
             if process.returncode is None:

@@ -17,12 +17,11 @@ Integration changes:
   proofs. The token itself is not put on the socket, in arguments, in files
   or in logs. No frame or task is sent until the brain's proof is verified.
   Commands arriving before identification are rejected.
-- The native app's own brain uses `windows-speech:en-US` for offline
-  dictation through the installed Windows English recognizer. No OpenAI
-  transcription key is needed. Audio is passed as a bounded WAV over stdin
-  to a small .NET helper and is not saved or uploaded by the recognizer.
-  The text of a request and the selected capture scope still go to the
-  planner provider after the disclosure is accepted.
+- The native app transcribes on the computer. With the bundled MSI brain,
+  Windows System.Speech receives a bounded WAV over stdin and returns text.
+  With a source brain, the app prefers a downloaded Freefall speech model
+  when the `local-stt` runtime is available. The text of a request and the
+  selected capture scope go to the planner provider after disclosure is accepted.
 - Existing MSI launcher PATH fixes and current input safety fixes are kept.
 
 `windows-speech` needs Windows .NET Framework System.Speech and its installed
@@ -37,6 +36,18 @@ toolchain and Windows MSVC/SDK tools. A source build uses `FREEFALL_PYTHON`
 to choose a Python environment with this branch installed. An MSI build
 stages the app with its own brain. The repository's Windows build workflow
 produces the native executable and fixture for local validation.
+
+## Local speech model
+
+In the Python 3.12 or 3.13 environment used for a source build, install the
+optional runtime and download Parakeet before starting the app. The app
+detects installed models when it starts the brain. The Windows recognizer is
+available by default with the MSI and requires an installed English recognizer.
+
+```powershell
+python -m pip install '.[local-stt]'
+python -m freefall speech-model install parakeet:v3
+```
 
 Remaining compatibility limits must stay visible: this does not implement
 the Windows ChatGPT-plan ownership check, the Mac update system or all of

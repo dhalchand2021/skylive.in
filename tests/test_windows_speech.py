@@ -2,18 +2,37 @@ import asyncio
 
 import pytest
 
+from freefall.audio import local_speech
 from freefall.audio.stt import make_stt, voice_stays_local
 from freefall.audio.windows_speech import WindowsSpeech
-from freefall.config import Config
+from freefall.config import Config, load_config
+from freefall.safety.egress import stt_is_local
 
 
 def test_windows_dictation_is_local_and_keyless():
     cfg = Config(stt="windows-speech:en-US")
     assert voice_stays_local(cfg)
+    assert stt_is_local(cfg.stt, cfg)
     recognizer = make_stt(cfg.stt, cfg)
     assert isinstance(recognizer, WindowsSpeech)
     assert recognizer.culture == "en-US"
     assert recognizer.key_missing is False
+
+
+@pytest.mark.parametrize("installed,expected", [("parakeet:v3", "parakeet:v3"), (None, "windows-speech:en-US")])
+def test_windows_auto_dictation_resolves_to_an_offline_recognizer(monkeypatch, tmp_path, installed, expected):
+    from freefall import config
+
+    config_path = tmp_path / "freefall.toml"
+    config_path.write_text("", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(config.sys, "platform", "win32")
+        patch.setattr(local_speech, "downloaded", lambda: installed)
+        patch.setenv("FREEFALL_STT", "windows-speech:auto")
+        cfg = load_config(config_path)
+    assert cfg.stt == expected
+    assert voice_stays_local(cfg)
+    assert stt_is_local(cfg.stt, cfg)
 
 
 def test_invalid_or_long_pcm_is_rejected_before_a_process_starts():
