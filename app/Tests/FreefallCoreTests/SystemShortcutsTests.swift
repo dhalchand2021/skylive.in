@@ -114,6 +114,34 @@ final class MemoryDefaults: UserDefaults {
         }
     }
 
+    /// An earlier install set the move flag and never wrote `companion`.
+    /// Load must still pick ⌃⇧Space; a shortcut the user saved on purpose
+    /// stays as saved.
+    @Test func leftoverMoveFlagWithoutSavedSettingsGetsTheFallback() {
+        withSuite { d in
+            d.set(true, forKey: CompanionSettings.talkMovedKey)
+            #expect(d.data(forKey: CompanionSettings.defaultsKey) == nil)
+            let got = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 2)
+            #expect(got.settings.talk == SystemShortcuts.fallbackTalk)
+            #expect(!got.moved)
+            let relaunch = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 2)
+            #expect(relaunch.settings.talk == SystemShortcuts.fallbackTalk)
+            #expect(!relaunch.moved)
+        }
+    }
+
+    @Test func aDeliberatelySavedControlSpaceIsKeptWhenTheMoveFlagIsSet() {
+        withSuite { d in
+            var chosen = CompanionSettings()
+            chosen.talk = controlSpace
+            chosen.save(to: d)
+            d.set(true, forKey: CompanionSettings.talkMovedKey)
+            let got = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 5)
+            #expect(got.settings.talk == controlSpace)
+            #expect(!got.moved)
+        }
+    }
+
     @Test func aSavedOtherShortcutIsLeftAlone() {
         withSuite { d in
             var mine = CompanionSettings()
