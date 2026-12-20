@@ -4,6 +4,8 @@ Check the [MCP tool list](README.md#use-it-from-other-agents-mcp) for the versio
 
 **Mac sessions.** If it's safe to share your task list with the agent, look for a distinctive task in both the app and `freefall_tasks`. An empty list is inconclusive. A match helps identify the session. The modes available to that session depend on how the app connected. A session opened in Background offers Dry-run and Background, so Drive can report `mode unavailable on this client` even with **Allow Drive mode** on.
 
+**Mac confirmations.** When Freefall asks for approval, look for **Waiting for you** on the Mac. In **Settings → Safety → Countdown**, the default is 3 seconds. The shorter of that setting and the time requested by Freefall applies. If the countdown expires, Freefall declines the command. This timer is separate from your MCP client’s request timeout.
+
 These examples were tested on Apple silicon with the client and Freefall on the same Mac. In a cloud agent, `127.0.0.1` points to its cloud computer. Keep the server on loopback.
 
 Choose **one** setup per client and merge it into your existing settings. From a source checkout, run `make venv` and `source .venv/bin/activate` to put `freefall` on your path.
