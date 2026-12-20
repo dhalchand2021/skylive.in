@@ -15,7 +15,7 @@ public enum ElementContext {
     /// “Report 12”? This cannot be undone." is a delete. Titled groups are
     /// not: a settings pane titled "Notifications for sent mail" would make
     /// every switch in it ask.
-    public static func isDialog(role: String, subrole: String, title: String) -> Bool {
+    public static func isDialog(role: String, subrole: String, title _: String = "") -> Bool {
         role == "AXSheet" || role == "AXDialog" || subrole == "AXDialog" || subrole == "AXSystemDialog"
             || subrole == "AXApplicationDialog" || subrole == "AXApplicationAlertDialog"
     }
@@ -76,17 +76,41 @@ public enum ElementContext {
     /// never under a password field), for the gate: "Delete “Report 12”?
     /// This cannot be undone."
     public static func dialogText<N: ContextNode>(of d: N, title: String, maxNodes: Int = 80) -> String {
+        dialogText(of: d, title: title, maxNodes: maxNodes, mayRead: { _ in true }) ?? ""
+    }
+
+    private static func dialogText<N: ContextNode>(of d: N, title: String, maxNodes: Int = 80,
+                                                   mayRead: (N) -> Bool) -> String? {
         var texts: [String] = []
         var stack = Array(d.children.reversed())
         var seen = 0
         while let n = stack.popLast(), seen < maxNodes {
             seen += 1
+            guard mayRead(n) else { return nil }
             let role = n.role
             if isSecure(role: role, subrole: n.subrole) { continue }
             if role == "AXStaticText", let v = n.value, !v.isEmpty { texts.append(v) }
             stack.append(contentsOf: n.children.reversed())
         }
         return dialogText(title: title, texts: texts)
+    }
+
+    /// Recheck a listed dialog from the target's parent. nil means the
+    /// dialog could not be verified. An empty dialog returns "".
+    public static func currentDialogText<N: ContextNode>(from parent: N?, maxDepth: Int = 32, mayRead: (N) -> Bool) -> String? {
+        var p = parent
+        for _ in 0..<max(0, maxDepth) {
+            guard let a = p, mayRead(a) else { return nil }
+            let role = a.role, subrole = a.subrole
+            guard !isSecure(role: role, subrole: subrole) else { return nil }
+            if isDialog(role: role, subrole: subrole) {
+                let title = a.title
+                return dialogText(of: a, title: title.isEmpty ? a.label : title, mayRead: mayRead)
+            }
+            if role == "AXWindow" || role == "AXApplication" { break }
+            p = a.parent
+        }
+        return nil
     }
 
     /// The dialog text an open container inherits when the walk starts at

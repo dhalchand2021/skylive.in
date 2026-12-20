@@ -88,6 +88,42 @@ import Testing
         #expect(ElementContext.inheritedDialogText(menu) == "")
     }
 
+    @Test func aListedButtonRemembersWhichQuestionItAnswers() {
+        let sheet = FakeNode("AXSheet")
+        let button = sheet.add(FakeNode("AXButton", title: "OK"))
+        func listed(_ message: String?) -> ElementSnapshot {
+            sheet.children = [button]
+            if let message { sheet.add(FakeNode("AXStaticText", value: message)) }
+            let text = ElementContext.inheritedDialogText(button)
+            let info = AXElementInfo(role: "AXButton", title: "OK", x: 10, y: 20, w: 60, h: 20,
+                                     dialog: text.isEmpty ? nil : text, layer: "sheet")
+            let snapshot = ElementSnapshot(role: "AXButton", name: "OK", frame: [10, 20, 60, 20], enabled: true, pid: 42)
+            return ElementEntry(info: info, actionable: true, snapshot: snapshot, ref: button).snapshot
+        }
+        let then = listed("Open item A?")
+        #expect(then == listed("Open   item A?"))
+        #expect(then != listed("Open item B?"))
+        #expect(then != listed(nil))
+        #expect(listed(nil) != listed("Open item B?"))
+    }
+
+    @Test func recheckingADialogRequiresTheWholeReadableContext() {
+        let dialog = FakeNode("AXWindow", subrole: "AXDialog", label: "Review")
+        let button = dialog.add(FakeNode("AXGroup")).add(FakeNode("AXButton", title: "OK"))
+        let question = dialog.add(FakeNode("AXStaticText", value: "Open   file A?"))
+        let hidden = dialog.add(FakeNode("AXSecureTextField")).add(FakeNode("AXStaticText", value: "Private"))
+
+        // Never descend into a secure field. Losing access to an ordinary node
+        // must stop the check even if the text collected so far looks right.
+        let text = ElementContext.currentDialogText(from: button.parent) { $0 !== hidden }
+        #expect(text == "Review Open file A?")
+        #expect(ElementContext.currentDialogText(from: button.parent, mayRead: { $0 !== question }) == nil)
+        #expect(ElementContext.currentDialogText(from: button.parent, maxDepth: 1, mayRead: { _ in true }) == nil)
+        dialog.children.removeLast(2)
+        dialog.add(FakeNode("AXStaticText", value: "Open file B?"))
+        #expect(ElementContext.currentDialogText(from: button.parent, mayRead: { _ in true }) == "Review Open file B?")
+    }
+
     @Test func aMenuInASheetTakesTheNearestDialog() {
         let app = FakeNode("AXApplication")
         let window = app.add(FakeNode("AXWindow", subrole: "AXDialog", title: "Preferences"))
