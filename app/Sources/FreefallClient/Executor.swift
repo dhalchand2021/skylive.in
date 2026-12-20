@@ -749,9 +749,12 @@ public final class Executor {
     /// The app the current task opened last (open "Safari"), or nil. The
     /// session clears it when a new task starts.
     public var openedApp: URL?
-    /// Whether this app can open the web link (a browser).
+    /// Whether this app can open the web link (a browser). Compared by bundle
+    /// id: Safari's real path is in a cryptex, not the /Applications path.
     public var isBrowser: (URL, URL) -> Bool = { app, url in
-        NSWorkspace.shared.urlsForApplications(toOpen: url).map { $0.standardizedFileURL }.contains(app.standardizedFileURL)
+        guard let id = Bundle(url: app)?.bundleIdentifier?.lowercased() else { return false }
+        return NSWorkspace.shared.urlsForApplications(toOpen: url)
+            .contains { Bundle(url: $0)?.bundleIdentifier?.lowercased() == id }
     }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
 
