@@ -34,7 +34,7 @@ def heard_speech(pcm: bytes, rate: int) -> bool:
 # A recognizer writes what it did not hear as words in brackets: [BLANK_AUDIO],
 # [ Silence ], (coughs), (upbeat music), *laughs*, ♪ ... ♪, and the fullwidth
 # brackets Japanese and Chinese engines use.
-_TAGS = re.compile(r"[\[\(（［【][^\]\)）］】]*[\]\)）］】]|\*[^*]*\*|[♪♫]+")
+_TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|（[^）]*）|［[^］]*］|【[^】]*】|\*[^*]*\*|[♪♫]+")
 
 # The words those annotations are made of. Everything else in brackets is
 # something the user said: "search for (2024) revenue" and "translate (hello)"
@@ -95,12 +95,26 @@ _WORD = re.compile(r"[^\W_]+")  # a word, and BLANK_AUDIO as two
 
 
 def _drop_tag(m: re.Match) -> str:
-    """What a bracketed group becomes: " " when it is an annotation, else itself."""
+    """What a bracketed group becomes: " " when it is an annotation, else itself.
+
+    A recognizer's annotation is short. It is dropped when every word in it is
+    one the list knows ("[BLANK_AUDIO]", "(coughs)"), or when it is one or two
+    words and one of them is, which is the qualifier a recognizer puts in front
+    of the sound ("(upbeat music)"). A longer group is speech that happens to
+    mention a sound: "[play the music tomorrow]" keeps every word, because a
+    word dropped here is a word the user said, while an annotation the planner
+    reads is noise it can ignore.
+    """
     text = m.group(0)
     words = _WORD.findall(text)
-    if not words or any(ch.isdigit() for ch in text):
-        return " " if not words else text
-    return " " if any(w.lower() in _TAG_WORDS for w in words) else text
+    if not words:
+        return " "
+    if any(ch.isdigit() for ch in text):
+        return text
+    known = [w for w in words if w.lower() in _TAG_WORDS]
+    if len(known) == len(words) or (len(words) <= 2 and known):
+        return " "
+    return text
 
 
 def clean_transcript(text: str) -> str:

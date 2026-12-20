@@ -45,6 +45,41 @@ def test_a_dictated_bracket_is_part_of_the_request(text):
     assert clean_transcript(text) == text
 
 
+@pytest.mark.parametrize("pair", ["[]", "()", "（）", "［］", "【】"])
+def test_every_bracket_pair_drops_a_bare_annotation(pair):
+    opening, closing = pair
+    assert clean_transcript(f"open the door {opening}music{closing} please") == "open the door please"
+
+
+@pytest.mark.parametrize("pair", ["[]", "()", "（）", "［］", "【】"])
+def test_every_bracket_pair_keeps_a_dictated_phrase(pair):
+    opening, closing = pair
+    text = f"play the music {opening}tomorrow{closing}"
+    assert clean_transcript(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[play the music tomorrow]",
+        "(play the music tomorrow)",
+        "tell me about (the music theory)",
+        "book the band (and their music) now",
+    ],
+)
+def test_a_phrase_that_mentions_a_sound_keeps_its_words(text):
+    """One annotation word is not enough to drop a group: the whole phrase is
+    what the user said."""
+    assert clean_transcript(text) == text
+
+
+@pytest.mark.parametrize("text", ["play [music) tomorrow", "play (music] tomorrow", "play 【music) tomorrow"])
+def test_a_mismatched_pair_is_left_as_text(text):
+    """A group only counts as bracketed when the pair matches; a half bracket is
+    a character the user said."""
+    assert clean_transcript(text) == text
+
+
 @pytest.mark.parametrize(
     "text",
     [
