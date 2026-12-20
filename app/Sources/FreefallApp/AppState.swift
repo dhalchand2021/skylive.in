@@ -1551,6 +1551,12 @@ final class AppState: ObservableObject {
         // Never tear down a running task or a pending confirmation on the Mac.
         guard overlay.model.confirm == nil else { return "Freefall is waiting for a confirmation on the Mac." }
         guard current == nil, pendingText.isEmpty else { return "Freefall is busy with another task." }
+        // A missing permission stops the request before any session or mode is changed.
+        if let problem = checkReadiness(for: .typed) {
+            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            return problem.full
+        }
+        guard !Task.isCancelled else { return "Stopped" }
         shortcutBusy = true
         let previousForced = forcedMode
         // A session that was already connected/connecting is restored after the request.
@@ -1586,7 +1592,16 @@ final class AppState: ObservableObject {
         ask(request)
         let deadline = Date().addingTimeInterval(max(1, timeout))
         while shortcutResult == nil && Date() < deadline {
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            if Task.isCancelled {
+                stop()
+                return "Stopped"
+            }
+            do {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            } catch {
+                stop()
+                return "Stopped"
+            }
         }
         if shortcutResult == nil {
             stop()

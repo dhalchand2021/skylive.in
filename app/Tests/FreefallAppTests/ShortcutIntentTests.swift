@@ -8,8 +8,9 @@ import Testing
 /// An AppState with throwaway settings, memory and History, like `onboardingState()`
 /// but safe for tests that record tasks or remember them.
 @MainActor
-private func shortcutState() -> (state: AppState, directory: URL) {
-    KeychainStore.service = "ai.freefall.shortcut-tests"  // never the real keys
+private func shortcutState() -> (state: AppState, directory: URL, keychainService: String) {
+    let savedKeychain = KeychainStore.service
+    KeychainStore.service = "ai.freefall.shortcut-tests-\(UUID().uuidString)"  // never the real keys
     let suite = "ai.freefall.app.shortcut-tests-\(UUID().uuidString)"
     let store = UserDefaults(suiteName: suite)!
     store.removePersistentDomain(forName: suite)
@@ -25,16 +26,19 @@ private func shortcutState() -> (state: AppState, directory: URL) {
     state.captureMode = .screen
     state.voiceOn = true
     state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
-    return (state, directory)
+    state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
+    state.recordReadiness = { _ in }
+    return (state, directory, savedKeychain)
 }
 
 @MainActor
 @Test func shortcutAskDefaultsToDryRunAndReturnsTheFinalAnswer() async throws {
     let before = HistoryStore.enabled
     HistoryStore.enabled = false
-    let (state, dir) = shortcutState()
+    let (state, dir, savedKeychain) = shortcutState()
     defer {
         HistoryStore.enabled = before
+        KeychainStore.service = savedKeychain
         try? FileManager.default.removeItem(at: dir)
     }
     state.autoStartBrain = false
@@ -78,9 +82,10 @@ private func shortcutState() -> (state: AppState, directory: URL) {
 @Test func shortcutAskFallsBackToTheDoneSummaryAndRefusesUnsafeOrBusyCalls() async {
     let before = HistoryStore.enabled
     HistoryStore.enabled = false
-    let (state, dir) = shortcutState()
+    let (state, dir, savedKeychain) = shortcutState()
     defer {
         HistoryStore.enabled = before
+        KeychainStore.service = savedKeychain
         try? FileManager.default.removeItem(at: dir)
     }
     #expect(await state.shortcutAsk("  ", mode: .dryRun) == "Ask Freefall needs a request.")
@@ -134,9 +139,10 @@ private func shortcutState() -> (state: AppState, directory: URL) {
 @Test func shortcutStopEndsARunningAskAndDropsPendingText() async {
     let before = HistoryStore.enabled
     HistoryStore.enabled = false
-    let (state, dir) = shortcutState()
+    let (state, dir, savedKeychain) = shortcutState()
     defer {
         HistoryStore.enabled = before
+        KeychainStore.service = savedKeychain
         try? FileManager.default.removeItem(at: dir)
     }
     var cfg = SessionConfig()
@@ -163,9 +169,92 @@ private func shortcutState() -> (state: AppState, directory: URL) {
 }
 
 @MainActor
+@Test func shortcutAskReturnsReadinessProblemWithoutSendingOrSwitching() async {
+    let before = HistoryStore.enabled
+    HistoryStore.enabled = false
+    let (state, dir, savedKeychain) = shortcutState()
+    defer {
+        HistoryStore.enabled = before
+        KeychainStore.service = savedKeychain
+        try? FileManager.default.removeItem(at: dir)
+    }
+    state.autoStartBrain = false
+    state.brainURL = "ws://127.0.0.1:39999/v1/session"
+    state.mode = .background
+    state.forcedMode = .dryRun
+    var cfg = SessionConfig()
+    cfg.mode = .dryRun
+    cfg.captureEnabled = false
+    cfg.inputTap = false
+    let session = ClientSession(config: cfg)
+    var sent: [Envelope] = []
+    session.connection.sentTap = { sent.append($0) }
+    state.session = session
+    state.status = .connected
+    let problem = InputReadiness.screenRecording()
+    state.readPermissions = { .init(screenRecording: false, accessibility: true, microphone: .allowed) }
+    let clock = ContinuousClock()
+    let start = clock.now
+    let answer = await state.shortcutAsk("open Mail", mode: .background, timeout: 30)
+    #expect(answer == problem.full)
+    #expect(clock.now - start < .seconds(2))
+    #expect(sent.isEmpty)
+    #expect(state.pendingText.isEmpty)
+    #expect(!state.shortcutBusy)
+    #expect(state.session === session && state.status == .connected)
+    #expect(state.mode == .background && state.forcedMode == .dryRun)
+    #expect(state.answer == problem.full && state.answerIsProblem)
+}
+
+@MainActor
+@Test func cancellingShortcutAskStopsPromptlyAndRestoresPreviousMode() async {
+    let before = HistoryStore.enabled
+    HistoryStore.enabled = false
+    let (state, dir, savedKeychain) = shortcutState()
+    defer {
+        HistoryStore.enabled = before
+        KeychainStore.service = savedKeychain
+        try? FileManager.default.removeItem(at: dir)
+    }
+    state.autoStartBrain = true
+    state.brainURL = "ws://127.0.0.1:39999/v1/session"
+    var startedModes: [InputMode] = []
+    state.ensureBrain = { [unowned state] _, _ in startedModes.append(state.effectiveMode) }  // never answers: no real brain
+    state.mode = .background
+    state.forcedMode = .dryRun
+    var cfg = SessionConfig()
+    cfg.mode = .dryRun
+    cfg.captureEnabled = false
+    cfg.inputTap = false
+    let previousSession = ClientSession(config: cfg)
+    state.session = previousSession
+    state.status = .connected
+    let clock = ContinuousClock()
+    let start = clock.now
+    let task = Task { @MainActor in
+        await state.shortcutAsk("open Mail", mode: .background, timeout: 60)
+    }
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    #expect(state.shortcutBusy && state.forcedMode == .background)
+    #expect(state.pendingText.map(\.text) == ["open Mail"])
+    task.cancel()
+    let answer = await task.value
+    #expect(answer == "Stopped")
+    #expect(clock.now - start < .seconds(2))
+    #expect(!state.shortcutBusy)
+    #expect(state.pendingText.isEmpty)
+    #expect(previousSession.stopped && state.session == nil)
+    #expect(state.mode == .background && state.forcedMode == .dryRun && state.effectiveMode == .dryRun)
+    #expect(startedModes == [.background, .dryRun], "the reconnect after cancellation uses the previous mode")
+}
+
+@MainActor
 @Test func shortcutIgnoresUnrelatedBrainErrors() async {
-    let (state, dir) = shortcutState()
-    defer { try? FileManager.default.removeItem(at: dir) }
+    let (state, dir, savedKeychain) = shortcutState()
+    defer {
+        KeychainStore.service = savedKeychain
+        try? FileManager.default.removeItem(at: dir)
+    }
     // Before our task exists, no brain error ends the Ask; connect/start failures use failPending.
     state.shortcutBusy = true
     state.shortcutResult = nil
