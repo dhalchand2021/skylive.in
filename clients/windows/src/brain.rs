@@ -407,17 +407,26 @@ mod tests {
             std::thread::sleep(Duration::from_secs(HOLD_S));
             return;
         };
-        let listener = TcpListener::bind(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
+        // The holder starts before the listener is bound: the client reads a
+        // listening port as readiness, so a holder spawned after the bind could
+        // still be missing when the client begins, and the test would pass
+        // without ever reaching the inherited pipe it exists to cover.
         let mut holder = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "brain::tests::fake_brain", "--nocapture"])
             .env(FAKE_BRAIN, "hold")
             .spawn()
             .unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
         // The client kills this process, and the child it started outlives it
         // with its output open. Left alone, both end after the same wait.
         std::thread::sleep(Duration::from_secs(HOLD_S));
         drop(listener);
-        let _ = holder.wait();
+        // A holder that cannot be waited for is its own failure, said on stderr
+        // rather than dropped: the client captures this output, and a fixture
+        // that could not wait for its holder must not read as one that did.
+        if let Err(err) = holder.wait() {
+            eprintln!("fake brain: waiting for the pipe holder failed: {err}");
+        }
     }
 
     #[test]
