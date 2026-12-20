@@ -70,13 +70,57 @@ def test_no_config_and_no_environment_means_no_floor(tmp_path, capsys, monkeypat
     assert "dry_run is on" not in out
 
 
-def test_a_plain_run_still_starts_in_dry_run(tmp_path, monkeypatch):
-    """No `--live`, no floor: the brain is built for a dry run, offline."""
-    monkeypatch.delenv("FREEFALL_DRY_RUN", raising=False)
-    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
-    args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:demo"])
-    cfg = cli._config_from_args(args)
-    assert cli._brain_config(cfg, args, live=False).dry_run is True
-    # The flag is the only thing that clears it, and only with no floor set.
-    assert cli._brain_config(cfg, args, live=True).dry_run is False
+def _run_with_the_screen_and_brain_stubbed(monkeypatch):
+    """The normal `freefall run` path, with only the screen, the input backend
+    and the brain's own construction left out. The brain config the run builds
+    is recorded, so the mode that reaches the brain is what the test checks."""
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from freefall import brain as brain_module
+    from freefall import providers
+    from freefall.act import backend as act_backend
+    from freefall.act.quartz import DryRunBackend
+    from freefall.capture import backends, displays
+    from freefall.providers.fake import FakeProvider
+    from freefall.types import DisplayGeometry
+
+    seen = {}
+    real_brain = brain_module.Brain
+
+    class RecordingBrain(real_brain):
+        def __init__(self, **kwargs):
+            seen["config"] = kwargs["config"]
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(providers, "get_provider", lambda *_: FakeProvider(script='done "ok"\n'))
+    monkeypatch.setattr(act_backend, "make_input_backend", lambda live: DryRunBackend())
+    monkeypatch.setattr(displays, "pick_display", lambda _: DisplayGeometry(1, 0, 0, 64, 48))
+    monkeypatch.setattr(displays, "cursor_position", lambda: (0, 0))
+    monkeypatch.setattr(
+        backends, "make_backend", lambda *_: SimpleNamespace(name="fake", grab=lambda *_: Image.new("RGB", (64, 48)))
+    )
+    monkeypatch.setattr(brain_module, "Brain", RecordingBrain)
+    return seen
+
+
+def test_a_plain_run_passes_the_dry_run_mode_to_the_brain(data_dir, monkeypatch, capsys):
+    """No `--live`, no floor: the run itself builds the brain for a dry run."""
+    seen = _run_with_the_screen_and_brain_stubbed(monkeypatch)
+    code = main(["run", "--text", "x", "--provider", "fake:demo", "--no-tap"])
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert seen["config"].dry_run is True
+
+
+def test_a_live_run_passes_the_live_mode_to_the_brain(data_dir, monkeypatch, capsys):
+    """With no floor set, `--live` is what clears the dry run, and the brain the
+    run builds is the one that gets it."""
+    seen = _run_with_the_screen_and_brain_stubbed(monkeypatch)
+    code = main(
+        ["run", "--live", "--yes-live", "--text", "x", "--provider", "ollama:demo", "--no-tap"]
+    )
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert seen["config"].dry_run is False
