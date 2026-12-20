@@ -82,3 +82,22 @@ def test_pcm_of_something_that_is_not_base64_is_no_audio():
     assert pcm(None) == b""
     assert pcm(7) == b""
     assert pcm("AAEC") == b"\x00\x01\x02"
+
+
+def test_a_malformed_audio_delta_is_skipped_and_the_session_goes_on():
+    out = _first(
+        [
+            '{"type": "response.output_audio.delta", "delta": "!!! not base64 !!!"}',
+            '{"type": "response.output_text.delta", "delta": "hi"}',
+        ]
+    )
+    assert (out.kind, out.text) == ("transcript_out", "hi")
+
+
+def test_pcm_accepts_only_padded_standard_base64():
+    """The encoding the API sends: RFC 4648 section 4 with padding. The other
+    spellings decode to nothing rather than being repaired into audio the
+    server never sent."""
+    assert pcm("AAEC") == b"\x00\x01\x02"  # standard, padded
+    assert pcm("AAE") == b""  # unpadded
+    assert pcm("-_EC") == b""  # URL-safe alphabet

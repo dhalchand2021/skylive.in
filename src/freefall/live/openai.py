@@ -47,9 +47,18 @@ def event(raw: str | bytes) -> dict[str, Any]:
 
 
 def pcm(delta: Any) -> bytes:
-    """A base64 audio delta as bytes. A delta that is null or not base64 is a
-    frame that cannot be played (an empty one is skipped by `events`), not a
-    reason to end the session with a TypeError."""
+    """A base64 audio delta as bytes.
+
+    The encoding the realtime API sends is standard base64 (RFC 4648 section
+    4: A-Z, a-z, 0-9, +, / and = padding). That is what is accepted here:
+    an unpadded string, the URL-safe alphabet (- and _) and a string that is
+    not base64 at all are not repaired or reinterpreted, because guessing at
+    an encoding would play bytes the server never sent.
+
+    A delta that is null, or that does not decode, is a frame that cannot be
+    played (an empty one is skipped by `events`), not a reason to end the
+    session with a TypeError.
+    """
     try:
         return base64.b64decode(delta or "")
     except (TypeError, ValueError):
