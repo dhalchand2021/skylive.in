@@ -1386,13 +1386,14 @@ class Session:
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
             await asyncio.gather(*cancelled, return_exceptions=True)
-            # listen's done callback can start cleanup for an unclaimed run.
-            if self._early_cleanup:
-                await asyncio.gather(*self._early_cleanup, return_exceptions=True)
             if self.current:
                 self.stopped.add(self.current)
                 self.tasks.done(self.current)
                 self.current = None
+            # listen's done callback can start cleanup for an unclaimed run.
+            # Keep the session busy until that cleanup has finished too.
+            if self._early_cleanup:
+                await asyncio.gather(*self._early_cleanup, return_exceptions=True)
         finally:
             # Never leave the session busy for good, even when the caller is
             # cancelled while waiting.
