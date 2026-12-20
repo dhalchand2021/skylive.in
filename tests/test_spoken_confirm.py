@@ -1,6 +1,7 @@
 """Answering a confirmation by voice (safety/spoken.py, `run --voice`)."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -231,3 +232,76 @@ def test_pipeline_keeps_speech_the_claim_declines():
         return finals
 
     assert asyncio.run(scenario()) == ["open notepad"]
+
+
+CHUNK = len(SPEECH[: RATE * 2 * 30 // 1000])  # 30 ms, as the microphone sends
+
+
+@pytest.mark.parametrize("voiced_before, taken", [(0, True), (1, False), (2, False), (3, False)])
+def test_speech_under_way_when_the_prompt_opens_is_not_an_answer(voiced_before, taken):
+    """The VAD opens after 90 ms of voice; the speech began at its first chunk."""
+
+    async def scenario():
+        vc, _ = confirmer(timeout_s=1.0)
+        finals, prompt = [], None
+
+        async def chunks():
+            nonlocal prompt
+            for i in range(8):
+                if i == voiced_before:
+                    await asyncio.sleep(0.05)
+                    prompt = asyncio.create_task(vc(CMD, VERDICT))
+                    await asyncio.sleep(0.05)
+                yield SPEECH[:CHUNK], RATE
+            yield SILENCE, RATE
+
+        pipe = VoicePipeline(Transcript("no"), None, partial_every_s=60, on_final=finals.append, claim=vc.claim)
+        await asyncio.wait_for(pipe.run(chunks()), 3)
+        still_open = vc.open
+        prompt.cancel()
+        await asyncio.gather(prompt, return_exceptions=True)
+        return still_open, finals
+
+    still_open, finals = asyncio.run(scenario())
+    assert still_open is not taken
+    assert finals == ([] if taken else ["no"])
+
+
+class CertainDecider:
+    """Judges everything a complete request; can open a prompt meanwhile."""
+
+    def __init__(self, meanwhile=lambda: None):
+        self.calls = 0
+        self.meanwhile = meanwhile
+
+    async def decide(self, questions, text="", images=()):
+        self.calls += 1
+        self.meanwhile()
+        return [SimpleNamespace(probability=1.0) for _ in questions]
+
+
+@pytest.mark.parametrize("when, calls, intents", [("never", 1, 1), ("before", 0, 0), ("while deciding", 1, 0)])
+def test_partial_is_not_a_request_while_a_prompt_is_open(when, calls, intents):
+    async def scenario():
+        state = {"open": when == "before"}
+        seen, answers = [], []
+        decider = CertainDecider(lambda: state.update(open=when == "while deciding"))
+
+        async def chunks():
+            for _ in range(4):
+                yield SPEECH, RATE
+                await asyncio.sleep(0.02)
+            yield SILENCE, RATE
+
+        pipe = VoicePipeline(
+            Transcript("yes please go ahead"),
+            decider,
+            partial_every_s=0,
+            on_intent=seen.append,
+            claim=lambda text, started_at: answers.append(text) or True,
+            answering=lambda: state["open"],
+        )
+        await asyncio.wait_for(pipe.run(chunks()), 3)
+        return decider.calls, len(seen), answers
+
+    assert asyncio.run(scenario()) == (calls, intents, ["yes please go ahead"])
