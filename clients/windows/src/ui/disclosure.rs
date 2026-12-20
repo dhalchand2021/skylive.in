@@ -17,6 +17,8 @@ pub fn company(vendor: &str) -> Option<&'static str> {
         "gemini" | "gemini-live" | "gemini-computer-use" => "Google",
         "deepseek" => "DeepSeek",
         "dashscope" | "qwen" | "qwen-omni" => "Alibaba Cloud",
+        "ark" | "doubao" => "ByteDance",
+        "groq" => "Groq",
         _ => return None,
     })
 }
@@ -178,17 +180,31 @@ pub fn cloud_stt_recipient(
         return match url_host(url) {
             None => Some(format!("the speech server at {url}")),
             Some(h) if is_loopback(h) => None,
-            Some(h) => Some(match h.to_ascii_lowercase().trim_end_matches('.') {
-                "api.openai.com" => "OpenAI".into(),
-                "generativelanguage.googleapis.com" => "Google".into(),
-                "api.deepseek.com" => "DeepSeek".into(),
-                "api.groq.com" => "Groq".into(),
-                _ => format!("the speech server at {h}"),
-            }),
+            Some(h) => {
+                let lower = h.to_ascii_lowercase();
+                let clean = lower.trim_end_matches('.');
+                Some(match clean {
+                    "api.openai.com" => "OpenAI".into(),
+                    "generativelanguage.googleapis.com" => "Google".into(),
+                    "api.deepseek.com" => "DeepSeek".into(),
+                    "api.groq.com" => "Groq".into(),
+                    "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com" => "Alibaba Cloud".into(),
+                    "ark.cn-beijing.volces.com" => "ByteDance".into(),
+                    _ if clean.ends_with(".maas.aliyuncs.com") => "Alibaba Cloud".into(),
+                    _ if clean.ends_with(".volces.com") => "ByteDance".into(),
+                    _ => format!(
+                        "the speech server at {}",
+                        url_host_port(url).unwrap_or_else(|| h.to_string())
+                    ),
+                })
+            }
         };
     }
     Some(
         match provider {
+            super::store::VoiceSttProvider::Qwen => "Alibaba Cloud",
+            super::store::VoiceSttProvider::Doubao => "ByteDance",
+            super::store::VoiceSttProvider::Groq => "Groq",
             super::store::VoiceSttProvider::Gemini => "Google",
             super::store::VoiceSttProvider::Deepseek => "DeepSeek",
             super::store::VoiceSttProvider::Default | super::store::VoiceSttProvider::OpenaiCompatible => "OpenAI",
@@ -518,6 +534,36 @@ mod tests {
                 true
             ),
             None
+        );
+        assert_eq!(
+            cloud_stt_recipient(VoiceSttProvider::Qwen, "", false, false),
+            Some("Alibaba Cloud".into())
+        );
+        assert_eq!(
+            cloud_stt_recipient(
+                VoiceSttProvider::Qwen,
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                true,
+                true
+            ),
+            Some("Alibaba Cloud".into())
+        );
+        assert_eq!(
+            cloud_stt_recipient(VoiceSttProvider::Doubao, "", false, false),
+            Some("ByteDance".into())
+        );
+        assert_eq!(
+            cloud_stt_recipient(VoiceSttProvider::Groq, "", false, false),
+            Some("Groq".into())
+        );
+        assert_eq!(
+            cloud_stt_recipient(
+                VoiceSttProvider::OpenaiCompatible,
+                "http://10.0.0.5:8080/v1",
+                false,
+                true
+            ),
+            Some("the speech server at 10.0.0.5:8080".into())
         );
         assert_eq!(
             cloud_stt_recipient(VoiceSttProvider::Gemini, "", false, false),

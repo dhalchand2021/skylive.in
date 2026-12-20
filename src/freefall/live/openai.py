@@ -11,17 +11,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import json
 import ssl
 import time
 from typing import Any, AsyncIterator, Sequence
-from urllib.parse import urlencode
 
 import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from ..config import ws_proxy
+from ..config import realtime_ws_url, ws_proxy
 from ..providers.base import ProviderError
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage
@@ -52,6 +52,8 @@ class OpenAIRealtimeBackend:
     keep_images = 2
     vendor = "openai"
     function_call_event = "response.output_item.done"
+    text_delta_events: tuple[str, ...] = ("response.output_text.delta", "response.output_audio_transcript.delta")
+    audio_delta_events: tuple[str, ...] = ("response.output_audio.delta",)
 
     def __init__(
         self,
@@ -85,7 +87,7 @@ class OpenAIRealtimeBackend:
         self._pending_response_create = False
 
     def url(self) -> str:
-        return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
+        return realtime_ws_url(self.base_url, self.model)
 
     def session_update(self, system: str, tools: Sequence[ToolSpec]) -> dict:
         audio_in: dict[str, Any] = {
@@ -235,6 +237,7 @@ class OpenAIRealtimeBackend:
                 await self._respond()
 
     async def events(self) -> AsyncIterator[LiveEvent]:
+        cancelled_responses: dict[str, None] = {}
         while True:
             try:
                 ev = json.loads(await self._ws.recv())
@@ -256,13 +259,20 @@ class OpenAIRealtimeBackend:
                     yield LiveEvent("closed")
                     return
                 self._response_active = True
-            elif kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
-                yield LiveEvent("transcript_out", text=ev.get("delta", ""))
-            elif kind == "response.output_audio.delta":
-                audio = base64.b64decode(ev.get("delta", ""))
-                if turns is not None:
-                    turns.playback(len(audio), time.monotonic())
-                yield LiveEvent("audio_out", audio=audio)
+            elif kind in self.text_delta_events or kind in self.audio_delta_events:
+                response_id = ev.get("response_id")
+                if isinstance(response_id, str) and response_id in cancelled_responses:
+                    continue
+                if kind in self.text_delta_events:
+                    yield LiveEvent("transcript_out", text=ev.get("delta", ""))
+                else:
+                    try:
+                        audio = base64.b64decode(ev.get("delta", ""))
+                    except (binascii.Error, ValueError, TypeError):
+                        continue
+                    if turns is not None:
+                        turns.playback(len(audio), time.monotonic())
+                    yield LiveEvent("audio_out", audio=audio)
             elif kind == "conversation.item.input_audio_transcription.delta":
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
             elif kind == "conversation.item.input_audio_transcription.completed":
@@ -302,6 +312,11 @@ class OpenAIRealtimeBackend:
                 if not isinstance(status, str) or not status:
                     yield LiveEvent("error", text="Realtime response missing status")
                 elif status == "cancelled":
+                    response_id = resp.get("id")
+                    if isinstance(response_id, str) and response_id:
+                        cancelled_responses[response_id] = None
+                        if len(cancelled_responses) > 256:
+                            del cancelled_responses[next(iter(cancelled_responses))]
                     yield LiveEvent("interrupted")
                 elif status in ("failed", "incomplete"):
                     # The session stays open. Report the outcome without the

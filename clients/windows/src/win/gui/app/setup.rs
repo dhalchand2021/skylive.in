@@ -342,6 +342,12 @@ impl App {
         if let Some(url) = stt_url {
             keys.push(("__stt_url".into(), url));
         }
+        if self.settings.voice_stt_allow_http {
+            keys.push(("__stt_http".into(), "1".into()));
+        }
+        if !self.settings.live_provider.is_empty() {
+            keys.push(("__live".into(), self.settings.live_provider.clone()));
+        }
         if !self.settings.voice_language.is_empty() {
             keys.push(("__lang".into(), self.settings.voice_language.clone()));
         }
@@ -417,12 +423,16 @@ impl App {
             .stdout(log.map_or_else(Stdio::null, Stdio::from))
             .stderr(err.map_or_else(Stdio::null, Stdio::from));
         // Prevent stale inherited shell env vars from leaking into local-voice or customized cloud STT modes.
+        let mut allow_cleartext_env = false;
         if self.settings.voice_stays_local() {
             cmd.env_remove("FREEFALL_STT_BASE_URL");
             cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT);
         } else if self.settings.has_custom_cloud_stt(has_voice_key) {
             if let Some(ref url) = stt_url {
                 cmd.env("FREEFALL_STT_BASE_URL", url);
+                if self.settings.voice_stt_allow_http && brain::is_remote_http_url(url) {
+                    allow_cleartext_env = true;
+                }
             } else {
                 cmd.env_remove("FREEFALL_STT_BASE_URL");
             }
@@ -441,8 +451,11 @@ impl App {
                 cmd.env_remove(brain::CUSTOM_MODEL_KEY_ACCOUNT);
             }
             if self.settings.custom_allow_http && brain::is_remote_http_url(&custom_url) {
-                cmd.env("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "1");
+                allow_cleartext_env = true;
             }
+        }
+        if allow_cleartext_env {
+            cmd.env("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "1");
         }
         if let Some(dir) = python.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
             // A checkout's root, so a relative config path works as from a terminal.
@@ -668,7 +681,8 @@ impl App {
     }
 
     fn apply_voice_stt_url(&mut self, i: usize, text: &str) -> bool {
-        let allow_cleartext = std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
+        let allow_cleartext = self.settings.voice_stt_allow_http
+            || std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
         match brain::validate_stt_url(text, allow_cleartext) {
             Ok(clean) => {
                 if let Some(pg) = self.pages.get_mut(i) {
@@ -770,6 +784,7 @@ impl App {
         self.settings.voice_stt_provider = crate::ui::store::VoiceSttProvider::Default;
         self.settings.voice_stt_url.clear();
         self.settings.voice_stt_model.clear();
+        self.settings.voice_stt_allow_http = false;
         self.store.save_settings(&self.settings);
         if let Some(pg) = self.pages.get_mut(i) {
             pg.settings.voice_stt_url_draft = None;
@@ -1935,6 +1950,30 @@ impl App {
                                 let (url_d, _, _, err) = custom_drafts_mut(pg);
                                 *url_d = Some(prev.clone());
                                 *err = Some(brain::CUSTOM_URL_TLS_RULE.to_string());
+                            }
+                        }
+                    }
+                }
+                self.store.save_settings(&self.settings);
+                self.brain_settings_changed();
+                return;
+            }
+            Setting::VoiceSttAllowHttp => {
+                self.settings.voice_stt_allow_http = !self.settings.voice_stt_allow_http;
+                if self.settings.voice_stt_allow_http {
+                    for idx in 0..self.pages.len() {
+                        if self.pages[idx].kind == PageKind::Settings && self.pages[idx].settings.tab == 1 {
+                            let _ = self.flush_voice_stt_fields(idx);
+                        }
+                    }
+                } else {
+                    let env_cleartext = std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
+                    if !env_cleartext && brain::is_remote_http_url(&self.settings.voice_stt_url) {
+                        let prev = std::mem::take(&mut self.settings.voice_stt_url);
+                        for pg in self.pages.iter_mut() {
+                            if pg.kind == PageKind::Settings {
+                                pg.settings.voice_stt_url_draft = Some(prev.clone());
+                                pg.settings.voice_stt_url_error = Some(brain::STT_URL_TLS_RULE.to_string());
                             }
                         }
                     }

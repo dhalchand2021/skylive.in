@@ -21,13 +21,14 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 ARK_SEED = "ark:doubao-seed-2-2-turbo-261215"
 
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openai": ["OPENAI_API_KEY"],
+    "groq": ["GROQ_API_KEY"],
     "anthropic": ["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"],
     "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     "openrouter": ["OPENROUTER_API_KEY"],
@@ -45,6 +46,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
 
 DEFAULT_BASE_URLS: dict[str, str] = {
     "openai": "https://api.openai.com/v1",
+    "groq": "https://api.groq.com/openai/v1",
     "anthropic": "https://api.anthropic.com/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
@@ -152,6 +154,18 @@ def _is_loopback(host: str | None) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return ip.is_loopback
+
+
+def realtime_ws_url(base_url: str, model: str) -> str:
+    """WebSocket URL for an OpenAI-style realtime endpoint.
+
+    `https` becomes `wss` and `http` becomes `ws`, in any letter case. The
+    model is query-encoded, so a slash or space in the id cannot break the URL.
+    """
+    parts = urlsplit(base_url)
+    scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}.get(parts.scheme.lower(), "wss")
+    path = parts.path.rstrip("/") + "/realtime"
+    return urlunsplit((scheme, parts.netloc, path, urlencode({"model": model}), ""))
 
 
 def ws_proxy(url: str) -> bool | None:

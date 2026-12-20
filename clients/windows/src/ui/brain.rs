@@ -53,11 +53,28 @@ pub const VOICE_LOCAL_URL: &str = "http://127.0.0.1:8178/v1";
 pub const VOICE_STT_KEY_ACCOUNT: &str = "FREEFALL_STT_API_KEY";
 
 /// What Settings > Voice says about a custom speech API URL it refuses.
-pub const STT_URL_RULE: &str =
-    "Enter an https:// URL (or http:// on this PC only), without a username, password, query or fragment.";
+pub const STT_URL_RULE: &str = "Enter an http:// or https:// URL without a username, password, query or fragment.";
 
 /// What Settings > Voice says when a remote speech API URL uses cleartext http://.
-pub const STT_URL_TLS_RULE: &str = "Use https:// for a remote speech API (http:// is allowed only on this PC).";
+pub const STT_URL_TLS_RULE: &str = "Use https:// for a remote speech API, or turn on Allow HTTP for private networks.";
+
+/// Live voice models offered in Settings > Voice.
+pub const LIVE_PROVIDERS: [(&str, &str); 4] = [
+    ("gemini-live:gemini-4-live", "Gemini Live"),
+    ("openai-realtime:gpt-realtime-2.1", "OpenAI Realtime"),
+    ("qwen:qwen3.8-omni-flash-realtime", "Qwen Omni"),
+    ("ark:doubao-seed-2-2-turbo-261215", "Doubao Seed"),
+];
+
+/// Display label for a saved Live voice provider spec.
+pub fn live_provider_label(spec: &str) -> &str {
+    let trimmed = spec.trim();
+    LIVE_PROVIDERS
+        .iter()
+        .find(|(id, _)| id.eq_ignore_ascii_case(trimmed))
+        .map(|(_, label)| *label)
+        .unwrap_or_else(|| if trimmed.is_empty() { "Gemini Live" } else { trimmed })
+}
 
 /// Spoken languages offered in Settings > Voice (ISO 639-1; empty = auto-detect).
 pub const VOICE_LANGUAGES: [(&str, &str); 13] = [
@@ -163,8 +180,8 @@ pub fn classify_codex_login(exit_code: i32, output: &str) -> ChatGptSignIn {
     ChatGptSignIn::Unknown
 }
 
-/// Every provider the Windows app offers, including ChatGPT plan and Custom private models.
-pub const PROVIDERS: [Provider; 9] = [
+/// Every provider the Windows app offers, including Qwen, Doubao, ChatGPT plan and Custom private models.
+pub const PROVIDERS: [Provider; 11] = [
     Provider {
         name: "OpenRouter",
         vendor: "openrouter",
@@ -199,6 +216,20 @@ pub const PROVIDERS: [Provider; 9] = [
         key_account: Some("DEEPSEEK_API_KEY"),
         default_model: "deepseek-flash",
         key_hint: "platform.deepseek.com/api_keys",
+    },
+    Provider {
+        name: "Qwen",
+        vendor: "qwen",
+        key_account: Some("DASHSCOPE_API_KEY"),
+        default_model: "qwen3.7-flash",
+        key_hint: "bailian.console.aliyun.com (DashScope)",
+    },
+    Provider {
+        name: "Doubao",
+        vendor: "ark",
+        key_account: Some("ARK_API_KEY"),
+        default_model: "doubao-seed-2-2-turbo-261215",
+        key_hint: "console.volcengine.com/ark",
     },
     Provider {
         name: CUSTOM_PROVIDER,
@@ -257,7 +288,11 @@ pub fn provider(name: &str) -> Provider {
 
 /// Every key the app can keep (Settings > Models > API keys).
 pub fn key_accounts() -> Vec<&'static str> {
-    PROVIDERS.iter().filter_map(|p| p.key_account).collect()
+    let mut out: Vec<&'static str> = PROVIDERS.iter().filter_map(|p| p.key_account).collect();
+    if !out.contains(&"GROQ_API_KEY") {
+        out.push("GROQ_API_KEY");
+    }
+    out
 }
 
 /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
@@ -293,6 +328,8 @@ pub fn brain_key_accounts(provider_name: &str, live_provider: &str) -> Vec<&'sta
     let live_key = match live_vendor.as_str() {
         "gemini-live" | "gemini" => Some("GEMINI_API_KEY"),
         "openai-realtime" | "realtime" | "openai" => Some("OPENAI_API_KEY"),
+        "qwen" | "qwen-omni" | "dashscope" => Some("DASHSCOPE_API_KEY"),
+        "ark" | "doubao" => Some("ARK_API_KEY"),
         _ => None,
     };
     let mut out = Vec::new();
@@ -323,6 +360,9 @@ pub fn brain_key_accounts_with_voice(
             }
         } else {
             let fallback = match stt_provider {
+                super::store::VoiceSttProvider::Qwen => Some("DASHSCOPE_API_KEY"),
+                super::store::VoiceSttProvider::Doubao => Some("ARK_API_KEY"),
+                super::store::VoiceSttProvider::Groq => Some("GROQ_API_KEY"),
                 super::store::VoiceSttProvider::Gemini => Some("GEMINI_API_KEY"),
                 super::store::VoiceSttProvider::Deepseek => Some("DEEPSEEK_API_KEY"),
                 _ => None,
@@ -759,10 +799,17 @@ mod tests {
             spec(CUSTOM_PROVIDER, "my-private-model"),
             "openai-compatible:my-private-model"
         );
-        assert_eq!(key_accounts().len(), 6);
+        assert_eq!(key_accounts().len(), 9);
         assert!(key_accounts().contains(&CUSTOM_MODEL_KEY_ACCOUNT));
+        assert!(key_accounts().contains(&"DASHSCOPE_API_KEY"));
+        assert!(key_accounts().contains(&"ARK_API_KEY"));
+        assert!(key_accounts().contains(&"GROQ_API_KEY"));
+        assert!(PROVIDERS.iter().any(|p| p.vendor == "qwen"));
+        assert!(PROVIDERS.iter().any(|p| p.vendor == "ark"));
         assert!(PROVIDERS.iter().any(|p| p.vendor == "chatgpt"));
         assert!(PROVIDERS.iter().any(|p| p.vendor == "openai-compatible"));
+        assert_eq!(live_provider_label("qwen:qwen3.8-omni-flash-realtime"), "Qwen Omni");
+        assert_eq!(live_provider_label("ark:doubao-seed-2-2-turbo-261215"), "Doubao Seed");
         assert_eq!(
             classify_codex_login(0, "Logged in using ChatGPT"),
             ChatGptSignIn::ChatGpt
@@ -784,6 +831,14 @@ mod tests {
         assert_eq!(
             brain_key_accounts("Anthropic", "gemini-live:gemini-4-live"),
             ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"]
+        );
+        assert_eq!(
+            brain_key_accounts("Anthropic", "qwen:qwen3.8-omni-flash-realtime"),
+            ["ANTHROPIC_API_KEY", "DASHSCOPE_API_KEY", "OPENAI_API_KEY"]
+        );
+        assert_eq!(
+            brain_key_accounts("Anthropic", "ark:doubao-seed-2-2-turbo-261215"),
+            ["ANTHROPIC_API_KEY", "ARK_API_KEY", "OPENAI_API_KEY"]
         );
         assert_eq!(brain_key_accounts("OpenAI", ""), ["OPENAI_API_KEY"]);
         assert_eq!(brain_key_accounts("Demo", ""), ["OPENAI_API_KEY"]);
@@ -993,6 +1048,36 @@ mod tests {
                 false
             )
             .contains(&"DEEPSEEK_API_KEY")
+        );
+        assert!(
+            brain_key_accounts_with_voice(
+                "Anthropic",
+                "",
+                false,
+                super::super::store::VoiceSttProvider::Qwen,
+                false
+            )
+            .contains(&"DASHSCOPE_API_KEY")
+        );
+        assert!(
+            brain_key_accounts_with_voice(
+                "Anthropic",
+                "",
+                false,
+                super::super::store::VoiceSttProvider::Doubao,
+                false
+            )
+            .contains(&"ARK_API_KEY")
+        );
+        assert!(
+            brain_key_accounts_with_voice(
+                "Anthropic",
+                "",
+                false,
+                super::super::store::VoiceSttProvider::Groq,
+                false
+            )
+            .contains(&"GROQ_API_KEY")
         );
     }
 

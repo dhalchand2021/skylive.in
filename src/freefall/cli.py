@@ -101,6 +101,7 @@ def _key_vendor(spec: str) -> str | None:
         "realtime": "openai",
         "qwen": "dashscope",
         "qwen-omni": "dashscope",
+        "dashscope": "dashscope",
     }.get(vendor, vendor)
 
 
@@ -287,6 +288,7 @@ def _local_up(local: list[tuple[str, str]]) -> set[str]:
 
 KEY_ENV_FOR = {
     "openai": "OPENAI_API_KEY",
+    "groq": "GROQ_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
@@ -585,7 +587,8 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
     if vendor != LOCAL_VENDOR:
         try:
-            url = cfg.stt_base_url_for(vendor) or vendor
+            url_vendor = "qwen" if vendor == "dashscope" else ("ark" if vendor == "doubao" else vendor)
+            url = cfg.stt_base_url_for(url_vendor) or vendor
             key = _key_vendor(cfg.stt)
             missing = key is not None and not _stt_has_key(cfg)
         except ValueError as exc:
@@ -690,6 +693,7 @@ def cmd_doctor(args) -> int:
     print("\nProvider keys (env var names only, values never printed):")
     for vendor in (
         "openai",
+        "groq",
         "anthropic",
         "gemini",
         "openrouter",
@@ -1048,9 +1052,10 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         # Listening without a key turns every utterance into a failure that a
         # live microphone never reports: refuse before recording anything.
         vendor = split_spec(stt.name)[0]
+        key_vendor = _key_vendor(stt.name) or vendor
         raise SystemExit(
             f"No key for speech to text {stt.name}, so nothing was recorded. Set "
-            f"{KEY_ENV_FOR.get(vendor, 'an API key for ' + vendor)}, pick another --stt, or run freefall doctor."
+            f"{KEY_ENV_FOR.get(key_vendor, 'an API key for ' + vendor)}, pick another --stt, or run freefall doctor."
         )
     first: asyncio.Future = asyncio.get_running_loop().create_future()
 
@@ -1655,8 +1660,9 @@ def serve_notes(cfg: Config) -> list[str]:
         and (cfg.has_stt_base_url_override() or bool((os.environ.get("FREEFALL_STT_API_KEY") or "").strip()))
     ):
         stt_vendor = split_spec(cfg.stt)[0]
+        url_vendor = "qwen" if stt_vendor == "dashscope" else ("ark" if stt_vendor == "doubao" else stt_vendor)
         try:
-            target = redact.redact(cfg.stt_base_url_for(stt_vendor) or stt_vendor)
+            target = redact.redact(cfg.stt_base_url_for(url_vendor) or stt_vendor)
             key_note = (
                 ", with dedicated FREEFALL_STT_API_KEY"
                 if (os.environ.get("FREEFALL_STT_API_KEY") or "").strip()
@@ -1740,9 +1746,9 @@ def cmd_serve(args):
     from .audio import local_speech
 
     if local_speech.is_local(cfg.stt):
-        if why := local_speech.problem(cfg.stt):
-            print(f"note: push to talk will not work yet. {why}", flush=True)
-        local_speech.preload(cfg.stt)
+        local_speech.preload(
+            cfg.stt, on_problem=lambda why: print(f"note: push to talk will not work yet. {why}", flush=True)
+        )
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
         from .point import PointerError, pointer_url
 

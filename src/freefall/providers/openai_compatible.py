@@ -94,6 +94,9 @@ class OpenAICompatibleProvider:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
+        elif self.vendor == "qwen" and self.model.lower().rsplit("/", 1)[-1].startswith(("qwen3", "qwen4")):
+            # Hybrid Qwen3/Qwen4 models think by default, delaying the first command (#1811).
+            p["enable_thinking"] = False
         return p
 
     async def stream(

@@ -44,11 +44,12 @@ class ArkProvider:
     supports_audio_in = False  # Audio clips use the separate STT path.
     coordinate_space = NORM1000  # Seed can return resized-image pixels when asked for raw coordinates.
 
-    def __init__(self, model: str, config: Config):
+    def __init__(self, model: str, config: Config, *, api_key: str | None = None, base_url: str | None = None):
         self.model = model
         self.name = f"ark:{model}"
-        self.base_url = config.base_url("ark")
-        self._key = (config.api_key("ark") or "").strip()
+        self.base_url = (base_url if base_url is not None else config.base_url("ark")).rstrip("/")
+        raw_key = api_key if api_key is not None else config.api_key("ark")
+        self._key = (raw_key or "").strip()
         self.timing = StreamTiming()
 
     @property

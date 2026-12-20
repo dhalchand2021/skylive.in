@@ -87,6 +87,18 @@ fn route(provider: &str) -> Option<Route> {
             path: "/models",
             headers: bearer,
         },
+        "Qwen" => Route {
+            vendor: "qwen",
+            base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            path: "/models",
+            headers: bearer,
+        },
+        "Doubao" => Route {
+            vendor: "ark",
+            base: "https://ark.cn-beijing.volces.com/api/v3",
+            path: "/models",
+            headers: bearer,
+        },
         "Custom" => Route {
             vendor: "openai-compatible",
             base: "",

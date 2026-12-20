@@ -34,15 +34,21 @@ pub enum VoiceSttProvider {
     /// a custom URL, model or independent key is configured.
     #[default]
     Default,
+    Qwen,
+    Doubao,
     OpenaiCompatible,
+    Groq,
     Gemini,
     Deepseek,
 }
 
 impl VoiceSttProvider {
-    pub const ALL: [VoiceSttProvider; 4] = [
+    pub const ALL: [VoiceSttProvider; 7] = [
         VoiceSttProvider::Default,
+        VoiceSttProvider::Qwen,
+        VoiceSttProvider::Doubao,
         VoiceSttProvider::OpenaiCompatible,
+        VoiceSttProvider::Groq,
         VoiceSttProvider::Gemini,
         VoiceSttProvider::Deepseek,
     ];
@@ -50,7 +56,10 @@ impl VoiceSttProvider {
     pub fn title(self) -> &'static str {
         match self {
             VoiceSttProvider::Default => "Default",
+            VoiceSttProvider::Qwen => "Qwen",
+            VoiceSttProvider::Doubao => "Doubao",
             VoiceSttProvider::OpenaiCompatible => "OpenAI-compatible",
+            VoiceSttProvider::Groq => "Groq",
             VoiceSttProvider::Gemini => "Gemini",
             VoiceSttProvider::Deepseek => "DeepSeek",
         }
@@ -59,6 +68,9 @@ impl VoiceSttProvider {
     pub fn default_url(self) -> &'static str {
         match self {
             VoiceSttProvider::Default | VoiceSttProvider::OpenaiCompatible => "https://api.openai.com/v1",
+            VoiceSttProvider::Qwen => "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            VoiceSttProvider::Doubao => "https://ark.cn-beijing.volces.com/api/v3",
+            VoiceSttProvider::Groq => "https://api.groq.com/openai/v1",
             VoiceSttProvider::Gemini => "https://generativelanguage.googleapis.com/v1beta",
             VoiceSttProvider::Deepseek => "https://api.deepseek.com",
         }
@@ -67,6 +79,9 @@ impl VoiceSttProvider {
     pub fn default_model(self) -> &'static str {
         match self {
             VoiceSttProvider::Default | VoiceSttProvider::OpenaiCompatible => "gpt-4o-mini-transcribe",
+            VoiceSttProvider::Qwen => "qwen3-asr-flash",
+            VoiceSttProvider::Doubao => "doubao-seed-2-2-turbo-261215",
+            VoiceSttProvider::Groq => "whisper-large-v3-turbo",
             VoiceSttProvider::Gemini => "gemini-3.5-flash-lite",
             VoiceSttProvider::Deepseek => "asr",
         }
@@ -298,6 +313,8 @@ pub struct Settings {
     pub voice_stt_url: String,
     /// Optional custom model id for cloud speech-to-text (e.g. `whisper-1`).
     pub voice_stt_model: String,
+    /// Explicitly allow unencrypted `http://` for a remote Cloud Speech API URL on private networks.
+    pub voice_stt_allow_http: bool,
     /// Selected microphone name (None = system default).
     pub microphone: Option<String>,
     /// Speak replies out loud (opt-in, off by default).
@@ -357,6 +374,7 @@ impl Default for Settings {
             voice_stt_provider: VoiceSttProvider::Default,
             voice_stt_url: String::new(),
             voice_stt_model: String::new(),
+            voice_stt_allow_http: false,
             microphone: None,
             voice_on: false,
             voice_engine: VoiceEngine::System,
@@ -402,7 +420,9 @@ impl Settings {
             self.provider = p.name.to_string();
         }
         let allow_cleartext = std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
-        self.voice_stt_url = super::brain::validate_stt_url(&self.voice_stt_url, allow_cleartext).unwrap_or_default();
+        self.voice_stt_url =
+            super::brain::validate_stt_url(&self.voice_stt_url, self.voice_stt_allow_http || allow_cleartext)
+                .unwrap_or_default();
         self.voice_stt_model = super::brain::sanitize_stt_model(&self.voice_stt_model);
         self.custom_model_url =
             super::brain::validate_custom_model_url(&self.custom_model_url, self.custom_allow_http || allow_cleartext)
@@ -511,6 +531,33 @@ impl Settings {
                     };
                     (Some(format!("openai-compatible:{m}")), Some(effective_url.to_string()))
                 }
+            }
+            VoiceSttProvider::Qwen => {
+                let m = if model.is_empty() {
+                    VoiceSttProvider::Qwen.default_model()
+                } else {
+                    model
+                };
+                let u = (!url.is_empty()).then(|| url.to_string());
+                (Some(format!("qwen:{m}")), u)
+            }
+            VoiceSttProvider::Doubao => {
+                let m = if model.is_empty() {
+                    VoiceSttProvider::Doubao.default_model()
+                } else {
+                    model
+                };
+                let u = (!url.is_empty()).then(|| url.to_string());
+                (Some(format!("ark:{m}")), u)
+            }
+            VoiceSttProvider::Groq => {
+                let m = if model.is_empty() {
+                    VoiceSttProvider::Groq.default_model()
+                } else {
+                    model
+                };
+                let u = (!url.is_empty()).then(|| url.to_string());
+                (Some(format!("groq:{m}")), u)
             }
             VoiceSttProvider::Gemini => {
                 let m = if model.is_empty() {
@@ -727,7 +774,41 @@ mod tests {
             )
         );
 
-        // Gemini and DeepSeek protocols.
+        // Qwen, Doubao, Groq, Gemini, and DeepSeek protocols.
+        let qwen = Settings {
+            voice_stt_provider: VoiceSttProvider::Qwen,
+            ..Settings::default()
+        };
+        assert_eq!(qwen.effective_stt(false), (Some("qwen:qwen3-asr-flash".into()), None));
+        let qwen_intl = Settings {
+            voice_stt_provider: VoiceSttProvider::Qwen,
+            voice_stt_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".into(),
+            voice_stt_model: "qwen3-omni-flash".into(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            qwen_intl.effective_stt(true),
+            (
+                Some("qwen:qwen3-omni-flash".into()),
+                Some("https://dashscope-intl.aliyuncs.com/compatible-mode/v1".into())
+            )
+        );
+        let doubao = Settings {
+            voice_stt_provider: VoiceSttProvider::Doubao,
+            ..Settings::default()
+        };
+        assert_eq!(
+            doubao.effective_stt(false),
+            (Some("ark:doubao-seed-2-2-turbo-261215".into()), None)
+        );
+        let groq = Settings {
+            voice_stt_provider: VoiceSttProvider::Groq,
+            ..Settings::default()
+        };
+        assert_eq!(
+            groq.effective_stt(false),
+            (Some("groq:whisper-large-v3-turbo".into()), None)
+        );
         let gem = Settings {
             voice_stt_provider: VoiceSttProvider::Gemini,
             voice_stt_url: "https://proxy.example.com/v1beta".into(),
@@ -756,7 +837,7 @@ mod tests {
         };
         assert_eq!(local.effective_stt(true), (Some("whisper-local".into()), None));
 
-        // Invalid persisted URL is stripped during sanitize.
+        // Remote HTTP is stripped unless voice_stt_allow_http is explicitly enabled.
         let bad_url = Settings {
             voice_stt_url: "http://remote.example.com/v1".into(),
             voice_stt_model: "  whisper-1\r\n".into(),
@@ -765,6 +846,15 @@ mod tests {
         .sanitized();
         assert_eq!(bad_url.voice_stt_url, "");
         assert_eq!(bad_url.voice_stt_model, "whisper-1");
+
+        let lan_http = Settings {
+            voice_stt_provider: VoiceSttProvider::OpenaiCompatible,
+            voice_stt_url: "http://10.0.0.5:8080/v1/".into(),
+            voice_stt_allow_http: true,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(lan_http.voice_stt_url, "http://10.0.0.5:8080/v1");
     }
 
     #[test]

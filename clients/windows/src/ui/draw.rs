@@ -222,6 +222,7 @@ pub enum Hit {
     /// Settings > Voice
     PickMicrophone,
     PickVoiceLanguage,
+    PickLiveProvider,
     PickVoiceSttProvider,
     SaveVoiceSttKey,
     ReplaceVoiceSttKey,
@@ -320,6 +321,7 @@ pub enum Setting {
     VoiceOn,
     UpdateDaily,
     CustomAllowHttp,
+    VoiceSttAllowHttp,
 }
 
 /// Text sizes, from DirectWrite on Windows and an estimate in tests.

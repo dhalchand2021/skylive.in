@@ -19,7 +19,7 @@ from .. import draw, instant
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
-from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
+from ..audio.stt import AudioTooLong, LocalURLError, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import background_hint
@@ -160,6 +160,21 @@ def _transcription_error(spec: str, exc: Exception) -> str:
     }.get(reason, "Transcription failed. Try typing.")
 
 
+class SpeechSetting(RuntimeError):
+    """The speech setting itself cannot work: a different recording changes
+    nothing, only a different setting (or URL) does (#1459).
+
+    `short` fits the app's 40-character overlay; `detail` goes to brain.log."""
+
+    def __init__(self, short: str, detail: str):
+        super().__init__(detail)
+        self.short, self.detail = short, detail
+
+
+LOCAL_URL_SHORT = "Local speech URL must be 127.0.0.1."
+SETTING_SHORT = "Speech setting invalid. See Settings."
+
+
 class NoModel:
     """The planner stand-in for instant commands: they never call a model."""
 
@@ -292,6 +307,8 @@ class Session:
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
+        # Cached invalid speech setting keyed by (stt, stt_base_url) (#1459).
+        self.speech_error: tuple[tuple[str, str], SpeechSetting] | None = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.connecting = None  # connections opened while the user talks (connect_early)
         self.connected_at = None  # ... last at, in this recording (monotonic)
@@ -606,12 +623,33 @@ class Session:
         if hosts:
             self.connecting = asyncio.gather(*(preconnect(url) for url in hosts), return_exceptions=True)
 
+    def speech(self):
+        """The speech-to-text this session records with (#1459).
+
+        A setting the brain cannot use raises SpeechSetting, naming the setting
+        in the overlay instead of a generic transcription failure."""
+        key = (self.cfg.stt, self.cfg.stt_base_url)
+        if self.speech_error is not None and self.speech_error[0] == key:
+            raise self.speech_error[1]
+        try:
+            stt = make_stt(self.cfg.stt, self.cfg)
+        except LocalURLError as exc:
+            err = SpeechSetting(LOCAL_URL_SHORT, str(exc))
+            self.speech_error = (key, err)
+            raise err from exc
+        except ValueError as exc:
+            err = SpeechSetting(SETTING_SHORT, str(exc))
+            self.speech_error = (key, err)
+            raise err from exc
+        self.speech_error = None
+        return stt
+
     def feed_early(self, payload):
         if self.early is None:
             try:
                 if not early_enabled(self.cfg):
                     return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                self.early = EarlyTranscriber(self.speech(), 24000)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
@@ -628,7 +666,7 @@ class Session:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
+                text = await self.speech().transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
@@ -666,6 +704,9 @@ class Session:
                 message=f"That was {math.ceil(exc.seconds)} s of speech; {exc.vendor_label} transcribes at most "
                 f"{exc.limit_s:.0f} s at a time. Nothing was sent. Say it in shorter parts, or type it.",
             )
+        except SpeechSetting as exc:
+            self.last_error = exc.detail
+            await self.emit("error", code="audio", message=exc.short)
         except LocalSpeechError as exc:
             self.last_error = str(exc)
             await self.emit("error", code="audio", message=str(exc))

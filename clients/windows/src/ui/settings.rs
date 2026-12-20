@@ -396,17 +396,6 @@ impl Form<'_> {
         self.y += h + 6.0;
     }
 
-    fn error_note(&mut self, text: &str) {
-        let h = self.ms.height(text, Font::CALLOUT, self.w - 8.0).ceil();
-        self.s.wrapped(
-            Rect::new(self.x + 4.0, self.y + 6.0, self.w - 8.0, h),
-            text,
-            Font::CALLOUT,
-            self.p.cutaway,
-        );
-        self.y += h + 6.0;
-    }
-
     fn end(&mut self, first_op: usize) {
         if self.rows.is_empty() {
             return;
@@ -621,6 +610,17 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     }]),
                 );
                 f.row("Format", None, Trailing::Text("24 kHz mono, 40 ms chunks"));
+                let live_label = brain::live_provider_label(&settings.live_provider);
+                f.row(
+                    "Live voice",
+                    Some("Model used when Live mode is on (paused while Voice stays on this PC is on)."),
+                    Trailing::Controls(vec![Ctl::Popup {
+                        text: live_label,
+                        w: 190.0,
+                        mono: false,
+                        hit: Hit::PickLiveProvider,
+                    }]),
+                );
             });
             let lang_name = brain::VOICE_LANGUAGES
                 .iter()
@@ -646,6 +646,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
             });
             let voice_key_saved = (facts.key_saved)(brain::VOICE_STT_KEY_ACCOUNT);
             let stt_custom = settings.has_custom_cloud_stt(voice_key_saved)
+                || settings.voice_stt_allow_http
                 || v.voice_stt_url_draft.is_some()
                 || v.voice_stt_model_draft.is_some()
                 || v.voice_stt_url_error.is_some();
@@ -671,6 +672,14 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
             let model_value = v.voice_stt_model_draft.as_deref().unwrap_or(&settings.voice_stt_model);
             let url_ph = settings.voice_stt_provider.default_url();
             let model_ph = settings.voice_stt_provider.default_model();
+            let model_note = match settings.voice_stt_provider {
+                VoiceSttProvider::Qwen => {
+                    Some("Supports qwen3-asr-flash, qwen3-omni-flash, etc. Leave blank for default.")
+                }
+                VoiceSttProvider::Doubao => Some("Supports Doubao Seed multimodal models or Ark endpoint IDs."),
+                VoiceSttProvider::Groq => Some("Supports Whisper models on Groq (e.g. whisper-large-v3-turbo)."),
+                _ => None,
+            };
             let key_note = if !url_value.trim().is_empty()
                 && matches!(
                     settings.voice_stt_provider,
@@ -678,7 +687,16 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 ) {
                 "Kept in Windows Credential Manager (usually required for custom cloud APIs)."
             } else {
-                "Optional. Kept in Windows Credential Manager; leave blank to reuse your main key."
+                match settings.voice_stt_provider {
+                    VoiceSttProvider::Qwen => {
+                        "Optional if DASHSCOPE_API_KEY is saved; otherwise paste your DashScope key."
+                    }
+                    VoiceSttProvider::Doubao => {
+                        "Optional if ARK_API_KEY is saved; otherwise paste your Volcengine Ark key."
+                    }
+                    VoiceSttProvider::Groq => "Optional if GROQ_API_KEY is saved; otherwise paste your Groq key.",
+                    _ => "Optional. Kept in Windows Credential Manager; leave blank to reuse your main key.",
+                }
             };
             section!("Cloud speech API", {
                 f.row("Provider", Some(stt_note), Trailing::Controls(provider_ctls));
@@ -694,6 +712,14 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         value: url_value,
                     }]),
                 );
+                if let Some(err) = v.voice_stt_url_error.as_deref() {
+                    f.error_row(err);
+                }
+                f.row(
+                    "Allow HTTP (unencrypted)",
+                    Some("Allow http:// for private or LAN speech servers. Leave off to require https://."),
+                    Trailing::Switch(settings.voice_stt_allow_http, Some(Setting::VoiceSttAllowHttp)),
+                );
                 if settings.voice_stt_provider == VoiceSttProvider::Deepseek {
                     f.row(
                         "Model",
@@ -703,7 +729,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 } else {
                     f.row(
                         "Model",
-                        None,
+                        model_note,
                         Trailing::Controls(vec![Ctl::Field {
                             id: FieldId::VoiceSttModel,
                             w: 270.0,
@@ -760,11 +786,6 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     f.row("Could not save to Credential Manager. Try again.", None, Trailing::None);
                 }
             });
-            if let Some(err) = v.voice_stt_url_error.as_deref() {
-                f.y -= 8.0;
-                f.error_note(err);
-                f.y += 12.0;
-            }
             section!("On-device speech models", {
                 for (idx, sm) in LOCAL_SPEECH_MODELS.iter().enumerate() {
                     let st = facts.speech.state(sm.id);
@@ -1597,9 +1618,14 @@ mod tests {
     #[test]
     fn voice_tab_exposes_independent_cloud_speech_api() {
         let m = Model::new("Ctrl+Space", true, Vec::new());
+        let v_top = View {
+            tab: 1,
+            scroll: 0.0,
+            ..View::default()
+        };
         let v = View {
             tab: 1,
-            scroll: 180.0,
+            scroll: 320.0,
             ..View::default()
         };
         let settings = Settings {
@@ -1608,9 +1634,17 @@ mod tests {
             voice_stt_model: "FunAudioLLM/SenseVoiceSmall".into(),
             ..Settings::default()
         };
+        let s_top = layout(&settings, &m, &facts(), &v_top, &Palette::light(), &Estimate);
+        assert!(s_top.hits.iter().any(|(_, h)| *h == Hit::PickLiveProvider));
+
         let s = layout(&settings, &m, &facts(), &v, &Palette::light(), &Estimate);
         assert!(s.texts().contains(&"Cloud speech API"));
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::PickVoiceSttProvider));
+        assert!(
+            s.hits
+                .iter()
+                .any(|(_, h)| *h == Hit::Toggle(Setting::VoiceSttAllowHttp))
+        );
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::ResetVoiceStt));
         assert!(
             s.inputs
@@ -1634,6 +1668,7 @@ mod tests {
 
         // Replacing a saved voice key shows Cancel + Save + secret field, and preserves scroll drafts & error.
         let mut v_rep = v.clone();
+        v_rep.scroll = 360.0;
         v_rep.voice_key_draft.begin_replacement();
         v_rep.voice_key_draft.value = "sk-new".into();
         v_rep.voice_stt_url_draft = Some("http://bad-remote.example/v1".into());

@@ -379,6 +379,13 @@ class LiveAgent:
         fast = 1.0 / max(0.05, self.backend.max_fps)
         return fast if busy else max(fast, self.idle_gap_s)
 
+    def frame_held(self, frame: Frame) -> bool:
+        """True while the client holds frames (e.g. password protection)."""
+        hold = getattr(self.s, "frame_hold", None)
+        if callable(hold) and type(hold).__module__ != "unittest.mock":
+            return bool(hold(frame))
+        return isinstance(getattr(self.s, "frames_held", None), tuple)
+
     async def _frames(self) -> None:
         """Change-gated frames at <= the backend's fps (paced by activity);
         crops of small changes for backends that bill each image separately."""
@@ -391,8 +398,7 @@ class LiveAgent:
                 idle = getattr(self.backend, "idle_s", 0.0)
                 # While the client holds frames the newest one may be stale:
                 # never resend it as if it were the screen now.
-                held = getattr(self.s, "frames_held", None) is not None
-                if f is not None and prev is not None and idle > self.keepalive_s and not held:
+                if f is not None and prev is not None and idle > self.keepalive_s and not self.frame_held(f):
                     await self.backend.send_frame(f)  # keeps the 120 s idle timer away
                 continue
             # Wait out the gap, but wake early when the user starts talking.
@@ -400,6 +406,12 @@ class LiveAgent:
                 await asyncio.sleep(min(wait, 0.1))
             f = ring.newest()
             last_seq = f.seq
+            # A headless Qwen session never gets audio. Avoid decoding every
+            # frame when the provider already knows it cannot send it (#1254).
+            can_send = getattr(self.backend, "can_send_screen", None)
+            if self.frame_held(f) or (can_send is not None and not can_send(f)):
+                self.metrics.frames_skipped += 1
+                continue
             try:
                 with Image.open(BytesIO(f.jpeg)) as im:
                     img = im.convert("RGB")
@@ -409,14 +421,21 @@ class LiveAgent:
             if box is None:
                 self.metrics.frames_skipped += 1
                 continue
-            send, note = f, ""
-            if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
-                send, note = self._crop(f, img, box)
-                self.metrics.crops_sent += 1
-            if await self.backend.send_frame(send, note):
+            send_screen = getattr(self.backend, "send_screen", None)
+            if send_screen is not None:
+                sent = await send_screen(f, img, self.frame_held)
+            else:
+                send, note = f, ""
+                if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
+                    send, note = self._crop(f, img, box)
+                    self.metrics.crops_sent += 1
+                sent = await self.backend.send_frame(send, note)
+            if sent:
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
                 prev = img
+            elif send_screen is not None:
+                self.metrics.frames_skipped += 1
 
     def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box

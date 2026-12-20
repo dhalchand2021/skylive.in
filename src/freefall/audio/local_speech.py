@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib
 import importlib.metadata
 import locale
 import os
@@ -26,6 +27,7 @@ import threading
 import time
 import zipfile
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -200,15 +202,35 @@ def python_supported() -> bool:
     return (3, 12) <= sys.version_info[:2] < (3, 14)
 
 
-def runtime_available() -> bool:
-    """Whether the `local-stt` extra is installed. pip and uv write INSTALLER
-    after a package's files, so an interrupted install does not count."""
+_runtime_lock = threading.Lock()
+
+
+@cache
+def _runtime_imports() -> bool:
+    """Check once per brain, without loading a model or retrying broken native imports on every utterance (#2533)."""
     try:
-        return all(
+        for module in ("numpy", "onnx_asr", "onnxruntime"):
+            importlib.import_module(module)
+    except Exception:
+        # Native extensions / DLLs can fail to load even after a complete install.
+        return False
+    return True
+
+
+def runtime_available() -> bool:
+    """Whether the `local-stt` extra is installed and its native libraries load (#2533)."""
+    if not python_supported():
+        return False
+    # pip and uv write INSTALLER last. Avoid importing a partial installation.
+    try:
+        if not all(
             importlib.metadata.distribution(d).read_text("INSTALLER") for d in ("onnx-asr", "onnxruntime", "numpy")
-        )
+        ):
+            return False
     except importlib.metadata.PackageNotFoundError:
         return False
+    with _runtime_lock:
+        return _runtime_imports()
 
 
 def problem(spec: str) -> str | None:
@@ -649,10 +671,17 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
         return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
 
 
-def preload(spec: str) -> None:
-    """Load the model in the background, so the first request does not wait."""
-    if problem(spec) is None:
-        threading.Thread(target=_run, args=(spec, None), name="speech-model", daemon=True).start()
+def preload(spec: str, *, on_problem: Callable[[str], None] | None = None) -> None:
+    """Load the model in the background, so startup and the first request do not wait (#2533)."""
+
+    def load() -> None:
+        if why := problem(spec):
+            if on_problem is not None:
+                on_problem(why)
+            return
+        _run(spec, None)
+
+    threading.Thread(target=load, name="speech-model", daemon=True).start()
 
 
 class LocalTranscription:

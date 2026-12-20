@@ -461,6 +461,14 @@ const ZH: &[(&str, &str)] = &[
         "用于初次体验的脚本模型：无需密钥，不联网",
     ),
     ("Alibaba Cloud", "阿里云"),
+    ("ByteDance", "字节跳动"),
+    ("Qwen", "通义千问 (Qwen)"),
+    ("Doubao", "豆包 (Doubao)"),
+    (
+        "bailian.console.aliyun.com (DashScope)",
+        "阿里云百炼控制台（DashScope）",
+    ),
+    ("console.volcengine.com/ark", "火山引擎方舟控制台（Ark）"),
     ("Moonshot AI", "月之暗面"),
     ("Zhipu AI", "智谱 AI"),
     ("Microsoft", "微软"),
@@ -1419,7 +1427,16 @@ const ZH: &[(&str, &str)] = &[
     ("No audio: hold the talk keys", "未录到声音：请按住说话快捷键"),
     ("Could not update app notes.", "无法更新单应用说明。"),
     ("Could not read notes response.", "无法读取笔记响应。"),
-    // Independent Cloud Speech API (Settings > Voice)
+    // Independent Cloud Speech API & Live voice (Settings > Voice)
+    ("Live voice", "实时语音模型"),
+    ("Gemini Live", "Gemini 实时"),
+    ("OpenAI Realtime", "OpenAI 实时"),
+    ("Qwen Omni", "通义千问 Omni"),
+    ("Doubao Seed", "豆包 Seed"),
+    (
+        "Model used when Live mode is on (paused while Voice stays on this PC is on).",
+        "开启实时模式时使用的语音模型（开启“语音留在本机”时暂停生效）。",
+    ),
     ("Cloud speech API", "云端语音 API"),
     ("Provider", "服务商"),
     ("OpenAI-compatible", "OpenAI 兼容"),
@@ -1439,12 +1456,44 @@ const ZH: &[(&str, &str)] = &[
         "DeepSeek 语音识别固定使用内置模型。",
     ),
     (
+        "Supports qwen3-asr-flash, qwen3-omni-flash, etc. Leave blank for default.",
+        "支持 qwen3-asr-flash、qwen3-omni-flash 等模型，留空使用默认模型。",
+    ),
+    (
+        "Supports Doubao Seed multimodal models or Ark endpoint IDs.",
+        "支持豆包 Seed 多模态模型或方舟推理接入点 ID（ep-...）。",
+    ),
+    (
+        "Supports Whisper models on Groq (e.g. whisper-large-v3-turbo).",
+        "支持 Groq 托管的 Whisper 模型（如 whisper-large-v3-turbo）。",
+    ),
+    (
+        "Allow http:// for private or LAN speech servers. Leave off to require https://.",
+        "允许私有或局域网语音服务使用 http://；关闭时仅允许 https://。",
+    ),
+    (
         "Kept in Windows Credential Manager (usually required for custom cloud APIs).",
         "保存在 Windows 凭据管理器中（自定义云端语音接口通常需要填写）。",
     ),
     (
+        "Optional if DASHSCOPE_API_KEY is saved; otherwise paste your DashScope key.",
+        "已配置 DASHSCOPE_API_KEY 时可留空，否则在此粘贴百炼密钥。",
+    ),
+    (
+        "Optional if ARK_API_KEY is saved; otherwise paste your Volcengine Ark key.",
+        "已配置 ARK_API_KEY 时可留空，否则在此粘贴火山方舟密钥。",
+    ),
+    (
+        "Optional if GROQ_API_KEY is saved; otherwise paste your Groq key.",
+        "已配置 GROQ_API_KEY 时可留空，否则在此粘贴 Groq 密钥。",
+    ),
+    (
         "Optional. Kept in Windows Credential Manager; leave blank to reuse your main key.",
         "可选，保存在 Windows 凭据管理器中；留空时复用主模型密钥。",
+    ),
+    (
+        "Use https:// for a remote speech API, or turn on Allow HTTP for private networks.",
+        "远程语音接口请使用 https://，或为内网/私有服务开启“允许 HTTP”。",
     ),
     (
         "Enter an https:// URL (or http:// on this PC only), without a username, password, query or fragment.",
@@ -1454,6 +1503,11 @@ const ZH: &[(&str, &str)] = &[
         "Use https:// for a remote speech API (http:// is allowed only on this PC).",
         "远程语音 API 必须使用 https://（仅本机允许 http://）。",
     ),
+    (
+        "Local speech URL must be 127.0.0.1.",
+        "本机语音服务地址必须为 127.0.0.1。",
+    ),
+    ("Speech setting invalid. See Settings.", "语音配置无效，请检查设置。"),
     ("Speech service timed out. Try again.", "语音服务超时，请重试。"),
     ("Cannot reach the speech service.", "无法连接语音服务，请检查接口地址。"),
     (
@@ -1662,6 +1716,14 @@ mod tests {
     #[test]
     fn cloud_speech_api_and_disclosure_translate_to_chinese() {
         assert_eq!(z("Cloud speech API"), "云端语音 API");
+        assert_eq!(z("Qwen"), "通义千问 (Qwen)");
+        assert_eq!(z("Doubao"), "豆包 (Doubao)");
+        assert_eq!(z("Live voice"), "实时语音模型");
+        assert_eq!(
+            z("Local speech URL must be 127.0.0.1."),
+            "本机语音服务地址必须为 127.0.0.1。"
+        );
+        assert_eq!(z("Speech setting invalid. See Settings."), "语音配置无效，请检查设置。");
         assert_eq!(
             z("Data goes to OpenAI and the speech server at api.siliconflow.cn"),
             "数据发送给OpenAI和位于 api.siliconflow.cn 的语音服务器"

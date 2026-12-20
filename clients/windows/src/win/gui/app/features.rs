@@ -1006,6 +1006,20 @@ impl App {
                     self.brain_settings_changed();
                 }
             }
+            Hit::PickLiveProvider => {
+                let names: Vec<&str> = brain::LIVE_PROVIDERS.iter().map(|(_, label)| *label).collect();
+                let cur = brain::LIVE_PROVIDERS
+                    .iter()
+                    .position(|(spec, _)| spec.eq_ignore_ascii_case(self.settings.live_provider.trim()));
+                if let Some(sel) = self.popup(i, hit, &names, cur)
+                    && let Some(&(spec, _)) = brain::LIVE_PROVIDERS.get(sel)
+                    && !self.settings.live_provider.eq_ignore_ascii_case(spec)
+                {
+                    self.settings.live_provider = spec.to_string();
+                    self.store.save_settings(&self.settings);
+                    self.brain_settings_changed();
+                }
+            }
             Hit::PickVoiceSttProvider => {
                 let flushed = self.flush_voice_stt_fields(i);
                 let names: Vec<&str> = VoiceSttProvider::ALL.iter().map(|p| p.title()).collect();
