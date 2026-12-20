@@ -108,3 +108,38 @@ private func step(_ id: String, _ line: String) -> Step {
     let ran = Step(id: "c_2", line: "click 1 2 left", text: "Clicked", status: .done)
     #expect(ran.detail == "Clicked")
 }
+
+/// A saved failed step from before the reason was kept still names the
+/// failure in words. History already marks it with an icon; the caption
+/// used to stay "Clicked", the same as a successful click (#1849 review).
+@Test func aLegacyFailedStepWithoutAReasonStillNamesTheFailure() throws {
+    let json = """
+    [{"id":"2","title":"open youtube","state":"stopped","started":700000000,"ended":700000010,"mode":"background","notes":[],
+      "steps":[
+        {"id":"c_ok","line":"click 343 560","text":"Clicked","status":"done","ok":true,"via":"pid-events"},
+        {"id":"c_fail","line":"click 305 547","text":"Clicked","status":"failed","ok":false,"via":"none"}
+      ]}]
+    """
+    let tasks = try JSONDecoder().decode([TaskRecord].self, from: Data(json.utf8))
+    #expect(tasks.count == 1 && tasks[0].steps.count == 2)
+    let ran = tasks[0].steps[0], failed = tasks[0].steps[1]
+    #expect(ran.ok && ran.detail == "Clicked")
+    #expect(!failed.ok && failed.status == .failed && failed.via == "none" && failed.error == nil)
+    #expect(failed.text == "Clicked")
+    #expect(failed.detail == "Failed")
+    #expect(failed.detail != ran.detail)
+    #expect(!failed.detail.contains(failed.line))
+    #expect(!failed.detail.contains("click"))
+
+    let roundTrip = try JSONDecoder().decode([TaskRecord].self, from: JSONEncoder().encode(tasks))
+    #expect(roundTrip[0].steps[1].error == nil)
+    #expect(roundTrip[0].steps[1].detail == "Failed")
+
+    var blank = failed
+    blank.error = ""
+    #expect(blank.detail == "Failed")
+
+    var withReason = failed
+    withReason.error = "off_target_window: blocked by another app's window"
+    #expect(withReason.detail == "blocked by another app's window")
+}

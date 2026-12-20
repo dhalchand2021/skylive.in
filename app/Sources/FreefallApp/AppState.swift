@@ -17,8 +17,11 @@ struct Step: Identifiable, Codable, Equatable {
     var error: String? = nil  // the client's refusal ("off_target_window: blocked by…"), else nil
     /// What the row reads: the refusal's own words for a failed step, the
     /// plain words otherwise (public #1297: a refused click showed "Clicked").
+    /// A failed row saved before the reason was kept still names the failure,
+    /// without inventing one or falling back to the raw command.
     var detail: String {
-        guard !ok, let error, !error.isEmpty else { return text }
+        guard !ok else { return text }
+        guard let error, !error.isEmpty else { return "Failed" }
         if let colon = error.firstIndex(of: ":") {
             let words = error[colon...].dropFirst().drop(while: { $0 == " " })
             return words.isEmpty ? error : String(words)
