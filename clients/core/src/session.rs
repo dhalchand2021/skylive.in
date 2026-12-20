@@ -311,7 +311,10 @@ impl<T: Transport> Client<T> {
         // Backends stamp the pixels when they were acquired. Buffered
         // backends (Windows.Graphics.Capture, Wayland PipeWire) can return a
         // frame that predates the commands above; keep that earlier time so
-        // the brain does not count it as showing them (#1733).
+        // the brain does not count it as showing them (#1733). On PipeWire the
+        // time is when its process callback received the buffer, so a frame
+        // produced before a command but delivered to the callback after it is
+        // not distinguished; only buffering after the callback is covered.
         let frame = self.b.capture.grab(display, &plan)?;
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log

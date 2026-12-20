@@ -304,7 +304,10 @@ pub struct RawFrame {
     pub stride: usize,
     pub format: PixelFormat,
     pub data: Vec<u8>,
-    /// When PipeWire delivered this buffer, not when `grab` read it (#1733).
+    /// When PipeWire's process callback received this buffer, not when `grab`
+    /// read it (#1733). Only buffering after the callback is covered: a frame
+    /// the compositor produced before a click but delivered to the callback
+    /// after it still carries the later callback time.
     pub captured: Instant,
 }
 

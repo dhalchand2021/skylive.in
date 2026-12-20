@@ -18,6 +18,9 @@ pub struct Frame {
     pub owner: Option<TargetBinding>,
     /// When the pixels were acquired (monotonic clock). Buffered backends keep
     /// the time the frame was produced, not the time `grab` returned it (#1733).
+    /// Wayland PipeWire uses the time its process callback received the buffer,
+    /// so a frame produced before an input but delivered to that callback after
+    /// it is still stamped late; only buffering after the callback is covered.
     pub captured: Instant,
 }
 
