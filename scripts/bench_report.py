@@ -305,6 +305,12 @@ def model_picks(runs_dir: Path) -> dict:
     scores = []
     for provider in sorted({r["provider"] for r in rows}):
         group = [r for r in rows if r["provider"] == provider]
+        for row in group:
+            # True and 1.0 both compare equal to run 1. Check before building the coverage set.
+            if type(row.get("run")) is not int:
+                raise ValueError(f"Invalid run ID for {provider}")
+            if not isinstance(row.get("ok"), bool):
+                raise ValueError(f"Invalid ok flag for {provider}")
         expected = {(f"t{i:02}", j) for i in range(1, 12) if i != 6 for j in range(1, 4)}
         if len(group) != len(expected) or {(r["task"], r["run"]) for r in group} != expected:
             raise ValueError(f"Incomplete or duplicate fixture runs for {provider}")
