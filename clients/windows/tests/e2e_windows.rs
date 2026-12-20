@@ -427,8 +427,9 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     assert!(b.input.held().is_empty(), "nothing went down");
 }
 
-/// Password fields are found for masking on a real desktop: the fixture's
-/// Password field is reported by its bounds, inside the fixture's window.
+/// Password fields are masked on a real desktop: the fixture's Password
+/// field is reported by its bounds, and it is black in the fixture's frame
+/// while the pixel beside it is not.
 #[test]
 fn the_targets_password_field_is_found_for_masking() {
     if !enabled() {
@@ -457,15 +458,16 @@ fn the_targets_password_field_is_found_for_masking() {
         .filter(|w| w.owner == target)
         .map(|w| w.rect)
         .collect();
-    for r in &rects {
-        assert!(
-            windows
-                .iter()
-                .any(|w| r[0] >= w[0] && r[1] >= w[1] && r[0] + r[2] <= w[0] + w[2] && r[1] + r[3] <= w[1] + w[3]),
-            "{r:?} is outside the fixture's windows {windows:?}"
-        );
-    }
-    // The frame with that mask still captures.
+    // The fixture has one password field. A focused field of another window
+    // may be reported too; it is not the fixture's.
+    let inside = |r: &[f64; 4]| {
+        windows
+            .iter()
+            .any(|w| r[0] >= w[0] && r[1] >= w[1] && r[0] + r[2] <= w[0] + w[2] && r[1] + r[3] <= w[1] + w[3])
+    };
+    let own: Vec<[f64; 4]> = rects.iter().copied().filter(inside).collect();
+    assert_eq!(own.len(), 1, "the fixture's field in {rects:?}, windows {windows:?}");
+    let field = own[0];
     let bounds = b.capture.display_bounds(1).unwrap();
     let scope = CaptureScope::Private {
         display: 1,
@@ -476,4 +478,21 @@ fn the_targets_password_field_is_found_for_masking() {
     plan.mask = rects;
     let frame = b.capture.grab(1, &plan).unwrap();
     assert!(frame.width > 0 && !frame.jpeg.is_empty());
+    // The same frame before the JPEG: the field is black, and the fixture's
+    // own background just left of it is not.
+    let mut capture = win::capture::WinCapture::new(Some(target)).unwrap();
+    let (img, owner) = capture.pixels(1, &plan).unwrap();
+    assert_eq!(owner, Some(target));
+    let px = |x: f64, y: f64| {
+        let (x, y) = ((x - plan.region[0]) as usize, (y - plan.region[1]) as usize);
+        let i = (y * img.width as usize + x) * 4;
+        [img.data[i], img.data[i + 1], img.data[i + 2]]
+    };
+    let mid = field[1] + field[3] / 2.0;
+    assert_eq!(px(field[0] + field[2] / 2.0, mid), [0, 0, 0], "the field is masked");
+    assert_ne!(
+        px(field[0] - 6.0, mid),
+        [0, 0, 0],
+        "the pixel beside it is the fixture's"
+    );
 }

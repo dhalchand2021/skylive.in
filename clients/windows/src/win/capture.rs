@@ -378,11 +378,21 @@ impl Capture for WinCapture {
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        let (img, owner) = self.pixels(display, plan)?;
+        self.encode(img, owner)
+    }
+}
+
+impl WinCapture {
+    /// The frame `grab` encodes, before scaling and JPEG, and the process
+    /// its pixels came from (None: full screen). Password fields are
+    /// already black in it.
+    pub fn pixels(&mut self, display: u32, plan: &CapturePlan) -> Result<(Bgra, Option<TargetBinding>), String> {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
             let img = frame::screen_frame(img, [rect[0] as f64, rect[1] as f64], plan.region, &plan.mask)?;
-            return self.encode(img, None);
+            return Ok((img, None));
         };
         // Private mode: only the bound instance's own windows, each from its
         // own capture item. Anything missing fails closed.
@@ -433,6 +443,6 @@ impl Capture for WinCapture {
             })
             .collect();
         let img = frame::private_frame(plan.region, &layers, &plan.mask);
-        self.encode(img, Some(target))
+        Ok((img, Some(target)))
     }
 }
