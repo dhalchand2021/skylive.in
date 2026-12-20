@@ -145,7 +145,10 @@ def test_the_range_error_names_where_to_look(tmp_path):
 
 def test_capture_backend_is_one_setting_three_ways(tmp_path, monkeypatch):
     # The flag used to be the only way, so the file and the environment could
-    # not set it at all.
+    # not set it at all. A FREEFALL_CAPTURE_BACKEND exported in the shell that
+    # runs the suite is cleared first, as the generated tests above do for every
+    # field: it would otherwise decide the first case, which is the file's.
+    monkeypatch.delenv("FREEFALL_CAPTURE_BACKEND", raising=False)
     path = tmp_path / "freefall.toml"
     path.write_text('capture_backend = "mss"\n', encoding="utf-8")
     assert load_config(path).capture_backend == "mss"
@@ -155,8 +158,29 @@ def test_capture_backend_is_one_setting_three_ways(tmp_path, monkeypatch):
     assert args.capture_backend == "mss"
 
 
-def test_the_flag_is_absent_unless_typed_so_the_file_speaks(tmp_path):
+def test_capture_backend_precedence_through_the_cli(tmp_path, monkeypatch):
+    """The three ways in the order they win, read the way a command reads them:
+    the file's value first, then the environment, then the flag typed on the
+    command line. Precedence was already right; what these tests got wrong was
+    inheriting the caller's FREEFALL_CAPTURE_BACKEND."""
+    from freefall.cli import _config_from_args
+
+    monkeypatch.delenv("FREEFALL_CAPTURE_BACKEND", raising=False)
+    path = tmp_path / "freefall.toml"
+    path.write_text('capture_backend = "mss"\n', encoding="utf-8")
+    args = build_parser().parse_args(["run", "--text", "x", "--config", str(path)])
+    assert _config_from_args(args).capture_backend == "mss"  # the file speaks
+    monkeypatch.setenv("FREEFALL_CAPTURE_BACKEND", "sck")
+    assert _config_from_args(args).capture_backend == "sck"  # the environment beats the file
+    args = build_parser().parse_args(["run", "--text", "x", "--config", str(path), "--capture-backend", "mss"])
+    assert _config_from_args(args).capture_backend == "mss"  # the flag beats both
+
+
+def test_the_flag_is_absent_unless_typed_so_the_file_speaks(tmp_path, monkeypatch):
     # default=None: without that, every run would override the file with "auto".
+    # The caller's environment is cleared too: with FREEFALL_CAPTURE_BACKEND
+    # exported the field is set, so the empty file would not read "auto".
+    monkeypatch.delenv("FREEFALL_CAPTURE_BACKEND", raising=False)
     args = build_parser().parse_args(["run", "--text", "x"])
     assert args.capture_backend is None
     assert load_config(empty_config(tmp_path)).capture_backend == "auto"
