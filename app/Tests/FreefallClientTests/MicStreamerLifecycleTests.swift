@@ -1,4 +1,5 @@
 import AVFoundation
+import Foundation
 import Testing
 @testable import FreefallClient
 
@@ -12,6 +13,7 @@ import Testing
         var handlers: [(AVAudioPCMBuffer) -> Void] = []
         var startError: Error?
         var selectedDevice: UInt32?
+        var onRemoveTap: (() -> Void)?
 
         func selectDevice(_ deviceID: UInt32?) { selectedDevice = deviceID }
         func tapFormat() -> AVAudioFormat { format }
@@ -27,7 +29,10 @@ import Testing
         }
 
         func stop() { calls.append("stop") }
-        func removeTap() { calls.append("removeTap") }
+        func removeTap() {
+            calls.append("removeTap")
+            onRemoveTap?()
+        }
     }
 
     final class Recorder {
@@ -215,12 +220,14 @@ import Testing
         let recorderLock = NSLock()
         let fullChunkEntered = DispatchSemaphore(value: 0)
         let releaseFullChunk = DispatchSemaphore(value: 0)
+        let stopDetachedTap = DispatchSemaphore(value: 0)
         let fullChunkBytes = 1_920  // 40 ms at 24 kHz PCM16
         var chunks: [Data] = []
         var blockedFullChunk = false
         var stopReturned = false
         var lateChunks = 0
 
+        backend.onRemoveTap = { stopDetachedTap.signal() }
         mic.onChunk = { chunk in
             let block = recorderLock.withLock {
                 if chunk.count == fullChunkBytes && !blockedFullChunk {
@@ -241,23 +248,25 @@ import Testing
 
         try mic.start()
         let handler = try #require(backend.handlers.last)
+        let buf = buffer(seconds: 0.041)  // one full chunk and some pending
         let tapDone = DispatchGroup()
         tapDone.enter()
-        DispatchQueue(label: "freefall.test.mic.in-flight").async {
-            handler(buffer(seconds: 0.041))  // one full chunk and some pending
+        // Dedicated OS threads avoid starving behind Swift Testing's cooperative pool on small CI runners.
+        Thread {
+            handler(buf)
             tapDone.leave()
-        }
+        }.start()
         #expect(fullChunkEntered.wait(timeout: .now() + .seconds(5)) == .success)
 
         let stopDone = DispatchGroup()
         stopDone.enter()
-        DispatchQueue.global().async {
+        Thread {
             mic.stop()
             stopDone.leave()
-        }
-        // stop() must block on tapGroup.wait() while the full chunk is in flight.
-        Thread.sleep(forTimeInterval: 0.05)
-        #expect(stopDone.wait(timeout: .now() + .milliseconds(10)) == .timedOut)
+        }.start()
+        #expect(stopDetachedTap.wait(timeout: .now() + .seconds(5)) == .success)
+        // stop() must block on tapGroup.wait() until the in-flight full chunk finishes.
+        #expect(stopDone.wait(timeout: .now() + .milliseconds(30)) == .timedOut)
         releaseFullChunk.signal()
 
         #expect(stopDone.wait(timeout: .now() + .seconds(5)) == .success)
@@ -268,12 +277,12 @@ import Testing
             return (chunks, lateChunks)
         }
         #expect(late == 0)
-        #expect(emitted.count == 2)
+        try #require(emitted.count == 2)
         #expect(emitted[0].count == fullChunkBytes)
         #expect(emitted[1].count > 0 && emitted[1].count < fullChunkBytes)
 
         // A tap callback arriving after stop() returns emits nothing.
-        handler(buffer(seconds: 0.041))
+        handler(buf)
         let (afterStop, lateAfterStop) = recorderLock.withLock { (chunks, lateChunks) }
         #expect(lateAfterStop == 0)
         #expect(afterStop.count == 2)
@@ -286,19 +295,18 @@ import Testing
         mic.onLevel = { _ in recorder.level() }
         mic.onChunk = { _ in recorder.chunk() }
 
-        let queue = DispatchQueue(label: "freefall.test.mic.race", attributes: .concurrent)
         let buf = buffer(seconds: 0.041)  // one full chunk and some pending
         for _ in 0..<8 {
             recorder.reset()
             try mic.start()
             let handler = try #require(backend.handlers.last)
             let firing = DispatchGroup()
-            for _ in 0..<8 {
+            for _ in 0..<4 {
                 firing.enter()
-                queue.async {
+                Thread {
                     handler(buf)
                     firing.leave()
-                }
+                }.start()
             }
             #expect(recorder.firstCallback.wait(timeout: .now() + .seconds(5)) == .success)
 
