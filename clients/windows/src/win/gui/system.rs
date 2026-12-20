@@ -383,3 +383,44 @@ fn codex_candidates() -> Vec<PathBuf> {
 pub fn edit_font_family(mono: bool) -> &'static str {
     if mono { "Consolas" } else { "Segoe UI" }
 }
+
+/// Show a native Windows folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`).
+/// Must be called on a dedicated STA thread (not directly inside a WndProc handler).
+pub fn pick_folder(owner: HWND, title: &str) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    };
+    use windows::core::PCWSTR;
+
+    struct StaGuard;
+    impl Drop for StaGuard {
+        fn drop(&mut self) {
+            // SAFETY: balances the matching successful CoInitializeEx on this helper thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    // SAFETY: COM dialog lives solely on this STA helper thread; returned shell string is freed with CoTaskMemFree.
+    unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+            return None;
+        }
+        let _guard = StaGuard;
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dialog.GetOptions().unwrap_or_default();
+        dialog
+            .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
+            .ok()?;
+        let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = dialog.SetTitle(PCWSTR(title_w.as_ptr()));
+        dialog.Show(Some(owner)).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let ptr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = ptr.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(ptr.0 as *const core::ffi::c_void));
+        path
+    }
+}

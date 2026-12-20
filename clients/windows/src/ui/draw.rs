@@ -233,6 +233,7 @@ pub enum Hit {
     VoiceRate(u8),
     TestVoice,
     DownloadSpeechModel(usize),
+    ImportSpeechModel(usize),
     UseSpeechModel(usize),
     UseCloudSpeech,
     CancelSpeechDownload,

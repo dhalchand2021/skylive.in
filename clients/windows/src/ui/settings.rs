@@ -773,6 +773,9 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         SpeechModelState::Downloading(pct) => {
                             format!("{} \u{00B7} Downloading {}%", sm.size, (pct * 100.0).round() as u32)
                         }
+                        SpeechModelState::Importing(pct) => {
+                            format!("{} \u{00B7} Importing {}%", sm.size, (pct * 100.0).round() as u32)
+                        }
                         SpeechModelState::NeedsRuntime(msg)
                         | SpeechModelState::Unavailable(msg)
                         | SpeechModelState::Failed(msg) => {
@@ -809,11 +812,22 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                                 ])
                             }
                         }
-                        SpeechModelState::Downloading(_) => Trailing::Button("Cancel", Hit::CancelSpeechDownload),
-                        SpeechModelState::Checking => Trailing::Text("Checking\u{2026}"),
-                        SpeechModelState::Missing | SpeechModelState::Failed(_) => {
-                            Trailing::Button("Download", Hit::DownloadSpeechModel(idx))
+                        SpeechModelState::Downloading(_) | SpeechModelState::Importing(_) => {
+                            Trailing::Button("Cancel", Hit::CancelSpeechDownload)
                         }
+                        SpeechModelState::Checking => Trailing::Text("Checking\u{2026}"),
+                        SpeechModelState::Missing | SpeechModelState::Failed(_) => Trailing::Controls(vec![
+                            Ctl::Button {
+                                text: "Download",
+                                hit: Hit::DownloadSpeechModel(idx),
+                                enabled: facts.speech.working.is_none(),
+                            },
+                            Ctl::Button {
+                                text: "Import",
+                                hit: Hit::ImportSpeechModel(idx),
+                                enabled: facts.speech.working.is_none(),
+                            },
+                        ]),
                         SpeechModelState::Unavailable(_) | SpeechModelState::NeedsRuntime(_) => {
                             Trailing::Text("Unavailable")
                         }
@@ -821,6 +835,11 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     f.row(sm.name, Some(&note), trailing);
                 }
             });
+            if facts.speech.needs_runtime {
+                f.y -= 8.0;
+                f.note("On-device speech needs the local-stt runtime (onnx-asr, onnxruntime). In a source install, run: uv sync --extra local-stt");
+                f.y += 12.0;
+            }
             let engine_label = match settings.voice_engine {
                 VoiceEngine::System => "On this PC",
                 VoiceEngine::OpenAI => "OpenAI (cloud)",
@@ -1653,6 +1672,37 @@ mod tests {
         };
         let s5 = layout(&Settings::default(), &m, &facts(), &v_err, &Palette::light(), &Estimate);
         assert!(s5.hits.iter().any(|(_, h)| *h == Hit::ResetVoiceStt));
+    }
+
+    #[test]
+    fn voice_tab_offers_download_and_import_for_on_device_models() {
+        let m = Model::new("Ctrl+Space", true, Vec::new());
+        let v = View {
+            tab: 1,
+            scroll: 460.0,
+            ..View::default()
+        };
+        let mut speech = SpeechInstall::new();
+        speech.feed_status("parakeet:v3 missing");
+        speech.feed_status("whisper:small missing");
+        let mut f = facts();
+        f.speech = &speech;
+        let s = layout(&Settings::default(), &m, &f, &v, &Palette::light(), &Estimate);
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::DownloadSpeechModel(0)));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::ImportSpeechModel(0)));
+        assert!(s.texts().contains(&"Download"));
+        assert!(s.texts().contains(&"Import"));
+
+        // While importing one model, Cancel appears and other models' Download/Import buttons disable.
+        speech.begin_import("parakeet:v3");
+        speech.feed_install("progress 0.50");
+        let mut f2 = facts();
+        f2.speech = &speech;
+        let s2 = layout(&Settings::default(), &m, &f2, &v, &Palette::light(), &Estimate);
+        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::CancelSpeechDownload));
+        assert!(s2.texts().iter().any(|t| t.contains("Importing 50%")));
+        assert!(!s2.hits.iter().any(|(_, h)| *h == Hit::DownloadSpeechModel(2)));
+        assert!(!s2.hits.iter().any(|(_, h)| *h == Hit::ImportSpeechModel(2)));
     }
 
     #[test]

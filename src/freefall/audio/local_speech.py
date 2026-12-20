@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
@@ -308,6 +309,221 @@ def install(
     finally:
         if http is None:
             client.close()
+    return folder
+
+
+def _stage_verified_file(
+    chunks: Iterable[bytes],
+    folder: Path,
+    name: str,
+    size: int,
+    sha: str,
+    on_progress: Callable[[int], None],
+) -> Path:
+    """Write `chunks` to a temp .part file in `folder`, verifying exact size and SHA-256.
+
+    Raises LocalSpeechError (and removes the temp file) if size or SHA-256 mismatches.
+    Caller owns committing (`_replace_file`) or unlinking the returned `.part` path.
+    """
+    digest, got = hashlib.sha256(), 0
+    fd, temp_path = tempfile.mkstemp(prefix=f"{name}.", suffix=".part", dir=folder)
+    part = Path(temp_path)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            for chunk in chunks:
+                got += len(chunk)
+                if got > size:
+                    raise LocalSpeechError(f"File {name} is larger than expected ({size} bytes).")
+                f.write(chunk)
+                digest.update(chunk)
+                on_progress(got)
+        if got != size:
+            raise LocalSpeechError(f"File {name} has unexpected size ({got} bytes, expected {size}).")
+        got_sha = digest.hexdigest()
+        if got_sha != sha:
+            raise LocalSpeechError(f"SHA-256 mismatch for {name} (got {got_sha[:12]}..., expected {sha[:12]}...).")
+        return part
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+
+
+def _find_dir_source(src: Path, model_folder: str, name: str, remote: str) -> Path | None:
+    remote_name = Path(remote).name
+    candidates = [
+        src / name,
+        src / remote,
+        src / remote_name,
+        src / model_folder / name,
+        src / model_folder / remote,
+        src / model_folder / remote_name,
+    ]
+    seen: set[Path] = set()
+    for p in candidates:
+        if p in seen:
+            continue
+        seen.add(p)
+        if p.is_file():
+            return p
+    return None
+
+
+def _normalize_zip_name(raw: str) -> str | None:
+    norm = raw.replace("\\", "/").lstrip("/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if not norm or norm.endswith("/"):
+        return None
+    parts = norm.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    return "/".join(parts)
+
+
+def _find_zip_member(
+    members: dict[str, zipfile.ZipInfo],
+    top_prefix: str | None,
+    model_folder: str,
+    name: str,
+    remote: str,
+) -> zipfile.ZipInfo | None:
+    remote_name = Path(remote).name
+    rel_candidates = [
+        name,
+        remote,
+        remote_name,
+        f"{model_folder}/{name}",
+        f"{model_folder}/{remote}",
+        f"{model_folder}/{remote_name}",
+    ]
+    if top_prefix:
+        rel_candidates.extend(f"{top_prefix}/{c}" for c in list(rel_candidates))
+    for key in rel_candidates:
+        if key in members:
+            return members[key]
+    return None
+
+
+def import_model(
+    spec: str,
+    source: Path | str,
+    progress: Callable[[float], None] = lambda _: None,
+) -> Path:
+    """Import a speech model from a local folder or .zip archive with strict SHA-256 verification.
+
+    Verifies every required file's size and SHA-256 into temporary `.part` files before
+    atomically replacing any destination file, so a failed or partial import never corrupts
+    the model directory.
+    """
+    if spec not in MODELS:
+        raise LocalSpeechError(f"Unknown speech model: {spec}")
+    model = MODELS[spec]
+    src = Path(source).expanduser()
+    if not src.exists():
+        raise LocalSpeechError("The selected path does not exist.")
+    folder = model_dir(spec)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
+
+    total = sum(size for _, size, _ in model.files.values())
+    done = 0
+    staged: list[tuple[Path, Path]] = []
+    try:
+        if src.is_dir():
+            resolved: dict[str, Path] = {}
+            missing: list[str] = []
+            for name, (remote, _, _) in model.files.items():
+                found = _find_dir_source(src, model.folder, name, remote)
+                if found is None:
+                    missing.append(name)
+                else:
+                    resolved[name] = found
+            if missing:
+                raise LocalSpeechError(f"Missing required model file(s): {', '.join(missing)}")
+            for name, (_, size, sha) in model.files.items():
+                path = resolved[name]
+                actual_size = path.stat().st_size
+                if actual_size != size:
+                    raise LocalSpeechError(f"File {name} has unexpected size ({actual_size} bytes, expected {size}).")
+
+                def read_file(p: Path = path) -> Iterable[bytes]:
+                    with p.open("rb") as f:
+                        while chunk := f.read(CHUNK):
+                            yield chunk
+
+                part = _stage_verified_file(
+                    read_file(),
+                    folder,
+                    name,
+                    size,
+                    sha,
+                    lambda got, d=done: progress(min(1.0, (d + got) / total)),
+                )
+                staged.append((part, folder / name))
+                done += size
+        elif src.is_file() and zipfile.is_zipfile(src):
+            try:
+                zf_cm = zipfile.ZipFile(src, "r")
+            except zipfile.BadZipFile as exc:
+                raise LocalSpeechError("The selected archive is not a valid .zip file.") from exc
+            with zf_cm as zf:
+                members: dict[str, zipfile.ZipInfo] = {}
+                top_dirs: set[str] = set()
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    norm = _normalize_zip_name(info.filename)
+                    if norm is None:
+                        continue
+                    members.setdefault(norm, info)
+                    if "/" in norm:
+                        top_dirs.add(norm.split("/", 1)[0])
+                    else:
+                        top_dirs.add("")
+                top_prefix = next(iter(top_dirs)) if len(top_dirs) == 1 and "" not in top_dirs else None
+                matched: dict[str, zipfile.ZipInfo] = {}
+                missing = []
+                for name, (remote, _, _) in model.files.items():
+                    info = _find_zip_member(members, top_prefix, model.folder, name, remote)
+                    if info is None:
+                        missing.append(name)
+                    else:
+                        matched[name] = info
+                if missing:
+                    raise LocalSpeechError(f"Missing required model file(s): {', '.join(missing)}")
+                for name, (_, size, sha) in model.files.items():
+                    info = matched[name]
+
+                    def read_zip(member: zipfile.ZipInfo = info) -> Iterable[bytes]:
+                        with zf.open(member, "r") as f:
+                            while chunk := f.read(CHUNK):
+                                yield chunk
+
+                    part = _stage_verified_file(
+                        read_zip(),
+                        folder,
+                        name,
+                        size,
+                        sha,
+                        lambda got, d=done: progress(min(1.0, (d + got) / total)),
+                    )
+                    staged.append((part, folder / name))
+                    done += size
+        else:
+            raise LocalSpeechError("Select a folder containing the model files or a .zip archive.")
+
+        for part, target in staged:
+            _replace_file(part, target)
+    except LocalSpeechError:
+        for part, _ in staged:
+            part.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        for part, _ in staged:
+            part.unlink(missing_ok=True)
+        raise LocalSpeechError(f"Cannot import the speech model: {exc.strerror or exc}") from exc
     return folder
 
 

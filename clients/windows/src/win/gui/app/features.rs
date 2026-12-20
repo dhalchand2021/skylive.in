@@ -42,6 +42,10 @@ pub(super) enum BgMsg {
     SpeechStatus(String),
     SpeechInstallLine(String),
     SpeechInstallEnded,
+    SpeechImportPicked {
+        idx: usize,
+        path: Option<std::path::PathBuf>,
+    },
     SpeechRemoved(String),
     AppNotes(Result<app_notes::Answer, String>),
     UpdateChecked {
@@ -600,16 +604,67 @@ impl App {
         if !self.speech_install.begin(sm.id) {
             return;
         }
+        let id = sm.id.to_string();
+        self.spawn_speech_worker(vec![
+            "-m".into(),
+            "freefall.cli".into(),
+            "speech-model".into(),
+            "install".into(),
+            id,
+        ]);
+    }
+
+    pub(super) fn pick_speech_model_import(&mut self, page_idx: usize, idx: usize) {
+        if self.speech_picking
+            || self.speech_install.working.is_some()
+            || self.speech_install.unavailable
+            || self.speech_install.needs_runtime
+            || LOCAL_SPEECH_MODELS.get(idx).is_none()
+        {
+            return;
+        }
+        self.speech_picking = true;
+        let owner_raw = self.pages.get(page_idx).map(|p| p.hwnd).unwrap_or(self.popover).0 as isize;
+        let popover_raw = self.popover.0 as isize;
+        let title = crate::ui::i18n::tr("Choose speech model folder").into_owned();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let path = system::pick_folder(HWND(owner_raw as *mut _), &title);
+            let _ = tx.send(BgMsg::SpeechImportPicked { idx, path });
+            // SAFETY: wakes UI thread on our own window.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(popover_raw as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    fn start_speech_import(&mut self, idx: usize, source: std::path::PathBuf) {
+        let Some(sm) = LOCAL_SPEECH_MODELS.get(idx) else { return };
+        if !self.speech_install.begin_import(sm.id) {
+            return;
+        }
+        let id = sm.id.to_string();
+        self.spawn_speech_worker(vec![
+            "-m".into(),
+            "freefall.cli".into(),
+            "speech-model".into(),
+            "import".into(),
+            id,
+            "--from".into(),
+            source.to_string_lossy().into_owned(),
+        ]);
+    }
+
+    fn spawn_speech_worker(&mut self, args: Vec<String>) {
         let Some((py, flags)) = self.brain_python() else {
             self.speech_install.cancel();
             return;
         };
-        let id = sm.id.to_string();
         let tx = self.bg_tx.clone();
         let hwnd = self.popover.0 as isize;
         let child = Command::new(&py)
             .args(&flags)
-            .args(["-m", "freefall.cli", "speech-model", "install", &id])
+            .args(&args)
             .creation_flags(CREATE_NO_WINDOW)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -623,12 +678,14 @@ impl App {
                         let reader = BufReader::new(out);
                         for line in reader.lines().map_while(Result::ok) {
                             let _ = tx.send(BgMsg::SpeechInstallLine(line));
+                            // SAFETY: wakes UI thread on our own window.
                             unsafe {
                                 let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
                             }
                         }
                     }
                     let _ = tx.send(BgMsg::SpeechInstallEnded);
+                    // SAFETY: wakes UI thread on our own window.
                     unsafe {
                         let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
                     }
@@ -810,6 +867,12 @@ impl App {
                         self.settings.speech_model = ready_id;
                         self.store.save_settings(&self.settings);
                         self.brain_settings_changed();
+                    }
+                }
+                BgMsg::SpeechImportPicked { idx, path } => {
+                    self.speech_picking = false;
+                    if let Some(dir) = path {
+                        self.start_speech_import(idx, dir);
                     }
                 }
                 BgMsg::SpeechRemoved(id) => {
@@ -1026,6 +1089,7 @@ impl App {
             }
             Hit::TestVoice => self.play_test_reply(None),
             Hit::DownloadSpeechModel(idx) => self.install_speech_model(idx),
+            Hit::ImportSpeechModel(idx) => self.pick_speech_model_import(i, idx),
             Hit::UseSpeechModel(idx) => {
                 if let Some(sm) = LOCAL_SPEECH_MODELS.get(idx) {
                     self.settings.speech_model = sm.id.to_string();

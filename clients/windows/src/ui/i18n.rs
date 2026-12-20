@@ -366,6 +366,21 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("in {n} s", "{0} 秒后"),
     ("{size} \u{00B7} Downloading {pct}%", "{0} \u{00B7} 正在下载 {1}%"),
     ("Downloading {n}%", "正在下载 {0}%"),
+    ("{size} \u{00B7} Importing {pct}%", "{0} \u{00B7} 正在校验导入 {1}%"),
+    ("Importing {n}%", "正在校验导入 {0}%"),
+    ("Missing required model file(s): {q}", "缺少必需的模型文件：{0}"),
+    (
+        "SHA-256 mismatch for {q} (got {q}, expected {q}).",
+        "文件 {0} 的 SHA-256 校验失败（实际 {1}，期望 {2}）。",
+    ),
+    (
+        "File {q} has unexpected size ({n} bytes, expected {n}).",
+        "文件 {0} 大小不匹配（实际 {1} 字节，期望 {2} 字节）。",
+    ),
+    (
+        "File {q} is larger than expected ({n} bytes).",
+        "文件 {0} 超出预期大小（应为 {1} 字节）。",
+    ),
     ("New version {q} is available.", "有新版本 {0} 可用。"),
     ("Freefall {q} is available.", "Freefall {0} 新版本可用。"),
     ("Freefall {q} is up to date.", "Freefall {0} 已是最新版本。"),
@@ -1519,6 +1534,19 @@ const ZH: &[(&str, &str)] = &[
         "Set an API URL to see where data goes",
         "请先填写接口地址，以查看数据去向",
     ),
+    // On-device speech model local import & SHA-256 verification
+    ("Import", "导入"),
+    ("Choose speech model folder", "选择本机语音模型文件夹"),
+    ("Import stopped. Try again.", "导入已中断，请重试。"),
+    ("The selected path does not exist.", "所选路径不存在。"),
+    (
+        "Select a folder containing the model files or a .zip archive.",
+        "请选择包含模型文件的文件夹或 .zip 压缩包。",
+    ),
+    (
+        "On-device speech needs the local-stt runtime (onnx-asr, onnxruntime). In a source install, run: uv sync --extra local-stt",
+        "本机语音识别需要 local-stt 运行时（onnx-asr、onnxruntime）。源码环境请运行 uv sync 并加上 --extra local-stt 参数。",
+    ),
 ];
 
 #[cfg(test)]
@@ -1691,5 +1719,11 @@ mod tests {
             "自定义私有模型需要先填写接口地址和模型名称才能工作。请在“设置 > 模型”中完成配置，或选择其他模型。"
         );
         assert_eq!(z("Use Custom"), "使用 自定义模型");
+        assert_eq!(z("Import"), "导入");
+        assert_eq!(z("250 MB \u{00B7} Importing 45%"), "250 MB \u{00B7} 正在校验导入 45%");
+        assert_eq!(
+            z("SHA-256 mismatch for vocab.txt (got aabbcc..., expected 112233...)."),
+            "文件 vocab.txt 的 SHA-256 校验失败（实际 aabbcc...，期望 112233...）。"
+        );
     }
 }

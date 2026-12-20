@@ -1451,13 +1451,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="read the launch owner token as one line from stdin instead of the environment",
     )
     serve.set_defaults(func=cmd_serve)
-    speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
-    speech.add_argument("action", choices=["install", "status", "remove"])
+    speech = sub.add_parser(
+        "speech-model", help="on-device speech-to-text: download, import, check or remove the model"
+    )
+    speech.add_argument("action", choices=["install", "import", "status", "remove"])
     speech.add_argument(
         "model",
         nargs="?",
         default="parakeet:v3",
         choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+    )
+    speech.add_argument(
+        "--from",
+        dest="source",
+        metavar="PATH",
+        help="local folder or .zip archive containing the model files (for `import`)",
     )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
@@ -1830,7 +1838,12 @@ def cmd_speech_model(args):
             raise local_speech.LocalSpeechError(local_speech.UNSUPPORTED)
         if not runtime:
             raise local_speech.LocalSpeechError(local_speech.NO_RUNTIME)
-        local_speech.install(args.model, progress)
+        if args.action == "import":
+            if not getattr(args, "source", None):
+                raise local_speech.LocalSpeechError("Provide --from PATH with a local model folder or .zip archive.")
+            local_speech.import_model(args.model, args.source, progress)
+        else:
+            local_speech.install(args.model, progress)
     except local_speech.LocalSpeechError as exc:
         print(f"error {exc}", flush=True)
         return 1

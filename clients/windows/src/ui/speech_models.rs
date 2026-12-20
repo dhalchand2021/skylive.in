@@ -21,6 +21,7 @@ pub enum SpeechModelState {
     Checking,
     Missing,
     Downloading(f64),
+    Importing(f64),
     Ready,
     Unavailable(String),
     NeedsRuntime(String),
@@ -158,6 +159,15 @@ impl SpeechInstall {
 
     /// Begin downloading model `id`.
     pub fn begin(&mut self, id: &str) -> bool {
+        self.begin_with(id, SpeechModelState::Downloading(0.0))
+    }
+
+    /// Begin importing & SHA-256 verifying model `id` from a local folder or archive.
+    pub fn begin_import(&mut self, id: &str) -> bool {
+        self.begin_with(id, SpeechModelState::Importing(0.0))
+    }
+
+    fn begin_with(&mut self, id: &str, initial: SpeechModelState) -> bool {
         if self.working.is_some()
             || self.unavailable
             || self.needs_runtime
@@ -167,31 +177,41 @@ impl SpeechInstall {
             return false;
         }
         self.working = Some(id.to_string());
-        self.states.insert(id.to_string(), SpeechModelState::Downloading(0.0));
+        self.states.insert(id.to_string(), initial);
         true
     }
 
-    /// Feed one line from `speech-model install <id>`.
+    /// Feed one line from `speech-model install <id>` or `speech-model import <id>`.
     pub fn feed_install(&mut self, line: &str) {
         let Some(id) = self.working.clone() else { return };
         let Some(st) = SpeechModelState::parse_line(line) else {
             return;
         };
-        if let SpeechModelState::Downloading(p) = st
-            && let Some(SpeechModelState::Downloading(prev)) = self.states.get(&id)
-            && p < *prev
+        let was_importing = matches!(self.states.get(&id), Some(SpeechModelState::Importing(_)));
+        let mapped = match st {
+            SpeechModelState::Downloading(p) if was_importing => SpeechModelState::Importing(p),
+            other => other,
+        };
+        if let (SpeechModelState::Downloading(p), Some(SpeechModelState::Downloading(prev)))
+        | (SpeechModelState::Importing(p), Some(SpeechModelState::Importing(prev))) = (&mapped, self.states.get(&id))
+            && p < prev
         {
             return;
         }
-        self.states.insert(id, st);
+        self.states.insert(id, mapped);
     }
 
-    /// Called when the installer process exits. Returns `Some(id)` if ready.
+    /// Called when the installer/importer process exits. Returns `Some(id)` if ready.
     pub fn ended(&mut self) -> Option<String> {
         let id = self.working.take()?;
         match self.states.get(&id) {
             Some(SpeechModelState::Ready) => Some(id),
             Some(SpeechModelState::Failed(_)) | Some(SpeechModelState::Unavailable(_)) => None,
+            Some(SpeechModelState::Importing(_)) => {
+                self.states
+                    .insert(id, SpeechModelState::Failed("Import stopped. Try again.".into()));
+                None
+            }
             _ => {
                 self.states
                     .insert(id, SpeechModelState::Failed("The download stopped. Try again.".into()));
@@ -215,7 +235,7 @@ impl SpeechInstall {
 
     pub fn progress(&self, id: &str) -> Option<f64> {
         match self.states.get(id) {
-            Some(SpeechModelState::Downloading(p)) => Some(*p),
+            Some(SpeechModelState::Downloading(p) | SpeechModelState::Importing(p)) => Some(*p),
             _ => None,
         }
     }
@@ -439,6 +459,21 @@ mod tests {
         sm.feed_install("ready");
         assert_eq!(sm.ended().as_deref(), Some("parakeet:v3"));
         assert_eq!(sm.installed(), vec!["parakeet:v3"]);
+
+        // Local import tracks Importing(p) progress, SHA-256 errors, and completion.
+        sm.removed("parakeet:v3");
+        assert!(sm.begin_import("parakeet:v3"));
+        assert_eq!(sm.state("parakeet:v3"), SpeechModelState::Importing(0.0));
+        sm.feed_install("progress 0.55");
+        assert_eq!(sm.state("parakeet:v3"), SpeechModelState::Importing(0.55));
+        sm.feed_install("progress 0.30");
+        assert_eq!(sm.progress("parakeet:v3"), Some(0.55));
+        sm.feed_install("error SHA-256 mismatch for vocab.txt");
+        assert_eq!(sm.ended(), None);
+        assert!(matches!(sm.state("parakeet:v3"), SpeechModelState::Failed(m) if m.contains("SHA-256")));
+        assert!(sm.begin_import("parakeet:v3"));
+        sm.feed_install("ready");
+        assert_eq!(sm.ended().as_deref(), Some("parakeet:v3"));
     }
 
     #[test]

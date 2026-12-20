@@ -236,3 +236,105 @@ def test_transient_http_error_still_suggests_checking_connection(files):
     client = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(503)))
     with pytest.raises(local_speech.LocalSpeechError, match="HTTP 503.*Check your connection"):
         local_speech.install(SPEC, http=client)
+
+
+def test_import_from_flat_and_nested_folder_verifies_sha256(files, tmp_path):
+    # Flat directory with saved filenames.
+    flat = tmp_path / "flat_model"
+    flat.mkdir()
+    for name, data in files.items():
+        (flat / name).write_bytes(data)
+    steps = []
+    folder = local_speech.import_model(SPEC, flat, steps.append)
+    assert local_speech.installed(SPEC)
+    assert all((folder / n).read_bytes() == d for n, d in files.items())
+    assert steps == sorted(steps) and steps[-1] == 1.0
+    local_speech.remove(SPEC)
+
+    # HuggingFace-style nested directory (parent/tiny/onnx/a.onnx).
+    nested = tmp_path / "hf_dump"
+    (nested / "tiny/onnx").mkdir(parents=True)
+    (nested / "tiny/onnx/a.onnx").write_bytes(files["a.onnx"])
+    (nested / "tiny/vocab.txt").write_bytes(files["vocab.txt"])
+    local_speech.import_model(SPEC, nested)
+    assert local_speech.installed(SPEC)
+
+
+def test_import_from_zip_verifies_sha256_and_rejects_traversal_or_bomb(files, tmp_path):
+    import zipfile
+
+    # Wrapped zip archive succeeds.
+    good_zip = tmp_path / "good.zip"
+    with zipfile.ZipFile(good_zip, "w") as zf:
+        zf.writestr("wrapper/onnx/a.onnx", files["a.onnx"])
+        zf.writestr("wrapper/vocab.txt", files["vocab.txt"])
+    local_speech.import_model(SPEC, good_zip)
+    assert local_speech.installed(SPEC)
+    local_speech.remove(SPEC)
+
+    # Traversal entry is ignored, causing missing file error.
+    evil_zip = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil_zip, "w") as zf:
+        zf.writestr("../a.onnx", files["a.onnx"])
+        zf.writestr("vocab.txt", files["vocab.txt"])
+    with pytest.raises(local_speech.LocalSpeechError, match="Missing required model file"):
+        local_speech.import_model(SPEC, evil_zip)
+    assert not local_speech.installed(SPEC)
+
+    # Oversized zip entry fails size cap cleanly.
+    bomb_zip = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(bomb_zip, "w") as zf:
+        zf.writestr("a.onnx", b"a" * 6000)
+        zf.writestr("vocab.txt", files["vocab.txt"])
+    with pytest.raises(local_speech.LocalSpeechError, match="larger than expected"):
+        local_speech.import_model(SPEC, bomb_zip)
+    assert not local_speech.installed(SPEC) and not list(local_speech.model_dir(SPEC).glob("*.part"))
+
+
+def test_import_failure_is_transactional_on_sha256_mismatch(files, tmp_path):
+    # Pre-install a valid model first.
+    good = tmp_path / "good"
+    good.mkdir()
+    for name, data in files.items():
+        (good / name).write_bytes(data)
+    local_speech.import_model(SPEC, good)
+    assert local_speech.installed(SPEC)
+
+    # Now attempt an import where a.onnx is valid but vocab.txt has wrong SHA-256.
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "a.onnx").write_bytes(files["a.onnx"])
+    (bad / "vocab.txt").write_bytes(b"z" * len(files["vocab.txt"]))
+    with pytest.raises(local_speech.LocalSpeechError, match="SHA-256 mismatch for vocab.txt"):
+        local_speech.import_model(SPEC, bad)
+
+    # Existing valid install remains intact and no .part files remain.
+    assert local_speech.installed(SPEC)
+    assert (local_speech.model_dir(SPEC) / "vocab.txt").read_bytes() == files["vocab.txt"]
+    assert not list(local_speech.model_dir(SPEC).glob("*.part"))
+
+
+def test_speech_model_import_cli(files, tmp_path, monkeypatch, capsys):
+    src = tmp_path / "src"
+    src.mkdir()
+    for name, data in files.items():
+        (src / name).write_bytes(data)
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+
+    assert main(["speech-model", "import", SPEC]) == 1
+    assert "error Provide --from PATH" in capsys.readouterr().out
+
+    assert main(["speech-model", "import", SPEC, "--from", str(src)]) == 0
+    out = capsys.readouterr().out
+    assert "ready\n" in out and local_speech.installed(SPEC)
+
+
+def test_speech_model_import_cli_without_extra_refuses(files, tmp_path, no_extra, capsys):
+    src = tmp_path / "src"
+    src.mkdir()
+    for name, data in files.items():
+        (src / name).write_bytes(data)
+    assert main(["speech-model", "import", SPEC, "--from", str(src)]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("error On-device speech is not part of this brain")
