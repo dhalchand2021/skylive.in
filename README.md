@@ -120,6 +120,8 @@ text provider and defaults for the others. To test just one model, use
 
 ## How it works
 
+See [What an hour of Freefall costs per provider](docs/costs.md) for workload assumptions, provider billing categories, and ways to reduce usage.
+
 <p align="center">
   <img src="assets/freefall-feature-how-it-works.png" alt="How Freefall works: the screen stream and voice feed a planner model that writes one command per line, a fast decision model answers quick questions, each line passes a safety gate and goes to the executor on your Mac, and fresh frames flow back. Esc twice stops everything; touching the mouse or keyboard pauses it.">
 </p>
