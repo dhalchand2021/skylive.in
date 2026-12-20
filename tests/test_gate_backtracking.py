@@ -188,6 +188,23 @@ def test_a_call_shorter_than_one_tick_is_measured_as_a_batch():
     assert abs(_ms(short, "x" * 10, 5, coarse) - 0.4) < 1e-6  # five calls are two whole ticks
 
 
+def test_linear_subtick_calls_are_not_flagged_at_different_clock_offsets():
+    # Keep the work exact in microseconds. Only clock reads round down to a tick.
+    tick_us = 15_625
+    now_us = 0
+
+    def coarse() -> float:
+        return (now_us // tick_us) * tick_us / 1_000_000
+
+    def linear(text: str) -> None:
+        nonlocal now_us
+        now_us += 10 * len(text)  # 1 ms for 100 characters, 2 ms for 200
+
+    for offset_us in (0, 3_906, 7_812, 11_718):
+        now_us = offset_us
+        assert _grows(linear, "x" * 100, "x" * 200, coarse) is None, f"clock offset {offset_us} us"
+
+
 def test_every_deny_pattern_stays_linear_on_adversarial_repeats():
     child = subprocess.Popen(
         [sys.executable, __file__],
