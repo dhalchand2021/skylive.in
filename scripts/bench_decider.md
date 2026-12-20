@@ -29,6 +29,11 @@ Use an object containing only the ID and `"error":"timeout"` for a timeout.
 Omitted IDs are reported as no answer. Each answer must match the question
 name and kind. A score is not treated as a probability.
 
+Probabilities outside 0 to 1 and scores outside the question's scale
+are invalid answers. They contribute no calibration score. Integers too
+large for a finite float follow the same rule. An unusable latency drops
+only the timing sample, so a valid decision still counts.
+
 ## Interpreting the results
 
 - The predicate groups test whether speech is addressed to the assistant,

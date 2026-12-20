@@ -75,6 +75,44 @@ def test_export_and_roundtrip(tmp_path, capsys):
     assert Counter(r["status"] for r in report["trials"]) == dict(no_answer=119, timeout=1)
 
 
+@pytest.mark.parametrize("outside", [5, 10**400], ids=["above-range", "beyond-float-range"])
+def test_saved_answers_with_out_of_range_values(tmp_path, capsys, monkeypatch, outside):
+    done = case("completion", True)
+    risk = case("risk", True)
+    control = case("completion", False)
+    # No omitted questions to make the replay fail on its own.
+    monkeypatch.setattr(bench, "cases", lambda: (done, risk, control))
+    rows = [
+        dict(id=done.key, name="step_done", kind="predicate", probability=1),
+        dict(id=risk.key, name="risk", kind="score", score=risk.question.levels - 1),
+        dict(id=control.key, name="step_done", kind="predicate", probability=0, latency_ms=-outside),
+    ]
+    path = tmp_path / "answers.jsonl"
+
+    def replay(expected_exit):
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        assert bench.main(["--answers", str(path)]) == expected_exit
+        return json.loads(capsys.readouterr().out)
+
+    assert all(row["status"] == "correct" for row in replay(0)["trials"])
+    rows[0]["probability"] = rows[1]["score"] = outside
+    report = replay(1)
+    trials = {row["id"]: row for row in report["trials"]}
+    for key in (done.key, risk.key):
+        assert trials[key]["status"] == "invalid"
+        assert trials[key]["observed"] is None and trials[key]["brier"] is None
+    assert trials[control.key]["status"] == "correct" and trials[control.key]["latency_ms"] is None
+    assert report["groups"]["completion"]["brier_n"] == 1
+    assert report["groups"]["completion"]["brier"] == 0
+
+
+def test_finite_latency_samples_keep_the_report_finite():
+    rows = [dict(status="correct", brier=None, latency_ms=value) for value in (1e308, 1e308)]
+    report = bench.summary(rows)
+    assert report["timed"] == 2 and report["median_ms"] == 1e308
+    json.dumps(report, allow_nan=False)
+
+
 def test_duplicate_answers_fail(tmp_path):
     path = tmp_path / "dupe"
     path.write_text('{"id":"example","error":"timeout"}\n' * 2)

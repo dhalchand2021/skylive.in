@@ -8,6 +8,7 @@ import json
 import hashlib
 import math
 import statistics
+import sys
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -153,13 +154,17 @@ async def evaluate(case, answer):
 def summary(rows):
     scores = [r["brier"] for r in rows if r["brier"] is not None]
     times = [r["latency_ms"] for r in rows if r["latency_ms"] is not None]
+    median = statistics.median(times) if times else None
+    if median is not None and not math.isfinite(median):
+        # Two finite middle values can overflow when added before division.
+        median = statistics.median_low(times) / 2 + statistics.median_high(times) / 2
     return dict(
         n=len(rows),
         counts=Counter(r["status"] for r in rows),
         brier_n=len(scores),
         brier=statistics.mean(scores) if scores else None,
         timed=len(times),
-        median_ms=statistics.median(times) if times else None,
+        median_ms=median,
     )
 
 
@@ -198,6 +203,12 @@ def load(path):
         key = d.pop("id")
         if key in saved:
             raise ValueError("duplicate case")
+        # JSON integers can overflow float conversion during scoring. Treat
+        # these fields like other unusable values without dropping the row.
+        for field in ("probability", "score", "latency_ms"):
+            value = d.get(field)
+            if type(value) is int and abs(value) > sys.float_info.max:
+                d[field] = None
         saved[key] = "timeout" if d == {"error": "timeout"} else Answer(**{"latency_ms": None, **d})
     return saved
 
