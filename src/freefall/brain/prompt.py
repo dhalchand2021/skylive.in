@@ -135,6 +135,11 @@ OPEN_COMMAND_LINE = (
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
+# Only for a client with capability `open.recent_browser`.
+OPEN_WEB_LINE = (
+    'open "gmail.com"          (a web page without https://: it shows in the browser you opened last, '
+    'so open "Google Chrome" first to use Chrome; else the default browser)\n'
+)
 
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
@@ -259,6 +264,7 @@ def system_prompt(
     platform: str | None = None,
     language: str = "",
     app_client: bool = False,
+    open_web: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
 ) -> str:
@@ -266,6 +272,8 @@ def system_prompt(
 
     app_client: the Freefall app executes the lines (it has `open "Name"`):
     on macOS the prompt lists it and stops suggesting Spotlight.
+    open_web: that client also opens a site without https:// in the browser
+    opened last (capability `open.recent_browser`): the prompt says how.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -286,6 +294,8 @@ def system_prompt(
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
         )
+        if open_web:
+            prompt = prompt.replace("open \"Name\"               (", OPEN_WEB_LINE + "open \"Name\"               (", 1)
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":

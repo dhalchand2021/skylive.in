@@ -709,7 +709,9 @@ public enum Freefall {
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
+    /// `open.recent_browser`: `open` takes a site without https:// and shows
+    /// pages in the browser the last `open` brought up (the brain says so).
+    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out", "open.recent_browser"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

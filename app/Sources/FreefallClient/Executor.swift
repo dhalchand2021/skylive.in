@@ -719,6 +719,8 @@ public final class Executor {
         case .ambiguous: return nil
         case .none: break
         }
+        // A site said without https:// ("gmail.com"), after every exact app name.
+        if let url = OpenTarget.webAddress(name) { return .link(url: url, browser: nil) }
         return OpenTarget.guess(name, home: home, list: list)
     }
 
@@ -763,6 +765,17 @@ public final class Executor {
 
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
+
+    /// The browser the last `open` of an app brought up ("open Safari",
+    /// then "open gmail.com"): web pages open there when the session is not
+    /// bound to an app. Only a successful open of an app that shows web
+    /// pages changes it; a name that matched nothing, or two apps, does not.
+    public private(set) var recentBrowser: URL?
+    /// Whether an app can show web pages. Replaceable in tests.
+    public var showsWebPages: (URL) -> Bool = { app in
+        guard let page = URL(string: "https://example.com") else { return false }
+        return NSWorkspace.shared.urlsForApplications(toOpen: page).contains { $0.standardizedFileURL == app.standardizedFileURL }
+    }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
 
     /// With a target app, `open` may only bring that app forward.
@@ -782,17 +795,10 @@ public final class Executor {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
-        let target: OpenTarget
+        var target: OpenTarget
         do {
             if let url = try OpenTarget.linkURL(name) {
-                var browser: URL?
-                if targetApp != nil {
-                    guard url.scheme?.lowercased() != "mailto", let app = targetBrowser() else {
-                        return fail("off_target_app")
-                    }
-                    browser = app
-                }
-                target = .link(url: url, browser: browser)
+                target = .link(url: url, browser: nil)
             } else {
                 guard let resolved = resolveOpen(name) else { return fail("open_not_found") }
                 target = resolved
@@ -801,6 +807,19 @@ public final class Executor {
             return fail(error.rawValue)
         } catch {
             return fail("open_invalid_url")
+        }
+        // Which browser shows a link is decided here, apart from name
+        // matching. A session bound to an app uses that app's browser and
+        // opens no mail; otherwise a page goes to the browser opened last,
+        // and mail always to the default mail app.
+        if case .link(let url, _) = target {
+            let mail = url.scheme?.lowercased() == "mailto"
+            if targetApp != nil {
+                guard !mail, let app = targetBrowser() else { return fail("off_target_app") }
+                target = .link(url: url, browser: app)
+            } else if !mail, let browser = recentBrowser {
+                target = .link(url: url, browser: browser)
+            }
         }
         let kind: String
         switch target {
@@ -818,6 +837,10 @@ public final class Executor {
         }
         let t = clock.now()
         if let err = performOpen(target, mode == .drive) { return fail(err) }
+        if case .app(let path) = target {
+            let app = URL(fileURLWithPath: path)
+            if showsWebPages(app) { recentBrowser = app }
+        }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
         // "Safari"` came back as no_target_app, or went to the app used before.

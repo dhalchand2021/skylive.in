@@ -123,4 +123,16 @@ import Testing
         #expect(guess("wor") == nil)  // whole words only
         #expect(guess("vs") == nil)  // fewer than 3 letters
     }
+
+    @Test func aSiteWithoutItsSchemeIsAnHttpsLink() {
+        #expect(OpenTarget.webAddress("gmail.com") == URL(string: "https://gmail.com"))
+        #expect(OpenTarget.webAddress("gmail.com.") == URL(string: "https://gmail.com"))  // a spoken full stop
+        #expect(OpenTarget.webAddress("example.org/path?q=1") == URL(string: "https://example.org/path?q=1"))
+        #expect(OpenTarget.webAddress("docs.example.co.uk/report.pdf") == URL(string: "https://docs.example.co.uk/report.pdf"))
+        for name in ["Safari", "chrome.", "Notes.app", "readme.txt", "report.pdf", "google chrome", "~/Downloads",
+                     "/etc/passwd", "localhost:3000", "javascript:alert(1)", "file:///etc", "user@example.com",
+                     "a..b.com", "example.123", "bücher.de", ""] {
+            #expect(OpenTarget.webAddress(name) == nil, "\(name)")
+        }
+    }
 }

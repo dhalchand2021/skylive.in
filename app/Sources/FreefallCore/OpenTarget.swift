@@ -42,6 +42,33 @@ public enum OpenTarget: Equatable, Sendable {
         return url
     }
 
+    /// A web address said without its scheme ("gmail.com",
+    /// "example.org/path"): the https link linkURL would accept for it. Nil
+    /// for anything else: a name with spaces, a scheme or a colon, a path,
+    /// an app ("Notes.app") or a file name ("readme.txt"). Callers try it
+    /// after every exact app name, so "zoom.us" stays the app.
+    public static func webAddress(_ name: String) -> URL? {
+        var t = name.trimmingCharacters(in: .whitespaces)
+        if t.hasSuffix(".") { t.removeLast() }  // a spoken full stop
+        let low = t.lowercased()
+        guard !t.isEmpty, !t.contains(where: { $0.isWhitespace }), !t.contains(":"),
+              !low.hasPrefix("/"), !low.hasPrefix("~"), !low.hasSuffix(".app") else { return nil }
+        let host = low.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        let hostChar: (Character) -> Bool = { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty && $0.allSatisfy(hostChar) }),
+              let tld = labels.last, (2...24).contains(tld.count), tld.allSatisfy({ $0.isASCII && $0.isLetter }),
+              t.contains("/") || !fileExtensions.contains(String(tld)) else { return nil }
+        return try? linkURL("https://" + t)
+    }
+
+    /// Endings of file names people say, never of a site ("report.pdf").
+    static let fileExtensions: Set<String> = [
+        "txt", "md", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "key", "pages", "numbers", "rtf", "csv",
+        "json", "xml", "png", "jpg", "jpeg", "gif", "heic", "svg", "mp3", "mp4", "mov", "wav", "zip", "gz", "tar",
+        "dmg", "pkg", "log", "py", "js", "ts", "swift", "rs", "go", "sh", "html", "htm",
+    ]
+
     /// Spoken folder names -> path under the home folder ("" = home itself),
     /// or an absolute path.
     public static let folders: [String: String] = [

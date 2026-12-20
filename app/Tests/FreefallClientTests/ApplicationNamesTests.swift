@@ -81,6 +81,12 @@ import Testing
         try writeApp(in: apps, file: "Delta", name: "Notebook")
         try writeApp(in: apps, file: "Acme Notebook")
         #expect(resolve("Notebook") == nil)
+        // Nor to a web address: two apps called example.org open nothing.
+        #expect(resolve("example.org") == .link(url: URL(string: "https://example.org")!, browser: nil))
+        try writeApp(in: apps, file: "Epsilon", localized: "example.org")
+        #expect(path(resolve("example.org")) != nil)
+        try writeApp(in: apps, file: "Zeta", localized: "example.org")
+        #expect(resolve("example.org") == nil)
     }
 
     /// An app's translated name never takes another app's filename, bundle
