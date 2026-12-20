@@ -9,21 +9,30 @@ import json
 import math
 import re
 import statistics
+import struct
 import unicodedata
 import wave
 from collections import Counter, defaultdict
+from io import BytesIO
 from pathlib import Path
 
 from freefall.audio import local_speech, voice
-from freefall.audio.sources import read_wav
+from freefall.audio.stt import normalize_language
 from freefall.audio.vad import EnergyVAD
 
 PROMPTS = Path(__file__).resolve().parents[1] / "tests/fixtures/bench/speech-prompts.jsonl"
 
 
+def language_code(tag):
+    """Use Freefall's spoken language code, keeping the manifest tag for reporting."""
+    if not isinstance(tag, str):
+        raise ValueError("expected a language tag")
+    return normalize_language(tag)
+
+
 def units(text, lang):
     words = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold())
-    return list("".join(words)) if lang == "zh" else words
+    return list("".join(words)) if language_code(lang) == "zh" else words
 
 
 def distance(a, b):
@@ -130,8 +139,8 @@ def evaluate(manifest, predictions):
         dict(
             language=lang,
             condition=condition,
-            unit="character" if lang == "zh" else "word",
-            metric="observed-only CER" if lang == "zh" else "observed-only WER",
+            unit="character" if language_code(lang) == "zh" else "word",
+            metric="observed-only CER" if language_code(lang) == "zh" else "observed-only WER",
             slot_trials=sum(bool(manifest[r["id"]]["slots"]) for r in group),
             **summarize(group),
         )
@@ -142,9 +151,24 @@ def evaluate(manifest, predictions):
 
 def recording(base, r):
     file = (base / r["wav"]).resolve()
-    if not file.is_relative_to(base.resolve()) or hashlib.sha256(file.read_bytes()).hexdigest() != r["sha256"]:
-        raise ValueError("unexpected audio path or digest")
-    pcm, rate = read_wav(file)
+    if not file.is_relative_to(base.resolve()):
+        raise ValueError("unexpected audio path")
+    audio = file.read_bytes()
+    if hashlib.sha256(audio).hexdigest() != r["sha256"]:
+        raise ValueError("unexpected audio digest")
+    # Decode the checked bytes. The path may now refer to a different recording.
+    with wave.open(BytesIO(audio), "rb") as wav:
+        if wav.getsampwidth() != 2:
+            raise ValueError("only 16-bit PCM WAV is supported")
+        rate, channels, frames = wav.getframerate(), wav.getnchannels(), wav.getnframes()
+        pcm = wav.readframes(frames)
+        if len(pcm) != frames * channels * 2 or wav.readframes(1):
+            raise ValueError("truncated PCM WAV")
+    if channels > 1:
+        mono = bytearray(frames * 2)
+        for i, samples in enumerate(struct.iter_unpack(f"<{channels}h", pcm)):
+            struct.pack_into("<h", mono, 2 * i, sum(samples) // channels)
+        pcm = bytes(mono)
     if not pcm or not rate:
         raise ValueError("empty recording")
     length = 1000 * len(pcm) / 2 / rate
@@ -240,14 +264,15 @@ def compare_endpoints(path: Path | None) -> dict:
         label = value(ref.get("last_voiced_ms"))
         if type(silence) is not bool or type(expected) is not int or expected < 0 or (expected == 0) != silence:
             raise ValueError("check expected utterance count")
-        if not isinstance(lang, str) or (label is not None and label > (len(pcm) + 2) * 500 / hz):
-            raise ValueError("check language or last voiced label")
+        code = language_code(lang)
+        if label is not None and label > (len(pcm) + 2) * 500 / hz:
+            raise ValueError("check last voiced label")
         chunks = {}
         for ms in (20, 30, 40):
             raw = endpoint_result(pcm, hz, ms, EnergyVAD(rate=hz), expected, label)
             chosen = changed = delta = None
             if factory is not None:
-                vad = factory(rate=hz, stt_language=lang)
+                vad = factory(rate=hz, stt_language=code)
                 chosen = endpoint_result(pcm, hz, ms, vad, expected, label)
                 changed = raw != chosen
                 if raw["ends_ms"] and chosen["ends_ms"]:
@@ -295,7 +320,7 @@ async def recognize(spec, base, manifest):
     results = {}
     for key, r in manifest.items():
         pcm, rate = recording(base, r)
-        stt.language_hint = r["language"]
+        stt.language_hint = language_code(r["language"])
         try:
             text = await stt.transcribe(pcm, rate)
             results[key] = dict(text=text, sha256=r["sha256"], elapsed_ms=stt.last_ms)

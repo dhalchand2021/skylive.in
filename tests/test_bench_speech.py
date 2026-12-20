@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import struct
+import wave
 
 import pytest
 
@@ -43,6 +44,16 @@ def test_chinese_and_russian_negation(english):
     ru = dict(english, language="ru", text="Не отправляй сообщение", slots=[["не"]])
     got = bench.score(ru, dict(ru, text="Отправляй сообщение"))
     assert got["reference_units"] == 3 and got["edits"] == 1 and not got["all_slots"]
+
+
+@pytest.mark.parametrize("tag", ["zh-CN", "ZH_Hans_CN"])
+def test_mandarin_tags_keep_character_edits_and_slots(english, tag):
+    ref = dict(english, id="a", language=tag, text="不要发送。", slots=[["不要"]])
+    report = bench.evaluate({"a": ref}, {"a": dict(ref, text="发送")})
+    (group,) = report["groups"]
+    assert (group["language"], group["unit"], group["metric"]) == (tag, "character", "observed-only CER")
+    assert group["reference_units"] == 4 and group["error_rate"] == 0.5
+    assert report["trials"][0]["missed_slots"] == 1
 
 
 def test_empty_missing_and_failed_transcripts(english):
@@ -105,6 +116,40 @@ def test_restricted_audio_path_and_duration(tmp_path):
         bench.recording(tmp_path, dict(record, duration_ms=999))
 
 
+def test_recording_decodes_the_bytes_it_verified(tmp_path, monkeypatch):
+    path = tmp_path / "stereo.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((2, 2, 16000, 0, "NONE", ""))
+        wav.writeframes(struct.pack("<hhhh", 100, 300, -101, -200))
+    ref = dict(wav=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    read = type(path).read_bytes
+    reads = []
+
+    def replace_after_read(file):
+        audio = read(file)
+        if file == path.resolve():
+            reads.append(file)
+            write_wav(file, bytes(4), 16000)
+        return audio
+
+    monkeypatch.setattr(type(path), "read_bytes", replace_after_read)
+    assert bench.recording(tmp_path, ref) == (struct.pack("<hh", 200, -151), 16000)
+    assert reads == [path.resolve()]
+
+
+@pytest.mark.parametrize("size", [3, 4])
+def test_recording_rejects_partial_pcm_even_with_matching_digest(tmp_path, size):
+    path = tmp_path / "short.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", ""))
+        wav.writeframes(bytes(size))
+    if size == 4:
+        path.write_bytes(path.read_bytes()[:-2])
+    ref = dict(wav=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    with pytest.raises(ValueError, match="truncated"):
+        bench.recording(tmp_path, ref)
+
+
 def test_unavailable_local_model_does_not_install(monkeypatch, tmp_path):
     monkeypatch.setattr(bench.local_speech, "problem", lambda spec: "not installed")
     monkeypatch.setattr(bench.local_speech, "install", lambda *a, **kw: pytest.fail("install"))
@@ -128,8 +173,9 @@ def test_local_adapter_forwards_language_and_warms_once(monkeypatch, tmp_path):
     monkeypatch.setattr(bench.local_speech, "problem", lambda _: None)
     monkeypatch.setattr(bench.local_speech, "LocalTranscription", Local)
     record = wav_record(tmp_path, 24000)
-    predictions = asyncio.run(bench.recognize("parakeet:v3", tmp_path, {"x": record, "y": dict(record, language="ru")}))
-    assert events == ["warm", ("en", 24000), ("ru", 24000)]
+    manifest = {"x": record, "y": dict(record, language="ru"), "z": dict(record, language="zh-CN")}
+    predictions = asyncio.run(bench.recognize("parakeet:v3", tmp_path, manifest))
+    assert events == ["warm", ("en", 24000), ("ru", 24000), ("zh", 24000)]
     assert predictions["x"]["elapsed_ms"] == 123
 
 
@@ -236,7 +282,7 @@ def test_comparison_replays_local_audio_and_distinguishes_a_missing_end(monkeypa
     from freefall.audio import voice
 
     def factory(rate, stt_language):
-        assert rate == 24_000 and stt_language == "zh-CN"
+        assert rate == 24_000 and stt_language == "zh"
         return bench.EnergyVAD(rate=rate, hangover_ms=10_000)
 
     monkeypatch.setattr(voice, "make_voice_vad", factory, raising=False)
@@ -248,6 +294,7 @@ def test_comparison_replays_local_audio_and_distinguishes_a_missing_end(monkeypa
     assert "private" not in raw and ref["wav"] not in raw
     report = json.loads(raw)
     assert not report["controls"] and report["summary"]["trials"] == 3
+    assert report["cases"]["test"]["language"] == "zh-CN"
     for ms in (20, 30, 40):
         row = report["cases"]["test"]["chunks"][str(ms)]
         legacy = bench.endpoints(tmp_path, {"test": ref}, ms)[0]

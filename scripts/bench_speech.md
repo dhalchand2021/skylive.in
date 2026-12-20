@@ -96,6 +96,18 @@ A reference row before adding the audio digest looks like this:
 ```
 
 Add the field `sha256` with 64 lowercase hex characters. Use PCM16 WAVs.
+Each audio read hashes and decodes the same bytes. Multichannel samples
+are averaged into mono. Scoring saved text compares the supplied digests
+without opening a WAV.
+
+Scoring, local recognition and voice endpoint replay use Freefall's
+language hint. A two- or three-letter base code is case insensitive.
+Region and script suffixes after `-` or `_` do not change the base.
+For example, `zh-CN` and `ZH_Hans_CN` use `zh` and character edits.
+Other base codes use word edits. An empty string, `auto` and `detect`
+use no language hint and score words. Reports keep the original tags
+as separate groups.
+
 Each inner slot list contains acceptable phrases. A slot matches a sequence
 of normalized units. The slot check catches errors in ordinals, names and
 negation but cannot prove semantic equivalence. Use empty text, an empty
