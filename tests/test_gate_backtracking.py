@@ -42,13 +42,31 @@ ABORT_MS = 200.0
 # one of two texts can be charged for another job's work and look like growth:
 # a linear pattern then reports 0.4 -> 3.0 ms with nothing quadratic in it. CPU
 # time is the work the search itself did, which is what linear growth is about.
-def _ms(check, text: str, runs: int = 5) -> float:
+def _ms(check, text: str, runs: int = 5, clock=time.process_time) -> float:
+    """Milliseconds per call, best of `runs` single timings.
+
+    A single call can be shorter than one tick of the clock (process_time moves
+    in 15.6 ms steps on Windows), and a timing of 0 says nothing about growth.
+    A sample that reads 0 is re-taken as one batch of `runs` calls divided by
+    `runs`, and the batch grows until the clock moves, so a short sample is
+    measured rather than reported as free."""
     best = float("inf")
     for _ in range(runs):
-        start = time.process_time()
+        start = clock()
         check(text)
-        best = min(best, time.process_time() - start)
-    return best * 1000
+        best = min(best, clock() - start)
+    if best > 0:
+        return best * 1000
+    calls = runs
+    for _ in range(6):
+        start = clock()
+        for _ in range(calls):
+            check(text)
+        took = clock() - start
+        if took > 0:
+            return took * 1000 / calls
+        calls *= 4
+    return 0.0
 
 
 # Best-of runs for each try: a pair or a cap time fails only when every try
@@ -56,11 +74,11 @@ def _ms(check, text: str, runs: int = 5) -> float:
 TRIES = (5, 15, 31)
 
 
-def _grows(check, small: str, big: str):
+def _grows(check, small: str, big: str, clock=time.process_time):
     """The two timings when the bigger text grows faster than linear on every try."""
     last = None
     for runs in TRIES:
-        s, b = _ms(check, small, runs), _ms(check, big, runs)
+        s, b = _ms(check, small, runs, clock), _ms(check, big, runs, clock)
         if not (b > FLOOR_MS and b > MAX_RATIO * max(s, FLOOR_MS / 2)):
             return None
         last = (s, b)
@@ -92,7 +110,10 @@ def _sweep(say) -> None:
             for name, check in CHECKS.items():
                 label = f"{name} {prefix!a} + {unit!a}"
                 say(f"case {label}")
-                start = time.process_time()
+                # Wall clock, deliberately: this is how long the case took,
+                # including any time the process was not running, and it is the
+                # timeout that stops a case the search never returns from.
+                start = time.perf_counter()
                 # Best of three: one reading taken while the CPU was busy with
                 # another job is not an exponential search.
                 aborted = next((n for n in DATA["sizes"] if _ms(check, prefix + unit * n, 3) > ABORT_MS), None)
@@ -112,10 +133,59 @@ def _sweep(say) -> None:
                         say(f"slow {label}: {what} {grown[0]:.2f} -> {grown[1]:.2f} ms")
                 if all(_ms(check, cap_text, runs) > CAP_MS for runs in TRIES):
                     say(f"slow {label}: over {CAP_MS} ms at the cap")
-                took = time.process_time() - start
+                took = time.perf_counter() - start
                 if took > CASE_S:
                     say(f"slow {label}: the case took {took:.1f} s")
     say("done")
+
+
+def test_a_coarse_clock_still_tells_linear_from_superlinear():
+    """The growth rule does not depend on a fine clock.
+
+    A deterministic clock that only moves in whole ticks, and two workloads that
+    cost the same at the small size: one that doubles with the text, one that
+    quadruples. Each call is a whole number of ticks, so the readings are exact
+    and nothing here depends on how the machine is loaded.
+    """
+    tick = 1e-3
+    now = [0.0]
+
+    def coarse() -> float:
+        return (now[0] // tick) * tick
+
+    def linear(text: str) -> None:
+        now[0] += (len(text) // 50) * tick  # 2 ticks at 100 characters, 4 at 200
+
+    def quadratic(text: str) -> None:
+        now[0] += ((len(text) // 50) ** 2 / 2) * tick  # 2 ticks at 100, 8 at 200
+
+    def about(got: float, want: float) -> bool:
+        return abs(got - want) < 1e-6  # tick arithmetic is not exact in binary
+
+    small, big = "x" * 100, "x" * 200
+    # Both cost the same at the small size, so only the shape can tell them apart.
+    assert about(_ms(linear, small, 5, coarse), 2.0)
+    assert about(_ms(quadratic, small, 5, coarse), 2.0)
+
+    assert _grows(linear, small, big, coarse) is None, "linear growth must not be flagged"
+    flagged = _grows(quadratic, small, big, coarse)
+    assert flagged is not None, "superlinear growth must be flagged even on a coarse clock"
+    assert flagged[1] > MAX_RATIO * flagged[0]
+
+
+def test_a_call_shorter_than_one_tick_is_measured_as_a_batch():
+    """Several calls inside one tick read 0 one at a time. The reading is taken
+    as a batch and divided, so a short sample is a number rather than free."""
+    tick = 1e-3
+    now = [0.0]
+
+    def coarse() -> float:
+        return (now[0] // tick) * tick
+
+    def short(text: str) -> None:
+        now[0] += 0.4 * tick
+
+    assert abs(_ms(short, "x" * 10, 5, coarse) - 0.4) < 1e-6  # five calls are two whole ticks
 
 
 def test_every_deny_pattern_stays_linear_on_adversarial_repeats():
