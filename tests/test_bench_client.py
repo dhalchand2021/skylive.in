@@ -67,9 +67,9 @@ def test_client_up_closes_the_log_and_reaps_the_child_when_it_never_connects(tmp
     assert opened and all(fh.closed for fh in opened)
     assert procs and procs[0].returncode is not None
     # Log open and read stay off the event loop (#1955), each one checked.
-    assert [(func.__self__, func.__name__) for func in offloaded] == [
-        (tmp_path / "client.log", "open"),
-        (tmp_path / "client.log", "read_text"),
+    assert [(func.__self__, func.__func__) for func in offloaded] == [
+        (tmp_path / "client.log", tracking_open),
+        (tmp_path / "client.log", Path.read_text),
     ]
 
 
