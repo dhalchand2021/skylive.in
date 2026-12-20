@@ -16,6 +16,7 @@ import asyncio
 
 import pytest
 from brain_host import as_brain_host
+from freefall.elements import ElementStore
 from test_server import ack, client, send, until
 
 LINES = ["click 10 10", "press cmd+delete", "click 30 30"]
@@ -135,7 +136,11 @@ def test_a_client_that_refuses_a_line_stops_the_batch(monkeypatch):
             await ack(ws, first)
 
             second = (await until(ws, "computer.commands"))["cmds"][0]
-            await send(ws, "computer.command.results", results=[dict(cmd_id=second["cmd_id"], at=1, ok=False, error="no acknowledgement")])
+            await send(
+                ws,
+                "computer.command.results",
+                results=[dict(cmd_id=second["cmd_id"], at=1, ok=False, error="no acknowledgement")],
+            )
 
             assert await batch == [
                 "click 10 10 (ok)",
@@ -205,3 +210,69 @@ def test_a_line_break_inside_a_line_is_refused_by_line(monkeypatch):
             assert "line 2 of 2" in str(refused.value) and "line break" in str(refused.value)
 
     asyncio.run(run())
+
+
+CLICKS = ["click 10 10", "click 20 20", "click 30 30"]
+
+
+def waiting_on_the_table(monkeypatch, brain):
+    """The real dispatch, with the stop it can land in: the gate reads the
+    element table for its frame first, and waits when the newest read is older.
+    A client that sends tables and has not sent one for this frame yet."""
+    real = brain.gate.assess
+
+    async def assess_after_the_table(cmd, frame, context="", **kw):
+        await brain.elements.wait_for(frame.seq + 1, frame.width, frame.height, timeout=0.2)
+        return await real(cmd, frame, context, **kw)
+
+    monkeypatch.setattr(brain.gate, "assess", assess_after_the_table)
+    brain.elements = ElementStore()
+    brain.elements.received = 1  # a client that sends tables, none for this frame yet
+
+
+def test_a_stop_before_the_first_line_still_gives_one_result_per_line(monkeypatch):
+    """The stop is in force before the first line is dispatched, so dispatch
+    returns with neither a timing nor a result. The line it stopped is named
+    as interrupted, and so is every line after it, instead of the answer coming
+    back one result short or the batch raising on timings that are not there."""
+
+    async def run():
+        as_brain_host(monkeypatch, "macos")
+        async with client(platform="macos") as (ws, s):
+            await send(ws, "client.state", frontmost_app="Finder")
+            brain = s.brain()
+            monkeypatch.setattr(s, "brain", lambda *a, **kw: brain)
+            batch = asyncio.create_task(s.call("act", lines=CLICKS))
+            brain.interrupt("user input")  # before the batch dispatches its first line
+            return await batch
+
+    assert asyncio.run(run()) == [
+        "click 10 10 (skipped: interrupted)",
+        "click 20 20 (skipped: interrupted)",
+        "click 30 30 (skipped: interrupted)",
+    ]
+
+
+def test_a_stop_in_the_middle_of_a_batch_still_gives_one_result_per_line(monkeypatch):
+    """The same wait, one line in: the line that ran keeps its result, the one
+    the stop landed on is named as interrupted, and the rest are named too."""
+
+    async def run():
+        as_brain_host(monkeypatch, "macos")
+        async with client(platform="macos") as (ws, s):
+            await send(ws, "client.state", frontmost_app="Finder")
+            brain = s.brain()
+            waiting_on_the_table(monkeypatch, brain)
+            monkeypatch.setattr(s, "brain", lambda *a, **kw: brain)
+            batch = asyncio.create_task(s.call("act", lines=CLICKS))
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, first)
+            await asyncio.sleep(0.05)  # the second line is in the wait now
+            brain.interrupt("user input")
+            return await batch
+
+    assert asyncio.run(run()) == [
+        "click 10 10 (ok)",
+        "click 20 20 (skipped: interrupted)",
+        "click 30 30 (skipped: interrupted)",
+    ]

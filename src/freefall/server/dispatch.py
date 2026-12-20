@@ -649,28 +649,40 @@ class SessionBrain(Brain):
             raise ValueError(f"invalid command batch: line {i} of {len(lines)} could not be read: {why}")
         self.task = "Direct commands"
         with self.acting():
-            stopped = None
+            pending = len(commands)  # the first line with no result yet
+            why = ""
             try:
                 for i, cmd in enumerate(commands, 1):
                     t = self.clock.now()
+                    timed, told = len(self.timings), len(self.confirmed)
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
+                    if len(self.timings) == timed:
+                        # The line ended without a timing: the stop landed inside
+                        # its dispatch, before the line got as far as one (the
+                        # gate waiting for the element table, say). It did not
+                        # run, so it is named with the lines after it - unless
+                        # the dispatch wrote its result on the way out, in which
+                        # case only the lines after it are left to name.
+                        pending = i if len(self.confirmed) > told else i - 1
+                        why = "interrupted"
+                        break
                     last = self.timings[-1].extra
                     if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
-                        stopped = i
+                        pending = i
+                        why = (
+                            "an earlier line was refused"
+                            if last.get("verdict") == "deny" and not last.get("soft")
+                            else "an earlier line failed"
+                            if last.get("error")
+                            else "interrupted"
+                        )
                         break
-                if stopped is not None:
+                if why:
                     # One result per line the caller sent: the batch ended at the
                     # line that was refused, failed or interrupted, and the lines
                     # after it did not run. Without these the caller gets a
                     # shorter list and cannot tell which of its lines ran.
-                    why = (
-                        "an earlier line was refused"
-                        if last.get("verdict") == "deny" and not last.get("soft")
-                        else "an earlier line failed"
-                        if last.get("error")
-                        else "interrupted"
-                    )
-                    for cmd in commands[stopped:]:
+                    for cmd in commands[pending:]:
                         self.confirmed.append(f"{cmd.as_written} (skipped: {why})")
             finally:
                 # MCP act, Live act and Insert end here, and the caller then goes
