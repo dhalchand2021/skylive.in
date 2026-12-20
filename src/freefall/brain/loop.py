@@ -15,7 +15,7 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Awaitable, Callable, TextIO, Protocol
 
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
@@ -171,6 +171,9 @@ def sends_keys(cmd: Command) -> bool:
     return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
 
 
+NO_TEXT = "the planner returned no text"
+
+
 @dataclass
 class BrainConfig:
     max_turns: int = 6
@@ -210,6 +213,8 @@ class BrainConfig:
     draw_visible: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
+    # The executor itself runs `open` (Windows, no app: act/windows_apps.py).
+    can_open: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, Start, the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
@@ -509,6 +514,16 @@ class Brain:
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
+        self.on_say: Callable[[str], None] | None = None  # `run --speak` reads replies aloud
+        # The on-screen companion (overlay.py): before a line is checked and run,
+        # and when the planner starts to think.
+        self.on_act: Callable[[Command, Frame], Awaitable[None]] | None = None
+        self.retry_empty = False  # an empty reply is asked for once more: a session may go on for long
+        self.on_pause: Callable[[], None] | None = None  # it waits for the user's hand to leave the mouse and keys
+        self.talking = 0  # the user is speaking to this run now: it waits for the words
+        self.transcript_seen = 0  # how much of `transcript` the model was given
+        self._steered = False
+        self.on_turn: Callable[[], None] | None = None
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
@@ -578,6 +593,19 @@ class Brain:
             if text.strip() != self.task.strip():
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
                 self.task = text
+
+    def steer(self, text: str, now: bool = True) -> None:
+        """The user said something while this run works. `now`: the rest of the
+        lines planned before it are dropped; otherwise the next turn reads it."""
+        self.transcript.append(text)
+        self.feedback.append(
+            f"While you work the user just said: {text!r}. If it changes or adds to the task, follow it from here; "
+            "do not start over or repeat what is done. If it is not meant for you, ignore it and go on."
+        )
+        self._log("steer", now=now)
+        if now:
+            self._steered = True
+            self.interrupt("user spoke")
 
     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
         if not self.cursor or frame.display is None:
@@ -1359,6 +1387,8 @@ class Brain:
                 assessment.cancel()  # each line the pointer returns is gated on its own
             await self._point(cmd, timing, frame)
             return
+        if self.on_act is not None:
+            await self.on_act(cmd, frame)
         # A note belongs to the task at dispatch, even if the active task
         # changes while we wait for the client to accept the command. A CLI
         # run keeps its notes on its own task (note_task_id).
@@ -1374,9 +1404,13 @@ class Brain:
         elif cmd.verb == "say":
             self.print(f'say: "{cmd.args["text"]}"')
             self.said.append(cmd.args["text"])
+            if self.on_say is not None:
+                self.on_say(cmd.args["text"])
         elif cmd.verb in ("answer", "el_answer"):
             self.print(f"answer: {len(cmd.args['text'])} chars")
             self.said.append(cmd.args["text"])
+            if self.on_say is not None:
+                self.on_say(cmd.args["text"])
         elif cmd.verb == "inspect":
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
@@ -1507,6 +1541,13 @@ class Brain:
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+            if self.cfg.can_open and not self.cfg.dry_run:
+                # Without this a model opened Chrome five times in a row: it
+                # was already in front, so the screenshot showed no change.
+                self.feedback.append(
+                    f"{cmd.as_written} worked: it is open and in front now. Do not open it again. "
+                    "If opening it was the whole task, write done."
+                )
             if self.cfg.background and res.opened_kind == "app":
                 # Background never brings an app forward, so the next
                 # screenshot still shows the old app in front. Without this a
@@ -1518,8 +1559,15 @@ class Brain:
             self._not_run(cmd)
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)  # not on screen: its kept slot is free
-            self.feedback.append(f"{cmd.as_written} failed: {res.error}")
-            self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
+            if cmd.verb == "open" and self.cfg.can_open and not self._stopping():
+                # Nothing was sent, so the run may go on with another name. The
+                # lines after it were meant for that app: they are skipped.
+                self._refused_turn = True
+                self.feedback.append(f"{cmd.as_written} failed: {res.error}. The rest of that turn was skipped.")
+                self.print(f"  FAILED {cmd.raw}: {res.error}")
+            else:
+                self.feedback.append(f"{cmd.as_written} failed: {res.error}")
+                self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
@@ -1723,6 +1771,8 @@ class Brain:
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
+        if self.on_turn is not None:
+            self.on_turn()
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         self.draw_budget.new_turn()
@@ -1783,6 +1833,7 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
+        self.transcript_seen = len(self.transcript)
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(
@@ -1793,6 +1844,7 @@ class Brain:
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            can_open=self.cfg.can_open,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
@@ -1935,7 +1987,7 @@ class Brain:
                 elif not guard.text.strip() and not self._stopping():
                     # A stream of role or usage events can end normally. Sending
                     # the screen again with command feedback would waste a turn.
-                    raise ProviderError("the planner returned no text")
+                    raise ProviderError(NO_TEXT)
                 elif getattr(getattr(self.provider, "timing", None), "truncated", False) and parser.buffer.strip():
                     # The reply stopped at the token limit in the middle of a
                     # line: `click 640 300` cut to `click 640 3` is a valid
@@ -2382,8 +2434,13 @@ class Brain:
                 if released:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
                 self.print("interrupted: waiting for the user to be idle for 1.5 s")
-                while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
-                    await asyncio.sleep(0.1)
+                if self.on_pause is not None and not self.talking and not self._steered:
+                    self.on_pause()
+                while not self.killswitch.stopped and (
+                    self.talking or (self.user_idle and self.user_idle() < (0.3 if self._steered else 1.5))
+                ):
+                    await asyncio.sleep(0.05)
+                self._steered = False
                 self.interrupted.clear()
                 self.feedback.append("The user interrupted; re-check the screen before acting.")
             if (why := await self._wait_frames()) is not None:
@@ -2454,6 +2511,8 @@ class Brain:
                     turn -= 1  # the same turn again
                     continue
                 wait = blip_delay(exc) if self._model_failed else None
+                if self._model_failed and self.retry_empty and str(exc) == NO_TEXT:
+                    wait = 0.2
                 if wait is not None and not blip_retried and self._turn_commands == 0 and not self.killswitch.stopped:
                     # A model blip (busy, a 5xx, a timeout, a dropped stream)
                     # before any line of this turn went to the dispatcher:
