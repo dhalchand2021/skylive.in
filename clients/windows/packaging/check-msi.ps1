@@ -23,7 +23,9 @@
 param(
   [Parameter(Mandatory = $true)] [string] $Msi,
   # Default: the version in the file name build-msi.ps1 gives it.
-  [string] $Version = ""
+  [string] $Version = "",
+  # Requires an interactive desktop for the installed app's smoke test.
+  [switch] $CheckDesktop
 )
 
 $ErrorActionPreference = "Stop"
@@ -124,8 +126,16 @@ $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
 
-Write-Host "uninstall"
-Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")
+try {
+  if ($CheckDesktop) {
+    & (Join-Path $PSScriptRoot "check-desktop.ps1") `
+      -Shortcut (Join-Path $StartMenu "Freefall App.lnk") `
+      -Exe (Join-Path $BinDir "freefall-app.exe")
+  }
+} finally {
+  Write-Host "uninstall"
+  Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")
+}
 if (Get-AppsEntry) { throw "Apps and features still lists Freefall after uninstall" }
 foreach ($Name in $Shortcuts.Keys) {
   if (Test-Path -LiteralPath (Join-Path $StartMenu "$Name.lnk")) { throw "the Start menu entry $Name is still there after uninstall" }

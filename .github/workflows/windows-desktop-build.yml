@@ -36,3 +36,39 @@ jobs:
             clients/target/release/freefall-fixture.exe
             windows-format.patch
           if-no-files-found: error
+  msi:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - name: Pinned Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default 1.98.1
+      - name: Build Windows MSI
+        shell: pwsh
+        run: clients/windows/packaging/build-msi.ps1 -HostPython python
+      - name: Verify clean install, Start menu, offline demo and Stop
+        shell: pwsh
+        run: |
+          $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-x64.msi")
+          if ($msi.Count -ne 1) { throw "expected one built MSI, found $($msi.Count)" }
+          python -I scripts/ci/check_msi.py tables $msi[0].FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName -CheckDesktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: freefall-windows-msi-smoke
+          path: |
+            clients/windows/packaging/out/Freefall-*-x64.msi
+            clients/windows/packaging/out/install.log
+            clients/windows/packaging/out/uninstall.log
+          if-no-files-found: warn
