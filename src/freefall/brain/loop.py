@@ -2348,6 +2348,10 @@ class Brain:
         return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
 
     async def _run(self, task: str) -> RunResult:
+        # A kill switch from an earlier task must not stop this one: it is
+        # session-scoped, and a stale trigger made every later task stop
+        # at once while reporting the previous task's reason.
+        self.killswitch.reset()
         self.task = task
         start = self.clock.now()
         if self.tasks.active() is None:
