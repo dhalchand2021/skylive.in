@@ -534,6 +534,10 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
 
+**Why did Live use a different provider?** When you run `freefall serve`, set `live_provider` at the top level of `~/.config/freefall/config.toml`. The brain ignores this setting in an automatically discovered `./freefall.toml`. To use that file, review it first and pass it explicitly with `freefall serve --config freefall.toml`. Check `FREEFALL_LIVE_PROVIDER` in the server's environment too. It overrides either file.
+
+On macOS, `app/build/freefall-client connect --live` requests the server default and sends no microphone audio. To request a specific allowed model, use `--live-provider` on `connect`. The `freefall bench live` benchmark has its own `--live-provider` option.
+
 **My Ollama-compatible endpoint requires a Bearer key.** Set `OLLAMA_API_KEY` in the environment of the process that starts the brain, and the gateway's URL in the brain's config (`~/.config/freefall/config.toml`):
 
 ```toml
