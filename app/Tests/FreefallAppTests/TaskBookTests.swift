@@ -126,3 +126,22 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(state.current == nil)
     #expect(Array(state.tasks.suffix(2)) == [old, legacy])
 }
+
+@MainActor
+@Test func currentTaskFollowsTheConnectedSessionWithoutRefreshingRows() throws {
+    let suite = "ai.freefall.app.current-task-tests-\(UUID().uuidString)"
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    let older = TaskRecord(id: "old", run: "s_a/1", title: "Older", state: "active",
+                           started: Date(timeIntervalSince1970: 1000), mode: "guide")
+    let newer = TaskRecord(id: "new", run: "s_b/1", title: "Newer", state: "active",
+                           started: Date(timeIntervalSince1970: 2000), mode: "guide")
+    state.tasks = [older, newer]
+    state.status = .connected
+    state.brainSession = "s_b"
+    #expect(state.current == newer)
+    state.brainSession = "s_a"
+    #expect(state.current == older)
+    #expect(state.tasks == [older, newer])
+}
