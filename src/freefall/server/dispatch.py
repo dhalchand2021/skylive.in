@@ -516,7 +516,7 @@ class SessionBrain(Brain):
         address-bar focus (#2048). Any newer state that switches apps, drops
         focus, or moves away from the carried bar fails closed immediately."""
         latest = _parse_ax_focus(self.executor.s.state.get("ax_focus"))
-        if carried_app is not None and self.frontmost_app() != carried_app:
+        if self.frontmost_app() != carried_app:
             if latest is not None and (not search_or_address_field(latest) or latest.get("dialog")):
                 return [latest]
             return []

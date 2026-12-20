@@ -893,7 +893,7 @@ class Brain:
     def _carried_focus_override(self, carried_el: dict, carried_app: str | None) -> list[dict] | None:
         """Return replacement `targets` if the client's current focus moved
         away from a carried address/search bar since `_plan`, else None."""
-        if carried_app is not None and self._focus_app() != carried_app:
+        if self._focus_app() != carried_app:
             return []
         cf = self.client_focus()
         if cf is not None and cf != carried_el:

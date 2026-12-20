@@ -184,8 +184,13 @@ def test_search_field_inside_dialog_is_never_carried(monkeypatch):
     assert asked == ["press return (the focused element is unknown)"] and "press return" not in ran
 
 
-def test_same_reply_app_switch_to_matching_search_field_asks(monkeypatch):
+@pytest.mark.parametrize("initial_app", ["FixtureApp", None], ids=["named-app", "absent-app"])
+def test_same_reply_app_switch_to_matching_search_field_asks(monkeypatch, initial_app):
+    import test_gate_round3
+
     lag(monkeypatch)
+    if initial_app is None:
+        monkeypatch.setattr(test_gate_round3, "STATE", {k: v for k, v in STATE.items() if k != "frontmost_app"})
     search = dict(role="AXSearchField", title="Search")
 
     async def switch_app(ws, c, ran):
@@ -204,3 +209,19 @@ def test_same_reply_app_switch_to_matching_search_field_asks(monkeypatch):
         delay_s=0.0,
     )
     assert asked == ["press return (the focused element is unknown)"] and "press return" not in ran
+
+
+def test_absent_frontmost_app_on_both_sides_still_allows_return_after_type(monkeypatch):
+    import test_gate_round3
+
+    lag(monkeypatch)
+    no_app_state = {k: v for k, v in STATE.items() if k != "frontmost_app"}
+    monkeypatch.setattr(test_gate_round3, "STATE", no_app_state)
+    ran, asked = run(
+        monkeypatch,
+        [],
+        ['type "youtube.com"\npress return\ndone "x"\n'],
+        focus=BAR,
+        delay_s=0.05,
+    )
+    assert asked == [] and "press return" in ran, (ran, asked)
