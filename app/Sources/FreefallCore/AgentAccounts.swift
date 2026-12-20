@@ -250,7 +250,8 @@ public enum AgentAccounts {
 
     /// True when this Codex can start at all (`--version` exits 0), run with
     /// the trimmed environment. A broken install is skipped, not signed out.
-    public static func codexRuns(_ exe: String, env: [String: String], home: String, nvmBins: [String]) -> Bool {
+    public static func codexRuns(_ exe: String, env: [String: String], home: String, nvmBins: [String],
+                                 timeout: TimeInterval = timeout) -> Bool {
         let child = ChatGPTPlan.childEnvironment(env, codex: exe, home: home, nvmBins: nvmBins)
         return CLIProbe.run(exe, ["--version"], environment: child, directory: home, timeout: timeout)?.exitCode == 0
     }
@@ -266,7 +267,7 @@ public enum AgentAccounts {
         let explicit = cli.explicitVariable.flatMap { env[$0] }
         guard let exe = find(cli, path: env["PATH"], home: home, explicit: explicit, nvmBins: nvmBins,
                              isTrusted: isTrusted,
-                             runs: { cli != .codex || codexRuns($0, env: env, home: home, nvmBins: nvmBins) })
+                             runs: { cli != .codex || codexRuns($0, env: env, home: home, nvmBins: nvmBins, timeout: timeout) })
         else { return .missing }
         var child = ChatGPTPlan.childEnvironment(env, codex: exe, home: home, nvmBins: nvmBins)
         for k in configVariables { if let v = env[k] { child[k] = v } }

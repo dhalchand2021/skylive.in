@@ -109,42 +109,59 @@ extension AppState {
     /// brain restarts so the next request uses the new sign-in at once.
     func signInToChatGPT() {
         if case .waiting = chatgptSigningIn { return }
-        guard let launch = findCodex() else {
-            chatgptSignIn = .missing
-            chatgptSigningIn = .failed("The Codex CLI is not installed. Install it (github.com/openai/codex), then sign in here.")
-            return
-        }
+        // Discovery probes each candidate with `--version`, which can take
+        // seconds on a slow or broken install: keep it off the button's
+        // UI path and show the waiting state while it runs.
         chatgptSigningIn = .waiting(page: nil)
         var cancelled = false
         var loginEnded = false
         var abandoned = false  // cancelled while only the status check ran
-        let cancel = runCodexLogin(launch, { [weak self] page in
-            guard let self, case .waiting = self.chatgptSigningIn else { return }
-            self.chatgptSigningIn = .waiting(page: page)
-        }, { [weak self] exitCode, timedOut in
-            loginEnded = true
-            guard let self, !abandoned else { return }
-            self.checkCodexSignIn { [weak self] in
-                guard let self, !abandoned else { return }
-                self.cancelChatGPTSignIn = nil
-                let after = self.chatgptSignIn
-                if let why = ChatGPTPlan.signInFailure(exitCode: exitCode, timedOut: timedOut, cancelled: cancelled, after: after) {
-                    self.chatgptSigningIn = .failed(why)
-                    return
-                }
-                self.chatgptSigningIn = .idle
-                self.useNewChatGPTSignIn()
-            }
-        })
-        guard case .waiting = chatgptSigningIn else { return }  // it already ended
+        var discoveryCancelled = false
         cancelChatGPTSignIn = { [weak self] in
-            cancelled = true
-            guard loginEnded else { cancel(); return }
-            // codex login is over and only `codex login status` runs, which may
-            // hang: stop waiting for it now and ignore its late answer.
-            abandoned = true
+            discoveryCancelled = true
             self?.cancelChatGPTSignIn = nil
             self?.chatgptSigningIn = .failed("Sign-in cancelled.")
+        }
+        let find = findCodex
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let launch = find()
+            DispatchQueue.main.async {
+                guard let self, !discoveryCancelled, case .waiting = self.chatgptSigningIn else { return }
+                guard let launch else {
+                    self.cancelChatGPTSignIn = nil
+                    self.chatgptSignIn = .missing
+                    self.chatgptSigningIn = .failed("The Codex CLI is not installed. Install it (github.com/openai/codex), then sign in here.")
+                    return
+                }
+                let cancel = self.runCodexLogin(launch, { [weak self] page in
+                    guard let self, case .waiting = self.chatgptSigningIn else { return }
+                    self.chatgptSigningIn = .waiting(page: page)
+                }, { [weak self] exitCode, timedOut in
+                    loginEnded = true
+                    guard let self, !abandoned else { return }
+                    self.checkCodexSignIn { [weak self] in
+                        guard let self, !abandoned else { return }
+                        self.cancelChatGPTSignIn = nil
+                        let after = self.chatgptSignIn
+                        if let why = ChatGPTPlan.signInFailure(exitCode: exitCode, timedOut: timedOut, cancelled: cancelled, after: after) {
+                            self.chatgptSigningIn = .failed(why)
+                            return
+                        }
+                        self.chatgptSigningIn = .idle
+                        self.useNewChatGPTSignIn()
+                    }
+                })
+                guard case .waiting = self.chatgptSigningIn else { return }  // it already ended
+                self.cancelChatGPTSignIn = { [weak self] in
+                    cancelled = true
+                    guard loginEnded else { cancel(); return }
+                    // codex login is over and only `codex login status` runs, which may
+                    // hang: stop waiting for it now and ignore its late answer.
+                    abandoned = true
+                    self?.cancelChatGPTSignIn = nil
+                    self?.chatgptSigningIn = .failed("Sign-in cancelled.")
+                }
+            }
         }
     }
 

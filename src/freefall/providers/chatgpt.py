@@ -242,16 +242,18 @@ def _path_dirs(env: dict[str, str]) -> list[str]:
     return out
 
 
-def _runs(codex: str, env: dict[str, str], home: Path) -> bool:
+def _runs(codex: str, env: dict[str, str], home: Path, timeout: float = 5) -> bool:
     """True when this Codex can start at all. An npm wrapper whose native
     binary is missing exits 1 for every command, sign-in included; that is a
     broken install, not a signed-out one, so discovery skips it."""
     try:
+        # Only the exit status matters; discard output so a candidate
+        # printing undecodable bytes cannot fail the probe.
         r = subprocess.run(
             [codex, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=5,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
             stdin=subprocess.DEVNULL,
             env=child_env(codex, env=env, home=home),
             cwd=str(home if home.is_dir() else Path.home()),
@@ -261,7 +263,9 @@ def _runs(codex: str, env: dict[str, str], home: Path) -> bool:
     return r.returncode == 0
 
 
-def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
+def find_codex(
+    config: Any = None, env: dict[str, str] | None = None, home: Path | None = None, *, probe_timeout: float = 5
+) -> str | None:
     """Absolute path to the user's Codex CLI, or None. Looks only; never installs.
 
     An explicit `codex_bin` / FREEFALL_CODEX_BIN must be an absolute path to
@@ -280,14 +284,14 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
     if explicit:
         p = os.path.expanduser(explicit)
         found = trusted_executable(p) if os.path.isabs(p) else None
-        return found if found and _runs(found, env, home) else None
+        return found if found and _runs(found, env, home, probe_timeout) else None
     seen: set[str] = set()
     for folder in [*_candidate_dirs(home), *_path_dirs(env)]:
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
         found = trusted_executable(os.path.join(folder, "codex"))
-        if found and _runs(found, env, home):
+        if found and _runs(found, env, home, probe_timeout):
             return found
     return None
 

@@ -201,6 +201,19 @@ def test_a_broken_codex_is_skipped_for_the_next_candidate(tmp_path):
 
 
 @posix_only
+def test_a_slow_codex_is_skipped_for_the_next_candidate(tmp_path):
+    """A candidate that hangs on --version must not hold discovery hostage:
+    the probe times out and the working candidate after it wins. Output is
+    discarded, so undecodable bytes from the working one are harmless."""
+    home = tmp_path / "home"
+    slow = make_exe(home / ".local/bin/codex")
+    slow.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+    good = make_exe(tmp_path / "tools/codex")
+    good.write_text("#!/bin/sh\nprintf '\\377\\376'\nexit 0\n", encoding="utf-8")
+    assert chatgpt.find_codex(None, env={"PATH": str(good.parent)}, home=home, probe_timeout=0.2) == str(good)
+
+
+@posix_only
 @pytest.mark.parametrize("what", ["file", "folder", "link-target"])
 def test_codex_others_can_replace_is_refused(tmp_path, what):
     nobody = tmp_path / "nobody"
