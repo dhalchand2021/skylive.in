@@ -537,6 +537,15 @@ class SessionBrain(Brain):
             # the model gets the feedback line, nothing was acted on, the run
             # goes on. Interrupting here dropped the turn's `done` (public #938).
             return
+        if error == NO_ACKNOWLEDGEMENT:
+            # The line went out and the app never answered, so it may have
+            # run. Stopping is right; "failed or denied" is not, because it
+            # says nothing happened and invites the same click again.
+            self._done_summary = None
+            self._refused_turn = True
+            self.interrupt("command not acknowledged")
+            self.killswitch.trigger("command sent, no acknowledgement: it may have run")
+            return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
             # A previous click may have succeeded. Its screen cannot verify the refused step.
