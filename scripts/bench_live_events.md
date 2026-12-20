@@ -38,6 +38,11 @@ number of fragments or bursts. The seed varies call IDs, redelivery counts
 and burst sizes. A fresh client, agent and backend are created for every
 trial.
 
+Each trial has three seconds to run. Closing the agent and waiting for
+its workers share a separate three seconds, even after a trial timeout.
+If cleanup times out, the trial fails with `cleanup_timeout` and the
+matrix continues. An earlier `timeout` stays visible.
+
 The default matrix is five scenarios, four phases and three seeds. The
 JSON records per-trial counts, reply IDs, ordered fixture events and failures.
 Each external Live backend is marked `not_run` in `vendor_sessions`.

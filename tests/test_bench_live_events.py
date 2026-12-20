@@ -64,6 +64,54 @@ def test_extra_reply_on_cancel_is_detected(monkeypatch, phase):
     assert not result["passed"]
 
 
+@pytest.mark.parametrize("stall", ["close", "worker"])
+def test_stuck_cleanup_fails_one_trial_and_continues(monkeypatch, stall):
+    close = events.LiveAgent.close
+    agents = []
+    workers = []
+    next_trial = asyncio.Event()
+
+    async def stuck_worker(agent):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            # Cancellation itself cannot finish until the next trial runs.
+            async with asyncio.timeout(1):
+                await next_trial.wait()
+            agent.s.events.append("late")
+
+    async def slow_shutdown(agent):
+        agents.append(agent)
+        await close(agent)
+        if len(agents) == 1:
+            if stall == "close":
+                await asyncio.Event().wait()
+            worker = asyncio.create_task(stuck_worker(agent))
+            agent.tasks.add(worker)
+            worker.add_done_callback(agent.tasks.discard)
+            workers.append(worker)
+        else:
+            next_trial.set()
+
+    async def run():
+        async with asyncio.timeout(2):
+            report = await events.run(["interrupt"], [4])
+            await asyncio.sleep(0)
+            assert all(worker.cancelled() for worker in workers)
+            return report
+
+    monkeypatch.setattr(events.LiveAgent, "close", slow_shutdown)
+    monkeypatch.setattr(events, "CLEANUP_TIMEOUT_S", 0.01)
+    report = asyncio.run(run())
+    first, *rest = report["trials"]
+    assert len(agents) == 4 and len(workers) == int(stall == "worker")
+    assert first["fault"] == "cleanup_timeout" and not first["passed"]
+    assert ("late" in agents[0].s.events) == (stall == "worker")
+    assert "late" not in first["events"]
+    assert report["failed_by_scenario"] == {"interrupt": 1}
+    assert report["passed"] == 3 and all(t["passed"] and t["fault"] is None for t in rest)
+
+
 def test_late_reply_during_cleanup_is_detected(monkeypatch):
     original = events.LiveAgent.close
 

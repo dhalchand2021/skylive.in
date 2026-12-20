@@ -19,6 +19,7 @@ from freefall.live.base import LiveEvent
 from freefall.live.fake import FakeLiveBackend
 from freefall.types import Frame
 
+CLEANUP_TIMEOUT_S = 3
 SCENARIOS = ("interrupt", "cancel", "redelivery", "lost_reply", "frame_burst")
 
 
@@ -81,7 +82,9 @@ class Wire(FakeLiveBackend):
 
 async def settle(agent):
     while agent.tasks:
-        await asyncio.gather(*list(agent.tasks), return_exceptions=True)
+        # Cancelling gather waits for every worker's cancellation handler.
+        # Let the deadline interrupt this wait, then cancel tools explicitly.
+        await asyncio.shield(asyncio.gather(*agent.tasks, return_exceptions=True))
         await asyncio.sleep(0)
 
 
@@ -207,8 +210,18 @@ async def trial(scenario, phase, seed):
     finally:
         # Closing the agent must not add another effect or reply after scoring.
         counts = len(fx.actions), len(wire.replies)
-        await agent.close()
-        await settle(agent)
+        try:
+            async with asyncio.timeout(CLEANUP_TIMEOUT_S):
+                await agent.close()
+                await settle(agent)
+        except TimeoutError:
+            passed = False
+            fault = fault or "cleanup_timeout"
+            agent.cancel_tools()
+            await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            agent.cancel_tools()
+            raise
         if counts != (len(fx.actions), len(wire.replies)):
             passed = False
     return dict(
@@ -225,7 +238,7 @@ async def trial(scenario, phase, seed):
         frames_seen=fx.ring.seq,
         frames_sent=len(wire.sent),
         final_replies=len(fx.final),
-        events=fx.events,
+        events=list(fx.events),
     )
 
 
