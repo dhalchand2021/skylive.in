@@ -234,7 +234,7 @@ def test_serve_refuses_non_loopback_host_by_default(monkeypatch, capsys):
 
     monkeypatch.delenv("FREEFALL_ALLOW_REMOTE_WS", raising=False)
     monkeypatch.setattr("freefall.server.serve", fake_serve)
-    for host in ("0.0.0.0", "203.0.113.10", "example.com"):
+    for host in ("0.0.0.0", "::", "203.0.113.10", "example.com", ""):
         args = build_parser().parse_args(["serve", "--host", host, "--provider", "fake:demo", "--decider", "local"])
         assert args.func(args) == 2
     captured = capsys.readouterr()
@@ -251,23 +251,53 @@ def test_serve_allows_loopback_and_explicit_remote_opt_in(monkeypatch, capsys):
 
     monkeypatch.delenv("FREEFALL_ALLOW_REMOTE_WS", raising=False)
     monkeypatch.setattr("freefall.server.serve", fake_serve)
-    for host in ("127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1"):
+    for host in ("127.0.0.1", "localhost", "localhost.", "::1", "[::1]", "::ffff:127.0.0.1"):
         args = build_parser().parse_args(["serve", "--host", host, "--provider", "fake:demo", "--decider", "local"])
         assert args.func(args) in (None, 0)
 
     monkeypatch.setenv("FREEFALL_ALLOW_REMOTE_WS", "1")
     args = build_parser().parse_args(["serve", "--host", "0.0.0.0", "--provider", "fake:demo", "--decider", "local"])
     assert args.func(args) in (None, 0)
-    assert seen == ["127.0.0.1", "localhost", "::1", "::ffff:127.0.0.1", "0.0.0.0"]
+    assert seen == ["127.0.0.1", "localhost", "localhost.", "::1", "[::1]", "::ffff:127.0.0.1", "0.0.0.0"]
 
 
 def test_server_serve_enforces_loopback_directly(monkeypatch):
     import asyncio
     from freefall import server
 
+    class _StartupReached(Exception):
+        pass
+
+    real_hub = server.Hub
+
+    def fail_startup(*args, **kwargs):
+        pytest.fail("server startup should not be reached for rejected non-loopback host")
+
     monkeypatch.delenv("FREEFALL_ALLOW_REMOTE_WS", raising=False)
-    with pytest.raises(ValueError, match="FREEFALL_ALLOW_REMOTE_WS=1"):
-        asyncio.run(server.serve("0.0.0.0", 0, Config()))
+    monkeypatch.setattr(server, "Hub", fail_startup)
+    monkeypatch.setattr(server, "socket_path", fail_startup)
+    monkeypatch.setattr(server, "listen", fail_startup)
+    for host in ("0.0.0.0", "::", "203.0.113.10", "example.com", ""):
+        with pytest.raises(ValueError, match="FREEFALL_ALLOW_REMOTE_WS=1"):
+            asyncio.run(asyncio.wait_for(server.serve(host, 0, Config()), timeout=1.0))
+
+    reached = []
+
+    def stop_at_listen(_handler, host, *_args, **_kwargs):
+        reached.append(host)
+        raise _StartupReached
+
+    monkeypatch.setattr(server, "Hub", real_hub)
+    monkeypatch.setattr(server, "socket_path", lambda port: "/dev/null")
+    monkeypatch.setattr(server, "listen", stop_at_listen)
+    for host in ("127.0.0.1", "localhost", "localhost.", "::1", "[::1]", "::ffff:127.0.0.1"):
+        with pytest.raises(_StartupReached):
+            asyncio.run(asyncio.wait_for(server.serve(host, 0, Config()), timeout=1.0))
+
+    monkeypatch.setenv("FREEFALL_ALLOW_REMOTE_WS", "1")
+    with pytest.raises(_StartupReached):
+        asyncio.run(asyncio.wait_for(server.serve("0.0.0.0", 0, Config()), timeout=1.0))
+    assert reached == ["127.0.0.1", "localhost", "localhost.", "::1", "[::1]", "::ffff:127.0.0.1", "0.0.0.0"]
 
 
 def test_demo_script_is_valid_and_harmless():
