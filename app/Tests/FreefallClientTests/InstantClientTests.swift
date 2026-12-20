@@ -181,11 +181,17 @@ import Testing
         let state = try #require(session.lastState)
         #expect(state.frontmost_bundle == nil)
         #expect(lookups == 1)
+        // With a zero timeout the first key still checks exactly once.
+        // A miss must not fall through to the front app or forget the launch.
+        #expect(e.targetPID(at: nil) == nil)
+        #expect(lookups == 2 && e.launchingPath == path && e.lastPID == nil)
         running = 4343
         session.publishState(force: true)
-        #expect(lookups == 1 && e.launchingPath == path && e.lastPID == nil)
+        #expect(lookups == 2 && e.launchingPath == path && e.lastPID == nil)
         #expect(e.targetPID(at: nil) == 4343)
-        #expect(lookups == 2 && e.launchingPath == nil && e.lastPID == 4343)
+        #expect(lookups == 3 && e.launchingPath == nil && e.lastPID == 4343)
+        #expect(e.targetPID(at: nil) == 4343)
+        #expect(lookups == 3)
     }
 
     /// Public benchmark: "open calculator and add 2 and 2" typed into Finder.
