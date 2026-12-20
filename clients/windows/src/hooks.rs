@@ -9,6 +9,9 @@
 //! and counts as the user's, which is the safe side. Background mode posts
 //! window messages that never pass through these hooks.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+
 use freefall_client_core::safety::{UserEvent, UserEventKind};
 
 pub const WM_KEYDOWN: u32 = 0x0100;
@@ -54,6 +57,31 @@ pub fn loop_lost(pumped: Pumped, stopping: bool) -> bool {
         Pumped::Quit => !stopping,
         Pumped::Failed => true,
     }
+}
+
+/// Stop the monitor thread without hanging if posting `WM_QUIT` fails.
+/// Still joins when the thread has already exited, and only clears
+/// `active_lost` after joining.
+pub fn shutdown_monitor(
+    handle: Option<JoinHandle<()>>,
+    stopping: &AtomicBool,
+    active_lost: &AtomicBool,
+    post_quit: impl FnOnce() -> bool,
+) -> bool {
+    stopping.store(true, Ordering::SeqCst);
+    let posted = post_quit();
+    let mut joined = false;
+    if let Some(handle) = handle
+        && handle.thread().id() != std::thread::current().id()
+        && (posted || handle.is_finished())
+    {
+        let _ = handle.join();
+        joined = true;
+    }
+    if joined {
+        active_lost.store(false, Ordering::SeqCst);
+    }
+    joined
 }
 
 /// When the hook thread dies, Esc twice can no longer be seen: the session
@@ -143,6 +171,66 @@ mod tests {
         let mut a = InputArbiter::new();
         let d: Vec<Decision> = hooks_lost(5.0).into_iter().map(|e| a.observe(e, false)).collect();
         assert_eq!(d.last(), Some(&Decision::KillAll), "losing the hooks stops the session");
+    }
+
+    #[test]
+    fn shutdown_finishes_when_posting_quit_fails() {
+        use std::sync::Arc;
+        use std::sync::mpsc::channel;
+        use std::time::{Duration, Instant};
+
+        // Live thread + failed quit post: return promptly without blocking on join,
+        // and leave active_lost set (fail-safe) since the thread was not joined.
+        let (ready_tx, ready_rx) = channel();
+        let (release_tx, release_rx) = channel();
+        let handle = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+        });
+        ready_rx.recv().unwrap();
+
+        let stopping = Arc::new(AtomicBool::new(false));
+        let active_lost = Arc::new(AtomicBool::new(true));
+        let (done_tx, done_rx) = channel();
+        let s = stopping.clone();
+        let a = active_lost.clone();
+        let waiter = std::thread::spawn(move || {
+            let joined = shutdown_monitor(Some(handle), &s, &a, || false);
+            done_tx.send(joined).unwrap();
+        });
+        let result = done_rx.recv_timeout(Duration::from_secs(1));
+        let _ = release_tx.send(());
+        let joined = result.expect("shutdown hung when posting quit failed");
+        waiter.join().unwrap();
+        assert!(!joined);
+        assert!(stopping.load(Ordering::SeqCst));
+        assert!(active_lost.load(Ordering::SeqCst));
+
+        // Already-exited thread + failed quit post: still join and clear active_lost.
+        let finished = std::thread::spawn(|| {});
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !finished.is_finished() {
+            assert!(Instant::now() < deadline, "dummy thread did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let stopping = AtomicBool::new(false);
+        let active_lost = AtomicBool::new(true);
+        assert!(shutdown_monitor(Some(finished), &stopping, &active_lost, || false));
+        assert!(stopping.load(Ordering::SeqCst));
+        assert!(!active_lost.load(Ordering::SeqCst));
+
+        // Normal shutdown: successful quit post joins and clears active_lost.
+        let (quit_tx, quit_rx) = channel();
+        let live = std::thread::spawn(move || {
+            let _ = quit_rx.recv();
+        });
+        let stopping = AtomicBool::new(false);
+        let active_lost = AtomicBool::new(true);
+        assert!(shutdown_monitor(Some(live), &stopping, &active_lost, || {
+            quit_tx.send(()).is_ok()
+        }));
+        assert!(stopping.load(Ordering::SeqCst));
+        assert!(!active_lost.load(Ordering::SeqCst));
     }
 
     #[test]

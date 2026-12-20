@@ -207,17 +207,11 @@ impl Monitor {
 impl Drop for Monitor {
     fn drop(&mut self) {
         clear_sink();
-        self.stopping.store(true, Ordering::SeqCst);
+        let thread = self.thread;
         // SAFETY: ends the hook thread's message loop; it unhooks itself.
-        unsafe {
-            let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
-        }
-        if let Some(handle) = self.handle.take()
-            && handle.thread().id() != std::thread::current().id()
-        {
-            let _ = handle.join();
-        }
-        ACTIVE_LOST.store(false, Ordering::SeqCst);
+        hooks::shutdown_monitor(self.handle.take(), &self.stopping, &ACTIVE_LOST, || unsafe {
+            PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)).is_ok()
+        });
     }
 }
 
@@ -228,8 +222,19 @@ mod tests {
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    fn desktop_tests_enabled() -> bool {
+        if std::env::var("FREEFALL_WINDOWS_E2E").as_deref() != Ok("1") {
+            eprintln!("skipped: set FREEFALL_WINDOWS_E2E=1 on a Windows desktop you can give to the test");
+            return false;
+        }
+        true
+    }
+
     #[test]
     fn unexpected_quit_fails_safe_and_next_monitor_starts_clean() {
+        if !desktop_tests_enabled() {
+            return;
+        }
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let monitor = Monitor::start().unwrap();
         // Simulate an unexpected WM_QUIT ending the hook message loop while the
@@ -285,6 +290,9 @@ mod tests {
 
     #[test]
     fn rapid_start_and_drop_joins_hook_thread_cleanly() {
+        if !desktop_tests_enabled() {
+            return;
+        }
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for _ in 0..20 {
             let monitor = Monitor::start().unwrap();
