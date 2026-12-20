@@ -63,6 +63,7 @@ VISION_HINTS = (
     "minicpm-v",
     "moondream",
     "gemma4",
+    "gemma-4",
     "gemma3",
     "granite3.2-vision",
     "mistral-small3",
