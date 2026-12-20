@@ -144,6 +144,9 @@ public final class Executor {
         AXNode.application(pid: pid).elementOrDeepest(at: p)
     }
     public var axSelect: (AXNode) -> Bool = { $0.selectByAX() }
+    /// Test seam for `axClick`: maps the hit node to one link in a clickable
+    /// ancestor chain without calling the real AX API. Restore in tests.
+    var axClickTarget: (AXNode) -> AXClickTarget = { AXClickTarget($0) }
     /// Private mode: the process instance capture is bound to (the app the
     /// user shares). The session sets it; nil falls back to the target app
     /// by name, taken once per command.
@@ -482,29 +485,73 @@ public final class Executor {
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
     }
 
-    /// Press a button-like element, or focus a text element.
+    /// Testable view of one element in the AX click ancestor chain.
+    struct AXClickTarget {
+        var role: String
+        var actions: [String]
+        var summary: [String: String]
+        var node: AXNode?
+        var parent: () -> AXClickTarget?
+        var focus: () -> Bool
+        var press: () -> Bool
+
+        var isText: Bool { AXNode.textRoles.contains(role) }
+
+        init(_ node: AXNode) {
+            self.node = node
+            role = node.role
+            actions = node.actions
+            summary = node.summary
+            parent = { node.parent.map(AXClickTarget.init) }
+            focus = { node.set(kAXFocusedAttribute, kCFBooleanTrue) }
+            press = { node.perform(kAXPressAction) }
+        }
+
+        init(role: String, actions: [String] = [], summary: [String: String] = [:], node: AXNode? = nil,
+             parent: @escaping () -> AXClickTarget? = { nil }, focus: @escaping () -> Bool = { false },
+             press: @escaping () -> Bool = { false })
+        {
+            self.role = role
+            self.actions = actions
+            self.summary = summary
+            self.node = node
+            self.parent = parent
+            self.focus = focus
+            self.press = press
+        }
+    }
+
+    /// Focus a text element or press a button-like element (checked across the
+    /// ancestor chain first); only otherwise select the hit/nearest row once.
     func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
-        var node: AXNode? = hit
+        var chain: [AXClickTarget] = []
+        var node = axClickTarget(hit)
         for _ in 0..<4 {
-            guard let n = node else { break }
+            chain.append(node)
+            guard let p = node.parent() else { break }
+            node = p
+        }
+        for n in chain {
             if n.isText {
                 let t = clock.now()
-                guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
-                lastFocused = n
+                guard n.focus() else { return nil }
+                if let raw = n.node { lastFocused = raw }
                 var obs = n.summary
-                obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
+                let focused = n.node.map { raw in
+                    String(AXNode.application(pid: raw.pid).focused.map { CFEqual($0.element, raw.element) } ?? false)
+                } ?? "false"
+                obs["focused"] = focused
                 return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: obs, planned: planned, cursor: cursor)
             }
             if AXNode.pressRoles.contains(n.role), n.actions.contains(kAXPressAction) {
                 let t = clock.now()
-                guard n.perform(kAXPressAction) else { return nil }
+                guard n.press() else { return nil }
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: n.summary, planned: planned, cursor: cursor)
             }
-            if axSelect(n) {
-                let t = clock.now()
-                return ExecOutcome(ok: true, via: "ax-select", postedAt: t, observed: n.summary, planned: planned, cursor: cursor)
-            }
-            node = n.parent
+        }
+        if axSelect(hit) {
+            let t = clock.now()
+            return ExecOutcome(ok: true, via: "ax-select", postedAt: t, observed: chain[0].summary, planned: planned, cursor: cursor)
         }
         return nil
     }

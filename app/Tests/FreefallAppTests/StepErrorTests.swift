@@ -26,3 +26,15 @@ import Testing
                       ExecOutcome(ok: true, error: nil, via: "ax-select"))
     #expect(state.tasks[0].steps[1].error == nil)
 }
+
+@MainActor
+@Test func historyActionLabelIncludesRefusalReasonOnlyWhenPresent() {
+    let failed = Step(id: "c1", line: "click 102 390 left", text: "Clicked", status: .failed, ok: false,
+                      error: "off_target_window: blocked by another app's window")
+    let ok = Step(id: "c2", line: "click 10 20 left", text: "Clicked", status: .done)
+    let failedLabel = HistoryView.actionLabel(1, failed)
+    let okLabel = HistoryView.actionLabel(2, ok)
+    #expect(failedLabel.hasPrefix("Action 1, Clicked: off_target_window: blocked by another app's window, 0.0 seconds:"))
+    #expect(okLabel == "Action 2, Clicked, 0.0 seconds: think 0 milliseconds, act 0")
+    #expect(!okLabel.contains("off_target_window"))
+}

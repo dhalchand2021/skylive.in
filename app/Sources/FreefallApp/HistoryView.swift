@@ -143,6 +143,11 @@ struct HistoryView: View {
         .accessibilityHidden(true)
     }
 
+    static func actionLabel(_ n: Int, _ s: Step) -> String {
+        let action = s.error.map { "\(s.text): \($0)" } ?? s.text
+        return "Action \(n), \(action), \(String(format: "%.1f", s.totalMs / 1000)) seconds: think \(Int(s.think ?? 0)) milliseconds, act \(Int(s.act ?? 0))"
+    }
+
     func actionRow(_ n: Int, _ s: Step, scale: Double) -> some View {
         let values = [s.see, s.send, s.think, s.act, s.app, s.check].map { $0 ?? 0 }
         let width: Double = 230
@@ -185,7 +190,7 @@ struct HistoryView: View {
         }
         .padding(.vertical, 9)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Action \(n), \(s.text), \(String(format: "%.1f", s.totalMs / 1000)) seconds: think \(Int(s.think ?? 0)) milliseconds, act \(Int(s.act ?? 0))")
+        .accessibilityLabel(Self.actionLabel(n, s))
     }
 }
 
