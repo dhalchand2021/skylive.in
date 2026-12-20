@@ -968,6 +968,21 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0])
 
+    def record_scroll(self, dx, dy, sent_app: str | None) -> None:
+        """Remember the scroll "again" and "a little more" may repeat.
+
+        `sent_app` is the app input went to when the line was sent. If the app
+        cannot be established as the same one now (the user switched during the
+        round trip, or the client stopped reporting), nothing is recorded: a
+        repeat in another app is not what the user means by "again". A client
+        that never reports an app sends None and keeps the plain time window.
+        """
+        now_app = self.input_app()
+        if sent_app is not None and (now_app is None or not instant.same_app(sent_app, now_app)):
+            self.last_scroll = None
+            return
+        self.last_scroll = (self.clock.now(), dx, dy, sent_app)
+
     def input_app(self) -> str | None:
         """The app input goes to: the target app, else the app the client reports
         in front (None when it does not say). "again" repeats a scroll only while

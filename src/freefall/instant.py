@@ -199,12 +199,12 @@ def _repeat(last_scroll, now: float | None, app: str | None) -> tuple[int, int] 
     if not (0 <= now - t <= REPEAT_WINDOW_S and (dx or dy)):
         return None
     was = rest[0] if rest else None
-    if isinstance(was, str) and isinstance(app, str) and not _same_app(was, app):
+    if isinstance(was, str) and isinstance(app, str) and not same_app(was, app):
         return None
     return dx, dy
 
 
-def _same_app(a: str, b: str) -> bool:
+def same_app(a: str, b: str) -> bool:
     """Two reports of one app: the client names it the same way each time, and
     a trailing .app does not make it another app."""
     return a.strip().casefold().removesuffix(".app") == b.strip().casefold().removesuffix(".app")
