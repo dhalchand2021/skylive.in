@@ -112,6 +112,10 @@ def measurements(data, meta):
     n = len(results)
     k = sum(ok for ok, _, _ in results)
     groups = Counter(group for _, _, group in results)
+    median = statistics.median(timed) if timed else None
+    if median is not None and not math.isfinite(median):
+        # Adding the two middle times can overflow before division by two.
+        median = statistics.median_low(timed) / 2 + statistics.median_high(timed) / 2
     measured = dict(
         planned=planned,
         failures=failures,
@@ -121,7 +125,7 @@ def measurements(data, meta):
         planned_completion_rate=k / planned,
         clock=clock,
         timed_successes=len(timed),
-        median_ms=statistics.median(timed) if timed else None,
+        median_ms=median,
         families=len(groups),
         wilson95=interval(k, n) if n == planned == len(groups) and not missing and n >= 20 else None,
         incomplete=planned != n or missing > 0,

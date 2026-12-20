@@ -219,6 +219,15 @@ def test_legacy_negative_first_hit_is_rejected(tmp_path):
         cards.build(manifest(tmp_path, doc), tmp_path, TODAY)
 
 
+def test_large_finite_click_times_still_produce_json(tmp_path):
+    doc = click()
+    for row in doc["trials"]:
+        row["first_hit_ms"] = 1e308
+    card = cards.build(manifest(tmp_path, doc), tmp_path, TODAY)
+    assert card["measured"]["median_ms"] == 1e308
+    json.dumps(card, allow_nan=False)
+
+
 def test_legacy_zero_hit_and_untimed_miss(tmp_path):
     doc = click()
     hit, miss = doc["trials"]
