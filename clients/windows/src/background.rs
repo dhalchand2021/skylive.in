@@ -78,8 +78,50 @@ pub fn guard_frontmost_visible(guarded: bool, is_frontmost: bool, has_on_screen_
     )
 }
 
+fn mouse_button_down(msg: u32) -> Option<(u32, usize)> {
+    match msg {
+        WM_LBUTTONDOWN => Some((WM_LBUTTONUP, MK_LBUTTON)),
+        WM_RBUTTONDOWN => Some((WM_RBUTTONUP, MK_RBUTTON)),
+        WM_MBUTTONDOWN => Some((WM_MBUTTONUP, MK_MBUTTON)),
+        _ => None,
+    }
+}
+
+fn mouse_button_up(msg: u32) -> Option<usize> {
+    match msg {
+        WM_LBUTTONUP => Some(MK_LBUTTON),
+        WM_RBUTTONUP => Some(MK_RBUTTON),
+        WM_MBUTTONUP => Some(MK_MBUTTON),
+        _ => None,
+    }
+}
+
+fn flush_held_inputs<F>(held_buttons: &mut Vec<(u32, usize, f64, f64)>, held_keys: &mut Vec<u16>, post_one: &mut F)
+where
+    F: FnMut(&Msg) -> Result<(), String>,
+{
+    for vk in held_keys.drain(..).rev() {
+        let _ = post_one(&Msg::Key { msg: WM_KEYUP, vk });
+    }
+    let mut mask = held_buttons.iter().fold(0usize, |acc, (_, mk, _, _)| acc | mk);
+    for (up_msg, mk, x, y) in held_buttons.drain(..).rev() {
+        mask &= !mk;
+        let _ = post_one(&Msg::Mouse {
+            msg: up_msg,
+            x,
+            y,
+            wparam: mask,
+        });
+    }
+}
+
 /// Runs `post_one` over `msgs`, checking the frontmost+visible guard before
 /// every non-sleep message when `guarded` is true.
+///
+/// If focus or visibility is lost between a paired down and up event, the
+/// matching up event is allowed to finish (and any other inputs pressed during
+/// this call are released in reverse order) before returning
+/// `off_target_window`, so no button or key is left stuck down (#2234).
 pub fn post_with_guard<F>(
     msgs: &[Msg],
     guarded: bool,
@@ -89,12 +131,55 @@ pub fn post_with_guard<F>(
 where
     F: FnMut(&Msg) -> Result<(), String>,
 {
+    let mut held_buttons: Vec<(u32, usize, f64, f64)> = Vec::new();
+    let mut held_keys: Vec<u16> = Vec::new();
     for m in msgs {
         if guarded && !matches!(m, Msg::Sleep { .. }) {
             let (frontmost, on_screen) = check();
-            guard_frontmost_visible(true, frontmost, on_screen)?;
+            if let Err(err) = guard_frontmost_visible(true, frontmost, on_screen) {
+                let matching_up = match *m {
+                    Msg::Mouse { msg, .. } => {
+                        mouse_button_up(msg).is_some_and(|mk| held_buttons.iter().any(|(_, b, _, _)| *b == mk))
+                    }
+                    Msg::Key { msg: WM_KEYUP, vk } => held_keys.contains(&vk),
+                    _ => false,
+                };
+                if matching_up {
+                    let _ = post_one(m);
+                    match *m {
+                        Msg::Mouse { msg, .. } => {
+                            if let Some(mk) = mouse_button_up(msg) {
+                                held_buttons.retain(|(_, b, _, _)| *b != mk);
+                            }
+                        }
+                        Msg::Key { msg: WM_KEYUP, vk } => held_keys.retain(|&k| k != vk),
+                        _ => {}
+                    }
+                }
+                flush_held_inputs(&mut held_buttons, &mut held_keys, &mut post_one);
+                return Err(err);
+            }
         }
         post_one(m)?;
+        match *m {
+            Msg::Mouse { msg, x, y, .. } => {
+                if let Some((up_msg, mk)) = mouse_button_down(msg) {
+                    held_buttons.retain(|(_, b, _, _)| *b != mk);
+                    held_buttons.push((up_msg, mk, x, y));
+                } else if let Some(mk) = mouse_button_up(msg) {
+                    held_buttons.retain(|(_, b, _, _)| *b != mk);
+                }
+            }
+            Msg::Key { msg: WM_KEYDOWN, vk } => {
+                if !held_keys.contains(&vk) {
+                    held_keys.push(vk);
+                }
+            }
+            Msg::Key { msg: WM_KEYUP, vk } => {
+                held_keys.retain(|&k| k != vk);
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -475,5 +560,121 @@ mod tests {
         )
         .unwrap();
         assert_eq!(posted, 2);
+
+        // Hidden window that remains foreground: posts 0 messages.
+        let mut posted = 0usize;
+        let err = post_with_guard(
+            &msgs,
+            true,
+            || (true, false),
+            |_| {
+                posted += 1;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.starts_with("off_target_window"));
+        assert_eq!(posted, 0);
+    }
+
+    #[test]
+    fn post_with_guard_finishes_paired_inputs_safely_when_focus_changes() {
+        // 1. MouseDown -> focus lost before MouseUp -> MouseUp still posted, trailing Char skipped.
+        let click_then_type = [
+            Msg::Mouse {
+                msg: WM_LBUTTONDOWN,
+                x: 10.0,
+                y: 20.0,
+                wparam: MK_LBUTTON,
+            },
+            Msg::Mouse {
+                msg: WM_LBUTTONUP,
+                x: 10.0,
+                y: 20.0,
+                wparam: 0,
+            },
+            Msg::Char { unit: b'x' as u16 },
+        ];
+        let mut checks = [(true, true), (false, true)].into_iter();
+        let mut posted = Vec::new();
+        let err = post_with_guard(
+            &click_then_type,
+            true,
+            || checks.next().unwrap_or((false, false)),
+            |m| {
+                posted.push(m.clone());
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.starts_with("off_target_window"));
+        assert_eq!(posted, click_then_type[..2]);
+
+        // 2. KeyDown -> window hidden (still foreground) before KeyUp -> KeyUp still posted.
+        let key_pair = [
+            Msg::Key {
+                msg: WM_KEYDOWN,
+                vk: keys::VK_RETURN,
+            },
+            Msg::Key {
+                msg: WM_KEYUP,
+                vk: keys::VK_RETURN,
+            },
+        ];
+        let mut checks = [(true, true), (true, false)].into_iter();
+        let mut posted = Vec::new();
+        let err = post_with_guard(
+            &key_pair,
+            true,
+            || checks.next().unwrap_or((false, false)),
+            |m| {
+                posted.push(m.clone());
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.starts_with("off_target_window"));
+        assert_eq!(posted, key_pair);
+
+        // 3. MouseDown -> focus lost before Char -> synthetic MouseUp flushed, Char not posted.
+        let down_then_char = [
+            Msg::Mouse {
+                msg: WM_LBUTTONDOWN,
+                x: 5.0,
+                y: 6.0,
+                wparam: MK_LBUTTON,
+            },
+            Msg::Char { unit: b'a' as u16 },
+        ];
+        let mut checks = [(true, true), (false, true)].into_iter();
+        let mut posted = Vec::new();
+        let err = post_with_guard(
+            &down_then_char,
+            true,
+            || checks.next().unwrap_or((false, false)),
+            |m| {
+                posted.push(m.clone());
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.starts_with("off_target_window"));
+        assert_eq!(
+            posted,
+            vec![
+                Msg::Mouse {
+                    msg: WM_LBUTTONDOWN,
+                    x: 5.0,
+                    y: 6.0,
+                    wparam: MK_LBUTTON,
+                },
+                Msg::Mouse {
+                    msg: WM_LBUTTONUP,
+                    x: 5.0,
+                    y: 6.0,
+                    wparam: 0,
+                },
+            ]
+        );
     }
 }
