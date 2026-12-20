@@ -136,12 +136,13 @@ async def probe(vendor: str, scenario: str) -> dict:
     # CLI-only, serial probes. Isolate both the client pool and adapters which
     # instantiate their own client. All credentials and base URLs are synthetic.
     cfg = Config(key_envs={})
-    cfg.base_urls = {k: "http://127.0.0.1:1" for k in cfg.base_urls}
     client = partial(httpx.AsyncClient, transport=httpx.MockTransport(reply), trust_env=False)
     with (
         patch.object(httpx, "AsyncClient", client),
         patch.object(_http, "_clients", {}),
         patch.object(cfg, "api_key", return_value="fixture"),
+        # Environment overrides take precedence over base_urls. Keep normal URL validation.
+        patch.object(cfg, "base_url_unchecked", return_value="http://127.0.0.1:1"),
     ):
         if wire == "fake":
             model = FakeProvider(

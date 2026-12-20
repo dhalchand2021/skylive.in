@@ -10,6 +10,18 @@ from scripts import bench_provider as bench
 
 
 def test_all_profiles_are_offline_and_report_capabilities(monkeypatch):
+    check_profiles(monkeypatch)
+
+
+def test_vendor_endpoints_do_not_change_the_fixture_host(monkeypatch):
+    monkeypatch.setenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", "https://chat.invalid/v1")
+    monkeypatch.setenv("FREEFALL_GEMINI_BASE_URL", "https://gemini.invalid/v1beta")
+    check_profiles(monkeypatch)
+    assert bench.Config().base_url("openai-compatible") == "https://chat.invalid/v1"
+    assert bench.Config().base_url("gemini") == "https://gemini.invalid/v1beta"
+
+
+def check_profiles(monkeypatch):
     def denied(*a, **kw):
         pytest.fail("real network")
 

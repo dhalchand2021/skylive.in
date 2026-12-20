@@ -13,6 +13,9 @@ model list or writes to `tested_models.json`. A pass means that the adapter
 met the fixture's expectations. It says nothing about a particular hosted
 model. An unexpected observation exits 1 and does not stop later probes.
 
+The probe uses `http://127.0.0.1:1` for every HTTP profile, even when a
+`FREEFALL_*_BASE_URL` override is set. It leaves the environment unchanged.
+
 ## Reading a row
 
 The transport inspects the actual outgoing image bytes and the optional
