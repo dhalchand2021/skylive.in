@@ -168,21 +168,39 @@ def test_a_stop_during_the_done_check_ends_the_run_as_stopped():
 def test_a_stop_while_the_done_check_waits_for_the_screen_ends_as_stopped():
     from test_brain import make
 
-    hold = Hold()  # the app holds the screen from the moment the done is checked
+    hold = Hold()
+    hold.on = False  # frames flow while the turn plans: the hold begins at the done
     brain, provider, backend, _ = make(
         'done "saved"\n', max_turns=1, frames_held_max_s=5.0, verify_done=True, dry_run=False
     )
     brain.frames_held = hold
+    waiting = asyncio.Event()
+    real_verify = brain._verify_done
+    real_wait = brain._wait_frames
+    in_verify = False  # the run also waits for frames before a turn: this test is about the check
+
+    async def verify_done(summary):
+        nonlocal in_verify
+        assert provider.timing.done_at is not None, "the hold is raised only after the model sent done"
+        hold.on = True
+        in_verify = True
+        return await real_verify(summary)
+
+    async def wait_frames(*args, **kwargs):
+        if in_verify:
+            waiting.set()
+        return await real_wait(*args, **kwargs)
+
+    brain._verify_done = verify_done
+    brain._wait_frames = wait_frames
 
     async def run():
         job = asyncio.create_task(brain.run("save the note"))
-        for _ in range(200):
-            await asyncio.sleep(0.01)
-            if hold.reads:
-                break
+        await asyncio.wait_for(waiting.wait(), 2)  # the final verification is waiting for the frame
+        assert not job.done()
         brain.killswitch.trigger("Esc pressed twice")
-        return await asyncio.wait_for(job, 3)
+        return await asyncio.wait_for(job, 5)
 
     result = asyncio.run(run())
     assert (result.status, result.summary) == ("stopped", "Esc pressed twice")
-    assert result.error is None  # not "the app held the screen during the check"
+    assert result.verified_p is None and result.error is None  # not "the app held the screen during the check"
