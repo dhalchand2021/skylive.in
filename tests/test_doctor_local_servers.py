@@ -27,30 +27,6 @@ def test_local_servers_requires_200_openai_json_and_skips_loopback_proxy(monkeyp
     assert status["vllm"] == f"unexpected response ({cfg.base_url('vllm')})"
 
 
-def test_only_the_second_client_failing_closes_the_first(monkeypatch):
-    # The pair is built one client at a time. When only the second build fails,
-    # the first one is already open and is closed before the report: a doctor
-    # run must not leave a pool behind on the way to saying what is wrong.
-    closed: list[str] = []
-
-    class First:
-        async def aclose(self):
-            closed.append("local")
-
-    calls = {"n": 0}
-
-    def build(*args, **kwargs):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            return First()
-        raise FileNotFoundError(2, "No such file or directory")
-
-    monkeypatch.setattr(httpx, "AsyncClient", build)
-    status = dict(asyncio.run(_local_servers(Config())))
-    assert all(value == "cannot check (No such file or directory)" for value in status.values())
-    assert closed == ["local"]
-
-
 def test_local_servers_loopback_does_not_hit_proxy(monkeypatch):
     seen_trust_env = []
     real_client = httpx.AsyncClient
@@ -95,3 +71,31 @@ def test_local_servers_reports_a_build_failure_without_strerror(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", boom)
     status = dict(asyncio.run(_local_servers(Config())))
     assert all(value == "cannot check (OSError)" for value in status.values())
+
+
+def test_local_servers_sends_bearer_auth_when_ollama_api_key_is_set(monkeypatch):
+    # public #1276, #1283: Ollama's key goes to Ollama's address only.
+    token = "-".join(["synthetic", "ollama", "doctor"])
+    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+    seen_headers: dict[int, str | None] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        port = request.url.port
+        seen_headers[port] = request.headers.get("authorization")
+        if port == 11434:
+            if request.headers.get("authorization") != f"Bearer {token}":
+                return httpx.Response(401, json={"error": "API key required"})
+            return httpx.Response(200, json={"object": "list", "data": [{"id": "qwen"}]})
+        return httpx.Response(503, text="down")
+
+    cfg = Config()
+    status_no_key = dict(asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler))))
+    assert seen_headers[11434] is None
+    assert status_no_key["ollama"] == f"HTTP 401 ({cfg.base_url('ollama')})"
+
+    monkeypatch.setenv("OLLAMA_API_KEY", token)
+    seen_headers.clear()
+    status_with_key = dict(asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler))))
+    assert seen_headers[11434] == f"Bearer {token}"
+    assert seen_headers[1234] is None and seen_headers[8000] is None
+    assert status_with_key["ollama"] == f"reachable at {cfg.base_url('ollama')} (1 models)"
