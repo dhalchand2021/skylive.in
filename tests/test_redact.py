@@ -201,11 +201,6 @@ def test_redact_stays_fast_on_long_text_without_spaces(unit):
     assert len(out) <= len(text)
 
 
-def test_redact_scans_only_the_first_64_kb():
-    from freefall.redact import MAX_SCAN
-
-    out = redact("x" * MAX_SCAN + "tail")
-    assert len(out) == MAX_SCAN and "tail" not in out
 
 
 # A PEM private key block, assembled from parts so no literal in the tree looks
@@ -267,3 +262,19 @@ def test_private_key_words_without_a_block_are_left_alone():
         "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END PUBLIC KEY-----",
     ):
         assert redact(text) == text
+
+
+def test_redact_scans_only_the_first_64_kb():
+    from freefall.redact import MAX_SCAN
+
+    out = redact("x" * MAX_SCAN + "tail")
+    assert len(out) == MAX_SCAN and "tail" not in out
+
+
+def test_ollama_api_key_is_scrubbed_from_provider_errors(mock, monkeypatch):
+    # public #1276, #1283: a gateway that echoes the Ollama key back.
+    odd_ollama = "-".join(["zz9ollama", "synthetic", "777"])
+    monkeypatch.setenv("OLLAMA_API_KEY", odd_ollama)
+    mock(lambda r: httpx.Response(401, json={"error": {"message": f"bad key {odd_ollama}"}}))
+    err = fail_with(get_provider("ollama:llava", Config()))
+    assert odd_ollama not in err and MARK in err
