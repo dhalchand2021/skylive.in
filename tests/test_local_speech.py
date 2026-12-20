@@ -210,10 +210,21 @@ def test_every_model_downloads_from_the_copies_we_control():
     assert {m.repo.split("/")[0] for m in local_speech.MODELS.values()} == {"loootai"}
 
 
+def live_hub_tests_on(environ=os.environ) -> bool:
+    """Only the value 1 opts in: FREEFALL_LIVE_HUB_TESTS=0 (or empty) stays offline."""
+    return environ.get("FREEFALL_LIVE_HUB_TESTS", "").strip() == "1"
+
+
 live_hub_only = pytest.mark.skipif(
-    not os.environ.get("FREEFALL_LIVE_HUB_TESTS"),
-    reason="talks to the real Hub; opt in with FREEFALL_LIVE_HUB_TESTS=1 so the default suite stays offline",
+    not live_hub_tests_on(),
+    reason="talks to the real Hub; runs only with FREEFALL_LIVE_HUB_TESTS=1 so the default suite stays offline",
 )
+
+
+@pytest.mark.parametrize(("value", "on"), [(None, False), ("", False), ("0", False), ("false", False), ("1", True)])
+def test_only_1_opts_in_to_the_live_hub_checks(value, on):
+    environ = {} if value is None else {"FREEFALL_LIVE_HUB_TESTS": value}
+    assert live_hub_tests_on(environ) is on
 
 
 @live_hub_only
