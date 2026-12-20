@@ -12,7 +12,6 @@ import pytest
 
 from freefall import config
 from freefall.cli import main
-from freefall import cli
 
 
 def run_live(capsys, *extra):
@@ -118,9 +117,7 @@ def test_a_live_run_passes_the_live_mode_to_the_brain(data_dir, monkeypatch, cap
     """With no floor set, `--live` is what clears the dry run, and the brain the
     run builds is the one that gets it."""
     seen = _run_with_the_screen_and_brain_stubbed(monkeypatch)
-    code = main(
-        ["run", "--live", "--yes-live", "--text", "x", "--provider", "ollama:demo", "--no-tap"]
-    )
+    code = main(["run", "--live", "--yes-live", "--text", "x", "--provider", "ollama:demo", "--no-tap"])
     out = capsys.readouterr().out
     assert code == 0, out
     assert seen["config"].dry_run is False
