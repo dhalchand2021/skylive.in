@@ -1,5 +1,7 @@
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from threading import Event
 
 import pytest
 
@@ -41,6 +43,47 @@ def test_task_change_rolls_back_if_history_insert_fails(tmp_path, kind):
             task = store.done(first.id)
 
         assert reader.get(task.id) == task
-        assert reader.db.execute(
-            "SELECT task_id, session, kind FROM history ORDER BY id DESC LIMIT 1"
-        ).fetchone() == (task.id, "test", kind)
+        assert reader.db.execute("SELECT task_id, session, kind FROM history ORDER BY id DESC LIMIT 1").fetchone() == (
+            task.id,
+            "test",
+            kind,
+        )
+
+
+def test_concurrent_add_returns_the_status_written_to_disk(tmp_path):
+    path = tmp_path / "tasks.sqlite"
+    first_has_read = Event()
+    second_is_beginning = Event()
+
+    class PausedStore(TaskStore):
+        def active(self):
+            task = super().active()
+            first_has_read.set()
+            assert second_is_beginning.wait(5), "the second writer did not begin its transaction"
+            return task
+
+    def add_first():
+        with closing(PausedStore(path)) as store:
+            return store.add("first")
+
+    def on_second_statement(statement):
+        if statement.startswith("BEGIN"):
+            second_is_beginning.set()
+
+    with closing(TaskStore(path)) as second_store, ThreadPoolExecutor(max_workers=1) as worker:
+        second_store.db.set_trace_callback(on_second_statement)
+        pending_first = worker.submit(add_first)
+        try:
+            assert first_has_read.wait(5), "the first writer did not check for an active task"
+            second = second_store.add("second")
+        finally:
+            second_is_beginning.set()
+        first = pending_first.result(timeout=5)
+
+    assert (first.status, second.status) == ("active", "queued")
+    with closing(TaskStore(path)) as reader:
+        assert reader.list() == [first, second]
+        assert reader.db.execute("SELECT task_id, kind FROM history ORDER BY id").fetchall() == [
+            (first.id, "task_add"),
+            (second.id, "task_add"),
+        ]
