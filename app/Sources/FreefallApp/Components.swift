@@ -432,7 +432,7 @@ struct SecondaryButton: ButtonStyle {
             .padding(.horizontal, 12)
             .frame(minHeight: minHeight)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.button).fill(P.surface))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.button).stroke(P.hairlineStrong, lineWidth: 0.5))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.button).stroke(P.ink.opacity(0.22), lineWidth: 0.5))
             .contentShape(Rectangle())
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
     }
@@ -483,10 +483,10 @@ struct IconButton: View {
 /// Uniform rounded icon tile used across the menu-bar popover and Desktop App.
 struct IconTile: View {
     let symbol: String
-    let color: Color
-    var size: CGFloat = 32
-    var symbolSize: CGFloat = 15
-    var cornerRadius: CGFloat = 8
+    var color: Color = P.ink2
+    var size: CGFloat = 28
+    var symbolSize: CGFloat = 13
+    var cornerRadius: CGFloat = 7
     var filled: Bool = false
     var weight: Font.Weight = .semibold
 
@@ -525,12 +525,8 @@ private struct CanopySwitchRow<Label: View>: View {
             HStack(spacing: 8) {
                 label
                 Spacer(minLength: 8)
-                Text(isOn ? "On" : "Off")
-                    .font(T.caption)
-                    .foregroundStyle(P.ink2)
-                    .accessibilityHidden(true)
                 ZStack(alignment: isOn ? .trailing : .leading) {
-                    Capsule().fill(isOn ? P.canopy : P.ink.opacity(0.18)).frame(width: 32, height: 19)
+                    Capsule().fill(isOn ? P.canopy : P.ink.opacity(0.30)).frame(width: 32, height: 19)
                     Circle().fill(.white).shadow(color: .black.opacity(0.2), radius: 1, y: 0.5).frame(width: 17, height: 17).padding(1)
                 }
                 .animation(accessibility.reduceMotion ? nil : Theme.Motion.snappy, value: isOn)
@@ -677,7 +673,7 @@ struct FreefallComposer: View {
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.Radius.field)
-                .stroke(focused ? P.canopy : (accessibility.increaseContrast ? P.ink.opacity(0.45) : P.hairline),
+                .stroke(focused ? P.canopy : (accessibility.increaseContrast ? P.ink.opacity(0.45) : P.ink.opacity(0.22)),
                         lineWidth: focused ? 2 : (accessibility.increaseContrast ? 1 : 0.5))
         )
         .onAppear {
@@ -699,11 +695,11 @@ struct FreefallComposer: View {
             }
         } label: {
             ZStack {
-                Circle().fill(active ? P.canopy : Color.clear)
+                Circle().fill(active ? P.primaryButtonFill : Color.clear)
                 Circle().stroke(active ? Color.clear : P.canopy, lineWidth: 1.2)
                 Image(systemName: "mic.fill")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(active ? .white : P.canopy)
+                    .foregroundStyle(active ? .white : P.canopyText)
             }
             .frame(width: 32, height: 32)
             .contentShape(Circle())
@@ -761,14 +757,129 @@ struct StepGlyph: View {
     }
 }
 
-struct SectionHeader: View {
-    let text: String
-    var trailing: AnyView? = nil
+// MARK: - Shared controls
+
+/// Shared 32pt search field (radius 8) used by Activity and ModelPicker.
+struct SearchField: View {
+    let placeholder: String
+    @Binding var text: String
+    var accessibilityLabel: String? = nil
+    var focused: FocusState<Bool>.Binding? = nil
+    var onSubmit: (() -> Void)? = nil
+
     var body: some View {
-        HStack {
-            Text(text).font(T.caption).foregroundStyle(P.ink3)
-            Spacer()
-            trailing
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12))
+                .foregroundStyle(P.ink3)
+                .accessibilityHidden(true)
+            textField
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(P.ink3)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Clear search")
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .frame(height: 32)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(P.ink.opacity(0.22), lineWidth: 0.5))
+    }
+
+    @ViewBuilder
+    private var textField: some View {
+        let base = TextField(placeholder, text: $text)
+            .textFieldStyle(.plain)
+            .font(T.callout)
+            .foregroundStyle(P.ink)
+            .accessibilityLabel(accessibilityLabel ?? placeholder)
+            .onSubmit { onSubmit?() }
+        if let focused {
+            base.focused(focused)
+        } else {
+            base
+        }
+    }
+}
+
+/// Shared microphone selector menu used by PopoverView and SettingsView Overview.
+struct MicrophoneMenu: View {
+    @ObservedObject var state: AppState
+    var bordered: Bool = false
+    var maxWidth: CGFloat = 200
+    var font: Font = T.callout
+
+    var body: some View {
+        Menu {
+            Button {
+                state.microphoneUID = ""
+            } label: {
+                if state.effectiveMicrophoneUID.isEmpty {
+                    Label("System default", systemImage: "checkmark")
+                } else {
+                    Text("System default")
+                }
+            }
+            if !state.availableMicrophones.isEmpty {
+                Divider()
+                ForEach(state.availableMicrophones) { device in
+                    let title = device.isDefault ? "\(device.name) (System default)" : device.name
+                    Button {
+                        state.microphoneUID = device.uid
+                    } label: {
+                        if state.effectiveMicrophoneUID == device.uid {
+                            Label(title, systemImage: "checkmark")
+                        } else {
+                            Text(title)
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button {
+                state.refreshMicrophones()
+            } label: {
+                Label("Refresh devices", systemImage: "arrow.clockwise")
+            }
+        } label: {
+            labelView
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Choose microphone input")
+        .accessibilityLabel("Microphone, \(state.selectedMicrophoneName)")
+    }
+
+    @ViewBuilder
+    private var labelView: some View {
+        let content = HStack(spacing: 5) {
+            Text(state.selectedMicrophoneName)
+                .font(font)
+                .foregroundStyle(P.ink)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(P.ink2)
+                .accessibilityHidden(true)
+        }
+        if bordered {
+            content
+                .padding(.horizontal, 10)
+                .frame(maxWidth: maxWidth, minHeight: 30)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.button).fill(P.surface))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.button).stroke(P.ink.opacity(0.22), lineWidth: 0.5))
+        } else {
+            content
+                .frame(maxWidth: maxWidth, alignment: .trailing)
         }
     }
 }

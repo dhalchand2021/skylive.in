@@ -115,4 +115,15 @@ import Testing
         state.label = .idle
         #expect(state.readiness == .ready)
     }
+
+    @Test func retryableConnectionErrorClassification() {
+        #expect(!AppState.isRetryableConnectionError(BrainLaunch.notInstalledMessage))
+        #expect(!AppState.isRetryableConnectionError("Invalid service address in Settings."))
+        #expect(!AppState.isRetryableConnectionError("~/.freefall must be private (0700)"))
+        #expect(!AppState.isRetryableConnectionError("The folder ~/.freefall is shared with other users. Run: chmod 700 ~/.freefall"))
+        #expect(!AppState.isRetryableConnectionError("Drive requires Input Monitoring"))
+        #expect(!AppState.isRetryableConnectionError("closed (1008): invalid session.create or missing consent"))
+        #expect(AppState.isRetryableConnectionError("closed (1006)"))
+        #expect(AppState.isRetryableConnectionError("The local service did not start. See ~/Library/Logs/Freefall/brain.log"))
+    }
 }

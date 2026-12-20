@@ -177,7 +177,7 @@ struct DockBarView: View {
                 .padding(.horizontal, 10)
                 .frame(minHeight: 32)
                 .background(Capsule().fill(state.live ? P.canopySoft : P.surfaceSunken))
-                .overlay(Capsule().stroke(state.live ? P.canopy.opacity(0.45) : P.hairline, lineWidth: 0.5))
+                .overlay(Capsule().stroke(state.live ? P.canopy.opacity(0.45) : P.ink.opacity(0.22), lineWidth: 0.5))
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -192,7 +192,7 @@ struct DockBarView: View {
                     .padding(.horizontal, 10)
                     .frame(minHeight: 32)
                     .background(Capsule().fill(P.surfaceSunken))
-                    .overlay(Capsule().stroke(P.hairline, lineWidth: 0.5))
+                    .overlay(Capsule().stroke(P.ink.opacity(0.22), lineWidth: 0.5))
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -251,7 +251,7 @@ struct DockBarView: View {
                 .padding(.horizontal, 8)
                 .frame(minHeight: 32)
                 .background(Capsule().fill(P.surfaceSunken))
-                .overlay(Capsule().stroke(P.hairline, lineWidth: 0.5))
+                .overlay(Capsule().stroke(P.ink.opacity(0.22), lineWidth: 0.5))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

@@ -31,15 +31,11 @@ struct PopoverView: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 FreefallComposer(state: state, autoFocus: true)
-                if state.inputPreference.allowsVoice {
-                    talkHint
-                }
             }
             quickControlsCard
             if let t = state.current {
                 activeTaskCard(t)
             }
-            Divider().overlay(P.hairline)
             footer
         }
         .padding(16)
@@ -56,30 +52,16 @@ struct PopoverView: View {
 
     var header: some View {
         HStack(spacing: 10) {
-            DropMark(size: 22)
+            DropMark(size: 20)
             Text("Freefall")
                 .font(T.title)
                 .foregroundStyle(P.ink)
             Spacer(minLength: 4)
             StatusChip(label: state.readiness.chipLabel, tone: state.readiness.chipTone)
-            IconButton(
-                symbol: "macwindow",
-                label: "Open Freefall desktop window",
-                size: 32,
-                symbolSize: 15,
-                tint: P.ink2
-            ) {
-                openApp(.overview)
-            }
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.button)
-                    .fill(P.surfaceSunken)
-            )
         }
     }
 
-    /// Single conditional banner: readiness issue, missing permissions summary,
-    /// or external-service info note.
+    /// Single conditional banner for actionable or blocking states only.
     @ViewBuilder private var bannerSection: some View {
         if let info = state.readiness.bannerInfo {
             StatusBanner(
@@ -98,12 +80,6 @@ struct PopoverView: View {
                 actionTitle: "Open Freefall",
                 action: { openApp(.safetyPrivacy) }
             )
-        } else if state.readiness.isReady, let note = state.brainNote, !note.isEmpty {
-            StatusBanner(
-                title: "Using the service already running",
-                detail: note,
-                style: .info
-            )
         }
     }
 
@@ -118,19 +94,7 @@ struct PopoverView: View {
         }
     }
 
-    /// The talk shortcut hint right below the composer.
-    var talkHint: some View {
-        HStack(spacing: 6) {
-            Text("Hold").font(T.caption).foregroundStyle(P.ink2)
-            Keycap(text: Freefall.talkShortcut)
-            Text("to talk").font(T.caption).foregroundStyle(P.ink2)
-            Spacer(minLength: 4)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Hold \(Freefall.talkShortcutWords) to talk")
-    }
-
-    /// Single grouped controls card with uniform 32x32pt icon tiles and >= 44pt rows.
+    /// Single grouped controls card with uniform 28x28pt icon tiles.
     var quickControlsCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
@@ -145,17 +109,15 @@ struct PopoverView: View {
 
             Divider().overlay(P.hairline)
 
-            microphoneRow
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .frame(minHeight: 48)
+            VStack(spacing: 4) {
+                microphoneRow
+                    .frame(minHeight: 40)
 
-            Divider().overlay(P.hairline)
-
-            liveVoiceRow
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .frame(minHeight: 48)
+                liveVoiceRow
+                    .frame(minHeight: 40)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
         .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hairline, lineWidth: 0.5))
@@ -163,70 +125,19 @@ struct PopoverView: View {
 
     var microphoneRow: some View {
         HStack(spacing: 10) {
-            IconTile(symbol: "mic.fill", color: P.canopyText, size: 32, symbolSize: 15, weight: .bold)
+            IconTile(symbol: "mic.fill", color: P.canopyText)
             Text("Microphone")
                 .font(T.headline)
                 .foregroundStyle(P.ink)
             Spacer(minLength: 8)
-            Menu {
-                Button {
-                    state.microphoneUID = ""
-                } label: {
-                    if state.effectiveMicrophoneUID.isEmpty {
-                        Label("System default", systemImage: "checkmark")
-                    } else {
-                        Text("System default")
-                    }
-                }
-                if !state.availableMicrophones.isEmpty {
-                    Divider()
-                    ForEach(state.availableMicrophones) { device in
-                        let title = device.isDefault ? "\(device.name) (System default)" : device.name
-                        Button {
-                            state.microphoneUID = device.uid
-                        } label: {
-                            if state.effectiveMicrophoneUID == device.uid {
-                                Label(title, systemImage: "checkmark")
-                            } else {
-                                Text(title)
-                            }
-                        }
-                    }
-                }
-                Divider()
-                Button {
-                    state.refreshMicrophones()
-                } label: {
-                    Label("Refresh devices", systemImage: "arrow.clockwise")
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(state.selectedMicrophoneName)
-                        .font(T.callout)
-                        .foregroundStyle(P.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(P.ink2)
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, 10)
-                .frame(maxWidth: 168, minHeight: 30)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.button).fill(P.surface))
-                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.button).stroke(P.hairlineStrong, lineWidth: 0.5))
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize(horizontal: true, vertical: false)
-            .help("Choose microphone input")
-            .accessibilityLabel("Microphone, \(state.selectedMicrophoneName)")
+            MicrophoneMenu(state: state, bordered: true, maxWidth: 168, font: T.callout)
         }
     }
 
     var liveVoiceRow: some View {
         Toggle(isOn: Binding(get: { state.live }, set: { state.setLive($0) })) {
             HStack(spacing: 10) {
-                IconTile(symbol: "waveform", color: state.live ? P.canopy : P.skyText, size: 32, symbolSize: 15, weight: .bold)
+                IconTile(symbol: "waveform", color: state.live ? P.canopyText : P.ink2)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Live voice")
                         .font(T.headline)
@@ -262,16 +173,9 @@ struct PopoverView: View {
                                 .frame(width: 8, height: 8)
                                 .accessibilityHidden(true)
                             Text("Stop")
-                                .font(T.label)
-                                .foregroundStyle(P.ink)
                         }
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 32)
-                        .background(Capsule().fill(P.surface))
-                        .overlay(Capsule().stroke(P.hairlineStrong, lineWidth: 0.5))
-                        .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SecondaryButton(minHeight: 32))
                     .accessibilityLabel("Stop task")
                 }
                 if !t.steps.isEmpty {

@@ -828,6 +828,87 @@ import Testing
         #expect(closedCount == 0)
     }
 
+    @Test func brainConnectionDidCompleteWithErrorClosesBeforeOpenOnce() async {
+        // Bind no listener on an unused loopback port so the handshake fails cleanly.
+        let probe = socket(AF_INET, SOCK_STREAM, 0)
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        _ = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(probe, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(probe, $0, &len) }
+        }
+        let port = Int(UInt16(bigEndian: addr.sin_port))
+        close(probe)
+
+        let conn = BrainConnection(url: URL(string: "ws://127.0.0.1:\(port)/v1/session")!)
+        var reasons: [String] = []
+        conn.onClose = { reasons.append($0) }
+        conn.connect()
+        let deadline = Date().addingTimeInterval(3)
+        while reasons.isEmpty, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            await MainActor.run {}
+        }
+        #expect(reasons.count == 1)
+        #expect(!conn.isOpen)
+        #expect(conn.task == nil)
+
+        // Repeating didCompleteWithError after close must be a no-op.
+        let dummy = URLSession.shared
+        let dummyTask = dummy.webSocketTask(with: conn.url)
+        conn.urlSession(dummy, task: dummyTask, didCompleteWithError: nil)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        await MainActor.run {}
+        #expect(reasons.count == 1)
+    }
+
+    @Test func brainConnectionHandlesConcurrentEventAndMediaSends() async {
+        // Connect to a local listener that accepts without replying so tasks stay active during sends.
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        _ = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+        }
+        listen(fd, 4)
+        let port = Int(UInt16(bigEndian: addr.sin_port))
+        defer { close(fd) }
+
+        let conn = BrainConnection(url: URL(string: "ws://127.0.0.1:\(port)/v1/session")!)
+        conn.connect()
+        defer { conn.close() }
+
+        let iterations = 100
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for _ in 0..<iterations {
+                    conn.send(Envelope(type: "ping", ts: 0, data: [:]))
+                }
+            }
+            group.addTask {
+                let frame = MediaFrame(kind: .pcm16, ts: 0, seq: 1, payload: Data([1, 2, 3, 4]))
+                for _ in 0..<iterations {
+                    conn.send(media: frame)
+                }
+            }
+        }
+        #expect(conn.sentEvents == iterations)
+        #expect(conn.sentFrames == iterations)
+    }
+
     @MainActor @Test func invalidSessionCreatedDisconnectsCleanly() {
         let s = ClientSession(config: SessionConfig())
         var disconnected: [String] = []

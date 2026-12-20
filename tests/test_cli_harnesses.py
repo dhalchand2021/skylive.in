@@ -184,7 +184,7 @@ time.sleep(5)
         build_stdin=lambda prompt: prompt,
         extract_text=lambda ev: ev.get("text", ""),
     )
-    provider = CLIHarnessProvider(spec, binary_path=str(slow_cli), turn_timeout_s=0.3)
+    provider = CLIHarnessProvider(spec, binary_path=str(slow_cli), turn_timeout_s=0.8)
     with pytest.raises(ProviderError, match="longer than"):
         asyncio.run(_collect(provider))
     assert provider.timing.done_at is not None

@@ -66,5 +66,9 @@ import Testing
         router.selectedPane = .safetyPrivacy
         #expect(router.selectedPane == .safetyPrivacy)
         #expect(SettingsView.Pane.allCases == [.overview, .activity, .models, .voiceMic, .safetyPrivacy, .general])
+        for pane in SettingsView.Pane.allCases {
+            #expect(!pane.rawValue.contains("&"))
+            #expect(!pane.rawValue.contains(" "))
+        }
     }
 }

@@ -109,7 +109,7 @@ struct ModelSelectorButton: View {
             .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surface))
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.Radius.field)
-                    .stroke(open ? P.canopy.opacity(0.6) : P.hairlineStrong, lineWidth: open ? 1.5 : 0.5)
+                    .stroke(open ? P.canopy.opacity(0.6) : P.ink.opacity(0.22), lineWidth: open ? 1.5 : 0.5)
             )
             .contentShape(Rectangle())
         }
@@ -132,29 +132,13 @@ struct ModelSelectorButton: View {
     private var popoverBody: some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(P.ink3)
-                        .accessibilityHidden(true)
-                    TextField(searchPlaceholder, text: $query)
-                        .textFieldStyle(.plain)
-                        .font(T.body)
-                        .foregroundStyle(P.ink)
-                        .focused($searchFocused)
-                        .accessibilityLabel("Search models")
-                        .onSubmit { submitSearch() }
-                    if !query.isEmpty {
-                        IconButton(symbol: "xmark.circle.fill", label: "Clear search", tint: P.ink3) {
-                            query = ""
-                        }
-                    }
-                }
-                .padding(.leading, 10)
-                .padding(.trailing, 4)
-                .frame(height: 36)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
-                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(P.hairline, lineWidth: 0.5))
+                SearchField(
+                    placeholder: searchPlaceholder,
+                    text: $query,
+                    accessibilityLabel: "Search models",
+                    focused: $searchFocused,
+                    onSubmit: submitSearch
+                )
                 .padding(.horizontal, 12)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
@@ -266,7 +250,7 @@ struct ModelSelectorButton: View {
                 .padding(.horizontal, 10)
                 .frame(height: 32)
                 .background(Capsule().fill(active ? P.canopySoft : P.surfaceSunken))
-                .overlay(Capsule().stroke(active ? P.canopy.opacity(0.45) : P.hairline, lineWidth: 0.5))
+                .overlay(Capsule().stroke(active ? P.canopy.opacity(0.45) : P.ink.opacity(0.22), lineWidth: 0.5))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

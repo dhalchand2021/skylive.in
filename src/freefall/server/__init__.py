@@ -52,21 +52,27 @@ class Hub:
             return
         s = Session(self.cfg, ws)
         try:
-            raw = await asyncio.wait_for(ws.recv(), 10)
-            if not isinstance(raw, str):
-                raise ValueError
-            first = json.loads(raw)
-            if not isinstance(first["data"], dict):
-                raise ValueError
-            if first["type"] != "session.create":
-                raise ValueError
-            await s.create(first["data"])
+            try:
+                raw = await asyncio.wait_for(ws.recv(), 10)
+                if not isinstance(raw, str):
+                    raise ValueError
+                first = json.loads(raw)
+                if not isinstance(first["data"], dict):
+                    raise ValueError
+                if first["type"] != "session.create":
+                    raise ValueError
+                await s.create(first["data"])
+            except (ValueError, TypeError, KeyError, IndexError, RecursionError, TimeoutError):
+                await ws.close(1008, "invalid session.create or missing consent")
+                return
             self.sessions.add(s)
             async for msg in ws:
                 try:
                     await s.receive(msg)
                 except DryRunOnly as exc:
                     await s.emit("error", code="dry_run_only", message=str(exc))
+                except TimeoutError as exc:
+                    await s.emit("error", code="timeout", message=str(exc) or "Request timed out")
                 except (
                     ValueError,
                     TypeError,
@@ -84,8 +90,6 @@ class Hub:
                         code="bad_event",
                         message=msg,
                     )
-        except (ValueError, TypeError, KeyError, IndexError, RecursionError, TimeoutError):
-            await ws.close(1008, "invalid session.create or missing consent")
         except ConnectionClosed:
             pass
         finally:

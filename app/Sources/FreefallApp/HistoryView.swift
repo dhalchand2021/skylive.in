@@ -90,29 +90,11 @@ struct HistoryView: View {
     private var embeddedBody: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(P.ink3)
-                        .accessibilityHidden(true)
-                    TextField("Search tasks", text: $query)
-                        .textFieldStyle(.plain)
-                        .font(T.callout)
-                        .foregroundStyle(P.ink)
-                        .accessibilityLabel("Search tasks")
-                    if !query.isEmpty {
-                        Button { query = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(P.ink3)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear search")
-                    }
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 32)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
+                SearchField(
+                    placeholder: "Search tasks",
+                    text: $query,
+                    accessibilityLabel: "Search tasks"
+                )
                 .padding(10)
 
                 Divider().overlay(P.hairline)

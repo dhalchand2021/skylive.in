@@ -91,7 +91,7 @@ public enum Theme {
         public static let ink2 = dynamic(0x5A606C, 0xA4A9B5)
         public static let ink3 = dynamic(0x636975, 0x9AA0AC)
         public static let hairline = dynamic(0x15171C, 0xFFFFFF, la: 0.10, da: 0.09)
-        public static let hairlineStrong = dynamic(0x15171C, 0xFFFFFF, la: 0.16, da: 0.16)
+        public static let hairlineStrong = dynamic(0x15171C, 0xFFFFFF, la: 0.22, da: 0.22)
         public static let surface = dynamic(0xFFFFFF, 0x1D1F26)
         public static let surfaceSunken = dynamic(0xF2F3F5, 0x15171C)
         public static let materialTint = dynamic(0xFFFFFF, 0x1E2028, la: 0.72, da: 0.78)

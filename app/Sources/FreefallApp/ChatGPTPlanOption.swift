@@ -286,19 +286,31 @@ struct SubscriptionAccountsSection: View {
                     .accessibilityLabel("Check coding harnesses again")
             }
 
-            ForEach(parts.installedDirect) { harness in
-                installedDirectCard(harness)
-            }
+            let visibleRows = parts.installedDirect.count + parts.installedNonDirect.count + parts.checking.count
+            if visibleRows > 0 {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(parts.installedDirect.enumerated()), id: \.element.id) { index, harness in
+                        installedDirectCard(harness)
+                        if index < parts.installedDirect.count - 1 || !parts.installedNonDirect.isEmpty || !parts.checking.isEmpty {
+                            Divider().overlay(P.hairline)
+                        }
+                    }
 
-            ForEach(parts.installedNonDirect) { harness in
-                installedNonDirectCard(harness)
-            }
+                    ForEach(Array(parts.installedNonDirect.enumerated()), id: \.element.id) { index, harness in
+                        installedNonDirectCard(harness)
+                        if index < parts.installedNonDirect.count - 1 || !parts.checking.isEmpty {
+                            Divider().overlay(P.hairline)
+                        }
+                    }
 
-            ForEach(parts.checking) { harness in
-                checkingRow(harness)
-            }
-
-            if parts.installedDirect.isEmpty && parts.installedNonDirect.isEmpty && parts.checking.isEmpty {
+                    ForEach(Array(parts.checking.enumerated()), id: \.element.id) { index, harness in
+                        checkingRow(harness)
+                        if index < parts.checking.count - 1 {
+                            Divider().overlay(P.hairline)
+                        }
+                    }
+                }
+            } else {
                 Text("No coding harnesses found on this Mac yet.")
                     .font(T.caption)
                     .foregroundStyle(P.ink3)
@@ -306,12 +318,15 @@ struct SubscriptionAccountsSection: View {
 
             if !parts.more.isEmpty {
                 DisclosureGroup(isExpanded: $showMore) {
-                    VStack(alignment: .leading, spacing: compact ? 6 : 8) {
-                        ForEach(parts.more) { harness in
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(parts.more.enumerated()), id: \.element.id) { index, harness in
                             uninstalledRow(harness)
+                            if index < parts.more.count - 1 {
+                                Divider().overlay(P.hairline)
+                            }
                         }
                     }
-                    .padding(.top, 6)
+                    .padding(.top, 4)
                 } label: {
                     HStack(spacing: 6) {
                         Text("More coding harnesses")
@@ -383,9 +398,7 @@ struct SubscriptionAccountsSection: View {
             }
         }
         .frame(minHeight: compact ? 32 : 36)
-        .padding(.horizontal, compact ? 8 : 10)
-        .padding(.vertical, compact ? 3 : 5)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.row).fill(P.surfaceSunken))
+        .padding(.vertical, compact ? 4 : 6)
     }
 
     private func installedNonDirectCard(_ harness: CodingHarness) -> some View {
@@ -406,9 +419,7 @@ struct SubscriptionAccountsSection: View {
                 .foregroundStyle(P.ink2)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, compact ? 8 : 10)
-        .padding(.vertical, compact ? 4 : 6)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.row).fill(P.surfaceSunken))
+        .padding(.vertical, compact ? 5 : 7)
     }
 
     private func checkingRow(_ harness: CodingHarness) -> some View {
@@ -421,9 +432,7 @@ struct SubscriptionAccountsSection: View {
             Spacer(minLength: 4)
         }
         .frame(minHeight: compact ? 32 : 34)
-        .padding(.horizontal, compact ? 8 : 10)
-        .padding(.vertical, compact ? 2 : 0)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.row).fill(P.surfaceSunken))
+        .padding(.vertical, compact ? 2 : 4)
     }
 
     private func uninstalledRow(_ harness: CodingHarness) -> some View {
@@ -463,9 +472,7 @@ struct SubscriptionAccountsSection: View {
                     : "Copy install command for \(harness.displayName)")
             }
         }
-        .padding(.horizontal, compact ? 8 : 10)
         .padding(.vertical, compact ? 5 : 7)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.row).fill(P.surfaceSunken))
     }
 
     private func copyText(_ text: String, id: String, announcement: String) {

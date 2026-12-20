@@ -144,6 +144,38 @@ import Testing
         #expect(!asked && b.process == nil)
     }
 
+    @Test func listeningHandlesIPv6Loopback() {
+        let fd = socket(AF_INET6, SOCK_STREAM, 0)
+        guard fd >= 0 else { return }
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in6()
+        addr.sin6_family = sa_family_t(AF_INET6)
+        addr.sin6_port = 0
+        addr.sin6_addr = in6addr_loopback
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+            }
+        }
+        guard bound == 0 else {
+            close(fd)
+            return
+        }
+        var len = socklen_t(MemoryLayout<sockaddr_in6>.size)
+        _ = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &len)
+            }
+        }
+        listen(fd, 4)
+        let port = Int(UInt16(bigEndian: addr.sin6_port))
+        #expect(BrainProcess.listening(host: "::1", port: port))
+        #expect(BrainProcess.listening(host: "[::1]", port: port))
+        close(fd)
+        #expect(!BrainProcess.listening(host: "::1", port: port))
+    }
+
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func startsTheRepoBrainAndStopsIt() {
         let b = repoBrain("live")
         let port = freePort()

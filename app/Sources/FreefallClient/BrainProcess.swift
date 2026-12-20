@@ -16,10 +16,14 @@ public final class BrainProcess {
         case failed(String)  // plain words for the UI
     }
 
-    public private(set) var process: Process?
-    public private(set) var spec: String?
-    private(set) var keysPrint: Int?
-    private var stdinPipe: Pipe?
+    private let stateLock = NSLock()
+    private var _process: Process?
+    private var _spec: String?
+    private var _keysPrint: Int?
+    private var _stdinPipe: Pipe?
+    public var process: Process? { stateLock.withLock { _process } }
+    public var spec: String? { stateLock.withLock { _spec } }
+    var keysPrint: Int? { stateLock.withLock { _keysPrint } }
     public var startTimeout: TimeInterval = 25
     /// Overrides for tests; the app uses the defaults.
     public var install: BrainLaunch.Install? = BrainProcess.readInstall()
@@ -53,21 +57,30 @@ public final class BrainProcess {
 
     public init() {}
 
-    public var running: Bool { process?.isRunning == true }
+    public var running: Bool { stateLock.withLock { _process?.isRunning == true } }
 
-    /// True when something accepts TCP connections on host:port.
+    /// True when something accepts TCP connections on host:port (IPv4 or IPv6).
     public static func listening(host: String, port: Int) -> Bool {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(UInt16(port).bigEndian)
-        addr.sin_addr.s_addr = inet_addr(host == "::1" ? "127.0.0.1" : host)
-        let r = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        let cleaned = (host.hasPrefix("[") && host.hasSuffix("]")) ? String(host.dropFirst().dropLast()) : host
+        var hints = addrinfo()
+        hints.ai_socktype = SOCK_STREAM
+        hints.ai_family = AF_UNSPEC
+        var res: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(cleaned, String(port), &hints, &res) == 0, let head = res else {
+            return false
         }
-        return r == 0
+        defer { freeaddrinfo(head) }
+        var cur: UnsafeMutablePointer<addrinfo>? = head
+        while let info = cur {
+            let fd = socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
+            if fd >= 0 {
+                let connected = connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen) == 0
+                close(fd)
+                if connected { return true }
+            }
+            cur = info.pointee.ai_next
+        }
+        return false
     }
 
     static func combinedSpec(provider: String, decider: String?, grounder: String?) -> String {
@@ -95,7 +108,8 @@ public final class BrainProcess {
             if running {
                 let k = keys()
                 current = k
-                if spec != targetSpec || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+                let (currentSpec, currentKeysPrint) = stateLock.withLock { (_spec, _keysPrint) }
+                if currentSpec != targetSpec || currentKeysPrint != BrainLaunch.fingerprint(k) { stopNow() }
             }
             if Self.listening(host: ep.host, port: ep.port) {
                 let mine = running
@@ -163,10 +177,12 @@ public final class BrainProcess {
         } catch {
             return .failed("Could not start the local service (\(cmd.executable)): \(error.localizedDescription)")
         }
-        process = p
-        spec = Self.combinedSpec(provider: providerSpec, decider: deciderSpec, grounder: grounderSpec)
-        keysPrint = BrainLaunch.fingerprint(keys)
-        stdinPipe = pipe
+        stateLock.withLock {
+            _process = p
+            _spec = Self.combinedSpec(provider: providerSpec, decider: deciderSpec, grounder: grounderSpec)
+            _keysPrint = BrainLaunch.fingerprint(keys)
+            _stdinPipe = pipe
+        }
         let deadline = Date().addingTimeInterval(startTimeout)
         while Date() < deadline {
             if Self.listening(host: host, port: port) { return .started }
@@ -181,8 +197,12 @@ public final class BrainProcess {
     /// The app went away without quitting cleanly (tests only): close the
     /// brain's stdin as a crash would, and forget the child.
     func simulateAppExit() {
-        try? stdinPipe?.fileHandleForWriting.close()
-        stdinPipe = nil
+        let pipe: Pipe? = stateLock.withLock {
+            let old = _stdinPipe
+            _stdinPipe = nil
+            return old
+        }
+        try? pipe?.fileHandleForWriting.close()
     }
 
     func logTail(bytes: Int = 4000) -> String {
@@ -191,18 +211,27 @@ public final class BrainProcess {
     }
 
     func stopNow() {
-        guard let p = process else { return }
+        let (p, pipe): (Process?, Pipe?) = stateLock.withLock { (_process, _stdinPipe) }
+        guard let p else { return }
         if p.isRunning {
             p.terminate()
             let deadline = Date().addingTimeInterval(3)
             while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            if p.isRunning {
+                kill(p.processIdentifier, SIGKILL)
+                let killDeadline = Date().addingTimeInterval(1)
+                while p.isRunning, Date() < killDeadline { Thread.sleep(forTimeInterval: 0.05) }
+            }
         }
-        try? stdinPipe?.fileHandleForWriting.close()
-        stdinPipe = nil
-        process = nil
-        spec = nil
-        keysPrint = nil
+        try? pipe?.fileHandleForWriting.close()
+        stateLock.withLock {
+            if _stdinPipe === pipe { _stdinPipe = nil }
+            if _process === p {
+                _process = nil
+                _spec = nil
+                _keysPrint = nil
+            }
+        }
     }
 
     /// Stop the brain we started (no-op for a brain someone else runs).

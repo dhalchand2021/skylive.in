@@ -24,14 +24,14 @@ struct SettingsView: View {
 
         var id: String { rawValue }
 
-        var icon: (String, Color) {
+        var icon: String {
             switch self {
-            case .overview: return ("house.fill", P.canopyDeep)
-            case .activity: return ("clock.arrow.circlepath", P.skyText)
-            case .models: return ("cpu", P.ink)
-            case .voiceMic: return ("mic.fill", P.canopyText)
-            case .safetyPrivacy: return ("shield.fill", P.landedText)
-            case .general: return ("slider.horizontal.3", P.ink2)
+            case .overview: return "house.fill"
+            case .activity: return "clock.arrow.circlepath"
+            case .models: return "cpu"
+            case .voiceMic: return "mic.fill"
+            case .safetyPrivacy: return "shield.fill"
+            case .general: return "slider.horizontal.3"
             }
         }
     }
@@ -43,7 +43,6 @@ struct SettingsView: View {
     @StateObject private var perms = PermissionsModel()
     @State private var keyDraft = KeychainDraft()
     @State private var keyAccount = "OPENAI_API_KEY"
-    @ObservedObject private var accessibility = AccessibilitySettings.shared
 
     init(state: AppState, router: DesktopAppRouter? = nil, openOnboarding: @escaping () -> Void = {}) {
         self.state = state
@@ -60,12 +59,12 @@ struct SettingsView: View {
             List(Pane.allCases, selection: $router.selectedPane) { p in
                 HStack(spacing: 10) {
                     IconTile(
-                        symbol: p.icon.0,
-                        color: p.icon.1,
-                        size: 26,
-                        symbolSize: 13,
-                        cornerRadius: 6,
-                        filled: true,
+                        symbol: p.icon,
+                        color: activePane == p ? P.canopyText : P.ink2,
+                        size: 24,
+                        symbolSize: 12,
+                        cornerRadius: 7,
+                        filled: false,
                         weight: .semibold
                     )
                     Text(p.rawValue)
@@ -105,7 +104,7 @@ struct SettingsView: View {
             }
         }
         .tint(P.canopy)
-        .frame(minWidth: 740, minHeight: 540)
+        .frame(minWidth: 820, idealWidth: 860, minHeight: 540, idealHeight: 600)
         .onAppear {
             state.refreshMicrophones()
             perms.refresh()
@@ -121,294 +120,143 @@ struct SettingsView: View {
     // MARK: - Overview
 
     var overview: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                currentSetupStrip
-                modesGuideSection
-                inputMethodsSection
-                rulesSection
-            }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var currentSetupStrip: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                DropMark(size: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Current setup")
-                        .font(T.headline)
-                        .foregroundStyle(P.ink)
-                    Text("\(state.provider) · \(state.model)")
-                        .font(T.callout)
-                        .foregroundStyle(P.ink2)
-                        .lineLimit(1)
+        Form {
+            Section(header: FormHeader("Status")) {
+                if let info = state.readiness.bannerInfo {
+                    let duplicateConnect = connectButtonTitle != nil && info.action == .retry
+                    let action = duplicateConnect ? nil : serviceAction(info.action)
+                    StatusBanner(
+                        title: info.title,
+                        detail: info.detail,
+                        diagnostic: info.diagnostic,
+                        style: info.style,
+                        actionTitle: action == nil ? nil : info.actionTitle,
+                        action: action
+                    )
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                 }
-                Spacer()
-                StatusChip(label: state.readiness.chipLabel, tone: state.readiness.chipTone)
-                if let title = connectButtonTitle {
-                    Button(title) { state.connect() }
-                        .buttonStyle(PrimaryButton(minHeight: 32))
-                        .accessibilityLabel(title == "Try again" ? "Try connecting again" : "Connect to the local service")
+                if let err = state.lastError, !err.isEmpty {
+                    let displayMessage = state.lastDiagnostic.map { ConnectionCopy.plain(rawError: $0).detail } ?? err
+                    InlineNotice(message: displayMessage, diagnostic: state.lastDiagnostic, onDismiss: { state.dismissError() })
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                }
+                LabeledContent("Connection") {
+                    HStack(spacing: 8) {
+                        StatusChip(label: state.readiness.chipLabel, tone: state.readiness.chipTone)
+                        if let title = connectButtonTitle {
+                            Button(title) { state.connect() }
+                                .buttonStyle(SecondaryButton(minHeight: 32))
+                                .accessibilityLabel(title == "Try again" ? "Try connecting again" : "Connect to the local service")
+                        }
+                    }
+                }
+                LabeledContent("Model") {
+                    HStack(spacing: 6) {
+                        Text("\(state.provider) · \(state.model)")
+                            .font(T.callout)
+                            .foregroundStyle(P.ink2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Button("Change") { router.selectedPane = .models }
+                            .buttonStyle(QuietButton(minHeight: 28))
+                    }
+                }
+                LabeledContent("Mode") {
+                    HStack(spacing: 6) {
+                        Text(state.mode.title)
+                            .font(T.callout)
+                            .foregroundStyle(P.ink2)
+                        Button("Change") { router.selectedPane = .general }
+                            .buttonStyle(QuietButton(minHeight: 28))
+                    }
+                }
+                LabeledContent("Microphone") {
+                    MicrophoneMenu(state: state, bordered: false, maxWidth: 220, font: T.body)
                 }
             }
 
-            if let info = state.readiness.bannerInfo {
-                let duplicateConnect = connectButtonTitle != nil && info.action == .retry
-                let action = duplicateConnect ? nil : serviceAction(info.action)
-                StatusBanner(
-                    title: info.title,
-                    detail: info.detail,
-                    diagnostic: info.diagnostic,
-                    style: info.style,
-                    actionTitle: action == nil ? nil : info.actionTitle,
-                    action: action
-                )
-            }
-            if let err = state.lastError, !err.isEmpty {
-                let displayMessage = state.lastDiagnostic.map { ConnectionCopy.plain(rawError: $0).detail } ?? err
-                InlineNotice(message: displayMessage, diagnostic: state.lastDiagnostic, onDismiss: { state.dismissError() })
-            }
-
-            Divider().overlay(P.hairline)
-
-            HStack(spacing: 16) {
-                setupStat(label: "Mode", value: state.mode.title) {
-                    router.selectedPane = .general
-                }
-                Divider().frame(height: 28).overlay(P.hairline)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Microphone")
-                        .font(T.caption)
-                        .foregroundStyle(P.ink3)
-                    microphoneMenuButton(maxWidth: 200)
-                }
-                Divider().frame(height: 28).overlay(P.hairline)
-                setupStat(label: "Dock", value: state.hideFromDock ? "Hidden" : "Shown") {
-                    router.selectedPane = .general
-                }
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hairline, lineWidth: 0.5))
-    }
-
-    private func setupStat(label: String, value: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label)
+            Section(
+                header: FormHeader("Modes"),
+                footer: Text("Background mode is also available in the mode switcher.")
                     .font(T.caption)
                     .foregroundStyle(P.ink3)
-                Text(value)
-                    .font(T.headline)
-                    .foregroundStyle(P.ink)
+            ) {
+                overviewModeRow(mode: .guide, symbol: "hand.point.up.left.fill")
+                overviewModeRow(mode: .dryRun, symbol: "play.rectangle.on.rectangle.fill")
+                overviewModeRow(mode: .drive, symbol: "cursorarrow.motionlines")
             }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Open \(label) settings")
-    }
 
-    private var modesGuideSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("How modes differ")
-                .font(T.headline)
-                .foregroundStyle(P.ink)
-            HStack(alignment: .top, spacing: 12) {
-                modeCard(
-                    mode: .guide,
-                    symbol: "hand.point.up.left.fill",
-                    color: P.skyText,
-                    badge: "Read only",
-                    summary: "Points and explains only.",
-                    detail: "Highlights where to click and tells you what to do. Never moves your mouse or types."
-                )
-                modeCard(
-                    mode: .dryRun,
-                    symbol: "play.rectangle.on.rectangle.fill",
-                    color: P.holdText,
-                    badge: "Preview",
-                    summary: "Preview the plan.",
-                    detail: "Runs the model and shows the exact clicks and keystrokes it would make, without executing them."
-                )
-                modeCard(
-                    mode: .drive,
-                    symbol: "cursorarrow.motionlines",
-                    color: P.canopyText,
-                    badge: "Full control",
-                    summary: "Hands-free execution.",
-                    detail: "Uses your real mouse and keyboard to finish the task. Asks before risky actions; press Esc twice to stop instantly."
-                )
-            }
-            Text("Background mode is also available in the mode switcher to act in your apps without taking over your pointer.")
-                .font(T.caption)
-                .foregroundStyle(P.ink3)
-        }
-    }
-
-    private func modeCard(mode: InputMode, symbol: String, color: Color, badge: String, summary: String, detail: String) -> some View {
-        let selected = state.mode == mode
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                IconTile(symbol: symbol, color: color, size: 28, symbolSize: 14, cornerRadius: 7)
-                Spacer(minLength: 4)
-                Text(badge)
-                    .font(T.caption)
-                    .foregroundStyle(color)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(color.opacity(0.14)))
-            }
-            Text(mode.title)
-                .font(T.headline)
-                .foregroundStyle(P.ink)
-            Text(summary)
-                .font(T.label)
-                .foregroundStyle(P.ink2)
-            Text(detail)
-                .font(T.callout)
-                .foregroundStyle(P.ink2)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 162, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.card)
-                .stroke(selected ? P.canopy : P.hairline, lineWidth: selected ? 1.5 : 0.5)
-        )
-        .animation(accessibility.reduceMotion ? nil : Theme.Motion.snappy, value: state.mode)
-    }
-
-    private var inputMethodsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("How talking and typing differ")
-                .font(T.headline)
-                .foregroundStyle(P.ink)
-            VStack(spacing: 0) {
-                guideRow(
-                    symbol: "mic.fill",
-                    color: P.canopyText,
-                    title: "Push-to-talk (\(Freefall.talkShortcut))",
-                    detail: "Hold to ask one task, release to run. Best for quick commands."
-                )
-                Divider().overlay(P.hairline)
-                guideRow(
-                    symbol: "waveform",
-                    color: P.skyText,
-                    title: "Live voice",
-                    detail: "Continuous two-way voice and screen session while Freefall watches and acts. Uses Gemini Live or OpenAI Realtime."
-                )
-                Divider().overlay(P.hairline)
-                guideRow(
-                    symbol: "keyboard",
-                    color: P.ink2,
-                    title: "Typing",
-                    detail: "Type any request in the menu bar or floating Dock bar without a microphone."
-                )
-            }
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hairline, lineWidth: 0.5))
-        }
-    }
-
-    private var rulesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Rules")
-                .font(T.headline)
-                .foregroundStyle(P.ink)
-            VStack(spacing: 0) {
-                ruleRow(
+            Section(header: FormHeader("Rules")) {
+                overviewRuleRow(
                     symbol: "checkmark.shield.fill",
-                    color: state.confirmRisky ? P.landedText : P.holdText,
-                    title: "Confirmation rule",
-                    detail: state.confirmRisky
-                        ? "On. Asks before sending, deleting, paying or entering a password."
-                        : "Off. Runs actions without asking first.",
-                    actionTitle: "Change",
+                    title: "Confirmations",
+                    value: state.confirmRisky ? "Asks before risky actions" : "Runs without asking",
                     action: { router.selectedPane = .safetyPrivacy }
                 )
-                Divider().overlay(P.hairline)
-                ruleRow(
-                    symbol: "escape",
-                    color: P.cutawayText,
-                    title: "Emergency stop",
-                    detail: "Press Esc twice to stop any task immediately. Always on.",
-                    actionTitle: nil,
-                    action: nil
-                )
-                Divider().overlay(P.hairline)
-                ruleRow(
+                overviewRuleRow(
                     symbol: "lock.fill",
-                    color: P.landedText,
-                    title: "Privacy rule",
-                    detail: "\(state.captureMode == .screen ? "Whole screen" : "Private mode: \(state.sharedApp ?? "one app")"). \(state.sendingText).",
-                    actionTitle: "Review",
+                    title: "Privacy",
+                    value: state.captureMode == .screen
+                        ? "Whole screen"
+                        : "Private: \(state.sharedApp ?? "one app")",
                     action: { router.selectedPane = .safetyPrivacy }
                 )
-                Divider().overlay(P.hairline)
-                ruleRow(
+                overviewRuleRow(
                     symbol: "dock.rectangle",
-                    color: P.ink2,
-                    title: "Dock rule",
-                    detail: state.hideFromDock
-                        ? "Hidden from Dock. Freefall stays in your menu bar only."
-                        : "Shown in Dock and Cmd+Tab switcher.",
-                    actionTitle: "Change",
+                    title: "Dock",
+                    value: state.hideFromDock ? "Hidden from Dock" : "Shown in Dock",
                     action: { router.selectedPane = .general }
                 )
             }
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hairline, lineWidth: 0.5))
         }
+        .formStyle(.grouped)
     }
 
-    private func guideRow(symbol: String, color: Color, title: String, detail: String) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            IconTile(symbol: symbol, color: color, size: 30, symbolSize: 14, cornerRadius: 7)
+    private func overviewModeRow(mode: InputMode, symbol: String) -> some View {
+        let selected = state.mode == mode
+        return HStack(spacing: 12) {
+            IconTile(symbol: symbol, color: selected ? P.canopyText : P.ink2)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(T.headline)
-                    .foregroundStyle(P.ink)
-                Text(detail)
+                HStack(spacing: 6) {
+                    Text(mode.title)
+                        .font(T.headline)
+                        .foregroundStyle(P.ink)
+                    if selected {
+                        StatusChip(label: "Current", tone: .active)
+                    }
+                }
+                Text(mode.note)
                     .font(T.callout)
                     .foregroundStyle(P.ink2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 2)
     }
 
-    private func ruleRow(symbol: String, color: Color, title: String, detail: String, actionTitle: String?, action: (() -> Void)?) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            IconTile(symbol: symbol, color: color, size: 30, symbolSize: 14, cornerRadius: 7)
+    private func overviewRuleRow(symbol: String, title: String, value: String, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            IconTile(symbol: symbol, color: P.ink2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(T.headline)
                     .foregroundStyle(P.ink)
-                Text(detail)
+                Text(value)
                     .font(T.callout)
                     .foregroundStyle(P.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
             Spacer(minLength: 8)
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .buttonStyle(QuietButton(minHeight: 30))
-            }
+            Button("Change", action: action)
+                .buttonStyle(QuietButton(minHeight: 28))
+                .accessibilityLabel("Change \(title.lowercased()) setting")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 2)
     }
 
-    // MARK: - General & Dock
+    // MARK: - General
 
     var general: some View {
         Form {
@@ -451,7 +299,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            Section(header: FormHeader("Keyboard shortcuts")) {
+            Section(header: FormHeader("Shortcuts")) {
                 LabeledContent("Push to talk") { Keycap(text: Freefall.talkShortcut) }
                 LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
                 LabeledContent("Confirm / cancel") { HStack { Keycap(text: "Return"); Keycap(text: "Esc") } }
@@ -471,7 +319,7 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
-    // MARK: - Safety & Privacy
+    // MARK: - Safety
 
     var safetySection: some View {
         Section(header: FormHeader("Safety")) {
@@ -519,7 +367,7 @@ struct SettingsView: View {
     var safetyPrivacy: some View {
         Form {
             safetySection
-            Section(header: FormHeader("What leaves your Mac")) {
+            Section(header: FormHeader("Privacy")) {
                 Picker("Share", selection: $state.captureMode) {
                     Text("Whole screen").tag(CaptureMode.screen)
                     Text("Private mode: one app").tag(CaptureMode.app)
@@ -542,7 +390,7 @@ struct SettingsView: View {
                     .foregroundStyle(P.ink2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Section(header: FormHeader("What the model sees")) {
+            Section(header: FormHeader("Visibility")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.")
                     .font(T.callout)
@@ -585,58 +433,29 @@ struct SettingsView: View {
 
     var models: some View {
         Form {
-            Section(header: FormHeader("How model sources differ")) {
-                modelSourceRow(
-                    symbol: "terminal.fill",
-                    color: P.canopyText,
-                    title: "Coding harnesses",
-                    detail: "Antigravity, ChatGPT/Codex, OpenCode, Gemini CLI — uses a CLI you already signed into on this Mac, no API key needed."
-                )
-                modelSourceRow(
-                    symbol: "key.fill",
-                    color: P.skyText,
-                    title: "API keys",
-                    detail: "Gemini, OpenAI, Anthropic, OpenRouter — pay-as-you-go keys stored in your Mac Keychain."
-                )
-                modelSourceRow(
-                    symbol: "desktopcomputer",
-                    color: P.landedText,
-                    title: "Local models",
-                    detail: "Ollama, LM Studio, vLLM — runs on your own hardware, nothing leaves this Mac."
-                )
-            }
-            serviceSection
-            Section(header: FormHeader("Subscription accounts")) {
-                SubscriptionAccountsSection(state: state, title: "Signed in on this Mac", compact: false)
-                Text("Use a coding harness or subscription CLI you already signed in with. No API key needed; Freefall only runs the CLI.")
+            modelSection
+            Section(header: FormHeader("Coding harnesses")) {
+                Text("Uses a CLI you already signed into on this Mac, no API key needed.")
                     .font(T.callout)
                     .foregroundStyle(P.ink2)
-            }
-            Section(header: FormHeader("Action models")) {
-                actionModelRow(
-                    title: "Visual grounder",
-                    provider: $state.grounderProvider,
-                    model: $state.grounderModel,
-                    extraOptions: ["Auto"],
-                    fallbackNote: { _ in "Uses default visual targeting" }
-                )
-                actionModelRow(
-                    title: "Safety checker",
-                    provider: $state.deciderProvider,
-                    model: $state.deciderModel,
-                    extraOptions: ["Auto", "Local (offline)"],
-                    fallbackNote: { $0 == "Local (offline)" ? "Instant offline checker" : "Auto (offline without OpenAI key)" }
-                )
+                SubscriptionAccountsSection(state: state, title: "Signed in on this Mac", compact: false)
             }
             Section(header: FormHeader("API keys")) {
-                Picker("Key", selection: $keyAccount) {
-                    ForEach(BrainLaunch.keyAccounts, id: \.self) { account in
-                        Text(Self.keyName(account)).tag(account)
+                Text("Pay-as-you-go keys stored in your Mac Keychain.")
+                    .font(T.callout)
+                    .foregroundStyle(P.ink2)
+                LabeledContent("Key") {
+                    Picker("Key", selection: $keyAccount) {
+                        ForEach(BrainLaunch.keyAccounts, id: \.self) { account in
+                            Text(Self.keyName(account)).tag(account)
+                        }
                     }
-                }
-                .accessibilityLabel("API key provider")
-                .onChange(of: keyAccount) { _, _ in
-                    keyDraft = KeychainDraft()
+                    .labelsHidden()
+                    .frame(width: 120)
+                    .accessibilityLabel("API key provider")
+                    .onChange(of: keyAccount) { _, _ in
+                        keyDraft = KeychainDraft()
+                    }
                 }
                 if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
                     LabeledContent("Saved in Keychain") {
@@ -660,35 +479,20 @@ struct SettingsView: View {
                 if keyDraft.saveFailed {
                     InlineNotice(message: "Could not save to Keychain. Try again.")
                 }
-                Text("Keys stay in your login Keychain. Freefall only hands them to the local helper it starts on this Mac, never over the network or to files.")
-                    .font(T.callout)
-                    .foregroundStyle(P.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-                DisclosureGroup("Details") {
-                    Text("Freefall passes the selected model's key, the Live model's key when used, and the OpenAI key for voice and safety checks to its local helper for that process only. A service you start yourself uses its own settings. Saving a key or changing the model restarts that helper.")
+                DisclosureGroup("Key handling") {
+                    Text("Keys stay in your login Keychain. Freefall only hands the selected model's key, the Live model's key when used, and the OpenAI key for voice and safety checks to the local helper it starts on this Mac, never over the network or to files. A service you start yourself uses its own settings. Saving a key or changing the model restarts that helper.")
                         .font(T.callout)
                         .foregroundStyle(P.ink2)
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 4)
                 }
             }
         }
         .formStyle(.grouped)
     }
 
-    private func modelSourceRow(symbol: String, color: Color, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            IconTile(symbol: symbol, color: color, size: 28, symbolSize: 13, cornerRadius: 7)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(T.label).foregroundStyle(P.ink)
-                Text(detail).font(T.callout).foregroundStyle(P.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
-    var serviceSection: some View {
-        Section(header: FormHeader("Local service")) {
+    var modelSection: some View {
+        Section(header: FormHeader("Model")) {
             if let info = state.readiness.bannerInfo {
                 let duplicateConnect = connectButtonTitle != nil && info.action == .retry
                 let action = duplicateConnect ? nil : serviceAction(info.action)
@@ -707,7 +511,39 @@ struct SettingsView: View {
                 InlineNotice(message: displayMessage, diagnostic: state.lastDiagnostic, onDismiss: { state.dismissError() })
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             }
-            LabeledContent("Connection") {
+            LabeledContent("Provider") {
+                Picker("Provider", selection: Binding(get: { state.provider }, set: { name in
+                    state.provider = name
+                    state.model = BrainLaunch.provider(named: name).defaultModel
+                    state.brainSettingsChanged()
+                })) {
+                    ForEach(state.availableProviders, id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 120)
+                .accessibilityLabel("Provider")
+            }
+            LabeledContent("Model") {
+                ModelSelectorButton(provider: state.provider, model: $state.model, label: "Model") {
+                    state.brainSettingsChanged()
+                }
+                .frame(minWidth: 220)
+            }
+            actionModelRow(
+                title: "Visual grounder",
+                provider: $state.grounderProvider,
+                model: $state.grounderModel,
+                extraOptions: ["Auto"],
+                fallbackNote: { _ in "Uses default visual targeting" }
+            )
+            actionModelRow(
+                title: "Safety checker",
+                provider: $state.deciderProvider,
+                model: $state.deciderModel,
+                extraOptions: ["Auto", "Local (offline)"],
+                fallbackNote: { $0 == "Local (offline)" ? "Instant offline checker" : "Auto (offline without OpenAI key)" }
+            )
+            LabeledContent("Service") {
                 HStack(spacing: 8) {
                     StatusChip(label: state.readiness.chipLabel, tone: state.readiness.chipTone)
                     if let title = connectButtonTitle {
@@ -717,54 +553,38 @@ struct SettingsView: View {
                     }
                 }
             }
-            Toggle(isOn: $state.autoStartBrain) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Start the local helper automatically")
-                    Text("Freefall starts a helper on this Mac when nothing answers.")
-                        .font(T.callout)
-                        .foregroundStyle(P.ink2)
-                }
-            }
-            LabeledContent("Provider and model") {
-                HStack {
-                    Picker("Provider", selection: Binding(get: { state.provider }, set: { name in
-                        state.provider = name
-                        state.model = BrainLaunch.provider(named: name).defaultModel
-                        state.brainSettingsChanged()
-                    })) {
-                        ForEach(state.availableProviders, id: \.self) { Text($0).tag($0) }
+            DisclosureGroup("Connection details") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(isOn: $state.autoStartBrain) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Start automatically")
+                            Text("Freefall starts the local helper on this Mac when nothing answers.")
+                                .font(T.callout)
+                                .foregroundStyle(P.ink2)
+                        }
                     }
-                    .labelsHidden()
-                    .frame(width: 110)
-                    .accessibilityLabel("Provider")
-                    ModelSelectorButton(provider: state.provider, model: $state.model, label: "Model") {
-                        state.brainSettingsChanged()
+                    LabeledContent("Address") {
+                        Text(Self.friendlyServiceAddress(state.brainURL))
+                            .foregroundStyle(P.ink2)
                     }
-                    .frame(minWidth: 230)
-                }
-            }
-            LabeledContent("Service address") {
-                Text(Self.friendlyServiceAddress(state.brainURL))
-                    .foregroundStyle(P.ink2)
-            }
-            DisclosureGroup("Details") {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Custom address").font(T.caption).foregroundStyle(P.ink2)
-                    TextField("Local address", text: $state.brainURL)
-                        .font(T.mono)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityLabel("Service address")
-                    Text("The local address Freefall connects to on this Mac. Change it only if you run the service yourself somewhere else.")
-                        .font(T.callout)
-                        .foregroundStyle(P.ink2)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Custom address").font(T.caption).foregroundStyle(P.ink2)
+                        TextField("Local address", text: $state.brainURL)
+                            .font(T.mono)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Service address")
+                        Text("Change this only if you run the service yourself somewhere else.")
+                            .font(T.callout)
+                            .foregroundStyle(P.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(.top, 4)
             }
         }
     }
 
-    // MARK: - Voice & Mic
+    // MARK: - Voice
 
     var voiceMic: some View {
         Form {
@@ -795,7 +615,7 @@ struct SettingsView: View {
                     .foregroundStyle(P.ink2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Section(header: FormHeader("Input preference")) {
+            Section(header: FormHeader("Input")) {
                 Picker("Input", selection: $state.inputPreference) {
                     Text("Voice").tag(InputPreference.voice)
                     Text("Both").tag(InputPreference.both)
@@ -807,7 +627,7 @@ struct SettingsView: View {
                     .font(T.callout)
                     .foregroundStyle(P.ink2)
             }
-            Section(header: FormHeader("Spoken replies")) {
+            Section(header: FormHeader("Replies")) {
                 Toggle("Speak replies", isOn: $state.voiceOn)
                 Picker("Voice engine", selection: $state.voiceEngine) {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
@@ -842,7 +662,7 @@ struct SettingsView: View {
                     .font(T.callout)
                     .foregroundStyle(P.ink2)
             }
-            Section(header: FormHeader("Live voice backend")) {
+            Section(header: FormHeader("Live")) {
                 Picker("Live backend", selection: $state.liveProvider) {
                     Text("Gemini Live (gemini-4-live)").tag("gemini-live:gemini-4-live")
                     Text("OpenAI Realtime (gpt-realtime-2.1)").tag("openai-realtime:gpt-realtime-2.1")
@@ -864,58 +684,6 @@ struct SettingsView: View {
         case .both: return "Both enables typing and push-to-talk together."
         case .text: return "Typing disables microphone triggers and push-to-talk."
         }
-    }
-
-    private func microphoneMenuButton(maxWidth: CGFloat) -> some View {
-        Menu {
-            Button {
-                state.microphoneUID = ""
-            } label: {
-                if state.effectiveMicrophoneUID.isEmpty {
-                    Label("System default", systemImage: "checkmark")
-                } else {
-                    Text("System default")
-                }
-            }
-            if !state.availableMicrophones.isEmpty {
-                Divider()
-                ForEach(state.availableMicrophones) { device in
-                    let title = device.isDefault ? "\(device.name) (System default)" : device.name
-                    Button {
-                        state.microphoneUID = device.uid
-                    } label: {
-                        if state.effectiveMicrophoneUID == device.uid {
-                            Label(title, systemImage: "checkmark")
-                        } else {
-                            Text(title)
-                        }
-                    }
-                }
-            }
-            Divider()
-            Button {
-                state.refreshMicrophones()
-            } label: {
-                Label("Refresh devices", systemImage: "arrow.clockwise")
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(state.selectedMicrophoneName)
-                    .font(T.headline)
-                    .foregroundStyle(P.ink)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(P.ink2)
-                    .accessibilityHidden(true)
-            }
-            .frame(maxWidth: maxWidth, alignment: .leading)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize(horizontal: true, vertical: false)
-        .help("Choose microphone input")
-        .accessibilityLabel("Microphone, \(state.selectedMicrophoneName)")
     }
 
     // MARK: - Helpers

@@ -736,3 +736,29 @@ def test_missing_provider_key_and_plan_failure_keep_session_connected(monkeypatc
     assert "API key" in err1["message"]
     assert "rate limit" in err2["message"].lower()
     assert len(cmds["cmds"]) >= 1
+
+
+def test_in_session_timeout_emits_error_and_keeps_session_connected(monkeypatch):
+    async def run():
+        async with client() as (ws, s):
+            real_receive = s.receive
+            raised = False
+
+            async def flaky_receive(msg):
+                nonlocal raised
+                if not raised:
+                    raised = True
+                    raise TimeoutError("backend timed out")
+                await real_receive(msg)
+
+            monkeypatch.setattr(s, "receive", flaky_receive)
+            await send(ws, "input.text.append", text="slow")
+            err = await until(ws, "error", code="timeout")
+            assert ws.close_code is None
+            await send(ws, "input.text.append", text="after timeout")
+            cmds = await until(ws, "computer.commands")
+            return err, cmds
+
+    err, cmds = asyncio.run(run())
+    assert "timed out" in err["message"]
+    assert len(cmds["cmds"]) >= 1

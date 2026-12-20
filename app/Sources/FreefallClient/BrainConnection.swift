@@ -19,9 +19,11 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     private var _isOpen = false
     private var _closed = false
     private var consecutivePingFailures = 0
+    private var _sentFrames = 0
+    private var _sentEvents = 0
     public var isOpen: Bool { lock.withLock { _isOpen } }
-    public private(set) var sentFrames = 0
-    public private(set) var sentEvents = 0
+    public var sentFrames: Int { lock.withLock { _sentFrames } }
+    public var sentEvents: Int { lock.withLock { _sentEvents } }
 
     public init(url: URL) { self.url = url }
 
@@ -75,8 +77,6 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     }
 
     public func send(_ env: Envelope) {
-        let t = lock.withLock { _closed ? nil : task }
-        guard let t else { return }
         let text: String
         do {
             text = try env.encoded()
@@ -84,7 +84,12 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
             logError("encode envelope failed (\(env.type)): \(error.localizedDescription)")
             return
         }
-        sentEvents += 1
+        let t: URLSessionWebSocketTask? = lock.withLock {
+            guard !_closed, let task else { return nil }
+            _sentEvents += 1
+            return task
+        }
+        guard let t else { return }
         t.send(.string(text)) { [weak self] err in
             if let err {
                 self?.logError("send failed (\(env.type)): \(err.localizedDescription)")
@@ -94,9 +99,12 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     }
 
     public func send(media: MediaFrame) {
-        let t = lock.withLock { _closed ? nil : task }
+        let t: URLSessionWebSocketTask? = lock.withLock {
+            guard !_closed, let task else { return nil }
+            _sentFrames += 1
+            return task
+        }
         guard let t else { return }
-        sentFrames += 1
         t.send(.data(media.encoded())) { [weak self] err in
             if let err {
                 self?.logError("send media failed: \(err.localizedDescription)")
@@ -205,5 +213,9 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     {
         let r = reason.map { String(decoding: $0, as: UTF8.self) } ?? ""
         closed("closed (\(closeCode.rawValue))\(r.isEmpty ? "" : ": " + r)")
+    }
+
+    public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        closed(error?.localizedDescription ?? "connection closed")
     }
 }

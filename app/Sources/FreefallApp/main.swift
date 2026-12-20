@@ -108,13 +108,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
                         down: { [weak self] in self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.state.reconnectIfIdleDisconnected()
-        }
         if !state.onboarded { show("onboarding") } else { state.connect() }
         refreshIndicator()
     }
@@ -249,7 +242,7 @@ enum AppWindows {
         if name == "settings" {
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
-            w.minSize = NSSize(width: 740, height: 540)
+            w.minSize = NSSize(width: 820, height: 540)
             w.setContentSize(NSSize(width: 820, height: 600))
         }
         if name == "history" {

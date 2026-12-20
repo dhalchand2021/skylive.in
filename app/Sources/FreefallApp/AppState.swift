@@ -302,11 +302,44 @@ final class AppState: ObservableObject {
     let brain = BrainProcess()
     var pendingText: [String] = []
     var forcedMode: InputMode?
-    var session: ClientSession?
+    private final class AudioSink {
+        private let lock = NSLock()
+        private var session: ClientSession?
+        private var seq: UInt32 = 0
+        private var active = false
+
+        func configure(session: ClientSession?, active: Bool) {
+            lock.withLock {
+                self.session = session
+                self.active = active
+            }
+        }
+
+        func setSession(_ session: ClientSession?) {
+            lock.withLock { self.session = session }
+        }
+
+        func setActive(_ active: Bool) {
+            lock.withLock { self.active = active }
+        }
+
+        func send(_ chunk: Data) {
+            let (s, nextSeq): (ClientSession?, UInt32) = lock.withLock {
+                guard active, let session else { return (nil, 0) }
+                seq &+= 1
+                return (session, seq)
+            }
+            s?.sendAudio(chunk, seq: nextSeq)
+        }
+    }
+
+    var session: ClientSession? {
+        didSet { audioSink.setSession(session) }
+    }
     let mic = MicStreamer()
     let localSpeech = LocalSpeechRecognizer()
     private var usingLocalSpeech = false
-    var audioSeq: UInt32 = 0
+    private let audioSink = AudioSink()
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
     var brainSession: String?
@@ -378,10 +411,7 @@ final class AppState: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                guard let self, self.status != .connected, self.onboarded, self.disclosureAccepted else { return }
-                self.reconnectAttempt = 0
-                self.isReconnecting = false
-                self.connect()
+                self?.reconnectIfIdleDisconnected()
             }
         }
     }
@@ -646,14 +676,23 @@ final class AppState: ObservableObject {
         return true
     }
 
+    static func isRetryableConnectionError(_ why: String) -> Bool {
+        let lower = why.lowercased()
+        if why == BrainLaunch.notInstalledMessage { return false }
+        if lower.contains("input monitoring") { return false }
+        if lower.contains("invalid session.create") { return false }
+        if lower.contains("invalid service address") { return false }
+        if lower.contains("must be private") { return false }
+        if lower.contains("chmod 700 ~/.freefall") { return false }
+        return true
+    }
+
     /// Quietly heals an idle or post-sleep drop when the Mac wakes or the user
     /// opens Freefall.
     func reconnectIfIdleDisconnected() {
         guard onboarded, disclosureAccepted, !isReconnecting,
               case .unreachable(let why) = status,
-              !why.contains("Input Monitoring"),
-              !why.contains("invalid session.create"),
-              !why.contains("Invalid service address") else { return }
+              Self.isRetryableConnectionError(why) else { return }
         reconnectAttempt = 0
         connect()
     }
@@ -709,9 +748,15 @@ final class AppState: ObservableObject {
             case .failed(let why):
                 self.brainNote = why
                 self.lastDiagnostic = why
-                self.isReconnecting = false
                 self.status = .unreachable(why)
+                self.stopActiveCaptureOnFailure()
                 self.failPending(why)
+                if Self.isRetryableConnectionError(why) && self.scheduleReconnect() {
+                    self.lastError = nil
+                } else {
+                    self.isReconnecting = false
+                    self.lastError = ConnectionCopy.plain(rawError: why).detail
+                }
             }
         }
     }
@@ -719,7 +764,8 @@ final class AppState: ObservableObject {
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
         cancelReconnect()
-        connectionAttempt = UUID()  // invalidates any in-flight connect completion
+        let attempt = UUID()
+        connectionAttempt = attempt  // invalidates any in-flight connect completion
         session?.close()
         session = nil
         brainNote = nil
@@ -733,7 +779,10 @@ final class AppState: ObservableObject {
             status = .connecting
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 self?.brain.stop()
-                DispatchQueue.main.async { self?.connect() }
+                DispatchQueue.main.async {
+                    guard let self, self.connectionAttempt == attempt else { return }
+                    self.connect()
+                }
             }
         } else {
             connect()
@@ -792,7 +841,7 @@ final class AppState: ObservableObject {
             self.lastDiagnostic = why
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
-            let retryable = !why.contains("Input Monitoring") && !why.contains("invalid session.create")
+            let retryable = Self.isRetryableConnectionError(why)
             if retryable && self.scheduleReconnect() {
                 // Keep idle/transient reconnects calm; only surface an error if retries exhaust.
                 self.lastError = nil
@@ -935,13 +984,12 @@ final class AppState: ObservableObject {
             return
         }
         if listening { stopListening() }
+        let sink = audioSink
+        sink.configure(session: session, active: true)
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
-        mic.onChunk = { [weak self] c in
-            guard let self, self.live else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-        }
+        mic.onChunk = { [weak sink] c in sink?.send(c) }
         do { try mic.start(deviceUID: microphoneUID) } catch {
+            sink.setActive(false)
             overlay.model.showError("Microphone unavailable")
             return
         }
@@ -955,10 +1003,27 @@ final class AppState: ObservableObject {
         guard live else { return }
         live = false
         liveDetail = keepDetail
+        audioSink.setActive(false)
         mic.stop()
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
+    }
+
+    private func stopActiveCaptureOnFailure() {
+        if live { endLive(notify: false) }
+        if listening {
+            if usingLocalSpeech {
+                localSpeech.stop()
+                usingLocalSpeech = false
+            } else {
+                audioSink.setActive(false)
+                mic.stop()
+            }
+            listening = false
+            overlay.model.setMicLevel(0)
+            overlay.model.set(state: .idle)
+        }
     }
 
     /// Push to talk: hold ⌃Space (or tap the mic button for auto-send on pause).
@@ -1008,17 +1073,16 @@ final class AppState: ObservableObject {
         }
 
         usingLocalSpeech = false
+        let sink = audioSink
+        sink.configure(session: session, active: true)
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
-        mic.onChunk = { [weak self] c in
-            guard let self else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-        }
+        mic.onChunk = { [weak sink] c in sink?.send(c) }
         do {
             try mic.start(deviceUID: microphoneUID)
             listening = true
             overlay.model.set(state: .listening)
         } catch {
+            sink.setActive(false)
             overlay.model.showError("Microphone unavailable")
         }
     }
@@ -1029,6 +1093,7 @@ final class AppState: ObservableObject {
             localSpeech.stop()
             return
         }
+        audioSink.setActive(false)
         mic.stop()
         listening = false
         session?.endAudio()
