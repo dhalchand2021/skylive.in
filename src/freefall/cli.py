@@ -290,6 +290,10 @@ def _ping_specs(cfg: Config) -> list[str]:
     # "All good" without ever asking the API (#1113).
     if cfg.provider and cfg.api_key(selected) and cfg.provider not in specs:
         specs.insert(0, cfg.provider)
+    # A keyless local vendor: the selection itself is the probe, so doctor does
+    # not print "All good" without ever asking the server (public #2453).
+    if selected == "openai-compatible" and cfg.provider and cfg.provider not in specs:
+        specs.insert(0, cfg.provider)
     return specs
 
 
@@ -367,7 +371,7 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
         httpx.AsyncClient(timeout=probe, trust_env=False, transport=transport) as local_c,
         httpx.AsyncClient(timeout=probe, transport=transport) as remote_c,
     ):
-        for vendor in ("ollama", "lmstudio", "vllm"):
+        for vendor in ("ollama", "lmstudio", "vllm", "openai-compatible"):
             try:
                 url = cfg.base_url(vendor)
             except ValueError as exc:
@@ -393,6 +397,8 @@ LOCAL_SERVERS = {
     "ollama": ("Ollama", "ollama serve"),
     "lmstudio": ("LM Studio", "start the server in LM Studio"),
     "vllm": ("vLLM", "vllm serve <model>"),
+    # The default base URL is loopback and the vendor needs no key (public #2453).
+    "openai-compatible": ("OpenAI-compatible server", "vllm serve <model>, llama.cpp, ..."),
 }
 
 
@@ -593,7 +599,19 @@ def _model_fixes(
 ) -> None:
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
-    if not usable and sys.platform == "win32":
+    if not usable and vendor in LOCAL_SERVERS:
+        # This vendor needs no API key: "no key" is not the problem - the
+        # local server is (public #2453).
+        name, start = LOCAL_SERVERS[vendor]
+        try:
+            where = f" at {cfg.base_url(vendor)}"
+        except ValueError:
+            where = ""
+        fixes.append(
+            f"The configured model {cfg.provider} runs on {name}, which is not serving any model{where}. "
+            f"Start it ({start}) and load a model. This vendor needs no API key."
+        )
+    elif not usable and sys.platform == "win32":
         fixes.append(
             "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
             "For an offline demo run freefall run --provider fake:demo --text hi"

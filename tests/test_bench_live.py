@@ -313,3 +313,46 @@ def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
         ]
     )
     assert asyncio.run(bench_live.bench_live(args, Config())) == 2
+
+
+def test_a_label_that_arrives_after_the_deadline_is_not_the_outcome(monkeypatch, tmp_path):
+    """read_label is an await: a match finishing after the window must leave
+    r.ok false so the run counts in the denominator (public #2511)."""
+    import asyncio as aio
+
+    from freefall import bench_live as bl
+
+    bench = make_bench(tmp_path)
+
+    async def read_label(ident):
+        return bl.EXPECT_SEARCH if ident == "result-label" else bl.EXPECT_OPEN
+
+    monkeypatch.setattr(bench, "read_label", read_label)
+
+    class FakeTime:
+        def __init__(self, marks):
+            self._marks = iter(marks)
+
+        def monotonic(self):
+            return next(self._marks, 99.0)
+
+    class S:
+        class clock:
+            @staticmethod
+            def now():
+                return 1.0
+
+    class Guard:
+        tripped = None
+
+    # The window opens, then expires while the reads are in flight.
+    monkeypatch.setattr(bl, "time", FakeTime([0.0, 1.5, 1.5]))
+    r = bl.RunResult(mode="live", run=1)
+    aio.run(bench._verify_window(r, S(), deadline=1.0, guard=Guard()))
+    assert r.ok is False and r.verified is None and r.search_done is None
+
+    # The same labels inside the window are the run's outcome.
+    monkeypatch.setattr(bl, "time", FakeTime([0.0, 0.5, 0.5]))
+    r = bl.RunResult(mode="live", run=1)
+    aio.run(bench._verify_window(r, S(), deadline=1.0, guard=Guard()))
+    assert r.ok is True and r.verified is not None and r.search_done is not None

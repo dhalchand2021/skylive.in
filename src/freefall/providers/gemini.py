@@ -75,13 +75,20 @@ def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: 
     return payload
 
 
-def _drop_thinking_for_retry(payload: dict, exc: ProviderError) -> bool:
+def _drop_thinking_for_retry(payload: dict, exc: ProviderError, max_tokens: int) -> bool:
     """Retry a bad request once, reusing the frames encoded for this turn."""
     # Only the prefix comes from the HTTP status. The error body or an SSE
     # error on a successful response can also mention "HTTP 400".
     if not str(exc).startswith("HTTP 400 from "):
         return False
-    return payload["generationConfig"].pop("thinkingConfig", None) is not None
+    if payload["generationConfig"].pop("thinkingConfig", None) is None:
+        return False
+    # Dropping the setting hands thinking back to the model's default (on):
+    # the cap must allow for it again from the same visible budget, or
+    # thinking eats the whole old number and no visible text comes back
+    # (public #2527).
+    payload["generationConfig"]["maxOutputTokens"] = output_budget(max_tokens, None)
+    return True
 
 
 class GeminiProvider:
@@ -148,7 +155,7 @@ class GeminiProvider:
                         self.timing.input_tokens = usage.get("promptTokenCount")
                         self.timing.output_tokens = usage.get("candidatesTokenCount")
             except ProviderError as exc:
-                if not yielded and _drop_thinking_for_retry(payload, exc):
+                if not yielded and _drop_thinking_for_retry(payload, exc, max_tokens):
                     retried = True
                     self.timing = StreamTiming()
                     continue

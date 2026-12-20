@@ -56,6 +56,20 @@ def test_the_same_offset_with_other_text_is_not_trusted():
     assert text == "click 1 1\n" and g.diverged
 
 
+def test_an_empty_delta_leaves_the_text_where_it_is():  # public #2476
+    # An empty chunk must not queue ahead of the offset it points at: the real
+    # text that fills that offset would collide with it and the stream would
+    # read as divergence, and the empty chunk is not a repeat either.
+    text, g = _through([Delta("hello", 0), Delta("", 5), Delta(" world", 5)])
+    assert text == "hello world" and g.diverged is None
+    assert g.repeats == 0 and g.missing == 0
+
+
+def test_empty_deltas_never_count_as_repeats():  # public #2476
+    text, g = _through([Delta("", 0), Delta("", 0), Delta("hi", 0)])
+    assert text == "hi" and g.repeats == 0 and g.diverged is None and g.missing == 0
+
+
 def test_a_gap_that_never_fills_holds_back_what_follows():
     text, g = _through([Delta("click 1 1\n", 0), Delta("click 3 3\n", 20)])
     assert text == "click 1 1\n" and g.missing == 1

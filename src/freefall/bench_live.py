@@ -317,6 +317,27 @@ class Bench:
             if delay > 0:
                 await asyncio.sleep(delay)
 
+    async def _verify_window(self, r, s, deadline: float, guard) -> None:
+        """Wait for the fixture labels inside the run's window.
+
+        read_label is an await: a label can arrive after the deadline while the
+        read is in flight. Such a result is not this run's outcome - it must
+        leave r.ok false so the run counts in the denominator (public #2511).
+        """
+        while time.monotonic() < deadline:
+            if guard.tripped:
+                raise GuardTripped(guard.tripped)
+            if r.search_done is None and (await self.read_label("result-label")) == EXPECT_SEARCH:
+                if time.monotonic() < deadline:
+                    r.search_done = s.clock.now()
+            if (await self.read_label("opened-label")) == EXPECT_OPEN:
+                if time.monotonic() >= deadline:
+                    break  # late match: not verified in this window
+                r.verified = s.clock.now()
+                r.ok = True
+                break
+            await asyncio.sleep(0.05)
+
     async def run_one(
         self,
         mode: str,
@@ -369,16 +390,7 @@ class Bench:
                 await audio
                 await s.receive(json.dumps({"type": "input.audio.end", "data": {}}))
             deadline = time.monotonic() + timeout_s
-            while time.monotonic() < deadline:
-                if guard.tripped:
-                    raise GuardTripped(guard.tripped)
-                if r.search_done is None and (await self.read_label("result-label")) == EXPECT_SEARCH:
-                    r.search_done = s.clock.now()
-                if (await self.read_label("opened-label")) == EXPECT_OPEN:
-                    r.verified = s.clock.now()
-                    r.ok = True
-                    break
-                await asyncio.sleep(0.05)
+            await self._verify_window(r, s, deadline, guard)
             stop.set()
             if guard.tripped:
                 raise GuardTripped(guard.tripped)

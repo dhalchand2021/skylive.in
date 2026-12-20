@@ -794,6 +794,27 @@ def test_live_session_resumption_on_goaway_and_socket_drop():
     assert provider.state.valid_handle(clock()) is None
 
 
+def test_dropping_thinking_for_a_retry_keeps_the_visible_budget():  # public #2527
+    from freefall.providers.base import ProviderError
+    from freefall.providers.gemini import _drop_thinking_for_retry
+
+    # A minimal first try caps at 600. Dropping the setting hands thinking
+    # back to the model default (on), so the retry must allow for it again
+    # from the same visible budget - not keep the old short number.
+    p = {"generationConfig": {"maxOutputTokens": 600, "thinkingConfig": {"thinkingLevel": "minimal"}}}
+    assert _drop_thinking_for_retry(p, ProviderError("HTTP 400 from x"), 600)
+    assert p["generationConfig"]["maxOutputTokens"] == 2648
+    # A low-effort first try recalculates from the same visible budget, so the
+    # headroom is never added twice.
+    p2 = {"generationConfig": {"maxOutputTokens": 4696, "thinkingConfig": {"thinkingLevel": "low"}}}
+    assert _drop_thinking_for_retry(p2, ProviderError("HTTP 400 from x"), 600)
+    assert p2["generationConfig"]["maxOutputTokens"] == 2648
+    # A non-400 never mutates the payload.
+    p3 = {"generationConfig": {"maxOutputTokens": 600, "thinkingConfig": {"thinkingLevel": "minimal"}}}
+    assert not _drop_thinking_for_retry(p3, ProviderError("HTTP 503 from x"), 600)
+    assert p3["generationConfig"]["maxOutputTokens"] == 600
+
+
 def test_computer_use_thinking_defaults_and_400_retry():
     assert GeminiComputerUseProvider(model="gemini-4-neon", api_key="k").thinking_level == "low"
     assert GeminiComputerUseProvider(model="gemini-3.5-flash-lite", api_key="k").thinking_level == "minimal"

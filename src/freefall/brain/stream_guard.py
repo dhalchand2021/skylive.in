@@ -63,6 +63,11 @@ class StreamGuard:
         o, s = chunk.offset, str(chunk)
         if o < 0:
             return self._stop("a chunk with a negative offset")
+        if not s:
+            # An empty delta adds nothing: it must not queue ahead of a gap
+            # (which later collides with the real text at that offset and
+            # reads as divergence) or count as a repeat (public #2476).
+            return ""
         end = o + len(s)
         have = len(self._got)
         if end <= have:

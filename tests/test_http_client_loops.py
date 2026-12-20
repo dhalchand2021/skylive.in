@@ -85,17 +85,43 @@ def test_pooled_client_is_not_reused_across_event_loops():
     server.block_on_close = False  # keep-alive handler threads outlive the test
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/v1/chat"
+    seen = []  # (client, owning loop) closed on their own loop at the end
     try:
 
         async def call():
+            # post_json hands out the pooled client; keep the pair so the first
+            # one can be closed on its own loop even after the second loop
+            # replaces it in the pool.
+            seen.append((client(_origin(url)), asyncio.get_running_loop()))
             return await post_json(url, headers={}, payload={"q": 1})
 
-        assert asyncio.run(call()) == {"ok": True}
-        # A second asyncio.run() is a new loop: reusing the first client fails.
-        assert asyncio.run(call()) == {"ok": True}
+        def run_call():
+            loop = asyncio.new_event_loop()
+            try:
+                return loop.run_until_complete(call())
+            finally:
+                pass  # loop kept open: its client is closed below
+
+        assert run_call() == {"ok": True}
+        # A second event loop: reusing the first client across loops fails.
+        assert run_call() == {"ok": True}
+        assert seen[0][0] is not seen[1][0]
     finally:
         server.shutdown()
         server.server_close()
+        # Close each client on the loop that owns it (public #2528): a
+        # cross-loop close leaves the transport half-closed, and closing the
+        # first client before the second request would let the pool replace it
+        # and hide the missing event-loop check.
+        from freefall.providers import _http
+
+        for c, loop in seen:
+            if not c.is_closed:
+                loop.run_until_complete(c.aclose())
+            loop.close()
+        for key, (owner, _) in list(_http._clients.items()):
+            if owner.is_closed():
+                del _http._clients[key]
 
 
 def test_loopback_forms_that_skip_the_proxy():

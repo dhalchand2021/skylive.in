@@ -122,3 +122,24 @@ def test_probe_maps_localhost_to_ipv4_and_reads_big_lists(monkeypatch):
     assert any("127.0.0.1:11434" in u for u in seen if isinstance(u, str)), seen
     timeouts = [t for t in seen if not isinstance(t, str)]
     assert timeouts and getattr(timeouts[0], "read", None) == 5.0, timeouts
+
+
+def test_local_servers_probe_the_openai_compatible_server():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"object": "list", "data": [{"id": "m"}]})
+
+    cfg = Config()
+    status = dict(asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler))))
+    assert status["openai-compatible"].startswith(f"reachable at {cfg.base_url('openai-compatible')}")
+
+
+def test_doctor_does_not_demand_a_key_for_a_keyless_local_server():
+    from freefall.cli import _ping_specs, doctor_fixes
+
+    cfg = Config(provider="openai-compatible:qwen", decider="local")
+    fixes = doctor_fixes([], set(), set(), cfg)
+    assert len(fixes) == 1
+    assert "no API key" in fixes[0] and "OpenAI-compatible" in fixes[0]
+    assert "No model is reachable" not in fixes[0]
+    # The keyless selected model is reached: its base URL is the probe.
+    assert _ping_specs(cfg) == ["openai-compatible:qwen"]

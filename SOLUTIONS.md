@@ -366,3 +366,18 @@ commit), needs a platform we do not have, or triage with the next step.
 | [2417](solutions/ISSUE-2417.md) | needs a platform | [Linux/Wayland] Background mode fails on Ubuntu GNOME (no Xorg session): "An app id is required" |
 | [2418](solutions/ISSUE-2418.md) | needs a platform | Linux: background mode gets an empty element table for GTK4 apps (gnome-calculator) on X11 |
 | [2419](solutions/ISSUE-2419.md) | fixed on this fork | Close the two in-memory task stores in the cross-session ID test |
+| [2453](solutions/ISSUE-2453.md) | fixed on this fork | doctor: false "No model is reachable" for keyless openai-compatible: planner |
+| [2470](solutions/ISSUE-2470.md) | already fixed | parakeet v3 Download fails |
+| [2476](solutions/ISSUE-2476.md) | fixed on this fork | StreamGuard.feed falsely diverges or counts repeats on empty Delta chunks |
+| [2487](solutions/ISSUE-2487.md) | triage | [Windows] v0.3.0 immediately fails with `bad_event: Invalid event or busy session` using Gemini (even with `--fake`) |
+| [2488](solutions/ISSUE-2488.md) | needs platform | macOS: Freefall crashes while acting on its own settings in Background mode |
+| [2497](solutions/ISSUE-2497.md) | needs platform | Windows MSI: bundle the `local-stt` extra so on-device speech models can run |
+| [2500](solutions/ISSUE-2500.md) | triage | VoiceOver and screen reader accessibility |
+| [2511](solutions/ISSUE-2511.md) | fixed on this fork | bench live can count a result first observed after the verification deadline |
+| [2513](solutions/ISSUE-2513.md) | fixed on this fork | Gate silent audio in LiveAgent._audio() with existing EnergyVAD |
+| [2516](solutions/ISSUE-2516.md) | needs info | saxifani pasta rusher |
+| [2524](solutions/ISSUE-2524.md) | fixed on this fork | OpenAI Live can replace the current caption with the previous utterance |
+| [2525](solutions/ISSUE-2525.md) | triage | how to become contributer |
+| [2526](solutions/ISSUE-2526.md) | needs platform | Clicks reported as "Clicked" but never reach Chrome (Background mode, and Drive mode after `box`) |
+| [2527](solutions/ISSUE-2527.md) | fixed on this fork | Gemini retry keeps the smaller output budget after dropping thinkingConfig |
+| [2528](solutions/ISSUE-2528.md) | fixed on this fork | Cross-loop HTTP pool test can exit 1 after both loopback requests pass |
