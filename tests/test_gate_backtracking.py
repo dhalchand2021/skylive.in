@@ -205,6 +205,23 @@ def test_linear_subtick_calls_are_not_flagged_at_different_clock_offsets():
         assert _grows(linear, "x" * 100, "x" * 200, coarse) is None, f"clock offset {offset_us} us"
 
 
+def test_positive_timings_keep_the_fastest_sample_without_an_extra_batch():
+    calls = ticks = 0
+
+    def clock() -> float:
+        return ticks / 1024  # Exact binary fractions keep this independent of timer resolution.
+
+    def work(_text: str) -> None:
+        nonlocal calls, ticks
+        calls += 1
+        ticks += 1 if calls == 2 else 3  # Neither the first nor the last call is fastest.
+
+    for runs in (3, *TRIES):
+        calls = ticks = 0
+        assert _ms(work, "x", runs, clock) == 1000 / 1024
+        assert calls == runs
+
+
 def test_a_subtick_sample_stops_growing_the_batch_at_a_bounded_cost():
     """A clock that never moves is the worst case for the batch: every try reads
     0, so the batch grows to its limit before the sample is given up on. The
