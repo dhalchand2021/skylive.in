@@ -259,7 +259,9 @@ pub fn run_with_output(
         recipients.extend(disclosure::brain_recipient(&a.brain));
         gate.check(&recipients, &mut output)?;
     }
-    let sent = c.capture_once()?;
+    let sent = c
+        .capture_once()
+        .map_err(|e| format!("{e} (initial capture, task text not sent)"))?;
     for line in log_lines("capture", c.log.drain(..)) {
         output(line);
     }
@@ -363,7 +365,8 @@ fn wait_for_task<T: Transport>(
             break;
         }
         if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
-            c.capture_once()?;
+            c.capture_once()
+                .map_err(|e| format!("{e} (capture refresh, task text already sent)"))?;
             last_frame = elapsed();
         }
     }
@@ -706,6 +709,37 @@ mod tests {
             let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
             assert_eq!(outcome, Err(message.to_string()), "{client} {code}");
         }
+    }
+
+    #[test]
+    fn initial_capture_failure_sends_no_task_text() {
+        let (url, brain) = stub_brain(anthropic_brain());
+        let args = parse_args(&s(&["--brain", &url, "--text", "fixture task"])).unwrap();
+        let mut backends = fakes::backends(None).0;
+        let mut capture = fakes::FakeCapture::new();
+        capture.display.id = 2; // Display 1 is unavailable.
+        backends.capture = Box::new(capture);
+        let error = run("test", &args, backends).unwrap_err();
+        let got = brain.join().unwrap();
+        assert_eq!(got.kinds, [crate::protocol::ev::SESSION_CREATE]);
+        assert_eq!(got.frames, 0);
+        assert_eq!(error, "unknown display (initial capture, task text not sent)");
+    }
+
+    #[test]
+    fn capture_refresh_failure_follows_the_task_text() {
+        use crate::transport::mem_pair;
+
+        let (transport, mut brain) = mem_pair();
+        let mut c = Client::new(ClientConfig::new("test"), transport, fakes::backends(None).0);
+        assert!(c.capture_once().unwrap());
+        c.send_text("fixture task").unwrap();
+        c.cfg.scope = CaptureScope::FullScreen { display: 2 };
+        brain.send_binary(Vec::new()).unwrap(); // Let the first read reach the refresh check.
+        let budget = Duration::from_secs(2);
+        let mut ticks = [0, 1].into_iter().map(Duration::from_secs);
+        let error = wait_for_task(&mut c, budget, || ticks.next().unwrap_or(budget)).unwrap_err();
+        assert_eq!(error, "unknown display (capture refresh, task text already sent)");
     }
 
     #[test]
