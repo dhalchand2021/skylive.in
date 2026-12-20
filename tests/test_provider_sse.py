@@ -88,7 +88,6 @@ def test_large_event_that_does_end_still_arrives(monkeypatch):
     assert collect(monkeypatch, body) == [text]
 
 
-
 def _event_at(cap: int, extra: int = 0) -> tuple[str, str]:
     """A two-line event whose buffered size is `cap + extra` UTF-8 bytes: each
     line plus the newline that ended it. The padding sits inside the JSON
