@@ -1714,7 +1714,9 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         # A command that offers --json answers in JSON here too: a script that
         # asked for one object on stdout gets one, on failure as on success.
-        if getattr(args, "json", False):
+        # Only the Boolean flag counts: `bench live --json PATH` names an output
+        # file, so its errors stay on stderr like every other command's.
+        if getattr(args, "json", False) is True:
             print(json.dumps({"ok": False, "error": str(exc)}))
         else:
             print(f"error: {exc}", file=sys.stderr)
