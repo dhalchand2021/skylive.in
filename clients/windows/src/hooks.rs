@@ -59,29 +59,35 @@ pub fn loop_lost(pumped: Pumped, stopping: bool) -> bool {
     }
 }
 
-/// Stop the monitor thread without hanging if posting `WM_QUIT` fails.
-/// Still joins when the thread has already exited, and only clears
-/// `active_lost` after joining.
+/// Request shutdown even if the queue cannot accept WM_QUIT. The worker
+/// also checks `stopping` on timer ticks. Keep the wait bounded in case a
+/// callback stalls, and only clear the fail-safe after the worker exits.
 pub fn shutdown_monitor(
     handle: Option<JoinHandle<()>>,
     stopping: &AtomicBool,
     active_lost: &AtomicBool,
     post_quit: impl FnOnce() -> bool,
 ) -> bool {
+    use std::time::{Duration, Instant};
+
     stopping.store(true, Ordering::SeqCst);
-    let posted = post_quit();
-    let mut joined = false;
-    if let Some(handle) = handle
-        && handle.thread().id() != std::thread::current().id()
-        && (posted || handle.is_finished())
-    {
-        let _ = handle.join();
-        joined = true;
+    let Some(handle) = handle else {
+        return false;
+    };
+    if !handle.is_finished() && !post_quit() {
+        active_lost.store(true, Ordering::SeqCst);
     }
-    if joined {
-        active_lost.store(false, Ordering::SeqCst);
+    let start = Instant::now();
+    while !handle.is_finished() {
+        if start.elapsed() >= Duration::from_secs(1) || handle.thread().id() == std::thread::current().id() {
+            active_lost.store(true, Ordering::SeqCst);
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
-    joined
+    let _ = handle.join();
+    active_lost.store(false, Ordering::SeqCst);
+    true
 }
 
 /// When the hook thread dies, Esc twice can no longer be seen: the session
@@ -179,32 +185,24 @@ mod tests {
         use std::sync::mpsc::channel;
         use std::time::{Duration, Instant};
 
-        // Live thread + failed quit post: return promptly without blocking on join,
-        // and leave active_lost set (fail-safe) since the thread was not joined.
-        let (ready_tx, ready_rx) = channel();
-        let (release_tx, release_rx) = channel();
-        let handle = std::thread::spawn(move || {
-            ready_tx.send(()).unwrap();
-            let _ = release_rx.recv();
-        });
-        ready_rx.recv().unwrap();
-
+        // Model the timer wake with no quit message. Cleanup must happen
+        // before shutdown returns, without any help from the caller.
         let stopping = Arc::new(AtomicBool::new(false));
-        let active_lost = Arc::new(AtomicBool::new(true));
-        let (done_tx, done_rx) = channel();
-        let s = stopping.clone();
-        let a = active_lost.clone();
-        let waiter = std::thread::spawn(move || {
-            let joined = shutdown_monitor(Some(handle), &s, &a, || false);
-            done_tx.send(joined).unwrap();
+        let worker_stop = stopping.clone();
+        let (clean_tx, clean_rx) = channel();
+        let (tick_tx, tick_rx) = channel();
+        let handle = std::thread::spawn(move || {
+            tick_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(worker_stop.load(Ordering::SeqCst));
+            clean_tx.send(()).unwrap();
         });
-        let result = done_rx.recv_timeout(Duration::from_secs(1));
-        let _ = release_tx.send(());
-        let joined = result.expect("shutdown hung when posting quit failed");
-        waiter.join().unwrap();
-        assert!(!joined);
-        assert!(stopping.load(Ordering::SeqCst));
-        assert!(active_lost.load(Ordering::SeqCst));
+        let active_lost = AtomicBool::new(false);
+        assert!(shutdown_monitor(Some(handle), &stopping, &active_lost, || {
+            tick_tx.send(()).unwrap();
+            false
+        }));
+        clean_rx.try_recv().expect("worker did not clean up");
+        assert!(!active_lost.load(Ordering::SeqCst));
 
         // Already-exited thread + failed quit post: still join and clear active_lost.
         let finished = std::thread::spawn(|| {});
@@ -231,6 +229,28 @@ mod tests {
         }));
         assert!(stopping.load(Ordering::SeqCst));
         assert!(!active_lost.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn stalled_worker_does_not_block_shutdown_forever() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        let (release_tx, release_rx) = channel();
+        let (done_tx, done_rx) = channel();
+        let handle = std::thread::spawn(move || {
+            let _ = release_rx.recv();
+        });
+        let waiter = std::thread::spawn(move || {
+            let stopping = AtomicBool::new(false);
+            let active_lost = AtomicBool::new(false);
+            let joined = shutdown_monitor(Some(handle), &stopping, &active_lost, || false);
+            done_tx.send((joined, active_lost.load(Ordering::SeqCst))).unwrap();
+        });
+        let result = done_rx.recv_timeout(Duration::from_secs(4));
+        let _ = release_tx.send(());
+        assert_eq!(result.expect("shutdown hung"), (false, true));
+        waiter.join().unwrap();
     }
 
     #[test]

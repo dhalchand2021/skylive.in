@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -14,13 +14,16 @@ use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
-    PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, KillTimer, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
 };
 
 use crate::hooks::{self, Pumped};
 
+// Reserve the process-wide sink until both the monitor and its hook thread
+// are gone. A delayed worker must never deliver input to a replacement.
+static OWNER: Mutex<Weak<()>> = Mutex::new(Weak::new());
 static SINK: OnceLock<Mutex<Option<Sender<UserEvent>>>> = OnceLock::new();
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
@@ -91,6 +94,8 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
 }
 
 pub struct Monitor {
+    _owner: Arc<()>,
+    post_quit: fn(u32) -> bool,
     rx: Receiver<UserEvent>,
     thread: u32,
     stopping: Arc<AtomicBool>,
@@ -102,6 +107,15 @@ pub struct Monitor {
 impl Monitor {
     /// Install both hooks. One monitor per process.
     pub fn start() -> Result<Monitor, String> {
+        let owner = Arc::new(());
+        {
+            let mut current = OWNER.lock().map_err(|_| "monitor: poisoned")?;
+            if current.upgrade().is_some() {
+                return Err("monitor: already running or still shutting down".into());
+            }
+            *current = Arc::downgrade(&owner);
+        }
+        let worker_owner = owner.clone();
         let (tx, rx) = channel();
         let sink = SINK.get_or_init(|| Mutex::new(None));
         *sink.lock().map_err(|_| "monitor: poisoned")? = Some(tx);
@@ -115,6 +129,7 @@ impl Monitor {
         let handle = match std::thread::Builder::new()
             .name("freefall-input-monitor".into())
             .spawn(move || {
+                let _owner = worker_owner;
                 // SAFETY: hooks are installed and removed on this thread, which
                 // runs the message loop they need.
                 unsafe {
@@ -137,14 +152,17 @@ impl Monitor {
                             return;
                         }
                     };
-                    if ready_tx.send(Ok(GetCurrentThreadId())).is_err() {
-                        // Caller timed out before taking ownership: unhook and exit
-                        // instead of leaving an orphaned message loop running.
+                    // Wake an idle GetMessageW even if posting WM_QUIT fails.
+                    // A busy queue also checks the flag between messages.
+                    let timer = SetTimer(None, 0, 100, None);
+                    if timer == 0 {
                         let _ = UnhookWindowsHookEx(kb);
                         let _ = UnhookWindowsHookEx(ms);
+                        let _ = ready_tx.send(Err("monitor: cannot create shutdown timer".into()));
                         return;
                     }
-                    loop {
+                    let started = ready_tx.send(Ok(GetCurrentThreadId())).is_ok();
+                    while started && !thread_stopping.load(Ordering::SeqCst) {
                         let step = hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0);
                         match step {
                             Pumped::Message => {
@@ -162,6 +180,7 @@ impl Monitor {
                             }
                         }
                     }
+                    let _ = KillTimer(None, timer);
                     let _ = UnhookWindowsHookEx(kb);
                     let _ = UnhookWindowsHookEx(ms);
                 }
@@ -180,11 +199,16 @@ impl Monitor {
                 return Err(e);
             }
             Err(_) => {
+                // A late ready send may still succeed before ready_rx drops.
+                stopping.store(true, Ordering::SeqCst);
                 clear_sink();
                 return Err("monitor: hook thread did not start".into());
             }
         };
         Ok(Monitor {
+            _owner: owner,
+            // SAFETY: wake the monitor's own message queue for prompt shutdown.
+            post_quit: |thread| unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)).is_ok() },
             rx,
             thread,
             stopping,
@@ -207,10 +231,8 @@ impl Monitor {
 impl Drop for Monitor {
     fn drop(&mut self) {
         clear_sink();
-        let thread = self.thread;
-        // SAFETY: ends the hook thread's message loop; it unhooks itself.
-        hooks::shutdown_monitor(self.handle.take(), &self.stopping, &ACTIVE_LOST, || unsafe {
-            PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)).is_ok()
+        hooks::shutdown_monitor(self.handle.take(), &self.stopping, &ACTIVE_LOST, || {
+            (self.post_quit)(self.thread)
         });
     }
 }
@@ -286,6 +308,28 @@ mod tests {
         let mut arbiter = InputArbiter::new();
         let decisions: Vec<Decision> = fresh.drain().into_iter().map(|e| arbiter.observe(e, false)).collect();
         assert!(!decisions.contains(&Decision::KillAll), "{decisions:?}");
+    }
+
+    #[test]
+    fn failed_quit_post_releases_hooks_before_restart() {
+        if !desktop_tests_enabled() {
+            return;
+        }
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut monitor = Monitor::start().unwrap();
+        assert!(Monitor::start().is_err(), "a second monitor must not replace the sink");
+        monitor.post_quit = |_| false;
+        let (done_tx, done_rx) = channel();
+        let waiter = std::thread::spawn(move || {
+            drop(monitor);
+            done_tx.send(()).unwrap();
+        });
+        done_rx.recv_timeout(Duration::from_secs(4)).expect("drop hung");
+        waiter.join().unwrap();
+        assert!(!ACTIVE_LOST.load(Ordering::SeqCst), "worker failed to join");
+        let fresh = Monitor::start().expect("old hook thread still owns the sink");
+        assert!(!fresh.lost.load(Ordering::SeqCst));
+        assert_ne!(user_input_count(), u64::MAX);
     }
 
     #[test]
