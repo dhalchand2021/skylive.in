@@ -421,10 +421,15 @@ async def verify_no_mcp(client: "CodexClient", disabled: set[str]) -> None:
             page = await client.request("mcpServerStatus/list", params, timeout=30)
         except ProviderError as exc:
             raise ProviderError(
-                f"could not confirm that Codex MCP servers are off ({exc}), so Freefall will not use this Codex", provider="chatgpt") from exc
+                f"could not confirm that Codex MCP servers are off ({exc}), so Freefall will not use this Codex",
+                provider="chatgpt",
+            ) from exc
         data = page.get("data") if isinstance(page, dict) else None
         if not isinstance(data, list):
-            raise ProviderError("could not confirm that Codex MCP servers are off (unexpected answer)", provider="chatgpt")
+            raise ProviderError(
+                "could not confirm that Codex MCP servers are off (unexpected answer)",
+                provider="chatgpt",
+            )
         for server in data:
             name = server.get("name") if isinstance(server, dict) else None
             if name not in disabled or server.get("tools"):
@@ -622,7 +627,10 @@ class CodexClient:
                 msg = await fut
         except TimeoutError as exc:
             self._pending.pop(rid, None)
-            raise ProviderError(f"the Codex CLI did not answer {method} in {timeout:.0f} s", provider="chatgpt") from exc
+            raise ProviderError(
+                f"the Codex CLI did not answer {method} in {timeout:.0f} s",
+                provider="chatgpt",
+            ) from exc
         if "error" in msg:
             err = msg["error"] if isinstance(msg["error"], dict) else {}
             raise ProviderError(codex_error(f"Codex {method} failed", err, None), provider="chatgpt")
@@ -881,13 +889,17 @@ class ChatGPTProvider:
                         continue
                     await self._deny(client, msg)
                     raise ProviderError(
-                        f"Codex asked for {method or 'a tool'}, which Freefall does not allow; the step was stopped", provider="chatgpt")
+                        f"Codex asked for {method or 'a tool'}, which Freefall does not allow; the step was stopped",
+                        provider="chatgpt",
+                    )
                 if method == "item/started":
                     kind = (params.get("item") or {}).get("type")
                     tool = (params.get("item") or {}).get("tool")
                     if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and tool != TOOL_NAME):
                         raise ProviderError(
-                            f"Codex started a {kind} step, which Freefall does not allow; the step was stopped", provider="chatgpt")
+                            f"Codex started a {kind} step, which Freefall does not allow; the step was stopped",
+                            provider="chatgpt",
+                        )
                 elif method == "item/agentMessage/delta":
                     text.append(str(params.get("delta") or ""))
                 elif method == "thread/tokenUsage/updated":
@@ -919,7 +931,10 @@ class ChatGPTProvider:
                 self.timing.mark_token()
                 yield "".join(text).strip() + "\n"
         except TimeoutError as exc:
-            raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s", provider="chatgpt") from exc
+            raise ProviderError(
+                f"the Codex turn took longer than {self.turn_timeout_s:.0f} s",
+                provider="chatgpt",
+            ) from exc
         finally:
             client.unsubscribe(thread_id)
             if turn_id and not finished and not client.closed:
