@@ -68,7 +68,19 @@ def test_a_good_config_and_a_good_step_still_decode():
 )
 def test_a_row_outside_the_capture_is_refused_by_name(bad, field):
     message = refused(actions(bad))
-    assert field in message and "0..1" in message
+    assert field in message and ("-1..1" if field == "scroll" else "0..1") in message
+
+
+@pytest.mark.parametrize("level, ticks, wheel", [(1.0, 40, -1600), (-1.0, -40, 1600)])
+def test_a_signed_scroll_row_goes_both_ways(level, ticks, wheel):
+    """The scroll field keeps its sign: -1 is one wheel line the other way.
+    Decoded, classified and written out, the two levels differ only in that
+    sign, so a downward step is not read as an upward one."""
+    rows = decode(actions(row(scroll=level)))[1].rows
+    gesture = classify(rows, held=False, scroll_threshold=0.5, scroll_gain=40.0)
+    assert gesture.kind == "scroll" and gesture.ticks == ticks
+    (line,) = Lane(Rect(0, 0, 1280, 800)).lines(gesture)
+    assert line.split()[0] == "scroll" and int(line.split()[4]) == wheel
 
 
 @pytest.mark.parametrize(

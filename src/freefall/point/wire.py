@@ -19,6 +19,9 @@ import msgpack
 PROTOCOL_VERSION = 106
 STATE_WIDTH = ROW_WIDTH = 5  # x, y (0..1 of the capture), left, right, scroll
 ROW_FIELDS = ("x", "y", "left", "right", "scroll")
+# The scroll field is signed: a negative level is one wheel line the other way,
+# which is how the classifier reads it. The rest are 0..1 of the capture.
+ROW_FLOORS = {"scroll": -1.0}
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 STEP_STATUSES = {"none", "complete", "impossible"}
 MAX_ROWS = 64
@@ -140,12 +143,13 @@ def _num(raw: Any, name: str) -> float:
     return float(value)
 
 
-def _level(value: Any, name: str) -> float:
-    """A 0..1 level: a place in the capture, a button level or a scroll level."""
+def _level(value: Any, name: str, low: float = 0.0) -> float:
+    """A level: a place in the capture, a button level or a scroll level. `low`
+    is -1 for the scroll row field, which carries its direction in its sign."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise WireError(f"field {name!r} must be a finite number")
-    if not 0.0 <= float(value) <= 1.0:
-        raise WireError(f"field {name!r} must be 0..1 of the capture, not {value!r}")
+    if not low <= float(value) <= 1.0:
+        raise WireError(f"field {name!r} must be {low:g}..1 of the capture, not {value!r}")
     return float(value)
 
 
@@ -219,7 +223,9 @@ def decode(data: Any) -> tuple[str, Any]:
         for row in rows:
             if not isinstance(row, list) or len(row) != ROW_WIDTH:
                 raise WireError("an action row needs 5 values")
-            parsed.append(tuple(_level(v, name) for v, name in zip(row, ROW_FIELDS, strict=True)))
+            parsed.append(
+                tuple(_level(v, name, ROW_FLOORS.get(name, 0.0)) for v, name in zip(row, ROW_FIELDS, strict=True))
+            )
         status = raw.get("step_status")
         # A non-string status (list, map, ...) is unhashable and would raise
         # TypeError; check the type so every malformed message stays a WireError.
