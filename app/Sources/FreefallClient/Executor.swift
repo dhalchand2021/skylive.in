@@ -485,7 +485,7 @@ public final class Executor {
         case .press(let keys) where keys.count == 1:
             if let out = axPress(keys[0], app: app, planned: planned) { return out }
         case .press(let keys):
-            if let out = axMenuShortcut(keys, app: app, planned: planned) { return out }
+            if let out = axMenuShortcut(keys, held: planHeld, app: app, planned: planned) { return out }
         default:
             break
         }
@@ -715,26 +715,35 @@ public final class Executor {
         return ExecOutcome(ok: true, via: "ax-confirm", postedAt: t, observed: f.summary, planned: planned)
     }
 
-    /// A shortcut that is also a menu item (cmd+shift+n in Chrome is File >
-    /// New Incognito Window): press that item through Accessibility. Apps
-    /// ignore key equivalents posted to a process that is not frontmost, so
-    /// the keys alone would be reported sent and do nothing.
-    func axMenuShortcut(_ keys: [String], app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
-        let modifierNames: Set<String> = ["cmd", "shift", "option", "control"]
-        let mods = Set(keys.filter { modifierNames.contains($0) })
-        let rest = keys.filter { !modifierNames.contains($0) }
-        guard mods.contains("cmd"), rest.count == 1, rest[0].count == 1 else { return nil }
-        let want = rest[0].uppercased()
-        // AXMenuItemCmdModifiers: shift 1, option 2, control 4 (cmd implied).
+    /// The menu item a shortcut names: its key (AXMenuItemCmdChar) and
+    /// AXMenuItemCmdModifiers (shift 1, option 2, control 4; cmd implied).
+    /// Nil unless it is cmd plus one character with nothing already held:
+    /// a modifier held by an earlier `hold` changes the chord, so the keys
+    /// keep the normal path.
+    static func menuShortcut(_ keys: [String], held: HeldState) -> (char: String, modifiers: Int)? {
+        guard held.isEmpty else { return nil }
+        let base = ["rightcmd": "cmd", "rightshift": "shift", "rightoption": "option", "rightcontrol": "control"]
+        let names = keys.map { base[$0] ?? $0 }
+        let mods = Set(names.filter(Keys.isModifier))
+        let rest = names.filter { !Keys.isModifier($0) }
+        guard mods.contains("cmd"), !mods.contains("fn"), rest.count == 1, rest[0].count == 1 else { return nil }
         var mask = 0
         if mods.contains("shift") { mask |= 1 }
         if mods.contains("option") { mask |= 2 }
         if mods.contains("control") { mask |= 4 }
-        guard let bar = app.node(kAXMenuBarAttribute) else { return nil }
+        return (rest[0].uppercased(), mask)
+    }
+
+    /// A shortcut that is also a menu item (cmd+shift+n in Chrome is File >
+    /// New Incognito Window): press that item through Accessibility. Apps
+    /// ignore key equivalents posted to a process that is not frontmost, so
+    /// the keys alone would be reported sent and do nothing.
+    func axMenuShortcut(_ keys: [String], held: HeldState, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
+        guard let want = Self.menuShortcut(keys, held: held), let bar = app.node(kAXMenuBarAttribute) else { return nil }
         let hit = bar.first(maxNodes: 8000) { n in
             n.role == "AXMenuItem" && n.enabled
-                && n.string("AXMenuItemCmdChar")?.uppercased() == want
-                && (n.attr("AXMenuItemCmdModifiers") as? Int) == mask
+                && n.string("AXMenuItemCmdChar")?.uppercased() == want.char
+                && (n.attr("AXMenuItemCmdModifiers") as? Int) == want.modifiers
         }
         let t = clock.now()
         guard let item = hit, item.perform(kAXPressAction) else { return nil }
