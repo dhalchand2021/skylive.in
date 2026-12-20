@@ -292,9 +292,13 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
     What it prints is treated as bytes from another program, not as trusted
     text: it is decoded as UTF-8 with replacement (a CLI that writes a Windows
     code page byte used to raise UnicodeDecodeError out of the caller) and
-    capped at MAX_OUTPUT_BYTES (a CLI that prints without end used to be held
-    whole in memory). None when it could not run, printed more than the cap,
-    or ran past `timeout`."""
+    capped at MAX_OUTPUT_BYTES, counted over stdout and stderr together (a CLI
+    that prints without end used to be held whole in memory). None when it
+    could not run, printed more than the cap, or ran past `timeout`.
+
+    Whichever of those happens, the CLI is stopped before this returns, and it
+    is stopped again if checking what it printed fails (a temp file that cannot
+    be measured): no path leaves a child of ours running."""
     try:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             p = subprocess.Popen(
@@ -307,12 +311,17 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
                 start_new_session=True,
             )
             deadline = time.monotonic() + timeout
-            while p.poll() is None:
-                if _printed(out, err) > MAX_OUTPUT_BYTES or time.monotonic() > deadline:
-                    _stop(p)
-                    return None
-                time.sleep(0.02)
-            if _printed(out, err) > MAX_OUTPUT_BYTES:
+            try:
+                while p.poll() is None:
+                    if _printed(out, err) > MAX_OUTPUT_BYTES or time.monotonic() > deadline:
+                        _stop(p)
+                        return None
+                    time.sleep(0.02)
+                over = _printed(out, err) > MAX_OUTPUT_BYTES
+            except BaseException:
+                _stop(p)
+                raise
+            if over:
                 return None
             out.seek(0)
             err.seek(0)
@@ -328,7 +337,13 @@ def _printed(*files: Any) -> int:
 
 
 def _stop(p: subprocess.Popen) -> None:
-    """Stop the CLI and any child it left behind, and reap it."""
+    """Stop the CLI, and reap it so it is not left a zombie.
+
+    POSIX: the CLI is started in a session of its own, so it leads a process
+    group; the whole group is sent SIGKILL, which reaches the children it
+    started. Windows: `os.killpg` does not exist, so only the CLI itself is
+    killed, and a grandchild it left running is not reached here. Either way
+    the wait below collects the CLI itself."""
     try:
         if hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
             os.killpg(p.pid, signal.SIGKILL)
