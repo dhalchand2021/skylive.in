@@ -25,7 +25,7 @@ public enum EventType {
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
     public static let drawEvent = "draw.event"
-    /// Loopback-only phone pairing controlled by the Mac app.
+    /// LAN-only phone pairing controlled by the Mac app.
     public static let pairingStart = "pairing.start"
     public static let pairingStop = "pairing.stop"
     public static let pairingRevoke = "pairing.revoke"
@@ -96,7 +96,7 @@ public struct PairingDevice: Codable, Equatable, Sendable {
     }
 }
 
-/// Brain -> Mac app: current loopback pairing state. Never carries frames.
+/// Brain -> Mac app: current private-LAN pairing state. Never carries frames.
 public struct PairingUpdated: Codable, Equatable, Sendable {
     public var on: Bool
     public var address: String?

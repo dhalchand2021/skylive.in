@@ -66,6 +66,11 @@ on one side and not here fails the tests.
   names. A paired device can read text status and submit a request; it cannot
   answer confirmations (answered on the Mac only) or change modes, and Esc twice
   on the Mac stops everything and turns phone access off.
+- Phone pairing platform support: the Python brain service runs wherever the
+  brain runs (macOS, Linux and Windows). The macOS app provides the Settings UI
+  to start/stop pairing and revoke devices; the Windows and Linux Rust clients
+  carry the shared protocol models for these events but do not expose a phone
+  pairing UI yet. Paired phones use their own browser.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
 

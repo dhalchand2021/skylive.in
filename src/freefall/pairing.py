@@ -9,6 +9,10 @@ stored only as a hash, and revoking it refuses the next request at once.
 Requests are checked for the expected Host and same-origin POSTs, rate
 limited per device, and pairing attempts back off per IP. The mobile page is
 self-contained and text-only.
+
+Platform support: the Python service runs wherever the brain runs (macOS,
+Linux and Windows). The macOS app provides the Settings UI; the Windows and
+Linux Rust clients do not expose a phone pairing UI yet.
 """
 
 from __future__ import annotations
@@ -270,7 +274,11 @@ class PairingService:
 
     @property
     def info(self) -> dict[str, Any] | None:
-        """The current pair URL info (token in fragment), or None when stopped."""
+        """The current pair URL info (token in fragment), or None when stopped.
+
+        expires_in counts down from the one-time token's expiry and is 0 once
+        the token is used or expired; new_pairing starts a fresh 600 s token.
+        """
         if not self._info:
             return None
         remaining = max(0, math.ceil(self._token_exp - self.now())) if self._token_hash else 0
