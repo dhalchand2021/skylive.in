@@ -12,7 +12,7 @@ the profile folder (`data_dir/catalog/<vendor>.json`) with its fetch date for
 date is shown.
 
 `tested_models.json` (committed next to this file) lists the models that
-passed the Freefall benchmark (item 395); they are marked "tested with
+passed the Freefall benchmark; they are marked "tested with
 Freefall".
 """
 
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -62,7 +63,7 @@ class Catalog:
     vendor: str
     models: list[Model]
     fetched_at: float  # epoch seconds
-    source: str  # "network" | "cache" | "stale cache (network failed: ...)"
+    source: str  # network, cache or stale cache, plus any fetch or write failure
 
     @property
     def date(self) -> str:
@@ -188,7 +189,11 @@ _VISION_HINTS = (
 )
 
 
-def _capability(entry: dict[str, Any], keys: tuple[str, ...], modalities: tuple[str, ...]) -> bool | None:
+def _explicit_capability(entry: dict[str, Any], keys: tuple[str, ...]) -> bool | None:
+    """An explicit boolean capability flag, top-level or under `capabilities`.
+
+    An explicit False is an override: it wins over anything inferred from
+    modalities, supported parameters, tags or the model name."""
     for key in keys:
         if isinstance(entry.get(key), bool):
             return bool(entry[key])
@@ -197,6 +202,10 @@ def _capability(entry: dict[str, Any], keys: tuple[str, ...], modalities: tuple[
         for key in keys:
             if isinstance(caps.get(key), bool):
                 return bool(caps[key])
+    return None
+
+
+def _input_modality(entry: dict[str, Any], modalities: tuple[str, ...]) -> bool | None:
     arch = entry.get("architecture") or {}
     inputs = arch.get("input_modalities") if isinstance(arch, dict) else None
     if isinstance(inputs, list):
@@ -216,10 +225,13 @@ def _omniroute(entry: dict[str, Any]) -> Model | None:
     low = model_id.lower()
     if any(t in low for t in ("embedding", "whisper", "tts", "imagen", "veo", "rerank")):
         return None
-    vision = _capability(entry, ("vision", "supports_vision", "input_image", "image"), ("image", "vision"))
-    tools = _capability(
-        entry, ("tools", "tool_use", "supports_tools", "function_calling", "tool-use"), ("tool", "tools")
-    )
+    vision = _explicit_capability(entry, ("vision", "supports_vision", "input_image", "image"))
+    if vision is None:
+        vision = _input_modality(entry, ("image", "vision"))
+    # Tools are not an input modality: never infer them from input formats,
+    # or a text+image model advertising `tools` in supported_parameters
+    # would be dropped before that list is ever consulted.
+    tools = _explicit_capability(entry, ("tools", "tool_use", "supports_tools", "function_calling", "tool-use"))
     if vision is None:
         vision = any(t in low for t in _VISION_HINTS)
     if tools is None:
@@ -270,11 +282,12 @@ def parse(vendor: str, body: Any) -> list[Model]:
 # ------------------------------------------------------------------- tested
 def tested_ids(vendor: str, path: Path | None = None) -> set[str]:
     try:
-        data = json.loads((path or TESTED_FILE).read_text())
+        data = json.loads((path or TESTED_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return set()
-    ids = (data.get("models") or {}).get(vendor) if isinstance(data, dict) else None
-    return {str(i) for i in ids} if isinstance(ids, list) else set()
+    models = data.get("models") if isinstance(data, dict) else None
+    ids = models.get(vendor) if isinstance(models, dict) else None
+    return {i for i in ids if isinstance(i, str)} if isinstance(ids, list) else set()
 
 
 # -------------------------------------------------------------------- fetch
@@ -348,21 +361,57 @@ def cache_path(cfg: Config, vendor: str) -> Path:
     return Path(cfg.data_dir).expanduser() / "catalog" / f"{vendor}.json"
 
 
+def _valid_cached_model(row: Any) -> bool:
+    # A string such as "false" would pass the capability filters by truthiness.
+    return (
+        isinstance(row, dict)
+        and isinstance(row.get("id"), str)
+        and bool(row["id"].strip())
+        and isinstance(row.get("name"), str)
+        and isinstance(row.get("vision"), bool)
+        and isinstance(row.get("tools"), bool)
+        and type(row.get("context")) is int
+        and row["context"] >= 0
+    )
+
+
 def _read_cache(path: Path) -> tuple[float, list[Model]] | None:
     try:
         data = json.loads(path.read_text())
+        if not isinstance(data["models"], list) or not all(_valid_cached_model(row) for row in data["models"]):
+            return None
         models = [Model(**{k: m[k] for k in ("id", "name", "vision", "tools", "context")}) for m in data["models"]]
         return float(data["fetched_at"]), models
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
+def _replace_cache(src: str, path: Path) -> None:
+    # On Windows another refresh can briefly hold the destination open.
+    # Retry only the rename, never the download.
+    for delay in (0.001, 0.004, 0.016, 0.032):
+        try:
+            os.replace(src, path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(delay)
+    os.replace(src, path)
+
+
 def _write_cache(path: Path, fetched_at: float, models: list[Model]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
     rows = [{k: v for k, v in asdict(m).items() if k != "tested"} for m in models]
-    tmp.write_text(json.dumps({"fetched_at": fetched_at, "models": rows}))
-    os.replace(tmp, path)
+    # Concurrent refreshes need separate files. Close before replacing on Windows.
+    tmp = tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False)
+    try:
+        with tmp:
+            json.dump({"fetched_at": fetched_at, "models": rows}, tmp)
+        _replace_cache(tmp.name, path)
+    except OSError:
+        Path(tmp.name).unlink(missing_ok=True)
+        raise
 
 
 def load(
@@ -393,8 +442,11 @@ def load(
                 ) from None
             cat = Catalog(vendor, cached[1], cached[0], f"stale cache (network failed: {reason})")
         else:
-            _write_cache(path, t, models)
             cat = Catalog(vendor, models, t, "network")
+            try:
+                _write_cache(path, t, models)
+            except OSError:
+                cat.source = "network (cache write failed)"
     tested = tested_ids(vendor, tested_path)
     for m in cat.models:
         m.tested = m.id in tested
