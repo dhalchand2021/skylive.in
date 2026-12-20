@@ -2060,7 +2060,8 @@ class Brain:
         # changed frame: a turn that only repeats the same open line must
         # still trip the guard instead of looping until the user stops it.
         if (
-            acts == self._prev_actions
+            acts
+            and acts == self._prev_actions
             and self._opened is not None
             and all(a.strip().lower().startswith("open ") for a in acts)
         ):
