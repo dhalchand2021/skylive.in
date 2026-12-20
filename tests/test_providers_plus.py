@@ -458,11 +458,13 @@ def test_doctor_lists_the_vercel_key_by_name_only(monkeypatch, capsys):
     monkeypatch.setattr(cli, "pointer_check", lambda cfg: ("off", None))
     monkeypatch.setattr(cli, "voice_check", lambda cfg: ("fake", None))
     monkeypatch.setattr(cli, "chatgpt_plan_check", lambda cfg: ("none", None))
+    monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])  # no real CLI runs
     monkeypatch.setattr(cli, "load_config", lambda *a, **k: Config(provider="vercel:openai/gpt-6-luna"))
     assert main(["doctor"]) == 0
     out = capsys.readouterr().out
     assert "vercel" in out and "found in $AI_GATEWAY_API_KEY" in out and KEY not in out
-    assert "Its key AI_GATEWAY_API_KEY is available here" in out
+    # doctor wraps its free text to the terminal (80 columns under pytest).
+    assert "Its key AI_GATEWAY_API_KEY is available here" in " ".join(out.split())
 
 
 def test_vercel_key_shape_is_redacted():
@@ -474,6 +476,61 @@ def test_vercel_key_shape_is_redacted():
 def test_cache_dates_are_utc():
     cat = catalog.Catalog("openrouter", [], 0.0, "cache")
     assert cat.date == "1970-01-01 00:00 UTC"
+
+
+# ---- reasoning_effort (public #623 by jjakemaness) ----
+
+
+def test_reasoning_effort_is_off_unless_configured():
+    for spec in ("openai-compatible:m", "lmstudio:m", "vllm:m"):
+        body = get_provider(spec, Config()).payload([Message("user", "hi")], [], 10)
+        assert "reasoning_effort" not in body, spec
+
+
+def test_reasoning_effort_reaches_openai_compatible_servers():
+    cfg = Config(reasoning_effort=" none ")
+    for spec in ("openai-compatible:Qwen3.8-Flash-Next-MLX-4bit", "lmstudio:m", "vllm:m"):
+        body = get_provider(spec, cfg).payload([Message("user", "hi")], [], 10)
+        assert body["reasoning_effort"] == "none" and "think" not in body, spec
+
+
+def test_reasoning_effort_is_never_sent_to_hosted_routers():
+    cfg = Config(reasoning_effort="high")
+    for spec in ("openrouter:qwen/qwen3-vl-8b", "deepseek:deepseek-flash", "vercel:openai/gpt-5"):
+        p = get_provider(spec, cfg)
+        body = (
+            p.request([Message("user", "hi")], [], [], 10)
+            if hasattr(p, "request")
+            else p.payload([Message("user", "hi")], [], 10)
+        )
+        assert "reasoning_effort" not in body, spec
+
+
+def test_ollama_thinking_off_wins_over_reasoning_effort():
+    body = get_provider("ollama:qwen3-vl:8b", Config(reasoning_effort="high")).payload([Message("user", "hi")], [], 10)
+    assert body["reasoning_effort"] == "none" and body["think"] is False
+    # With thinking kept on, the configured effort goes out.
+    cfg = Config(reasoning_effort="low", ollama={"think": True})
+    body = get_provider("ollama:qwen3-vl:8b", cfg).payload([Message("user", "hi")], [], 10)
+    assert body["reasoning_effort"] == "low" and "think" not in body
+
+
+def test_a_cloned_repo_config_cannot_set_reasoning_effort(tmp_path, monkeypatch, capsys):
+    import freefall.config as config
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "none.toml", config.CWD_CONFIG])
+    monkeypatch.chdir(repo)
+    monkeypatch.delenv("FREEFALL_REASONING_EFFORT", raising=False)
+    (repo / "freefall.toml").write_text('reasoning_effort = "high"\nmax_turns = 7\n', encoding="utf-8")
+    cfg = config.load_config()
+    assert cfg.reasoning_effort == "" and cfg.max_turns == 7
+    assert "reasoning_effort" in capsys.readouterr().err
+    # The user's own config (or --config) and the real environment still set it.
+    assert config.load_config(repo / "freefall.toml").reasoning_effort == "high"
+    monkeypatch.setenv("FREEFALL_REASONING_EFFORT", "none")
+    assert config.load_config().reasoning_effort == "none"
 
 
 # ------------------------------------------------- Groq, OmniRoute, Gemini catalog
@@ -592,3 +649,96 @@ def test_groq_and_omniroute_catalogs_need_their_keys(offline, monkeypatch, tmp_p
         catalog.load("groq", Config(data_dir=str(tmp_path / "g")))
     with pytest.raises(catalog.CatalogError, match="OMNIROUTE_API_KEY"):
         catalog.load("omniroute", Config(data_dir=str(tmp_path / "o")))
+
+
+def test_omniroute_text_image_model_with_tools_parameter_is_kept():
+    # Regression: tools must not be inferred from input modalities, or a
+    # text+image model advertising `tools` is dropped before
+    # supported_parameters is consulted.
+    body = {
+        "data": [
+            {
+                "id": "acme/multimodal-tools",
+                "architecture": {"input_modalities": ["text", "image"]},
+                "supported_parameters": ["temperature", "tools"],
+            },
+            {
+                "id": "acme/text-only",
+                "architecture": {"input_modalities": ["text"]},
+                "supported_parameters": ["temperature"],
+            },
+        ]
+    }
+    models = {m.id: m for m in catalog.parse("omniroute", body)}
+    assert models["acme/multimodal-tools"].vision is True
+    assert models["acme/multimodal-tools"].tools is True
+    assert models["acme/multimodal-tools"].drives_freefall()
+    assert models["acme/text-only"].vision is False
+    assert models["acme/text-only"].tools is False
+
+
+def test_omniroute_explicit_false_capability_overrides_inference():
+    # An explicit false wins over modalities, supported_parameters and
+    # name hints that would otherwise infer the capability.
+    body = {
+        "data": [
+            {
+                "id": "openai/gpt-4o",
+                "vision": False,
+                "architecture": {"input_modalities": ["text", "image"]},
+                "supported_parameters": ["tools"],
+            },
+            {
+                "id": "acme/vision-model",
+                "capabilities": {"tools": False},
+                "architecture": {"input_modalities": ["text", "image"]},
+                "supported_parameters": ["tools"],
+            },
+        ]
+    }
+    models = {m.id: m for m in catalog.parse("omniroute", body)}
+    assert models["openai/gpt-4o"].vision is False
+    assert models["openai/gpt-4o"].tools is True
+    assert models["acme/vision-model"].vision is True
+    assert models["acme/vision-model"].tools is False
+
+
+def test_gemini_catalog_follows_next_page_token(offline, server, monkeypatch, tmp_path):
+    key = "AIza" + "test0000" * 5
+    monkeypatch.setenv("GEMINI_API_KEY", key)
+    monkeypatch.setenv("FREEFALL_GEMINI_BASE_URL", server.url + "/v1beta")
+    page1 = {
+        "models": [
+            {
+                "name": "models/gemini-3.1-flash-lite",
+                "supportedGenerationMethods": ["generateContent"],
+            }
+        ],
+        "nextPageToken": "page-2/token",
+    }
+    page2 = {
+        "models": [
+            {
+                "name": "models/gemini-3.5-flash-lite",
+                "supportedGenerationMethods": ["generateContent"],
+            },
+            {
+                "name": "models/gemini-embedding-001",
+                "supportedGenerationMethods": ["embedContent"],
+            },
+        ]
+    }
+    server.routes[("GET", "/v1beta/models?pageSize=1000")] = lambda _: (
+        200,
+        "application/json",
+        json.dumps(page1).encode(),
+    )
+    server.routes[("GET", "/v1beta/models?pageSize=1000&pageToken=page-2%2Ftoken")] = lambda _: (
+        200,
+        "application/json",
+        json.dumps(page2).encode(),
+    )
+    cat = catalog.load("gemini", Config(data_dir=str(tmp_path)))
+    assert [m.id for m in cat.models] == ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
+    assert len(server.requests) == 2
+    assert offline == []
