@@ -76,6 +76,101 @@ def test_control_port_offloads_file_io_and_cleans_up_on_write_error(monkeypatch,
     asyncio.run(run())
 
 
+def test_windows_control_aexit_closes_listener_on_error_and_cancellation(monkeypatch, tmp_path):
+    import threading
+
+    async def run():
+        class StubServer:
+            def __init__(self):
+                self.closed = 0
+                self.waited = 0
+
+            def close(self):
+                self.closed += 1
+
+            async def wait_closed(self):
+                self.waited += 1
+
+        # 1. PermissionError from unlink still closes and awaits wait_closed.
+        srv = StubServer()
+        ctrl = server._WindowsControl(srv, tmp_path / "perm.json")
+        orig_unlink = server.Path.unlink
+
+        def deny_unlink(self, missing_ok=False):
+            if self.name == "perm.json":
+                raise PermissionError("locked")
+            return orig_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(server.Path, "unlink", deny_unlink)
+        with pytest.raises(PermissionError, match="locked"):
+            await ctrl.__aexit__(None, None, None)
+        assert srv.closed == 1 and srv.waited == 1
+
+        # 2. Cancellation while unlink is running still closes and awaits wait_closed.
+        started = threading.Event()
+        release = threading.Event()
+
+        def blocking_unlink(self, missing_ok=False):
+            if self.name == "cancel.json":
+                started.set()
+                release.wait(2)
+                return None
+            return orig_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(server.Path, "unlink", blocking_unlink)
+        srv2 = StubServer()
+        ctrl2 = server._WindowsControl(srv2, tmp_path / "cancel.json")
+        task = asyncio.create_task(ctrl2.__aexit__(None, None, None))
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert srv2.closed == 1 and srv2.waited == 1
+
+    asyncio.run(run())
+
+
+def test_start_windows_control_cancellation_cleans_published_file_and_keeps_existing_on_error(monkeypatch, tmp_path):
+    import threading
+
+    async def run():
+        # 1. Cancelled right before os.replace succeeds: waits for writer, removes published file.
+        at_replace = threading.Event()
+        release = threading.Event()
+        real_replace = server.os.replace
+
+        def gated_replace(src, dst):
+            at_replace.set()
+            release.wait(2)
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(server.os, "replace", gated_replace)
+        path = tmp_path / "cancel-start.json"
+        task = asyncio.create_task(server._start_windows_control(server.Hub(Config()), path))
+        assert await asyncio.to_thread(at_replace.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0.02)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not path.exists()
+
+        # 2. Replace failure leaves any pre-existing file untouched.
+        existing = tmp_path / "existing.json"
+        existing.write_text('{"keep": true}', encoding="utf-8")
+
+        def fail_replace(_src, _dst):
+            raise OSError("replace failed")
+
+        monkeypatch.setattr(server.os, "replace", fail_replace)
+        with pytest.raises(OSError, match="replace failed"):
+            await server._start_windows_control(server.Hub(Config()), existing)
+        assert existing.read_text(encoding="utf-8") == '{"keep": true}'
+
+    asyncio.run(run())
+
+
 def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):
     async def run():
         async def handler(reader, writer):

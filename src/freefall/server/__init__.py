@@ -236,9 +236,11 @@ class _WindowsControl:
         return self
 
     async def __aexit__(self, *exc):
-        await asyncio.to_thread(self.path.unlink, missing_ok=True)
         self.server.close()
-        await self.server.wait_closed()
+        try:
+            await asyncio.to_thread(self.path.unlink, missing_ok=True)
+        finally:
+            await self.server.wait_closed()
         return False
 
 
@@ -261,9 +263,19 @@ async def _start_windows_control(hub, path):
     server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
     path = Path(path)
     payload = json.dumps({"port": server.sockets[0].getsockname()[1], "token": token})
+    writer = asyncio.create_task(asyncio.to_thread(_write_windows_control, path, payload))
     try:
-        await asyncio.to_thread(_write_windows_control, path, payload)
+        await asyncio.shield(writer)
     except BaseException:
+        # Wait for the writer thread to finish so a cancelled publish cannot
+        # leave a fresh endpoint file behind for the closed listener.
+        while not writer.done():
+            try:
+                await asyncio.shield(writer)
+            except BaseException:
+                pass
+        if writer.exception() is None:
+            await asyncio.to_thread(path.unlink, missing_ok=True)
         server.close()
         await server.wait_closed()
         raise
