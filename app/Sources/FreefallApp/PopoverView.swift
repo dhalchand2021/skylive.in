@@ -158,25 +158,25 @@ struct PopoverView: View {
         }
     }
 
-    private var microphoneActive: Bool { state.listening || (state.minimalView && state.live) }
+    private var microphoneAction: String {
+        if state.live { return state.liveMicMuted ? "Resume Live microphone" : "Mute Live microphone" }
+        return state.listening ? "Send and close microphone" : "Click to record, click again to send"
+    }
 
     var askField: some View {
         HStack(spacing: 8) {
-            Button {
-                if state.minimalView && state.live { state.setLive(false) }
-                else { state.toggleListening() }
-            } label: {
+            Button(action: state.toggleListening) {
                 ZStack {
-                    Circle().fill(microphoneActive ? P.canopy : Color.clear)
-                    Circle().stroke(microphoneActive ? Color.clear : P.canopy, lineWidth: 1.2)
+                    Circle().fill(state.microphoneOpen ? P.canopy : Color.clear)
+                    Circle().stroke(state.microphoneOpen ? Color.clear : P.canopy, lineWidth: 1.2)
                     Image(systemName: "mic.fill").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(microphoneActive ? .white : P.canopy)
+                        .foregroundStyle(state.microphoneOpen ? .white : P.canopy)
                 }
                 .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(microphoneActive ? "Stop listening" : "Talk")
-            .help(state.minimalView && state.live ? "Stop Live listening" : "Press \(state.companion.talk.display) to start or stop listening")
+            .accessibilityLabel(microphoneAction)
+            .help(microphoneAction)
             TextField("Ask Freefall to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
@@ -193,17 +193,23 @@ struct PopoverView: View {
 
     /// The talk shortcut, in words, right under the field (users asked for a
     /// shortcut that already existed), plus the instant commands.
+    private var talkHintAction: String {
+        if state.live { return state.liveMicMuted ? "to unmute" : "to mute" }
+        guard state.companion.continuousListening else { return "to talk" }
+        return state.listening ? "to stop listening" : "to start listening"
+    }
+
     var talkHint: some View {
         HStack(spacing: 6) {
-            Text("Press").font(T.caption).foregroundStyle(P.ink2)
+            Text(state.live || state.companion.continuousListening ? "Press" : "Hold").font(T.caption).foregroundStyle(P.ink2)
             Keycap(text: state.companion.talk.display)
-            Text(state.listening ? "to stop listening" : "to start listening").font(T.caption).foregroundStyle(P.ink2)
+            Text(talkHintAction).font(T.caption).foregroundStyle(P.ink2)
             Spacer(minLength: 4)
             Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
                 .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Press \(state.companion.talk.words) to start or stop listening")
+        .accessibilityLabel(state.talkHint(state.companion.talk.words))
     }
 
     /// Under the talk hint: the shortcut was changed for this Mac, or the
@@ -239,7 +245,7 @@ struct PopoverView: View {
             Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.liveDetail ?? (state.live ? "Listening and watching" : "Talk while it watches and acts"))
+                Text(state.liveMicMuted ? "Microphone muted, still watching" : (state.liveDetail ?? (state.live ? "Listening and watching" : "Talk while it watches and acts")))
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()

@@ -84,7 +84,7 @@ Steps for you, in the Freefall window that opens:
 1. Pick a model and paste its key, or pick **Demo** (no key) or **Local** (Ollama on this Mac).
 2. Read what is sent and to whom, and accept.
 3. Turn on **Freefall** under System Settings > Privacy & Security > Screen & System Audio Recording, then Accessibility (on macOS 27.3 and later this page is called System & App Protection Override), then Microphone. After Screen Recording, choose **Quit & Reopen**.
-4. Press the talk shortcut (⌃Space by default) to start listening. Pause for 1.5 seconds by default to send each request. Press the shortcut again to finish, or click the menu bar icon and type.
+4. Hold the talk shortcut (⌃Space by default) and release to send, or click the menu bar icon and type.
 
 Then the agent checks what Freefall.app itself is missing:
 
@@ -147,7 +147,7 @@ flowchart LR
   </picture>
 </p>
 
-- **Native macOS app.** A desktop app with a listening toggle (⌃Space by default), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
+- **Native macOS app.** A desktop app with push-to-talk (⌃Space by default), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
 - **Spoken replies, off by default.** Answers are written on screen. Turn on Speak replies (Settings > Voice) and every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. The talk shortcut (⌃Space by default) or Esc stops it at once.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **The best model by default.** On first launch Freefall picks the best working model from the public benchmark ([BENCHMARKS.md](BENCHMARKS.md)), one that passed every safety check, and keeps that pick. A model you choose always wins.
@@ -243,6 +243,8 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
 - **Providers.** In the Mac app, choose **Settings > Voice > Live > Live provider**. Automatic uses OpenAI Realtime when the app starts its own brain and only the OpenAI key is saved among the two Live providers. Otherwise it uses Gemini Live. For the CLI, set `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
+The mic button or talk shortcut mutes and resumes Live audio. Screen sharing and tasks continue while muted. Turn Live off to end the session.
+
 Turn it on with **Live** in the app's command window, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. The headless client sends no microphone audio: Live sees the screen but does not hear you, so it is for tests and benchmarks, and its optional overlay never shows Listening. To talk to Live, use the app. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`. It reports the runs, success rate, and median and p95 latencies. For the first action it also splits the time into capture to model response, model response to input posted, and posted to result back. Add `--clients headless,overlay` to run the same requests with the companion overlay the app shows. Every run, failures included, goes to `results.json`.
 
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
@@ -281,7 +283,9 @@ For a gateway that supports the OpenAI Responses API, go to **Configure manually
 
 For a command box with just the microphone and text field, enable **Settings > Appearance > Minimal View**. Right-click the menu-bar icon and choose **Settings**, or press **⌘,** while Freefall is focused, to change it back.
 
-**Press ⌃Space** (Control and Space) from any app to start listening. Pause to send a request. Adjust **Settings > Voice > Listening > Pause before sending** from 0.5 to 10 seconds (default 1.5 seconds). The microphone stays open while Freefall works, so you can keep asking. Follow-ups run in order. Replies appear on screen while the mic is open to prevent echo. Press the shortcut again to send any remaining speech and stop listening. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the command window. Click **Change** in **Settings > Voice > Listening** or **Settings > Shortcuts** to choose a function key or a combination with Control, Option or Command. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
+**Hold ⌃Space** (Control and Space) from any app to talk. Release to send and close the microphone. Running and queued tasks continue. Click the microphone button once to record and again to send.
+
+For hands-free follow-ups, enable **Settings > Voice > Listening > Keep microphone open**. Press the shortcut once to start. Each pause sends a request, so nearby speech may also be sent. Adjust **Settings > Voice > Listening > Pause before sending** from 0.5 to 10 seconds (default 1.5 seconds). The microphone stays open while Freefall works, so you can keep asking. Follow-ups run in order. Replies appear on screen while the mic is open to prevent echo. Press the shortcut again to send any remaining speech and stop listening. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the command window. Click **Change** in **Settings > Voice > Listening** or **Settings > Shortcuts** to choose a function key or a combination with Control, Option or Command. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
 If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/freefall/config.toml`:
 
@@ -299,7 +303,7 @@ The on-device Canary model uses this setting for English (`en`), French (`fr`), 
 |---|---|
 | Screen Recording | frames for the model |
 | Accessibility | pressing buttons, focusing fields and inserting text; posting input; noticing when you touch the mouse or keyboard |
-| Microphone | open between presses of the talk shortcut (⌃Space by default) or while Live is on |
+| Microphone | while holding the shortcut, recording with the mic button, using continuous listening or while Live is unmuted |
 | Input Monitoring | only if macOS refuses the listen-only input tap without it |
 
 If screen capture cannot start, the overlay says why. Check Screen Recording for Freefall under System Settings > Privacy & Security; after granting it, quit and reopen Freefall, since macOS applies the permission only to a new launch. In Private mode, select an app and keep its window visible on the current desktop, then reconnect. Private mode never falls back to sharing your whole display.
@@ -486,7 +490,7 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 | next tab, previous tab | `press control+tab`, `press control+shift+tab` |
 | zoom in, zoom out | `press cmd+=`, `press cmd+-` |
 | press cmd+t, press return | `press ...` |
-| click, double click, right click | at the pointer when you press the talk shortcut again (⌃Space by default) |
+| click, double click, right click | at the pointer when you release the shortcut or a continuous clip ends |
 | type hello, type "see you at 5, ok" | `type "..."` (quote text that reads like a task) |
 | open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name |
 | open example.com, open github.com/trending | The Mac app adds `https://` to a bare domain with a real top-level domain and opens it in the default browser. One spoken full stop is dropped ("Open Amazon.com."); an app name such as "Open Notes." still opens the app. Private mode requires the shared browser. |
@@ -508,7 +512,7 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 | What | Whole screen (default) | Private mode (one app) |
 |---|---|---|
 | Screen frames | Every window on the display you use | That app's windows only, the rest black |
-| Voice | Between presses of the talk shortcut (⌃Space by default), or always while Live is on | Same |
+| Voice | While holding the shortcut, recording with the mic button, using continuous listening, or while Live is unmuted | Same |
 | Accessibility text | The app being acted on; never password fields | That app only; never password fields |
 
 | Who gets it | What | How often |
@@ -549,7 +553,7 @@ ollama = "http://127.0.0.1:12345/v1"
 
 Replace the example URL with your gateway URL; for a gateway on another host, use HTTPS. The key goes only to that address, and `openai-compatible:<model>` keeps its own `OPENAI_COMPATIBLE_API_KEY`. To read the key from another variable, name it under `[keys]`, for example `ollama = "OPENAI_COMPATIBLE_API_KEY"`. The brain Freefall.app starts gets only the keys saved in the app, which has no Ollama key field yet: use a brain you start yourself and turn off "Start the brain automatically" in Settings > Brain.
 
-**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice between presses of the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
+**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while recording or using unmuted Live, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
 
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Esc twice stops everything in every mode.
 

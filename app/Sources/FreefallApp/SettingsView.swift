@@ -366,7 +366,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder var talkShortcut: some View {
-        LabeledContent("Toggle listening") {
+        LabeledContent(state.companion.continuousListening ? "Toggle listening" : "Push to talk (hold)") {
             ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
                              clearable: false) { s in
                 if let s { state.companion.talk = s }
@@ -415,11 +415,17 @@ struct SettingsView: View {
         Form {
             Section(header: firstHeader("Listening")) {
                 talkShortcut
-                Stepper(value: $state.companion.pauseSeconds, in: CompanionSettings.pauseRange, step: 0.5) {
-                    LabeledContent("Pause before sending", value: String(format: "%.1f s", state.companion.pauseSeconds))
+                Toggle("Keep microphone open", isOn: $state.companion.continuousListening)
+                if state.companion.continuousListening {
+                    Stepper(value: $state.companion.pauseSeconds, in: CompanionSettings.pauseRange, step: 0.5) {
+                        LabeledContent("Pause before sending", value: String(format: "%.1f s", state.companion.pauseSeconds))
+                    }
+                    Text("Press once to listen. Each pause sends a request, including nearby speech. Press again to send and close the mic. Tasks continue.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                } else {
+                    Text("Hold the shortcut to talk. Release to send and close the mic. Tasks continue.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                 }
-                Text("Press the shortcut once to start listening. Pause after each request to send it, or press again to send immediately and stop listening. Increase the pause if Freefall cuts you off.")
-                    .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Live")) {
                 Picker("Live provider", selection: Binding(get: { state.liveChoice ?? "" },
