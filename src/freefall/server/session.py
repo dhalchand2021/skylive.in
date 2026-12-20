@@ -258,12 +258,12 @@ class Session:
         # Tasks whose last run ended on a question to the user (public #1164):
         # MCP reports them as needing input, not completed.
         self.asked = set()
+        self.state = {}
+        self.state_t = 0.0  # monotonic time of the last client.state
         # How each finished task's run ended ("asked", "done", "timeout",
         # "max_turns", "error", ...), reported as `outcome_reason`. In memory on
         # purpose: a session's task ids do not outlive it.
         self.outcomes: dict[int, str] = {}
-        self.state = {}
-        self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
@@ -829,6 +829,9 @@ class Session:
             # "user": typed, spoken or re-activated in the app. The app's
             # memory keeps only these, never a task the model added.
             origin="user" if t.id in self.user_tasks else "model",
+            # Why the last run ended, when it named a reason. The app's own
+            # frame drops it (publish_tasks); MCP keeps it beside `outcome`.
+            **({"outcome_reason": reason} if (reason := self.outcomes.get(t.id)) is not None else {}),
         )
 
     def describe_mcp(self, t):
@@ -837,11 +840,7 @@ class Session:
         "needs_input" when its last run ended on a question to the user (a
         say line, public #1164): the caller should bring the question back,
         not read the task as done. "completed", "stopped", and None while it
-        is active or queued. state, notes and task_id are unchanged.
-
-        The run's own status is the separate `outcome_reason` ("asked", "done",
-        "timeout", "max_turns", "error", ...), so a finer reason never changes
-        what a caller already reads from `outcome`."""
+        is active or queued. state, notes and task_id are unchanged."""
         d = self.describe(t)
         if d["state"] == "stopped":
             d["outcome"] = "stopped"
@@ -849,8 +848,6 @@ class Session:
             d["outcome"] = "needs_input" if t.id in self.asked else "completed"
         else:
             d["outcome"] = None
-        if d["outcome"] is not None and (reason := self.outcomes.get(t.id)) is not None:
-            d["outcome_reason"] = reason
         return d
 
     async def publish_tasks(self, completed=None, candidate=None):
@@ -869,7 +866,7 @@ class Session:
                 routine = t.id == completed and candidate is not None
                 if not routine and self._published_tasks.get(t.id) == version:
                     continue
-                data = self.describe(t)
+                data = {k: v for k, v in self.describe(t).items() if k != "outcome_reason"}
                 if routine and data["state"] == "done":
                     # Always sent, even when "done" already went out without it.
                     data["routine"] = candidate.payload()
