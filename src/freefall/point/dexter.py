@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 from PIL import Image, ImageDraw
 
 from ..capture.gate import as_rgb
+from ..config import ws_proxy
 
 from . import wire
 from .gestures import Lane, classify, presses_twice, to_px
