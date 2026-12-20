@@ -228,6 +228,29 @@ def test_a_gate_target_no_job_runs_is_reported(gate, tmp_path):
     assert gate.uncovered_gate_targets(root) == ["Makefile: ci-tests is part of make ci but no workflow job runs it"]
 
 
+def test_a_target_only_printed_by_a_script_is_not_covered(gate, tmp_path):
+    """`echo "make ci-lint"` names the target and runs nothing: a make call is a
+    command, not a word inside one."""
+    root = gate_tree(tmp_path, MAKEFILE, "      - run: echo make ci-lint is not run here\n")
+    assert gate.uncovered_gate_targets(root) == [
+        "Makefile: ci-lint is part of make ci but no workflow job runs it",
+        "Makefile: ci-tests is part of make ci but no workflow job runs it",
+    ]
+
+
+def test_a_target_a_scheduled_workflow_runs_is_not_covered(gate, tmp_path):
+    """Coverage is what a pull request is checked by. A job that only runs on a
+    schedule does not check the pull request that changes the file."""
+    root = gate_tree(tmp_path, MAKEFILE, "      - run: make ci\n")
+    path = root / ".github" / "workflows" / "ci.yml"
+    path.write_text(path.read_text().replace("  pull_request:\n", '  schedule:\n    - cron: "0 4 * * 1"\n'))
+
+    assert gate.uncovered_gate_targets(root) == [
+        "Makefile: ci-lint is part of make ci but no workflow job runs it",
+        "Makefile: ci-tests is part of make ci but no workflow job runs it",
+    ]
+
+
 def test_a_prerequisite_of_a_target_a_job_runs_is_covered(gate, tmp_path):
     makefile = "ci: ci-lint\nci-lint: ci-style\nci-style:\n\truff check .\n"
     root = gate_tree(tmp_path, makefile, "      - run: make ci-lint\n")

@@ -179,7 +179,9 @@ def workflow_problems(path: Path) -> list[str]:
 # The Makefile's prerequisites say what each target stands for (ci-lint runs
 # ci-style and ci-types); the workflows say what runs there.
 MAKE_TARGET = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:(?!=)")
-MAKE_CALL = re.compile(r"(?:^|[\s;&|(])(?:\$\(MAKE\)|\bmake\b)([^\n]*)")
+# A make call is a command, not a word: `echo "make ci-lint"` prints the name and
+# runs nothing, so only a command start or a shell separator introduces one.
+MAKE_CALL = re.compile(r"(?:^|&&|\|\||;|\|)\s*(?:\$\(MAKE\)|\bmake\b)([^\n]*)")
 MAKE_WORD = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 RUN_STEP = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*)$")
 
@@ -223,12 +225,40 @@ def _run_commands(text: str) -> list[str]:
     return commands
 
 
+def workflow_triggers(text: str) -> set[str]:
+    """The events a workflow runs on, from its `on:` block."""
+    triggers: set[str] = set()
+    in_on = False
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if re.match(r"^on:", line):
+            rest = line.split(":", 1)[1].split("#", 1)[0].strip()
+            triggers.update(w.strip("'\"[] ") for w in rest.split(",") if w.strip("'\"[] "))
+            in_on = True
+            continue
+        if in_on:
+            if not line.startswith((" ", "\t")):  # the next top-level key ends the block
+                in_on = False
+                continue
+            m = re.match(r"^\s+([\w-]+):", line)
+            if m:
+                triggers.add(m.group(1))
+    return triggers
+
+
 def workflow_make_targets(root: Path | None = None) -> set[str]:
-    """Every make target the workflows run. A comment that says `make ci` runs nothing."""
+    """Every make target a pull-request workflow runs.
+
+    A comment that says `make ci` runs nothing, and neither does a workflow that
+    only runs on a schedule: the question is what a pull request is checked by."""
     root = ROOT if root is None else root
     runs: set[str] = set()
     for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
-        for command in _run_commands(path.read_text()):
+        text = path.read_text()
+        if "pull_request" not in workflow_triggers(text):
+            continue
+        for command in _run_commands(text):
             for call in MAKE_CALL.findall(command):
                 for word in call.split():
                     if word.startswith("-") or "=" in word or "$" in word:
