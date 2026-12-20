@@ -251,11 +251,10 @@ final class AppState: ObservableObject {
     @Published var reconnectAttempt = 0
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
-    /// Detected local CLI subscription accounts (Antigravity, Codex/ChatGPT).
+    /// Detected local CLI coding harnesses / subscription accounts.
     @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
-    /// True while an interactive CLI login (`agy login` / `codex login`) is in progress.
-    @Published var antigravitySigningIn = false
-    @Published var chatgptSigningIn = false
+    /// Harness IDs currently running an interactive CLI sign-in in Terminal.
+    @Published var signingIn: Set<String> = []
     /// The first-run dry run: idle = not run, else what happened.
     @Published var dryRun: DryRunState = .idle
 
@@ -485,11 +484,46 @@ final class AppState: ObservableObject {
                                              keySaved: account.map { KeychainStore.has(account: $0) } ?? false)
     }
 
-    /// Plain-words check before a real run: does the picked provider have a key?
+    /// Provider names for dropdown pickers, omitting uninstalled direct-routing
+    /// coding harnesses unless already selected.
+    var availableProviders: [String] {
+        Self.availableProviders(selected: provider, agentAccounts: agentAccounts)
+    }
+
+    static func availableProviders(selected: String, agentAccounts: [AgentCLI: AgentAccount]) -> [String] {
+        let selectedLower = selected.lowercased()
+        return BrainLaunch.providers.map(\.name).filter { name in
+            if name.lowercased() == selectedLower { return true }
+            guard let harness = CodingHarness.byProviderName(name),
+                  let cli = AgentCLI(rawValue: harness.id) else {
+                return true
+            }
+            return agentAccounts[cli] != .missing
+        }
+    }
+
+    /// Plain-words check before a real run: does the picked provider have a key (or installed CLI)?
     var missingKey: String? {
-        let p = BrainLaunch.provider(named: provider)
-        guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
+        Self.missingKeyMessage(provider: provider, agentAccounts: agentAccounts, hasKey: { KeychainStore.has(account: $0) })
+    }
+
+    static func missingKeyMessage(provider name: String,
+                                  agentAccounts: [AgentCLI: AgentAccount] = [:],
+                                  hasKey: (String) -> Bool) -> String? {
+        if let harness = CodingHarness.byProviderName(name) {
+            if let cli = AgentCLI(rawValue: harness.id), agentAccounts[cli] == .missing {
+                return "\(harness.displayName) CLI is not installed yet. Install it or pick another model in Settings."
+            }
+            return nil
+        }
+        if isSubscriptionProvider(name) { return nil }
+        let p = BrainLaunch.provider(named: name)
+        guard let account = p.keyAccount, !hasKey(account) else { return nil }
         return "\(p.name) needs a key. Paste it in Settings > Models."
+    }
+
+    var isTaskRunning: Bool {
+        current != nil || label == .working || label == .thinking
     }
 
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
@@ -518,6 +552,10 @@ final class AppState: ObservableObject {
         if !i.disclosureAccepted { return .needsSetup(sharingOnly: true) }
         if i.isReconnecting { return .reconnecting(attempt: i.reconnectAttempts) }
         if i.status != .connected, let missing = i.missingKey, !missing.isEmpty {
+            if missing.lowercased().contains("is not installed") {
+                let copy = ConnectionCopy.plain(rawError: missing)
+                return .stopped(title: copy.title, detail: copy.detail, diagnostic: missing, action: copy.action)
+            }
             return .needsKey(provider: BrainLaunch.provider(named: i.provider).name)
         }
         switch i.status {
@@ -575,6 +613,8 @@ final class AppState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    static let startingLocalServiceNote = "Starting the local service"
+
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
         cancelReconnect()
@@ -607,7 +647,7 @@ final class AppState: ObservableObject {
             openSession(at: url)
             return
         }
-        brainNote = brain.running ? nil : "Starting the brain"
+        brainNote = brain.running ? nil : Self.startingLocalServiceNote
         let accounts = keyAccountsForBrain
         brain.ensure(brainURL: url.absoluteString, providerSpec: providerSpec,
                      deciderSpec: deciderSpec, grounderSpec: grounderSpec,
@@ -716,9 +756,10 @@ final class AppState: ObservableObject {
         }
         s.events.error = { [weak self, weak s] err in
             guard let self, let s, self.session === s else { return }
-            self.lastError = err.message
+            let plain = ConnectionCopy.plain(rawError: err.message)
+            self.lastError = plain.detail
             self.lastDiagnostic = "\(err.code): \(err.message)"
-            self.overlay.model.showError(err.message)
+            self.overlay.model.showError(plain.title)
             if self.current == nil && !self.live { self.label = .idle }
         }
         s.events.liveState = { [weak self, weak s] l in
@@ -726,12 +767,19 @@ final class AppState: ObservableObject {
             if l.on {
                 self.liveDetail = l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             } else {
-                if self.live {
-                    self.endLive(notify: false, keepDetail: l.error)
-                } else if let err = l.error {
-                    self.liveDetail = err
+                if let err = l.error {
+                    let plain = ConnectionCopy.plain(rawError: err)
+                    self.lastError = plain.detail
+                    self.lastDiagnostic = err
+                    if self.live {
+                        self.endLive(notify: false, keepDetail: plain.title)
+                    } else {
+                        self.liveDetail = plain.title
+                    }
+                    self.overlay.model.showError(plain.title)
+                } else if self.live {
+                    self.endLive(notify: false, keepDetail: nil)
                 }
-                if let err = l.error { self.overlay.model.showError(err) }
             }
         }
         s.events.say = { [weak self] text in self?.dryRunSaid = text }
@@ -903,7 +951,10 @@ final class AppState: ObservableObject {
                 self.listening = false
                 self.usingLocalSpeech = false
                 self.overlay.model.setMicLevel(0)
-                self.overlay.model.showError(msg)
+                let plain = ConnectionCopy.plain(rawError: msg)
+                self.lastError = plain.detail
+                self.lastDiagnostic = msg
+                self.overlay.model.showError(plain.title)
             }
             localSpeech.start(autoStopOnSilence: autoStopOnSilence)
             return

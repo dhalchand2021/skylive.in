@@ -79,6 +79,7 @@ public enum Theme {
         public static let canopyText = dynamic(0xB83A10, 0xFF7246)
         public static let primaryButtonFill = dynamic(0xB8360E, 0xC63A10)
         public static let sky = dynamic(0x5E9BFF, 0x7EAFFF)
+        public static let skyText = dynamic(0x1D5FB8, 0x7EAFFF)
         public static let hold = dynamic(0xF2A600, 0xFFBB2E)
         public static let holdDeep = dynamic(0xD48A00, 0xE8A010)
         public static let holdText = dynamic(0x8A5A00, 0xFFBB2E)
@@ -160,7 +161,7 @@ public enum Theme {
     public enum Radius {
         public static let bubble: CGFloat = 14, popover: CGFloat = 14, window: CGFloat = 12, card: CGFloat = 10
         public static let track: CGFloat = 9, field: CGFloat = 8, button: CGFloat = 7, segment: CGFloat = 7
-        public static let row: CGFloat = 7, keycap: CGFloat = 8
+        public static let row: CGFloat = 7, keycap: CGFloat = 8, dockBar: CGFloat = 28
     }
 
     public enum Space {

@@ -45,6 +45,18 @@ public enum ConnectionCopy {
             )
         }
 
+        if lower.contains("is not installed")
+            || lower.contains("isn't installed")
+            || lower.contains("not installed")
+            || lower.contains("cli not found")
+            || lower.contains("command not found") {
+            return (
+                title: "CLI not installed",
+                detail: "Install this coding harness or pick another model in Settings under Models.",
+                action: .openModels
+            )
+        }
+
         if lower.contains("api key")
             || lower.contains("api_key")
             || lower.contains("missing key")

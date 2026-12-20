@@ -38,6 +38,43 @@ Keep Win32 calls behind platform checks. Test event encoding with a fake dispatc
 3. Add a key env var default in `config.py` (`DEFAULT_KEY_ENVS`) and a base URL if needed.
 4. Add a mocked streaming test in `tests/test_providers.py`.
 
+## Adding a CLI coding harness
+
+For a subscription or local coding CLI (Aider, Goose, Amp, Cursor CLI, etc.) that runs without an API key, plug it into `src/freefall/providers/_cli_harness.py` in about 15 lines:
+
+```python
+from ._cli_harness import CLIHarnessProvider, CLIHarnessSpec, register_harness
+
+MY_SPEC = register_harness(
+    CLIHarnessSpec(
+        id="my-cli",
+        display_name="My CLI",
+        aliases=("my-cli",),
+        binary="mycli",
+        config_attr="my_cli_bin",
+        env_var="FREEFALL_MY_CLI_BIN",
+        default_model="default",
+        install_hint="...",
+        sign_in_hint="Run `mycli login` in Terminal.",
+        company="Example",
+        build_argv=lambda binary, *, model="", prompt="", add_dirs=(), turn_timeout_s=120.0: [binary, "--json"],
+        build_stdin=lambda prompt: prompt,
+        extract_text=lambda ev: ev.get("text", "") if isinstance(ev.get("text"), str) else "",
+    )
+)
+
+def create(model: str, config) -> CLIHarnessProvider:
+    return CLIHarnessProvider(MY_SPEC, model, binary_path=MY_SPEC.find_binary(config))
+```
+
+Then wire it up:
+
+1. Add the module name to `BUILTIN_HARNESS_MODULES` in `src/freefall/providers/_cli_harness.py`.
+2. Register its alias in `VENDORS` and `MODEL_OPTIONAL_VENDORS` in `src/freefall/providers/__init__.py`.
+3. Add `<config_attr>: str = ""` to `Config` and `CWD_CONFIG_UNTRUSTED` in `src/freefall/config.py`.
+4. Add it to `_key_vendor`'s no-key set and `APP_PROVIDERS` in `src/freefall/cli.py` (`doctor` picks it up automatically).
+5. Add mocked subprocess tests in `tests/test_cli_harnesses.py`.
+
 ## Adding a decider
 
 Implement `decide/base.py`'s `Decider` protocol in `decide/<name>.py` with `create(spec_rest, config)`, register it in `decide/__init__.py`, and test it with a mocked transport.

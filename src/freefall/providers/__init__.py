@@ -31,8 +31,14 @@ VENDORS: dict[str, str] = {
     "codex": "chatgpt",
     "antigravity": "antigravity",
     "agy": "antigravity",
+    "gemini-cli": "gemini_cli",
+    "opencode": "opencode",
     "fake": "fake",
 }
+
+MODEL_OPTIONAL_VENDORS = frozenset({
+    "fake", "chatgpt", "codex", "antigravity", "agy", "gemini-cli", "opencode",
+})
 
 
 def instantiate(module: Any, suffix: str, rest: str, config: Config, **extra: Any) -> Any:
@@ -59,7 +65,7 @@ def get_provider(spec: str, config: Config | None = None) -> Provider:
     mod_name = VENDORS.get(vendor)
     if mod_name is None:
         raise ValueError(f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}")
-    if not model and vendor not in ("fake", "chatgpt", "codex", "antigravity", "agy"):  # chatgpt:/agy: = CLI default model
+    if not model and vendor not in MODEL_OPTIONAL_VENDORS:  # CLI harnesses/fake allow vendor: = default model
         raise ValueError(f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>")
     try:
         module = importlib.import_module(f"{__name__}.{mod_name}")

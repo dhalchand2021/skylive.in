@@ -9,14 +9,13 @@ import Foundation
 /// files: it only runs the CLI.
 public enum AntigravityPlan {
     /// The name in the provider list (`BrainLaunch.providers`) and in UserDefaults.
-    public static let providerName = "Antigravity"
+    public static let providerName = CodingHarness.antigravity.providerName
 
     /// The one line shown next to the option.
-    public static let explainer =
-        "Plans with your Google / Antigravity plan through the agy CLI you signed in with. No API key; Freefall only runs the CLI and never reads your Antigravity sign-in."
+    public static let explainer = CodingHarness.antigravity.explainer
 
     /// Arguments to start an interactive sign-in in Terminal.
-    public static let signInArguments = ["login"]
+    public static let signInArguments = CodingHarness.antigravity.loginArguments
 
     /// `agy login --status` -> `AgentAccount`. The raw output is never kept.
     public static func classify(exitCode: Int32, output: String) -> AgentAccount {

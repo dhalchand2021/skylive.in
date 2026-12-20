@@ -28,7 +28,8 @@ struct PopoverView: View {
             header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
             bannerSection
             if let err = state.lastError, !err.isEmpty {
-                InlineNotice(message: err, onDismiss: { state.dismissError() })
+                let displayMessage = state.lastDiagnostic.map { ConnectionCopy.plain(rawError: $0).detail } ?? err
+                InlineNotice(message: displayMessage, diagnostic: state.lastDiagnostic, onDismiss: { state.dismissError() })
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
             }

@@ -41,11 +41,26 @@ import os
 import re
 import subprocess
 from collections import deque
-from glob import glob
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
+from ._cli_harness import (
+    DEFAULT_ENV_KEEP,
+    SYSTEM_PATH as _SHARED_SYSTEM_PATH,
+    TRUSTED_GIDS as _TRUSTED_GIDS,
+    CLIHarnessSpec,
+    candidate_dirs,
+    cli_login_status,
+    find_cli_binary,
+    node_candidate_dirs,
+    ownership_issue as _base_ownership_issue,
+    path_dirs as _path_dirs,
+    register_harness,
+    safe_owner as _safe_owner,
+    trimmed_cli_env,
+    trusted_executable,
+)
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "freefall_commands"
@@ -141,72 +156,18 @@ def codex_error(prefix: str, err: Any, model: str | None) -> str:
 
 
 # ------------------------------------------------------------------ finding the CLI
-# Groups whose members can already act as root (macOS): a folder they may write
-# to is as trusted as a root-owned one. Homebrew's /opt/homebrew/bin is admin-writable.
-_TRUSTED_GIDS = {0, 80}  # wheel, admin
-_SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+_SYSTEM_PATH = list(_SHARED_SYSTEM_PATH)
 
 
 def _candidate_dirs(home: Path) -> list[str]:
     """Where `codex` usually lives. Searched before PATH, so an earlier PATH
     folder cannot shadow a normal install."""
-    dirs = [str(home / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", str(home / ".npm-global/bin"),
-            str(home / ".bun/bin"), str(home / ".volta/bin"), str(home / ".cargo/bin")]
-    dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
-    return dirs
+    return candidate_dirs(home, node_candidate_dirs(home))
 
 
 def ownership_issue() -> str | None:
     """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
-        return ("Freefall could not find a trusted Codex CLI because file ownership checks "
-                "are unavailable on this platform. Choose another provider.")
-    return None
-
-
-def _safe_owner(path: Path) -> bool:
-    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
-    if ownership_issue():
-        return False
-    try:
-        st = path.stat()
-    except OSError:
-        return False
-    if st.st_uid not in (0, os.getuid()) or st.st_mode & 0o002:
-        return False
-    return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS
-
-
-def trusted_executable(path: str | Path) -> str | None:
-    """`path` itself (absolute, unresolved) when it is an executable file that
-    nobody but root, admins or this user can replace: the file, its folder,
-    and the file and folder a symlink points to. Else None."""
-    p = Path(path)
-    if not p.is_absolute():
-        return None
-    try:
-        real = p.resolve(strict=True)
-    except (OSError, RuntimeError):
-        return None
-    if not real.is_file() or not os.access(real, os.X_OK):
-        return None
-    if all(_safe_owner(x) for x in {p.parent, real, real.parent}):
-        return str(p)
-    return None
-
-
-def _path_dirs(env: dict[str, str]) -> list[str]:
-    """PATH folders that may be searched: absolute only, never empty, relative or the current folder."""
-    try:
-        cwd = os.path.realpath(os.getcwd())
-    except OSError:
-        cwd = None
-    out = []
-    for entry in env.get("PATH", "").split(os.pathsep):
-        if not entry or not os.path.isabs(entry) or os.path.realpath(entry) == cwd:
-            continue
-        out.append(entry)
-    return out
+    return _base_ownership_issue("Codex CLI")
 
 
 def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
@@ -218,45 +179,33 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
     current-folder entries are skipped). Every candidate must pass
     `trusted_executable`. Callers keep the returned path and use it for every
     Codex command they run."""
-    if ownership_issue():
-        return None
-    env = os.environ if env is None else env
-    explicit = (getattr(config, "codex_bin", "") or env.get("FREEFALL_CODEX_BIN") or "").strip()
-    if explicit:
-        p = os.path.expanduser(explicit)
-        return trusted_executable(p) if os.path.isabs(p) else None
-    seen: set[str] = set()
-    for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
-        if folder in seen or not _safe_owner(Path(folder)):
-            continue
-        seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
-            return found
-    return None
+    return find_cli_binary(
+        "codex",
+        env_var="FREEFALL_CODEX_BIN",
+        extra_dirs=node_candidate_dirs(home or Path.home()),
+        config=config,
+        config_attr="codex_bin",
+        env=env,
+        home=home,
+    )
 
 
 # Environment the Codex CLI gets: what it needs to run and reach the network,
 # never the brain's API keys (OPENAI_API_KEY and friends) or anything else.
-_ENV_KEEP = {"HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "CODEX_HOME", "SSL_CERT_FILE",
-             "SSL_CERT_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "https_proxy", "http_proxy",
-             "no_proxy", "all_proxy", "__CF_USER_TEXT_ENCODING"}
+_ENV_KEEP = set(DEFAULT_ENV_KEEP) | {"CODEX_HOME"}
 
 
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
     """A trimmed environment for Codex. PATH holds only trusted folders: where
     `codex` was found, where it really lives (an npm install runs
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
-    env = os.environ if env is None else env
-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
-    folders = [os.path.dirname(codex), os.path.dirname(os.path.realpath(codex)),
-               *_candidate_dirs(home or Path.home()), *_SYSTEM_PATH]
-    path: list[str] = []
-    for f in folders:
-        if f not in path and os.path.isdir(f) and _safe_owner(Path(f)):
-            path.append(f)
-    out["PATH"] = os.pathsep.join(path)
-    return out
+    return trimmed_cli_env(
+        codex,
+        extra_keep=("CODEX_HOME",),
+        env=env,
+        home=home,
+        extra_dirs=node_candidate_dirs(home or Path.home()),
+    )
 
 
 def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | None:
@@ -269,12 +218,7 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
         return None
 
 
-def login_status(codex: str, run: Callable[..., Any] = _run) -> str:
-    """"chatgpt", "api-key", "signed-out" or "unknown". Runs `codex login status`
-    and classifies its words; the output itself is never returned or printed."""
-    r = run([codex, "login", "status"])
-    if r is None:
-        return "unknown"
+def _classify_login(r: Any) -> str:
     text = f"{r.stdout or ''}\n{r.stderr or ''}".lower()
     if r.returncode != 0 or "not logged in" in text:
         return "signed-out"
@@ -283,6 +227,44 @@ def login_status(codex: str, run: Callable[..., Any] = _run) -> str:
     if "api key" in text:
         return "api-key"
     return "unknown"
+
+
+def login_status(codex: str, run: Callable[..., Any] = _run) -> str:
+    """"chatgpt", "api-key", "signed-out" or "unknown". Runs `codex login status`
+    and classifies its words; the output itself is never returned or printed."""
+    return cli_login_status(codex, ("login", "status"), classify=_classify_login, run=run)
+
+
+CHATGPT_SPEC = register_harness(
+    CLIHarnessSpec(
+        id="chatgpt",
+        display_name="Codex CLI",
+        aliases=("chatgpt", "codex"),
+        binary="codex",
+        config_attr="codex_bin",
+        env_var="FREEFALL_CODEX_BIN",
+        status_args=("login", "status"),
+        login_args=("login",),
+        default_model="default",
+        requires_model=False,
+        install_hint=INSTALL_HINT,
+        sign_in_hint=SIGN_IN_HINT,
+        company="OpenAI",
+        coordinate_space_for_model=lambda _model: "pixels",
+        env_keep=("CODEX_HOME",),
+        extra_dirs=node_candidate_dirs,
+        classify_login=_classify_login,
+        doctor_label="ChatGPT plan",
+        doctor_always=True,
+        doctor_status_words={
+            "chatgpt": "signed in with ChatGPT",
+            "api-key": "signed in with an API key (not a ChatGPT plan)",
+            "signed-out": "not signed in",
+            "unknown": "sign-in state unknown",
+        },
+        uses_generic_provider=False,
+    )
+)
 
 
 def available_features(codex: str, run: Callable[..., Any] = _run) -> set[str]:

@@ -226,33 +226,72 @@ struct StatusBanner: View {
     }
 }
 
-/// A compact inline error message with an optional recovery action or dismiss.
+/// A compact inline error message with an optional recovery action, dismiss, or expandable technical details.
 struct InlineNotice: View {
     let message: String
+    var diagnostic: String? = nil
     var symbol: String = "exclamationmark.triangle.fill"
     var actionTitle: String? = nil
     var action: (() -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
+    @State private var detailsOpen = false
+    @ObservedObject private var accessibility = AccessibilitySettings.shared
+
+    private var hasDiagnostic: Bool {
+        if let diagnostic, !diagnostic.isEmpty { return true }
+        return false
+    }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(P.cutawayText)
-                .accessibilityHidden(true)
-            Text(message)
-                .font(T.callout)
-                .foregroundStyle(P.cutawayText)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .buttonStyle(QuietButton(minHeight: 28))
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(P.cutawayText)
+                    .accessibilityHidden(true)
+                Text(message)
+                    .font(T.callout)
+                    .foregroundStyle(P.cutawayText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                if let actionTitle, let action {
+                    Button(actionTitle, action: action)
+                        .buttonStyle(QuietButton(minHeight: 28))
+                }
+                if let onDismiss {
+                    Button("Dismiss", action: onDismiss)
+                        .buttonStyle(QuietButton(minHeight: 28))
+                        .accessibilityLabel("Dismiss message")
+                }
             }
-            if let onDismiss {
-                Button("Dismiss", action: onDismiss)
-                    .buttonStyle(QuietButton(minHeight: 28))
-                    .accessibilityLabel("Dismiss message")
+            if hasDiagnostic {
+                Button {
+                    withAnimation(accessibility.reduceMotion ? nil : Theme.Motion.snappy) {
+                        detailsOpen.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Details")
+                        Image(systemName: detailsOpen ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .accessibilityHidden(true)
+                    }
+                }
+                .buttonStyle(QuietButton(minHeight: 28))
+                .accessibilityLabel("Technical details")
+                .accessibilityHint(detailsOpen ? "Hides technical details" : "Shows technical details")
+                .accessibilityValue(detailsOpen ? "Expanded" : "Collapsed")
+            }
+            if detailsOpen, let diagnostic, !diagnostic.isEmpty {
+                Text(diagnostic)
+                    .font(T.mono)
+                    .foregroundStyle(P.ink2)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: Theme.Radius.row).fill(P.surface))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.row).stroke(P.hairline, lineWidth: 0.5))
             }
         }
         .padding(.horizontal, 10)
@@ -554,14 +593,19 @@ extension InputMode {
 /// Same placeholder, same Return / Shift+Return behaviour, same 32pt mic and
 /// send targets, and the same handling for Text, Voice and Live.
 struct FreefallComposer: View {
+    static func placeholderText(running: Bool) -> String {
+        running ? "Steer this task or type a command" : "Ask or type a command"
+    }
+
     @ObservedObject var state: AppState
-    var placeholder: String = "Ask or type a command"
+    var placeholder: String? = nil
     var autoFocus: Bool = false
     var maxLines: Int = 4
     @FocusState private var focused: Bool
     @ObservedObject private var accessibility = AccessibilitySettings.shared
 
     private var trimmed: String { state.draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var resolvedPlaceholder: String { placeholder ?? Self.placeholderText(running: state.isTaskRunning) }
 
     private func submit() {
         let t = trimmed
@@ -575,14 +619,14 @@ struct FreefallComposer: View {
                 micButton
             }
             if state.inputPreference.allowsText {
-                TextField(placeholder, text: $state.draft, axis: .vertical)
+                TextField(resolvedPlaceholder, text: $state.draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(T.body)
                     .foregroundStyle(P.ink)
                     .lineLimit(1...maxLines)
                     .padding(.vertical, 5)
                     .focused($focused)
-                    .accessibilityLabel(placeholder)
+                    .accessibilityLabel(resolvedPlaceholder)
                     .accessibilityHint("Press Return to send, Shift Return for a new line")
                     .onKeyPress(keys: [.return], phases: .down) { press in
                         if press.modifiers.contains(.shift) { return .ignored }

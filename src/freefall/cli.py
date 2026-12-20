@@ -53,7 +53,7 @@ def _key_vendor(spec: str) -> str | None:
     """The vendor whose key a spec needs (None = no key needed)."""
     vendor, rest = split_spec(spec)
     if vendor in {"local", "heuristic", "none", "fake", "ollama", "lmstudio", "vllm", "openai-compatible",
-                  "chatgpt", "codex", "antigravity", "agy"}:
+                  "chatgpt", "codex", "antigravity", "agy", "gemini-cli", "opencode"}:
         return None
     if vendor == "structured":
         return _key_vendor(rest)
@@ -216,6 +216,8 @@ APP_PROVIDERS = {
     "gemini computer use": "gemini",
     "chatgpt plan": "chatgpt",
     "antigravity": "antigravity",
+    "gemini cli": "gemini-cli",
+    "opencode": "opencode",
     "local": "ollama",
 }
 # Set by Freefall.app on the brain it starts: the key env var names it supplied
@@ -366,27 +368,63 @@ def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     return line + ". Frames flow only from a client with a target app.", None
 
 
+def harness_plan_check(spec, cfg: Config, find=None, status=None) -> tuple[str, str | None]:
+    """(status line, fix or None) for any registered CLI coding harness.
+
+    Reports only categorized login state (never raw CLI output or tokens) and
+    never reads credential files.
+    """
+    from .providers._cli_harness import ownership_issue
+
+    name = spec.display_name if spec.display_name.endswith("CLI") else f"{spec.display_name} CLI"
+    binary = (find or spec.find_binary)(cfg)
+    selected = split_spec(cfg.provider)[0] in spec.aliases
+    if not binary:
+        if issue := ownership_issue(spec.display_name):
+            return f"{name} not found (ownership checks unavailable)", issue if selected else None
+        if spec.id == "chatgpt":
+            opt = "lets Freefall use your ChatGPT plan, provider chatgpt:"
+        elif spec.id == "antigravity":
+            opt = "lets Freefall use your Antigravity subscription, provider antigravity:"
+        else:
+            opt = f"provider {spec.id}:"
+        return f"{name} not found (optional: {opt})", (spec.install_hint if selected else None)
+
+    if not spec.status_args and status is None:
+        line = f"{name} at {binary}, installed" + ("; selected" if selected else f"; use it with --provider {spec.id}:")
+        return line, None
+
+    state = (status or spec.login_status)(binary)
+    words_map = spec.doctor_status_words or {
+        "signed-in": "signed in",
+        "signed-out": "not signed in",
+        "unknown": "sign-in state unknown",
+    }
+    words = words_map.get(state, "sign-in state unknown")
+    line = f"{name} at {binary}, {words}" + ("; selected" if selected else f"; use it with --provider {spec.id}:")
+    fix = None
+    if selected and state in ("signed-out", "unknown"):
+        if spec.id == "chatgpt":
+            fix = f"The ChatGPT plan is selected but the Codex CLI is {words}. {spec.sign_in_hint}"
+        elif spec.id == "antigravity":
+            fix = f"Antigravity is selected but the `agy` CLI is {words}. {spec.sign_in_hint}"
+        else:
+            fix = f"{spec.display_name} is selected but the `{spec.binary}` CLI is {words}. {spec.sign_in_hint}"
+    return line, fix
+
+
 def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | None]:
     """(status line, fix or None) for "Use my ChatGPT plan". Runs only
     `codex login status` and reports its category: never a token, never the
     CLI's own output, and Codex's credential files are never opened."""
     from .providers import chatgpt
 
-    codex = (find or chatgpt.find_codex)(cfg)
-    selected = split_spec(cfg.provider)[0] in ("chatgpt", "codex")
-    if not codex:
-        if issue := chatgpt.ownership_issue():
-            return "Codex CLI not found (ownership checks unavailable)", issue if selected else None
-        return ("Codex CLI not found (optional: lets Freefall use your ChatGPT plan, provider chatgpt:)",
-                chatgpt.INSTALL_HINT if selected else None)
-    state = (status or chatgpt.login_status)(codex)
-    words = {"chatgpt": "signed in with ChatGPT", "api-key": "signed in with an API key (not a ChatGPT plan)",
-             "signed-out": "not signed in", "unknown": "sign-in state unknown"}[state]
-    line = f"Codex CLI at {codex}, {words}" + ("; selected" if selected else "; use it with --provider chatgpt:")
-    fix = None
-    if selected and state in ("signed-out", "unknown"):
-        fix = f"The ChatGPT plan is selected but the Codex CLI is {words}. {chatgpt.SIGN_IN_HINT}"
-    return line, fix
+    return harness_plan_check(
+        chatgpt.CHATGPT_SPEC,
+        cfg,
+        find=find or chatgpt.find_codex,
+        status=status or chatgpt.login_status,
+    )
 
 
 def antigravity_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | None]:
@@ -394,20 +432,12 @@ def antigravity_plan_check(cfg: Config, find=None, status=None) -> tuple[str, st
     Runs only `agy login --status` and checks its exit code; output is discarded."""
     from .providers import antigravity
 
-    agy = (find or antigravity.find_agy)(cfg)
-    selected = split_spec(cfg.provider)[0] in ("antigravity", "agy")
-    if not agy:
-        if issue := antigravity.ownership_issue():
-            return "Antigravity CLI not found (ownership checks unavailable)", issue if selected else None
-        return ("Antigravity CLI not found (optional: lets Freefall use your Antigravity subscription, provider antigravity:)",
-                antigravity.INSTALL_HINT if selected else None)
-    state = (status or antigravity.login_status)(agy)
-    words = {"signed-in": "signed in", "signed-out": "not signed in", "unknown": "sign-in state unknown"}[state]
-    line = f"Antigravity CLI at {agy}, {words}" + ("; selected" if selected else "; use it with --provider antigravity:")
-    fix = None
-    if selected and state in ("signed-out", "unknown"):
-        fix = f"Antigravity is selected but the `agy` CLI is {words}. {antigravity.SIGN_IN_HINT}"
-    return line, fix
+    return harness_plan_check(
+        antigravity.AGY_SPEC,
+        cfg,
+        find=find or antigravity.find_agy,
+        status=status or antigravity.login_status,
+    )
 
 
 def _port_open(host: str, port: int) -> bool:
@@ -460,23 +490,24 @@ def cmd_doctor(args) -> int:
             print(f"  {spec:<40} {asyncio.run(_ping(spec, cfg))}")
     point_line, point_fix = pointer_check(cfg)
     print(f"Pointer lane: {point_line}")
-    plan_line, plan_fix = chatgpt_plan_check(cfg)
-    print(f"ChatGPT plan: {plan_line}")
-    agy_line, agy_fix = antigravity_plan_check(cfg)
-    print(f"Antigravity plan: {agy_line}")
+    from .providers._cli_harness import all_harnesses
+
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = {v for v, s in local if s.startswith("reachable")}
-    if "signed in with ChatGPT" in plan_line:
-        up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
-    if ", signed in;" in agy_line:
-        up.add("antigravity")
+    harness_fixes: list[str] = []
+    for spec in all_harnesses():
+        line, fix = harness_plan_check(spec, cfg)
+        selected = split_spec(cfg.provider)[0] in spec.aliases
+        if spec.doctor_always or selected or " not found" not in line:
+            print(f"{spec.doctor_label or spec.display_name}: {line}")
+        if "signed in with ChatGPT" in line or ", signed in;" in line:
+            up.add(spec.id)
+        if fix:
+            harness_fixes.append(fix)
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
     if point_fix:
         fixes.append(point_fix)
-    if plan_fix:
-        fixes.append(plan_fix)
-    if agy_fix:
-        fixes.append(agy_fix)
+    fixes.extend(harness_fixes)
     for note in doctor_notes(cfg):
         print(f"\nNote: {note}")
     if not fixes:
@@ -891,6 +922,7 @@ def build_parser() -> argparse.ArgumentParser:
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     from .decide import get_decider
+    from .providers._cli_harness import get_harness
 
     notes = []
     try:
@@ -902,7 +934,14 @@ def serve_notes(cfg: Config) -> list[str]:
         cfg.decider = "local"
     from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
-    if not _vendor_has_key(cfg, cfg.provider):
+    provider_vendor, _ = split_spec(cfg.provider)
+    harness = get_harness(provider_vendor)
+    if harness is not None and not harness.find_binary(cfg):
+        notes.append(
+            f"{harness.display_name} CLI ({harness.binary}) is not installed on this Mac: "
+            f"tasks will fail until you install it ({harness.install_hint}) or pick another model"
+        )
+    elif not _vendor_has_key(cfg, cfg.provider):
         env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")
         if from_app is not None:
             notes.append(f"model {cfg.provider} needs {env}, which is not saved in Freefall.app: tasks will fail "

@@ -178,7 +178,13 @@ public enum ModelCatalog {
     }
 
     public static func curatedPresets(for providerName: String) -> [ModelOption] {
-        switch providerName.lowercased() {
+        let lower = providerName.lowercased()
+        if let harness = CodingHarness.all.first(where: {
+            $0.providerName.lowercased() == lower || $0.displayName.lowercased() == lower
+        }), !harness.models.isEmpty {
+            return harness.models
+        }
+        switch lower {
         case "openrouter":
             return [
                 ModelOption(id: "google/gemini-helium", name: "Google: Gemini Helium"),
@@ -196,12 +202,6 @@ public enum ModelCatalog {
                 ModelOption(id: "gpt-6-luna", name: "GPT-6 Luna"),
                 ModelOption(id: "gpt-5.4", name: "GPT-5.4"),
                 ModelOption(id: "gpt-4o", name: "GPT-4o"),
-            ]
-        case "anthropic":
-            return [
-                ModelOption(id: "claude-haiku-5-5", name: "Claude Haiku 5.5"),
-                ModelOption(id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6"),
-                ModelOption(id: "claude-opus-4-6", name: "Claude Opus 4.6"),
             ]
         case "gemini":
             return [
@@ -226,21 +226,6 @@ public enum ModelCatalog {
                 ModelOption(id: "qwen2.5vl:7b", name: "Qwen 2.5 VL 7B"),
                 ModelOption(id: "qwen2.5vl:32b", name: "Qwen 2.5 VL 32B"),
                 ModelOption(id: "llama3.2-vision:11b", name: "Llama 3.2 Vision 11B"),
-            ]
-        case "chatgpt plan":
-            return [
-                ModelOption(id: "default", name: "Default (Codex CLI plan)"),
-            ]
-        case "antigravity":
-            return [
-                ModelOption(id: "gemini-helium-low", name: "Gemini Helium (Low)"),
-                ModelOption(id: "gemini-helium-medium", name: "Gemini Helium (Medium)"),
-                ModelOption(id: "gemini-helium-high", name: "Gemini Helium (High)"),
-                ModelOption(id: "gemini-helium-xhigh", name: "Gemini Helium (Extra High)"),
-                ModelOption(id: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)"),
-                ModelOption(id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)"),
-                ModelOption(id: "gemini-4-carbon-medium", name: "Gemini 4 Carbon (Medium)"),
-                ModelOption(id: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)"),
             ]
         default:
             let fallback = BrainLaunch.provider(named: providerName).defaultModel

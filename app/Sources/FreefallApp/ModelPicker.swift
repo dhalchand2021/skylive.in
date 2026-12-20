@@ -46,6 +46,7 @@ struct ModelSelectorButton: View {
     @State private var open = false
     @State private var query = ""
     @State private var visionOnly = true
+    @State private var highlightedIndex: Int? = nil
     @FocusState private var searchFocused: Bool
 
     private var isOpenRouter: Bool { provider.lowercased() == "openrouter" }
@@ -129,108 +130,131 @@ struct ModelSelectorButton: View {
     }
 
     private var popoverBody: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12))
-                    .foregroundStyle(P.ink3)
-                    .accessibilityHidden(true)
-                TextField(searchPlaceholder, text: $query)
-                    .textFieldStyle(.plain)
-                    .font(T.body)
-                    .foregroundStyle(P.ink)
-                    .focused($searchFocused)
-                    .accessibilityLabel("Search models")
-                    .onSubmit { submitSearch() }
-                if !query.isEmpty {
-                    IconButton(symbol: "xmark.circle.fill", label: "Clear search", tint: P.ink3) {
-                        query = ""
-                    }
-                }
-            }
-            .padding(.leading, 10)
-            .padding(.trailing, 4)
-            .frame(height: 36)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(P.hairline, lineWidth: 0.5))
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
-
-            if isOpenRouter {
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    filterChip(title: "Vision (\(visionCount))", active: visionOnly) { visionOnly = true }
-                    filterChip(title: "All (\(allCount))", active: !visionOnly) { visionOnly = false }
-                    Spacer()
-                    if catalog.loading {
-                        ProgressView().controlSize(.mini)
-                            .frame(width: 32, height: 32)
-                            .accessibilityLabel("Loading models")
-                    } else {
-                        IconButton(symbol: "arrow.clockwise", label: "Refresh OpenRouter models") {
-                            catalog.loadIfNeeded(force: true)
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(P.ink3)
+                        .accessibilityHidden(true)
+                    TextField(searchPlaceholder, text: $query)
+                        .textFieldStyle(.plain)
+                        .font(T.body)
+                        .foregroundStyle(P.ink)
+                        .focused($searchFocused)
+                        .accessibilityLabel("Search models")
+                        .onSubmit { submitSearch() }
+                    if !query.isEmpty {
+                        IconButton(symbol: "xmark.circle.fill", label: "Clear search", tint: P.ink3) {
+                            query = ""
                         }
                     }
                 }
+                .padding(.leading, 10)
+                .padding(.trailing, 4)
+                .frame(height: 36)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(P.hairline, lineWidth: 0.5))
                 .padding(.horizontal, 12)
+                .padding(.top, 12)
                 .padding(.bottom, 8)
 
-                if let err = catalog.error {
-                    InlineNotice(message: err, actionTitle: "Try again", action: {
-                        catalog.loadIfNeeded(force: true)
-                    })
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
-                }
-            }
-
-            Divider().overlay(P.hairline)
-
-            ScrollView {
-                LazyVStack(spacing: 2) {
-                    if filtered.isEmpty {
-                        Text("No matching models")
-                            .font(T.callout)
-                            .foregroundStyle(P.ink3)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 28)
-                    } else {
-                        ForEach(filtered) { option in
-                            modelRow(option)
+                if isOpenRouter {
+                    HStack(spacing: 6) {
+                        filterChip(title: "Vision (\(visionCount))", active: visionOnly) { visionOnly = true }
+                        filterChip(title: "All (\(allCount))", active: !visionOnly) { visionOnly = false }
+                        Spacer()
+                        if catalog.loading {
+                            ProgressView().controlSize(.mini)
+                                .frame(width: 32, height: 32)
+                                .accessibilityLabel("Loading models")
+                        } else {
+                            IconButton(symbol: "arrow.clockwise", label: "Refresh OpenRouter models") {
+                                catalog.loadIfNeeded(force: true)
+                            }
                         }
                     }
-                }
-                .padding(8)
-            }
-
-            if !trimmedQuery.isEmpty && !filtered.contains(where: { $0.id.caseInsensitiveCompare(trimmedQuery) == .orderedSame }) {
-                Divider().overlay(P.hairline)
-                Button { select(trimmedQuery) } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.turn.down.left")
-                            .font(.system(size: 11))
-                            .foregroundStyle(P.canopyText)
-                            .accessibilityHidden(true)
-                        Text("Use custom ID: \(trimmedQuery)")
-                            .font(T.mono)
-                            .foregroundStyle(P.ink)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                    }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
+                    .padding(.bottom, 8)
+
+                    if let err = catalog.error {
+                        InlineNotice(message: err, actionTitle: "Try again", action: {
+                            catalog.loadIfNeeded(force: true)
+                        })
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 6)
+                    }
                 }
-                .buttonStyle(.plain)
+
+                Divider().overlay(P.hairline)
+
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        if filtered.isEmpty {
+                            Text("No matching models")
+                                .font(T.callout)
+                                .foregroundStyle(P.ink3)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 28)
+                        } else {
+                            ForEach(Array(filtered.enumerated()), id: \.element.id) { index, option in
+                                modelRow(option, highlighted: highlightedIndex == index)
+                                    .id(option.id)
+                            }
+                        }
+                    }
+                    .padding(8)
+                }
+
+                if !trimmedQuery.isEmpty && !filtered.contains(where: { $0.id.caseInsensitiveCompare(trimmedQuery) == .orderedSame }) {
+                    Divider().overlay(P.hairline)
+                    Button { select(trimmedQuery) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.turn.down.left")
+                                .font(.system(size: 11))
+                                .foregroundStyle(P.canopyText)
+                                .accessibilityHidden(true)
+                            Text("Use custom ID: \(trimmedQuery)")
+                                .font(T.mono)
+                                .foregroundStyle(P.ink)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-        }
-        .frame(width: 440, height: 390)
-        .background(P.surface)
-        .onAppear {
-            query = ""
-            searchFocused = true
-            if isOpenRouter { catalog.loadIfNeeded() }
+            .frame(width: 440, height: 390)
+            .background(P.surface)
+            .onExitCommand { open = false }
+            .onKeyPress(.downArrow) {
+                moveHighlight(by: 1, proxy: proxy)
+                return .handled
+            }
+            .onKeyPress(.upArrow) {
+                moveHighlight(by: -1, proxy: proxy)
+                return .handled
+            }
+            .onKeyPress(.return) {
+                submitSearch()
+                return .handled
+            }
+            .onChange(of: query) { _, _ in
+                highlightedIndex = filtered.isEmpty ? nil : 0
+            }
+            .onChange(of: visionOnly) { _, _ in
+                highlightedIndex = filtered.isEmpty ? nil : 0
+            }
+            .onAppear {
+                query = ""
+                searchFocused = true
+                highlightedIndex = filtered.firstIndex(where: { $0.id == model }) ?? (filtered.isEmpty ? nil : 0)
+                if isOpenRouter { catalog.loadIfNeeded() }
+            }
         }
     }
 
@@ -250,19 +274,19 @@ struct ModelSelectorButton: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func modelRow(_ option: ModelOption) -> some View {
+    private func modelRow(_ option: ModelOption, highlighted: Bool = false) -> some View {
         let selected = option.id == model
         return Button { select(option.id) } label: {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(option.displayName)
-                            .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                            .font(selected ? T.label : T.callout)
                             .foregroundStyle(P.ink)
                             .lineLimit(1)
                         if isOpenRouter && !visionOnly && option.supportsVision {
                             Text("Vision")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(T.caption)
                                 .foregroundStyle(P.canopyText)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
@@ -292,13 +316,33 @@ struct ModelSelectorButton: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.row).fill(selected ? P.canopySoft : Color.clear))
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.row)
+                    .fill(selected ? P.canopySoft : (highlighted ? P.surfaceSunken : Color.clear))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.Radius.row)
+                    .stroke(highlighted ? P.canopy.opacity(0.6) : Color.clear, lineWidth: 1)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(option.displayName)
         .accessibilityValue(option.id)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func moveHighlight(by delta: Int, proxy: ScrollViewProxy) {
+        guard !filtered.isEmpty else {
+            highlightedIndex = nil
+            return
+        }
+        let current = highlightedIndex ?? (delta > 0 ? -1 : filtered.count)
+        let next = min(max(current + delta, 0), filtered.count - 1)
+        highlightedIndex = next
+        withAnimation(Theme.Motion.reduce ? nil : Theme.Motion.snappy) {
+            proxy.scrollTo(filtered[next].id, anchor: .center)
+        }
     }
 
     private func select(_ id: String) {
@@ -308,7 +352,9 @@ struct ModelSelectorButton: View {
     }
 
     private func submitSearch() {
-        if let top = filtered.first {
+        if let idx = highlightedIndex, filtered.indices.contains(idx) {
+            select(filtered[idx].id)
+        } else if let top = filtered.first {
             select(top.id)
         } else if !trimmedQuery.isEmpty {
             select(trimmedQuery)

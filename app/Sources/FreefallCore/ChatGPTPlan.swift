@@ -9,11 +9,10 @@ import Foundation
 /// category and thrown away (with an API key sign-in it contains a masked key).
 public enum ChatGPTPlan {
     /// The name in the provider list (BrainLaunch.providers) and in UserDefaults.
-    public static let providerName = "ChatGPT plan"
+    public static let providerName = CodingHarness.codex.providerName
 
     /// The one line shown next to the option.
-    public static let explainer =
-        "Plans with your ChatGPT plan through the Codex CLI you signed in with. No API key; Freefall only runs the CLI and never reads your Codex sign-in."
+    public static let explainer = CodingHarness.codex.explainer
 
     public enum SignIn: Equatable, Sendable {
         case unchecked, missing, chatgpt, apiKey, signedOut, unknown
@@ -64,7 +63,7 @@ public enum ChatGPTPlan {
         var seen = Set<String>()
         for dir in candidateDirectories(home: home, nvmBins: nvmBins) + pathDirectories(path, cwd: cwd)
         where dir.hasPrefix("/") && seen.insert(dir).inserted {
-            let candidate = (dir as NSString).appendingPathComponent("codex")
+            let candidate = (dir as NSString).appendingPathComponent(CodingHarness.codex.binary)
             if isTrusted(candidate) { return candidate }
         }
         return nil

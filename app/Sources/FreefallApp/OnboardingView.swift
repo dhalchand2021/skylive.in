@@ -9,6 +9,7 @@ struct OnboardingView: View {
     enum Page: Int, CaseIterable { case microphone, screen, accessibility, model, share, tryIt, sayHi }
 
     @ObservedObject var state: AppState
+    @ObservedObject private var accessibility = AccessibilitySettings.shared
     @StateObject var perms = PermissionsModel()
     @StateObject var mic = MicrophonePermission()
     @State var page: Page = .microphone
@@ -43,7 +44,7 @@ struct OnboardingView: View {
         .frame(width: 540, height: 470)
         .background(P.surface)
         .ignoresSafeArea()
-        .animation(Theme.Motion.soft, value: page)
+        .animation(accessibility.reduceMotion ? nil : Theme.Motion.soft, value: page)
         .onAppear {
             perms.poll()
             if initialPage == .microphone { skipGrantedPermissions() }
@@ -151,7 +152,7 @@ struct OnboardingView: View {
                 Keycap(text: "space", lit: state.listening, wide: true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Your talk shortcut").font(T.label).foregroundStyle(P.ink)
-                    Text("Works in any app. Also shown in the menu bar menu and Settings > Shortcuts.")
+                    Text("Works in any app. Also shown in Settings > Shortcuts.")
                         .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.leading, 6)
@@ -228,45 +229,52 @@ struct OnboardingView: View {
     var hasKey: Bool { chosen.keyAccount.map { KeychainStore.has(account: $0) } ?? true }
 
     @ViewBuilder var modelPicker: some View {
-        HStack(spacing: 8) {
-            Picker("", selection: Binding(get: { chosen.name }, set: { name in
-                state.provider = name
-                state.model = BrainLaunch.provider(named: name).defaultModel
-                keyDraft = KeychainDraft()
-            })) {
-                ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-            }
-            .labelsHidden().frame(width: 130)
-            .accessibilityLabel("Provider")
-            ModelSelectorButton(provider: chosen.name, model: $state.model) {
-                state.brainSettingsChanged()
-            }
-            .accessibilityLabel("Model")
-        }
-        .padding(.bottom, 8)
-        if let account = chosen.keyAccount {
-            HStack(spacing: 8) {
-                if hasKey && !keyDraft.replacing {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landedText).font(.system(size: 12))
-                        .accessibilityHidden(true)
-                    Text("\(SettingsView.keyName(account)) saved in Keychain").font(T.callout).foregroundStyle(P.ink2)
-                    Spacer()
-                    Button("Replace") { keyDraft.beginReplacement() }.buttonStyle(LinkButton())
-                } else {
-                    SecureField("Paste your \(chosen.name) key", text: $keyDraft.value).textFieldStyle(.roundedBorder)
-                        .onSubmit(saveKey)
-                    Button("Save", action: saveKey).buttonStyle(SecondaryButton()).disabled(!keyDraft.canSave)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Picker("", selection: Binding(get: { chosen.name }, set: { name in
+                        state.provider = name
+                        state.model = BrainLaunch.provider(named: name).defaultModel
+                        keyDraft = KeychainDraft()
+                    })) {
+                        ForEach(state.availableProviders, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden().frame(width: 130)
+                    .accessibilityLabel("Provider")
+                    ModelSelectorButton(provider: chosen.name, model: $state.model) {
+                        state.brainSettingsChanged()
+                    }
+                    .accessibilityLabel("Model")
                 }
+                .padding(.bottom, 8)
+                if let account = chosen.keyAccount {
+                    HStack(spacing: 8) {
+                        if hasKey && !keyDraft.replacing {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landedText).font(.system(size: 12))
+                                .accessibilityHidden(true)
+                            Text("\(SettingsView.keyName(account)) saved in Keychain").font(T.callout).foregroundStyle(P.ink2)
+                            Spacer()
+                            Button("Replace") { keyDraft.beginReplacement() }.buttonStyle(LinkButton())
+                        } else {
+                            SecureField("Paste your \(chosen.name) key", text: $keyDraft.value).textFieldStyle(.roundedBorder)
+                                .accessibilityLabel("\(chosen.name) API key")
+                                .onSubmit(saveKey)
+                            Button("Save", action: saveKey).buttonStyle(SecondaryButton()).disabled(!keyDraft.canSave)
+                        }
+                    }
+                    .padding(.bottom, 6)
+                }
+                if keyDraft.saveFailed {
+                    InlineNotice(message: "Could not save to Keychain. Try again.")
+                        .padding(.bottom, 6)
+                }
+                Text(chosen.keyHint).font(T.caption).foregroundStyle(P.ink3).padding(.bottom, 8)
+                SubscriptionAccountsSection(state: state, title: "Signed in on this Mac", compact: true)
+                    .padding(.bottom, 6)
             }
-            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        if keyDraft.saveFailed {
-            InlineNotice(message: "Could not save to Keychain. Try again.")
-                .padding(.bottom, 6)
-        }
-        Text(chosen.keyHint).font(T.caption).foregroundStyle(P.ink3).padding(.bottom, 8)
-        SubscriptionAccountsSection(state: state, title: "Signed in on this Mac", compact: true)
-            .padding(.bottom, 10)
+        .padding(.bottom, 10)
         HStack(spacing: 10) {
             Button("Continue") { next() }.buttonStyle(PrimaryButton())
         }

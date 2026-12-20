@@ -41,6 +41,7 @@ struct ShareConsent: View {
                 }
                 .buttonStyle(PrimaryButton())
                 .disabled(state.captureMode == .app && state.sharedApp == nil)
+                .accessibilityHint(state.captureMode == .app && state.sharedApp == nil ? "Pick an app to share in Private mode first" : "")
                 Button(state.captureMode == .screen ? "Use Private mode instead" : "Share the whole screen") {
                     state.captureMode = state.captureMode == .screen ? .app : .screen
                 }
@@ -58,17 +59,20 @@ struct DisclosureView: View {
     var done: () -> Void = {}
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                DropMark(size: 28)
-                Text("Before Freefall starts").font(T.title).foregroundStyle(P.ink)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 10) {
+                    DropMark(size: 28)
+                    Text("Before Freefall starts").font(T.title).foregroundStyle(P.ink)
+                }
+                .padding(.bottom, 14)
+                ShareConsent(state: state, accepted: done)
             }
-            .padding(.bottom, 14)
-            ShareConsent(state: state, accepted: done)
-            Spacer(minLength: 0)
+            .padding(28)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .padding(28)
-        .frame(width: 480, height: 250, alignment: .topLeading)
+        .frame(width: 480)
+        .frame(minHeight: 250, maxHeight: 520, alignment: .topLeading)
         .background(P.surface)
     }
 }

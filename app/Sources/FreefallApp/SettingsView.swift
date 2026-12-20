@@ -9,13 +9,13 @@ struct SettingsView: View {
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
-            case .general: return ("gearshape.fill", .gray)
-            case .voice: return ("mic.fill", P.canopy)
-            case .models: return ("cpu", P.sky)
-            case .safety: return ("shield.fill", P.hold)
-            case .shortcuts: return ("command", .gray)
-            case .privacy: return ("lock.fill", P.landed)
-            case .about: return ("info", .gray)
+            case .general: return ("gearshape.fill", P.ink2)
+            case .voice: return ("mic.fill", P.canopyText)
+            case .models: return ("cpu", P.skyText)
+            case .safety: return ("shield.fill", P.holdText)
+            case .shortcuts: return ("command", P.ink2)
+            case .privacy: return ("lock.fill", P.landedText)
+            case .about: return ("info", P.ink2)
             }
         }
     }
@@ -24,6 +24,7 @@ struct SettingsView: View {
     var openOnboarding: () -> Void = {}
     @State var pane: Pane? = .general
     @StateObject var mic = MicrophonePermission()
+    @StateObject var perms = PermissionsModel()
 
     var body: some View {
         NavigationSplitView {
@@ -31,9 +32,9 @@ struct SettingsView: View {
                 Label {
                     Text(p.rawValue).font(T.body)
                 } icon: {
-                    Image(systemName: p.icon.0).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                    Image(systemName: p.icon.0).font(.system(size: 10, weight: .semibold)).foregroundStyle(P.surface)
                         .frame(width: 20, height: 20)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(p.icon.1.opacity(0.85)))
+                        .background(RoundedRectangle(cornerRadius: 5).fill(p.icon.1))
                 }
                 .tag(p)
             }
@@ -139,7 +140,8 @@ struct SettingsView: View {
                     .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
             }
             if let err = state.lastError, !err.isEmpty {
-                InlineNotice(message: err, onDismiss: { state.dismissError() })
+                let displayMessage = state.lastDiagnostic.map { ConnectionCopy.plain(rawError: $0).detail } ?? err
+                InlineNotice(message: displayMessage, diagnostic: state.lastDiagnostic, onDismiss: { state.dismissError() })
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             }
             LabeledContent("Connection") {
@@ -165,7 +167,7 @@ struct SettingsView: View {
                         state.model = BrainLaunch.provider(named: name).defaultModel
                         state.brainSettingsChanged()
                     })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                        ForEach(state.availableProviders, id: \.self) { Text($0).tag($0) }
                     }
                     .labelsHidden()
                     .frame(width: 110)
@@ -176,10 +178,14 @@ struct SettingsView: View {
                     .frame(minWidth: 230)
                 }
             }
+            LabeledContent("Service address") {
+                Text(Self.friendlyServiceAddress(state.brainURL))
+                    .foregroundStyle(P.ink2)
+            }
             DisclosureGroup("Details") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Service address").font(T.caption).foregroundStyle(P.ink2)
-                    TextField("Service address", text: $state.brainURL)
+                    Text("Custom address").font(T.caption).foregroundStyle(P.ink2)
+                    TextField("Local address", text: $state.brainURL)
                         .font(T.mono)
                         .textFieldStyle(.roundedBorder)
                         .accessibilityLabel("Service address")
@@ -190,6 +196,16 @@ struct SettingsView: View {
                 .padding(.top, 4)
             }
         }
+    }
+
+    static func friendlyServiceAddress(_ urlString: String) -> String {
+        if let local = BrainLaunch.localEndpoint(urlString) {
+            return "This Mac (port \(local.port))"
+        }
+        if let host = URL(string: urlString)?.host, !host.isEmpty {
+            return "Custom host (\(host))"
+        }
+        return "Custom address"
     }
 
     private func serviceAction(_ action: ReadinessAction?) -> (() -> Void)? {
@@ -211,7 +227,7 @@ struct SettingsView: View {
             serviceSection
             Section(header: FormHeader("Subscription accounts")) {
                 SubscriptionAccountsSection(state: state, title: "Signed in on this Mac", compact: false)
-                Text("Use an Antigravity or ChatGPT subscription you already signed in with. No API key needed; Freefall only runs the CLI.")
+                Text("Use a coding harness or subscription CLI you already signed in with. No API key needed; Freefall only runs the CLI.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Action models")) {
@@ -294,7 +310,7 @@ struct SettingsView: View {
                     state.brainSettingsChanged()
                 })) {
                     ForEach(extraOptions, id: \.self) { Text($0).tag($0) }
-                    ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                    ForEach(AppState.availableProviders(selected: provider.wrappedValue, agentAccounts: state.agentAccounts), id: \.self) { Text($0).tag($0) }
                 }
                 .labelsHidden()
                 .frame(width: 120)
@@ -340,10 +356,10 @@ struct SettingsView: View {
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Permissions")) {
-                permissionRow("Screen Recording", CGPreflightScreenCaptureAccess()) {
+                permissionRow("Screen Recording", perms.screen) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
-                permissionRow("Accessibility", AXIsProcessTrusted()) {
+                permissionRow("Accessibility", perms.accessibility) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }
                 permissionRow("Microphone", mic.status == .authorized,
@@ -351,10 +367,14 @@ struct SettingsView: View {
                     Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
                 }
                 .disabled(mic.requesting)
-                .onAppear { mic.refresh() }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    mic.refresh()
-                }
+            }
+            .onAppear {
+                perms.refresh()
+                mic.refresh()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                perms.refresh()
+                mic.refresh()
             }
         }
     }

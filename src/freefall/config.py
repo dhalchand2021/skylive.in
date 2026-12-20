@@ -66,6 +66,7 @@ CWD_CONFIG_UNTRUSTED = frozenset({
     "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
     "confirmations",
     "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin", "agy_bin",
+    "gemini_cli_bin", "opencode_bin",
 })
 
 
@@ -173,6 +174,14 @@ class Config:
     # folders, then absolute PATH folders; else an absolute path. Never set by
     # ./freefall.toml.
     agy_bin: str = ""
+
+    # Gemini CLI (provider "gemini-cli:"): runs the user's own `gemini` CLI.
+    # Never set by ./freefall.toml.
+    gemini_cli_bin: str = ""
+
+    # OpenCode CLI (provider "opencode:"): runs the user's own `opencode` CLI.
+    # Never set by ./freefall.toml.
+    opencode_bin: str = ""
 
     # storage
     runs_dir: str = "runs"

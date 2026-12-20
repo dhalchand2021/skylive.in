@@ -72,7 +72,10 @@ struct OverlayRootView: View {
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         ZStack(alignment: .topLeading) {
             Color.clear
-            if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
+            if !model.ink.isEmpty {
+                InkLayer(inks: model.ink, origin: origin, time: pose.time)
+                    .accessibilityHidden(true)
+            }
             if !pose.trail.isEmpty && !Theme.Motion.reduce {
                 Canvas { ctx, _ in
                     for d in pose.trail {
@@ -82,8 +85,9 @@ struct OverlayRootView: View {
                     }
                 }
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-            if let r = model.ripple {
+            if let r = model.ripple, !Theme.Motion.reduce {
                 let k = max(0, (pose.time - r.time) / 0.6)
                 Circle().stroke(Theme.Palette.canopy, lineWidth: 2)
                     .frame(width: 26, height: 26)
@@ -91,6 +95,7 @@ struct OverlayRootView: View {
                     .opacity(max(0, 0.7 * (1 - k)))
                     .position(local(r.point))
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             if model.shouldShowBuddy && onThisScreen {
                 BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
@@ -107,6 +112,7 @@ struct OverlayRootView: View {
                     SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !flip)
                         .frame(width: w, height: h, alignment: flip ? .trailing : .leading)
                         .position(x: x, y: center.y)
+                        .transition(Theme.Motion.reduce ? .identity : .opacity.combined(with: .offset(y: -4)))
                         .allowsHitTesting(false)
                 }
                 // Pill: centred on the body centre, its centre 22 pt + half height below it.
@@ -123,7 +129,6 @@ struct OverlayRootView: View {
         .onPreferenceChange(PillFrameKey.self) { r in
             model.pillRect = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
         }
-        .accessibilityHidden(model.confirm == nil)
     }
 }
 
@@ -252,7 +257,7 @@ struct PillContent: View {
                 LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })
             }
         }
-        .animation(Theme.Motion.snappy, value: model.state)
+        .animation(Theme.Motion.reduce ? nil : Theme.Motion.snappy, value: model.state)
     }
 }
 
@@ -262,12 +267,20 @@ public final class OverlayController {
     var panels: [OverlayPanel] = []
     var timer: Timer?
     var observer: NSObjectProtocol?
+    private var isShown = false
 
     public init(model: BuddyModel = BuddyModel()) {
         self.model = model
     }
 
+    deinit {
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
     public func show() {
+        isShown = true
         rebuild()
         timer?.invalidate()
         let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
@@ -276,13 +289,21 @@ public final class OverlayController {
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-            ) { [weak self] _ in self?.rebuild() }
+            ) { [weak self] _ in
+                guard let self, self.isShown else { return }
+                self.rebuild()
+            }
         }
     }
 
     public func hide() {
+        isShown = false
         timer?.invalidate()
         timer = nil
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+            self.observer = nil
+        }
         panels.forEach { $0.orderOut(nil) }
         OwnWindows.setTakingClicks([])
     }

@@ -40,7 +40,7 @@ struct BuddyGlyph: View {
         }
         .foregroundStyle(.white)
         .position(x: 16, y: 16)
-        .transition(.scale.combined(with: .opacity))
+        .transition(Theme.Motion.reduce ? .identity : .scale.combined(with: .opacity))
     }
 }
 
@@ -87,7 +87,7 @@ public struct BuddyView: View {
                         .position(x: 16, y: 16)
                 }
             }
-            if let b = burst, b < 0.6 {
+            if !reduce, let b = burst, b < 0.6 {
                 Circle().stroke(Theme.Palette.landed, lineWidth: 2)
                     .frame(width: 22, height: 22)
                     .scaleEffect(0.6 + 1.6 * (b / 0.6))
@@ -97,7 +97,7 @@ public struct BuddyView: View {
             // Two stacked fills so state colour crossfades instead of interpolating gradients.
             DropShape().fill(Theme.Gradient.body(for: .idle)).opacity(state.usesCanopy ? 1 : 0)
             DropShape().fill(Theme.Gradient.body(for: state)).opacity(state.usesCanopy ? 0 : 1)
-            if state == .thinking {
+            if state == .thinking && !reduce {
                 ShimmerBand(time: time).frame(width: 28, height: 28).clipped().mask(DropShape())
             }
             Ellipse().fill(.white.opacity(0.35)).frame(width: 9, height: 6)
@@ -113,7 +113,7 @@ public struct BuddyView: View {
         .shadow(color: glow.0, radius: glow.1, y: glow.2)
         .scaleEffect(1 + 0.035 * breath, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
         .offset(y: -1.5 * breath)
-        .animation(.easeInOut(duration: Theme.Duration.fast), value: state)
+        .animation(reduce ? nil : .easeInOut(duration: Theme.Duration.fast), value: state)
         .accessibilityHidden(true)
     }
 }
@@ -153,26 +153,32 @@ public struct LabelPill: View {
 
     public var body: some View {
         HStack(spacing: 7) {
-            Circle().fill(state.dot).frame(width: 6, height: 6)
-                .opacity(state == .listening ? 0.55 + 0.45 * cos(2 * .pi * time / 1.2) : 1)
-            labelText
+            HStack(spacing: 7) {
+                Circle().fill(state.dot).frame(width: 6, height: 6)
+                    .opacity(state == .listening && !Theme.Motion.reduce ? 0.55 + 0.45 * cos(2 * .pi * time / 1.2) : 1)
+                labelText
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Freefall, \(text)")
             Button(action: onStop) {
                 ZStack {
                     Circle().fill(Theme.Palette.ink.opacity(0.10))
                     RoundedRectangle(cornerRadius: 1.5).fill(Theme.Palette.ink).frame(width: 7, height: 7)
                 }
                 .frame(width: 18, height: 18)
+                .frame(minWidth: 28, minHeight: 28)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Stop task")
         }
         .padding(.leading, 10)
-        .padding(.trailing, 4)
-        .frame(height: 26)
+        .padding(.trailing, 2)
+        .frame(minHeight: 30)
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Freefall, \(text)")
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "Stop", onStop)
     }
 
     @ViewBuilder var labelText: some View {
@@ -216,9 +222,9 @@ public struct ConfirmPill: View {
         let secs = Int(remaining.rounded(.up))
         HStack(spacing: 8) {
             ZStack {
-                Circle().stroke(hovering ? Theme.Palette.hold.opacity(0.2) : Theme.Palette.ink.opacity(0.12), lineWidth: 2.2)
+                Circle().stroke(hovering ? Theme.Palette.holdDeep.opacity(0.35) : Theme.Palette.ink.opacity(0.25), lineWidth: 2.2)
                 Circle().trim(from: 0, to: total > 0 ? remaining / total : 0)
-                    .stroke(Theme.Palette.hold, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                    .stroke(Theme.Palette.holdText, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
@@ -230,12 +236,12 @@ public struct ConfirmPill: View {
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
                 .keyboardShortcut(.cancelAction)
             Button("Now", action: onApprove)
-                .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
+                .buttonStyle(PillTextButton(color: Theme.Palette.canopyText, filled: false))
                 .keyboardShortcut(.defaultAction)
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)
-        .frame(height: 34)
+        .frame(minHeight: 36)
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .contain)
@@ -253,9 +259,13 @@ struct PillTextButton: ButtonStyle {
             .font(Theme.Typography.label)
             .foregroundStyle(color)
             .padding(.horizontal, 9)
-            .frame(height: 22)
-            .background(Capsule().fill(filled ? Theme.Palette.ink.opacity(configuration.isPressed ? 0.14 : 0.07) : .clear))
-            .contentShape(Capsule())
+            .frame(minWidth: 28, minHeight: 28)
+            .background(
+                Capsule()
+                    .fill(filled ? Theme.Palette.ink.opacity(configuration.isPressed ? 0.14 : 0.07) : .clear)
+                    .padding(.vertical, 3)
+            )
+            .contentShape(Rectangle())
     }
 }
 
@@ -286,12 +296,13 @@ public struct SpeechBubble: View {
     public let tailOnLeft: Bool
 
     public var body: some View {
-        let shown = String(bubble.text.prefix(bubble.visible(at: time)))
+        let reduce = Theme.Motion.reduce
+        let shown = reduce ? bubble.text : String(bubble.text.prefix(bubble.visible(at: time)))
         HStack(spacing: 1) {
             Text(shown)
                 .font(Theme.Typography.bubble)
                 .foregroundStyle(bubble.style == .transcript ? Theme.Palette.ink2 : Theme.Palette.ink)
-            if bubble.style == .transcript {
+            if bubble.style == .transcript && !reduce {
                 Rectangle().fill(Theme.Palette.canopy).frame(width: 1.5, height: 15)
                     .opacity(time.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0)
             }
@@ -303,8 +314,8 @@ public struct SpeechBubble: View {
         .padding(.leading, 12 + (tailOnLeft ? 8 : 0))
         .padding(.trailing, 12 + (tailOnLeft ? 0 : 8))
         .floatingSurface(BubbleShape(tailOnLeft: tailOnLeft), material: .regularMaterial)
-        .opacity(bubble.opacity(at: time))
-        .offset(y: -4 * (1 - bubble.opacity(at: time)))
+        .opacity(reduce ? 1 : bubble.opacity(at: time))
+        .offset(y: reduce ? 0 : -4 * (1 - bubble.opacity(at: time)))
         .accessibilityHidden(true)
     }
 }

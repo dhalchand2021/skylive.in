@@ -81,6 +81,20 @@ import Testing
                                                                           openAIKey: false)) == "Screen → OpenAI")
     }
 
+    /// OpenCode routes through whichever remote model provider the user
+    /// configured, so it must never read as "stays on this Mac".
+    @Test func openCodeNeverClaimsStaysOnThisMac() {
+        #expect(CodingHarness.opencode.company != nil)
+        let recipients = Disclosure.recipients(provider: "OpenCode", liveProvider: nil, openAIKey: false)
+        #expect(recipients == ["your OpenCode provider"])
+        let firstRun = Disclosure.firstRun(provider: "OpenCode", model: nil, liveProvider: "gemini-live:gemini-4-live",
+                                           liveOn: false, openAIKey: false)
+        #expect(firstRun.contains("to your OpenCode provider,"))
+        #expect(!firstRun.contains("on this Mac only"))
+        #expect(Disclosure.menuBarTitle(capture: .screen, targetApp: nil, recipients: recipients) != "Stays on this Mac")
+        #expect(!Disclosure.indicator(capture: .screen, targetApp: nil, recipients: recipients).contains("stay on this Mac"))
+    }
+
     /// Turning Live on adds the Live model's company: the accepted set does
     /// not cover it, so the app asks again and names who is new.
     @Test func liveOnAddsGoogleAndAsks() {

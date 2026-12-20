@@ -68,6 +68,19 @@ import Testing
         }
     }
 
+    @Test func mapsMissingCLI() {
+        for raw in [
+            "OpenCode CLI is not installed yet. Install it or pick another model in Settings.",
+            "Gemini CLI (gemini) isn't installed. Install it, then try signing in again.",
+            "opencode: command not found",
+        ] {
+            let msg = ConnectionCopy.plain(rawError: raw)
+            #expect(msg.title == "CLI not installed")
+            #expect(msg.action == .openModels)
+            assertClean(msg)
+        }
+    }
+
     @Test func mapsUnknownErrorToFallbackWithoutJargon() {
         let msg = ConnectionCopy.plain(rawError: "brain session crashed on ws://127.0.0.1:8765 chmod 700 unexpected failure")
         #expect(msg.title == "Freefall couldn't connect")

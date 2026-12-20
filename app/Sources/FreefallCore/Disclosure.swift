@@ -7,12 +7,13 @@ public enum Disclosure {
     /// The company that receives data for a brain vendor prefix; nil when
     /// nothing leaves the Mac (a local model).
     public static func company(vendor: String) -> String? {
-        switch vendor.lowercased() {
+        let lower = vendor.lowercased()
+        if let harness = CodingHarness.byVendor(lower) { return harness.company }
+        switch lower {
         case "openrouter": return "OpenRouter"
-        case "openai", "openai-realtime", "realtime": return "OpenAI"
-        case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
+        case "openai", "openai-realtime", "realtime", "codex": return "OpenAI"
         case "anthropic": return "Anthropic"
-        case "gemini", "gemini-live", "gemini-computer-use", "antigravity", "agy": return "Google"
+        case "gemini", "gemini-live", "gemini-computer-use", "agy": return "Google"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
         default: return nil
         }

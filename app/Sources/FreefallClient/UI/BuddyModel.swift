@@ -112,9 +112,7 @@ public final class BuddyModel: ObservableObject {
     @Published public var visible = true
     @Published public var hideWhenIdle = true
     @Published public private(set) var burstStart: Double?
-    @Published public private(set) var ripple: (point: CGPoint, time: Double)? {
-        didSet {}
-    }
+    @Published public private(set) var ripple: (point: CGPoint, time: Double)?
 
     public var followPointer = false
     public var flySpeed: Double = 0
@@ -278,13 +276,6 @@ public final class BuddyModel: ObservableObject {
         }
         flight = Flight.plan(from: pose.tip, to: target, at: t, speed: flySpeed)
         if let then, let f = flight { landing.append((f.startTime + f.duration + 0.05, then)) }
-    }
-
-    /// Async variant for the executor: returns once the Drop has landed.
-    public func flyAndLand(to target: CGPoint) async {
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            DispatchQueue.main.async { self.fly(to: target) { c.resume() } }
-        }
     }
 
     public func clickRipple(at p: CGPoint) { ripple = (p, Self.now) }

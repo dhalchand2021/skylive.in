@@ -161,7 +161,7 @@ public final class BrainProcess {
         do {
             try p.run()
         } catch {
-            return .failed("Could not start the brain (\(cmd.executable)): \(error.localizedDescription)")
+            return .failed("Could not start the local service (\(cmd.executable)): \(error.localizedDescription)")
         }
         process = p
         spec = Self.combinedSpec(provider: providerSpec, decider: deciderSpec, grounder: grounderSpec)

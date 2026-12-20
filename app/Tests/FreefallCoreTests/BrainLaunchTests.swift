@@ -121,7 +121,11 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "ModuleNotFoundError: No module named 'websockets'", port: 8765).contains("make app"))
         #expect(BrainLaunch.explain(logTail: "error: port 8765 is already in use.", port: 8765).hasPrefix("Port 8765 is taken"))
         #expect(BrainLaunch.explain(logTail: "PermissionError: ~/.freefall must be private (0700)", port: 1).contains("chmod 700"))
-        #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
+        #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The local service stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
+        #expect(!BrainLaunch.notInstalledMessage.lowercased().contains("brain"))
+        #expect(!BrainLaunch.explain(logTail: "ModuleNotFoundError: No module named 'websockets'", port: 8765).lowercased().contains("brain"))
+        #expect(!BrainLaunch.explain(logTail: "error: port 8765 is already in use.", port: 8765).lowercased().contains("brain"))
+        #expect(!BrainLaunch.explain(logTail: "SyntaxError", port: 1).lowercased().contains("brain"))
     }
 }

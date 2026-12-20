@@ -124,7 +124,7 @@ struct DockBarView: View {
     @ObservedObject private var accessibility = AccessibilitySettings.shared
 
     private var trimmed: String { state.draft.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var running: Bool { state.current != nil || state.label == .working || state.label == .thinking }
+    private var running: Bool { state.isTaskRunning }
 
     private var statusDotColor: Color {
         if state.readiness.isReady {
@@ -222,7 +222,7 @@ struct DockBarView: View {
         .frame(minHeight: 56)
         .background(surface)
         .overlay(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.Radius.dockBar, style: .continuous)
                 .strokeBorder(accessibility.increaseContrast ? P.ink.opacity(0.55) : P.hairlineStrong.opacity(0.85),
                               lineWidth: accessibility.increaseContrast ? 1.5 : 0.75)
         )
@@ -260,7 +260,7 @@ struct DockBarView: View {
     }
 
     @ViewBuilder private var surface: some View {
-        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.dockBar, style: .continuous)
         if surfaceSolid {
             shape.fill(P.surface)
                 .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 4)

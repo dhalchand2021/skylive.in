@@ -34,11 +34,10 @@ public enum BrainLaunch {
                  defaultModel: "gemini-4-neon", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
-        Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
-                 defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
-        Provider(name: AntigravityPlan.providerName, vendor: "antigravity", keyAccount: nil,
-                 defaultModel: "gemini-helium-low", keyHint: "Uses your Antigravity CLI (agy login), no API key"),
-    ]
+    ] + CodingHarness.all.filter(\.supportsDirectRouting).map {
+        Provider(name: $0.providerName, vendor: $0.vendor, keyAccount: nil,
+                 defaultModel: $0.defaultModel, keyHint: $0.keyHint)
+    }
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] {
@@ -196,27 +195,27 @@ public enum BrainLaunch {
     }
 
     public static let notInstalledMessage =
-        "Freefall could not find its brain. In the Freefall folder, run: make app"
+        "Freefall could not find its local service. In the Freefall folder, run: make app"
 
-    /// Turn the tail of the brain's log into one plain sentence.
+    /// Turn the tail of the local service's log into one plain sentence.
     public static func explain(logTail: String, port: Int) -> String {
         let t = logTail
         if t.contains("No module named") || t.contains("ModuleNotFoundError") {
-            return "The brain's Python setup is incomplete. In the Freefall folder, run: make app"
+            return "The local service's Python setup is incomplete. In the Freefall folder, run: make app"
         }
         if t.contains("already in use") || t.contains("Address already in use") || t.contains("Errno 48") {
-            return "Port \(port) is taken by another program. Quit it, or change the brain URL in Settings."
+            return "Port \(port) is taken by another program. Quit it, or change the local service URL in Settings."
         }
         if t.contains("must be private") {
             return "The folder ~/.freefall is shared with other users. Run: chmod 700 ~/.freefall"
         }
         if t.contains("requires a different Python") || t.contains("SyntaxError") {
-            return "The brain needs Python 3.11 or newer. Run: make app"
+            return "The local service needs Python 3.11 or newer. Run: make app"
         }
         let last = t.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
         if let last, !last.isEmpty {
-            return "The brain stopped: \(last.prefix(160))"
+            return "The local service stopped: \(last.prefix(160))"
         }
-        return "The brain did not start. See ~/Library/Logs/Freefall/brain.log"
+        return "The local service did not start. See ~/Library/Logs/Freefall/brain.log"
     }
 }
