@@ -129,8 +129,13 @@ READ_ONLY = re.compile(r"^permissions:\s*(\{\s*\}|read-all)?\s*$")
 # A job may ask for the scopes it needs (the release job takes contents: write);
 # `write-all` hands every scope to the job, which is the opposite of the
 # read-only token the policy starts from. The top-level spelling is caught by
-# READ_ONLY; this one only looks at a job's own block.
+# READ_ONLY; this one only looks at a job's own block, which is every indented
+# `permissions:` line outside a script (see BLOCK_SCALAR).
 JOB_WRITE_ALL = re.compile(r"^\s+permissions:\s*write-all\s*(?:#.*)?$")
+# `run: |` and the other block scalars: their lines are script, not YAML, so a
+# policy check must not read them. A workflow may quote the forbidden spelling
+# in a message it prints.
+BLOCK_SCALAR = re.compile(r"^(\s*)(?:-\s+)?[\w-]+:\s*[|>][-+0-9]*\s*(?:#.*)?$")
 
 
 def workflow_problems(path: Path) -> list[str]:
@@ -140,9 +145,17 @@ def workflow_problems(path: Path) -> list[str]:
     top_perms: list[str] | None = None
     jobs: dict[str, list[str]] = {}
     section, job = None, None
+    block: int | None = None  # indent of a `run: |` block being read
     for i, line in enumerate(lines, start=1):
+        if block is not None:
+            if not line.strip() or len(line) - len(line.lstrip()) > block:
+                continue  # a line of the script, not a workflow setting
+            block = None
         if line.strip().startswith("#") or not line.strip():
             continue
+        scalar = BLOCK_SCALAR.match(line)
+        if scalar:
+            block = len(scalar.group(1))
         if "pull_request_target" in line:
             problems.append(f"{rel}:{i}: pull_request_target is not allowed")
         if re.match(r"^\s*continue-on-error:", line):
