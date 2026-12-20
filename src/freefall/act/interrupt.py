@@ -19,6 +19,22 @@ from .quartz import OUR_TAG
 ESC_KEYCODE = 0x1B if sys.platform == "win32" else 53
 
 
+class _TapRun:
+    """One start()'s tap: its own stop flag and run loop.
+
+    A tap thread can outlive the stop() that asked it to end (it is still making
+    the tap, and stop() gives up after a join timeout). Its state has to be its
+    own, so a later start() cannot clear the flag it checks and leave it running
+    a loop nobody will stop.
+    """
+
+    __slots__ = ("stop", "loop")
+
+    def __init__(self) -> None:
+        self.stop = threading.Event()
+        self.loop = None
+
+
 class UserInputMonitor:
     def __init__(
         self,
@@ -39,7 +55,7 @@ class UserInputMonitor:
         # One start and one stop at a time, and a stop that lands before the tap
         # thread has a run loop: it then never runs one (see _run_quartz).
         self._lifecycle = threading.Lock()
-        self._stopping = threading.Event()
+        self._runs: list[_TapRun] = []  # one per tap thread that has not finished
 
     # Exposed for tests: feed a synthetic event description.
     def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None) -> None:
@@ -62,7 +78,7 @@ class UserInputMonitor:
             return float("inf")
         return time.monotonic() - self.last_user_input
 
-    def _run(self) -> None:
+    def _run(self, run: _TapRun) -> None:
         if sys.platform == "win32":
             try:
                 from .interrupt_win import run_hook
@@ -74,9 +90,9 @@ class UserInputMonitor:
                     self.killswitch.trigger(self.error)
                 self._ready.set()
             return
-        self._run_quartz()
+        self._run_quartz(run)
 
-    def _run_quartz(self) -> None:
+    def _run_quartz(self, run: _TapRun) -> None:
         try:
             import Quartz as Q
         except Exception as exc:
@@ -126,17 +142,20 @@ class UserInputMonitor:
         loop = Q.CFRunLoopGetCurrent()
         Q.CFRunLoopAddSource(loop, src, Q.kCFRunLoopCommonModes)
         with self._lifecycle:
-            if self._stopping.is_set():
+            if run.stop.is_set():
                 # stop() ran while the tap was being made: running a loop now
                 # would listen for the life of the process, since nobody is
                 # left to stop it.
                 self._ready.set()
                 return
+            run.loop = loop
             self._loop = loop
             Q.CGEventTapEnable(tap, True)
         self._ready.set()
         Q.CFRunLoopRun()
         with self._lifecycle:
+            if run.loop is loop:
+                run.loop = None
             if self._loop is loop:
                 self._loop = None
 
@@ -147,9 +166,11 @@ class UserInputMonitor:
             self.stop()
         self.error = None
         self._ready.clear()
-        self._stopping.clear()
         self._loop = None
-        self._thread = threading.Thread(target=self._run, name="freefall-input-tap", daemon=True)
+        run = _TapRun()
+        with self._lifecycle:
+            self._runs.append(run)
+        self._thread = threading.Thread(target=self._run, args=(run,), name="freefall-input-tap", daemon=True)
         self._thread.start()
         if not self._ready.wait(2.0):
             self.error = "input monitor startup timed out"
@@ -161,17 +182,22 @@ class UserInputMonitor:
 
             stop_hook(self)
             return
-        # Like stop_hook on Windows: stop the loop, then wait for the thread and
-        # clear it, so no tap outlives the run that started it and a later
-        # start() cannot leave two of them listening. A tap thread still making
-        # the tap has no loop yet; _stopping tells it not to run one.
-        self._stopping.set()
+        # Like stop_hook on Windows: stop every live loop, then wait for the
+        # thread and clear it, so no tap outlives the run that started it and a
+        # later start() cannot leave two of them listening. A tap thread still
+        # making the tap has no loop yet; its own stop flag tells it not to run
+        # one, and it stays its own flag even if start() runs again.
         with self._lifecycle:
-            loop, self._loop = self._loop, None
-        if loop is not None:
+            runs, self._runs = self._runs, []
+            self._loop = None
+        loops = [run.loop for run in runs if run.loop is not None]
+        for run in runs:
+            run.stop.set()
+        if loops:
             import Quartz as Q
 
-            Q.CFRunLoopStop(loop)
+            for loop in loops:
+                Q.CFRunLoopStop(loop)
         thread, self._thread = self._thread, None
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=2.0)

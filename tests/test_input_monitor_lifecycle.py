@@ -111,7 +111,7 @@ def test_stop_while_the_tap_is_being_made_ends_the_tap_thread(monkeypatch):
     stopper = threading.Thread(target=monitor.stop, daemon=True)
     stopper.start()
     deadline = time.monotonic() + 5.0
-    while not monitor._stopping.is_set() and time.monotonic() < deadline:
+    while not monitor._runs and time.monotonic() < deadline:
         time.sleep(0.001)
     gate.set()  # the tap is made after the stop
 
@@ -122,6 +122,39 @@ def test_stop_while_the_tap_is_being_made_ends_the_tap_thread(monkeypatch):
     assert quartz.ran == [], "a run loop started after stop() and nothing would stop it"
     assert monitor._thread is None
     assert monitor._loop is None
+
+
+def test_a_tap_left_over_from_an_earlier_start_never_runs_a_loop(monkeypatch):
+    """A tap thread can outlive the stop() that asked it to end.
+
+    It is still making its tap when the join gives up, and start() runs again
+    before it finishes. Its stop flag has to stay its own: cleared by the second
+    start(), it would run a loop that nobody is left to stop, and two taps would
+    be listening for the life of the process.
+    """
+    gate = threading.Event()
+    quartz = install(monkeypatch, FakeQuartz(tap_gate=gate))
+    monitor = UserInputMonitor(KillSwitch())
+
+    first = threading.Thread(target=monitor.start, daemon=True)
+    first.start()
+    assert quartz.tap_started.wait(5.0)
+
+    stopper = threading.Thread(target=monitor.stop, daemon=True)
+    stopper.start()
+    stopper.join(5.0)  # the join times out: the first tap is still being made
+    assert not stopper.is_alive() and monitor._thread is None
+
+    second = threading.Thread(target=monitor.start, daemon=True)
+    second.start()
+    gate.set()  # both tap threads get past the tap
+    first.join(5.0)
+    second.join(5.0)
+
+    assert not first.is_alive() and not second.is_alive()
+    assert len(quartz.ran) == 1, "the tap from the earlier start ran a loop nobody would stop"
+    assert monitor._loop is quartz.ran[0], "the run loop belongs to the second start"
+    monitor.stop()
 
 
 def test_stop_joins_the_tap_thread(monkeypatch):
