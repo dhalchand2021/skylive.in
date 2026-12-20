@@ -85,7 +85,7 @@ fn connect_loopback(addrs: &[SocketAddr], timeout: Duration) -> Result<TcpStream
     if !addrs.iter().all(|a| a.ip().is_loopback()) {
         return Err("the brain must be on this machine (loopback)".into());
     }
-    let deadline = Instant::now() + timeout;
+    let deadline = deadline_after(timeout);
     let mut last_err = None;
     for (i, addr) in addrs.iter().enumerate() {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -494,6 +494,21 @@ mod tests {
     #[test]
     fn a_huge_timeout_does_not_overflow() {
         assert!(deadline_after(Duration::MAX) > Instant::now());
+    }
+
+    #[test]
+    fn ws_connect_handles_a_huge_timeout() {
+        let (url, brain) = brain(|mut ws| {
+            ws.send(Message::text("ok")).unwrap();
+            let _ = ws.close(None);
+        });
+        let mut client = WsTransport::connect(&url, Duration::MAX).unwrap();
+        assert_eq!(
+            client.recv(Duration::from_secs(2)).unwrap(),
+            Some(Incoming::Text("ok".into()))
+        );
+        drop(client);
+        brain.join().unwrap();
     }
 
     /// A brain on a loopback port that runs `serve` on the accepted socket.
