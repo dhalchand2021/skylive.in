@@ -140,10 +140,8 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
-            if mode != oldValue, let active = session {
-                discardTalkOnDisconnect()
-                active.close()
-                session = nil
+            if mode != oldValue, session != nil {
+                closeSession()
                 status = .off
                 cancelFirstLook("Stopped: the mode changed.")
                 // Live sends no request that would reconnect: without a new
@@ -736,15 +734,21 @@ final class AppState: ObservableObject {
 
     private var connectionAttempt = UUID()
 
+    /// A held Talk belongs to the session being closed. Invalidate its audio
+    /// callbacks before closing, even on the last frame of the first look.
+    private func closeSession() {
+        discardTalkOnDisconnect()
+        session?.close()
+        session = nil
+    }
+
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
         reconnectWork?.cancel()  // a connect now replaces a scheduled retry
         reconnectWork = nil
         let attempt = UUID()
         connectionAttempt = attempt
-        discardTalkOnDisconnect()
-        session?.close()
-        session = nil
+        closeSession()
         brainReportsVoiceLocal = nil  // the next brain says for itself
         brainReportsSpecs = []
         brainReportsDecider = nil
@@ -892,8 +896,7 @@ final class AppState: ObservableObject {
     }
 
     func openSession(at url: URL) {
-        session?.close()
-        session = nil
+        closeSession()
         var cfg = SessionConfig()
         if let own = brain.ownerConnection(for: url) {
             // Only the brain this app started, at the address it bound.
@@ -963,8 +966,7 @@ final class AppState: ObservableObject {
             // close before anything is sent, and ask with that company named.
             // Queued requests wait for the answer.
             guard self.disclosureAccepted else {
-                s.close()
-                self.session = nil
+                self.closeSession()
                 self.status = .off
                 if self.live { self.endLive(notify: false) }
                 self.needsDisclosure = true
@@ -1146,8 +1148,7 @@ final class AppState: ObservableObject {
         firstLook = false
         forcedMode = nil
         pendingText.removeAll()
-        session?.close()
-        session = nil
+        closeSession()
         status = .off
         // No Demo brain stays behind before the consent; after it, the next
         // connect restarts the brain with the chosen model anyway.

@@ -416,6 +416,30 @@ private func runOverlayErrorReset(_ state: AppState) {
     #expect(next.connection.sentEvents == 1 && next.connection.sentFrames == 1)
 }
 
+@MainActor @Test func finishingFirstLookDiscardsTalkBeforeKeyUp() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let demo = try #require(state.session)
+    state.firstLook = true
+    state.firstLookState = .running
+    state.startListening()
+    #expect(state.listening && mic.starts == 1)
+    let lateChunk = try #require(mic.onChunk)
+    mic.emit()
+    #expect(demo.connection.sentFrames == 1)
+
+    state.demoProgress(TaskUpdated(taskID: "1", state: "done", title: "scroll down"))
+    #expect(!state.firstLook && state.session == nil)
+    #expect(!state.listening && mic.stops == 1)
+    let frames = demo.connection.sentFrames
+    lateChunk(Data([1, 0]))
+    #expect(demo.connection.sentFrames == frames)
+
+    state.stopListening()  // release Talk after the demo has closed
+    #expect(mic.stops == 1)
+    #expect(state.overlay.model.state != .thinking)
+}
+
 @MainActor @Test func changingModeDiscardsTalkBeforeClosingItsSession() {
     let state = watchState(FakeMic())
     #expect(state.mode != .guide)
