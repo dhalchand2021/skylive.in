@@ -111,12 +111,24 @@ def keep_unnamed_local(cfg: Config, why: str, voice_hint: str = "--stt parakeet:
         )
         cfg.decider = "local"
     if "stt" not in cfg.named and not stt_is_local(cfg.stt, cfg):
-        notes.append(
-            f"{why}, so push to talk does not send your voice to "
-            f"{cfg.stt}: pick a speech model on this computer ({voice_hint}), "
-            "or set stt to choose a hosted one"
-        )
-        cfg.stt = "off"
+        from ..audio import local_speech
+
+        picked = local_speech.downloaded()
+        if picked:
+            # A speech model already on this computer keeps the voice local
+            # AND keeps push to talk working (public #2321).
+            notes.append(
+                f"{why}, so push to talk uses {picked} on this computer instead of {cfg.stt} "
+                "(set stt to choose a hosted one)"
+            )
+            cfg.stt = picked
+        else:
+            notes.append(
+                f"{why}, so push to talk does not send your voice to "
+                f"{cfg.stt}: pick a speech model on this computer ({voice_hint}), "
+                "or set stt to choose a hosted one"
+            )
+            cfg.stt = "off"
     return notes
 
 

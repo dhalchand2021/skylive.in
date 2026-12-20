@@ -328,6 +328,11 @@ class RunResult:
     summary: str = ""
     turns: int = 0
     commands: int = 0
+    # Lines that passed the brain's gates and went to the client (as opposed
+    # to `commands`, which counts planned lines including refused ones). The
+    # refused-stuck stop message uses it to say whether earlier work ran
+    # (public #1981).
+    lines_ran: int = 0
     timings: list[ActionTiming] = field(default_factory=list)
     error: str | None = None
     verified_p: float | None = None  # step_done probability when the model said done
@@ -501,6 +506,7 @@ class Brain:
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
+        self.lines_ran = 0  # action lines that reached the client (#1981)
         # Mouse drawing this turn (commands.MAX_STROKES_PER_TURN, MAX_STROKE_POINTS):
         # strokes started, move points in the stroke held now, and whether a
         # line went past a limit (the rest of the turn is skipped).
@@ -1400,6 +1406,7 @@ class Brain:
         else:
             verdict = await self._finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
+        timing.extra["verdict_reason"] = verdict.reason  # so a stop can say why (#928)
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
         if verdict.risk is not None:
@@ -1453,6 +1460,7 @@ class Brain:
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
+            timing.extra["verdict_reason"] = verdict.reason  # so a stop can say why (#928)
             timing.extra["risk_backend"] = verdict.backend
             if verdict.risk is not None:
                 timing.extra["risk"] = round(verdict.risk, 3)
@@ -2018,7 +2026,11 @@ class Brain:
         turns ran these same actions and this turn is starting a third copy."""
         i = len(self._turn_actions)
         self._turn_actions.append(cmd.as_written)
-        return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+        skip = self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+        if not skip:
+            # Reached the client bound: refused lines never get here.
+            self.lines_ran += 1
+        return skip
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
         """After a turn: update the repeat streak, warn on the first repeat.
@@ -2036,7 +2048,18 @@ class Brain:
                 self._refused_streak += 1
                 if self._refused_streak >= REFUSED_TURNS_LIMIT:
                     result.status = "stuck"
-                    result.error = f"{REFUSED_STUCK} in {self._refused_streak} turns in a row, so nothing ran"
+                    # Earlier turns may have run lines: the stop message must
+                    # not read as "safe to repeat" when the client already
+                    # got some of the work (public #1981). `commands` counts
+                    # planned lines including refused ones - only lines_ran
+                    # means the client actually got them.
+                    result.lines_ran = self.lines_ran
+                    ran = (
+                        "so nothing ran"
+                        if not self.lines_ran
+                        else f"so nothing new ran ({self.lines_ran} earlier line(s) did run; check the screen before repeating)"
+                    )
+                    result.error = f"{REFUSED_STUCK} in {self._refused_streak} turns in a row, {ran}"
                     return True
             return False  # a turn without actions (say, wait) neither repeats nor resets
         self._refused_streak = 0

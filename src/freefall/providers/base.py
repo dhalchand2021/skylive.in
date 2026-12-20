@@ -115,7 +115,13 @@ def _network(e: BaseException) -> bool:
     # gate imports this module, and the parity fixture generators import the
     # gate with the standard library only.
     import httpx
+    import ssl
 
+    # ssl.SSLError too: a TLS-level failure can reach the brain without
+    # httpx wrapping it (public #2049), and before any line ran a retry is
+    # as safe as for a wrapped ReadError.
+    if isinstance(e, ssl.SSLError):
+        return True
     return isinstance(e, (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError))
 
 

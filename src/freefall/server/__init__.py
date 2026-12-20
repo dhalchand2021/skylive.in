@@ -246,16 +246,23 @@ async def _start_windows_control(hub, path):
     token = secrets.token_hex(32)
     server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
     path = Path(path)
-    tmp = None
-    try:
+    port = server.sockets[0].getsockname()[1]
+
+    def publish() -> None:
+        # Disk work off the event loop: a slow write must not stall every
+        # session on the brain (public #1955).
         fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
-        tmp = Path(name)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"port": server.sockets[0].getsockname()[1], "token": token}))
-        os.replace(tmp, path)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({"port": port, "token": token}))
+            os.replace(name, path)
+        except BaseException:
+            Path(name).unlink(missing_ok=True)
+            raise
+
+    try:
+        await asyncio.to_thread(publish)
     except BaseException:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
         server.close()
         await server.wait_closed()
         raise
@@ -285,17 +292,28 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
+async def serve(host, port, cfg, *, on_listening=None):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+        # The socket is bound: a "listening" claim before this raises for a
+        # port in use (#1048).
+        if on_listening is not None:
+            on_listening()
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:
             control = await asyncio.start_unix_server(hub.control, path)
-        async with control:
-            try:
-                await asyncio.Future()
-            finally:
-                # Before the control server closes: it would wait for them.
-                await hub.cancel_control()
+        try:
+            async with control:
+                try:
+                    await asyncio.Future()
+                finally:
+                    # Before the control server closes: it would wait for them.
+                    await hub.cancel_control()
+        finally:
+            # asyncio does not unlink a unix socket on close; without this the
+            # endpoint file outlives every shutdown - SIGINT, SIGTERM (#1931)
+            # or a crash - and the next brain on the port finds a stale file
+            # (#808). The Windows control unlinks in its own __aexit__.
+            Path(path).unlink(missing_ok=True)

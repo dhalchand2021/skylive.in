@@ -164,6 +164,11 @@ def test_held_modifiers_count_for_the_send_shortcuts(monkeypatch, platform, scri
         monkeypatch, [COMPOSE], script, focus=dict(role="AXTextArea", title="Message"), platform=platform
     )
     held = script.split("\n")[0]  # the modifier, held first
+    # The wire carries the canonical spelling of key names (#2161).
+    from freefall.commands import parse_line
+    from freefall.server.dispatch import _wire_line
+
+    held = _wire_line(parse_line(held))
     sent = ("press return", "hold return", "press d", "press s")
     assert len(asked) == 1 and asked[0].split(" (")[0] in sent
     assert held in ran and not any(x in ran for x in sent)

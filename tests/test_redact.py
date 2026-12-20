@@ -215,3 +215,23 @@ def test_ollama_api_key_is_scrubbed_from_provider_errors(mock, monkeypatch):
     mock(lambda r: httpx.Response(401, json={"error": {"message": f"bad key {odd_ollama}"}}))
     err = fail_with(get_provider("ollama:llava", Config()))
     assert odd_ollama not in err and MARK in err
+
+
+def test_short_proxy_passwords_are_still_scrubbed(monkeypatch):
+    """The 8-character floor exists so a short configured key cannot scrub
+    ordinary words; a proxy password is a known credential from the
+    environment and must be scrubbed at any length (public #2074)."""
+    import os
+
+    from freefall import redact as redact_mod
+
+    monkeypatch.setenv("https_proxy", "http://user:" "abc123" "@proxy.example:3128")
+    # The length floor no longer applies to proxy passwords ...
+    out = redact_mod.redact("proxy auth failed for password abc123, retrying")
+    assert "abc123" not in out, out
+    # ... nor to values the caller names explicitly as secrets ...
+    out = redact_mod.redact("token was qwerty", extra=["qwerty"])
+    assert "qwerty" not in out, out
+    # ... while a short configured secret keeps the floor.
+    monkeypatch.setenv("FREEFALL_TEST_SECRET", "ab")
+    assert redact_mod.redact("an ab error") == "an ab error"

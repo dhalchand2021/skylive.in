@@ -22,6 +22,11 @@ validates against the schema; binary frames carry media with a 13-byte header
 Unknown fields are rejected (`additionalProperties: false`), so a field added
 on one side and not here fails the tests.
 
+For `task.activate`, `task.dismiss` and `task.finish`, the `task_id` from
+`task.updated` is a positive integer or a string of ASCII decimal digits.
+Malformed or out-of-range ids are unknown tasks: the brain leaves the
+current task unchanged and never truncates a fractional id onto a real one.
+
 ## Who checks it
 
 | Implementation | Test |

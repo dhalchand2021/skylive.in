@@ -77,3 +77,34 @@ def test_a_turn_that_runs_a_line_resets_the_count(monkeypatch):
     # Two refused turns, a turn that ran a click, then the limit counted afresh.
     assert len(seen) == 3 + REFUSED_TURNS_LIMIT
     assert error["code"] == "stuck"
+
+
+def test_a_stop_after_real_work_says_earlier_lines_ran(monkeypatch):
+    """#1981: a click already reached the client before the refusal streak,
+    so the stop message must not read as if nothing ever ran - that claim
+    made repeating the same work look safe."""
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    refused = ["press win+r"]
+    planner(monkeypatch, [["click 10 10"]] + [refused] * 11, seen)
+
+    async def run():
+        async with client("background", platform="windows", target_app="Notepad", capture="app") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.max_turns = 12
+            await send(ws, "input.text.append", text="write a note in Notepad")
+            click = (await until(ws, "computer.commands"))["cmds"][0]
+            assert click["line"] == "click 10 10"
+            await ack(ws, click)
+            while True:
+                msg = json.loads(await asyncio.wait_for(ws.recv(), 20))
+                if msg["type"] == "error":
+                    return msg["data"]
+
+    error = asyncio.run(run())
+    assert error["code"] == "stuck"
+    assert "earlier line(s) ran" in error["message"], error["message"]
+    assert "look at the screen before repeating" in error["message"]
+    # The honest version replaces the blanket claim ...
+    assert "so nothing ran" not in error["message"]
+    assert len(seen) == 1 + REFUSED_TURNS_LIMIT

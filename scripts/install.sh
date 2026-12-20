@@ -95,6 +95,24 @@ if [ "$APP_BUILD" = 1 ]; then
   command -v swift >/dev/null 2>&1 || fail "Swift is missing. Install the Command Line Tools: xcode-select --install"
   SWIFT_VERSION=$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\)\..*/\1/p' | head -1)
   [ "${SWIFT_VERSION:-0}" -ge 6 ] || fail "Swift 6 or newer is needed (found: $(swift --version 2>&1 | head -1)). Update the Command Line Tools."
+  # SwiftUI's @State macro (libSwiftUIMacros) ships with Xcode only: with the
+  # Command Line Tools alone every @State fails with "plugin for module
+  # 'SwiftUIMacros' not found" (public #119). Use Xcode's toolchain when it is
+  # installed (xcode-select stays where it is), else say so plainly.
+  ACTIVE_DEV="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
+  ACTIVE_PLUGINS=""
+  [ -n "$ACTIVE_DEV" ] && ACTIVE_PLUGINS="$ACTIVE_DEV/usr/lib/swift/host/plugins"
+  if [ -n "$ACTIVE_PLUGINS" ] && [ ! -e "$ACTIVE_PLUGINS/libSwiftUIMacros.dylib" ]; then
+    XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+    XCODE_PLUGINS="$XCODE_DEV/Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins"
+    if [ -e "$XCODE_PLUGINS/libSwiftUIMacros.dylib" ] || [ -e "$XCODE_DEV/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib" ]; then
+      echo "    The Command Line Tools alone cannot build the app (no SwiftUI macro plugin); using $XCODE_DEV"
+      DEVELOPER_DIR="$XCODE_DEV"
+      export DEVELOPER_DIR
+    else
+      fail "This toolchain has no SwiftUI macro plugin (libSwiftUIMacros), so the app cannot build. Install Xcode, then rerun; its toolchain is enough and xcode-select can stay on the Command Line Tools. Or run: DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer make app"
+    fi
+  fi
   # A source build keeps its permissions across rebuilds unless told otherwise.
   FREEFALL_SIGNING="${FREEFALL_SIGNING:-stable}" "$ROOT/app/scripts/bundle.sh"
 fi

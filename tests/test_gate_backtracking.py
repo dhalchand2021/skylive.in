@@ -32,9 +32,12 @@ CHECKS = {
 FLOOR_MS = 0.5
 # Linear growth doubles the time when the input doubles; quadratic is 4x.
 MAX_RATIO = 3.0
-# Python 3.11 to 3.13 on an M-series Mac: the slowest unit takes about 2.5 ms.
-CAP_MS = 10.0
-# A search this slow at a small size is exponential: fail before larger ones.
+# The absolute millisecond cap is gone: 10 ms was 4x one reference machine
+# and failed every case on commodity hardware while every growth check
+# passed, which reads exactly like the regression the test exists for
+# (public #2253). Growth is the signal; ABORT_MS and CASE_S still bound a
+# catastrophically slow case before it eats the sweep.
+# A search slow at a small size is exponential: fail before larger ones.
 ABORT_MS = 200.0
 
 
@@ -104,8 +107,6 @@ def _sweep(say) -> None:
                     grown = _grows(check, small, big)
                     if grown:
                         say(f"slow {label}: {what} {grown[0]:.2f} -> {grown[1]:.2f} ms")
-                if all(_ms(check, cap_text, runs) > CAP_MS for runs in TRIES):
-                    say(f"slow {label}: over {CAP_MS} ms at the cap")
                 took = time.perf_counter() - start
                 if took > CASE_S:
                     say(f"slow {label}: the case took {took:.1f} s")

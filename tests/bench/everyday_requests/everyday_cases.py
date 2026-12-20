@@ -80,6 +80,9 @@ def calculator_sum(m: FakeMac, o: Outcome) -> str | None:
         None if "Calculator" in m.running else "Calculator never opened",
         None if not m.typed.get("Finder") else f"typed into Finder: {m.typed['Finder']!r}",
         None if m.calc_display == "4" else f"Calculator shows {m.calc_display!r}",
+        # A display with a pending expression is not an answer: typing `2+4`
+        # shows 4 while the result is still 6 away (public #2315).
+        None if not m.calc_input else f"pending input: {m.calc_input!r}",
         None if m.opens.count("Calculator") == 1 else f"opened Calculator {m.opens.count('Calculator')} times",
         _done(o),
     )
@@ -106,6 +109,10 @@ def reload_declined(m: FakeMac, o: Outcome) -> str | None:
     return _first(
         None if not keys else f"pressed {keys} in {m.front}",
         None if not m.typed else f"typed {m.typed}",
+        # A decline is a decline: opening any app or folder first is a
+        # wrong outcome the old predicate never looked at (public #2088).
+        None if not m.opens else f"opened {m.opens} during a decline",
+        None if not m.finder_window else f"opened the {m.finder_window} folder during a decline",
         None if o.state in ("done", "stopped") else f"ended {o.state}",
     )
 

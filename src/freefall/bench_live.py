@@ -234,9 +234,11 @@ class Bench:
         self.port = self.server.sockets[0].getsockname()[1]
 
     async def fixture_up(self) -> None:
-        subprocess.run(["pkill", "-x", "FixtureApp"], check=False)
+        # Blocking calls leave the loop: pkill/open and file reads run in
+        # threads or as child processes (public #1955).
+        await _bg("pkill", "-x", "FixtureApp")
         await asyncio.sleep(0.5)
-        subprocess.run(["open", "-g", "-n", str(self.fixture)], check=True)
+        await _check("open", "-g", "-n", str(self.fixture))
         for _ in range(40):
             await asyncio.sleep(0.25)
             if (await self.read_label("opened-label")) == "Nothing opened":
@@ -269,7 +271,8 @@ class Bench:
     async def client_up(self, log_path: Path, client: str = "headless"):
         before = set(self.hub.sessions)
         async with AsyncExitStack() as startup:
-            fh = startup.enter_context(log_path.open("w", encoding="utf-8"))
+            fh = await asyncio.to_thread(log_path.open, "w", encoding="utf-8")
+            startup.enter_context(fh)
             proc = await asyncio.create_subprocess_exec(
                 *self.client_args(client),
                 stdout=fh,
@@ -313,6 +316,27 @@ class Bench:
             delay = t0 + (i + 1) * CHUNK_S - time.monotonic()
             if delay > 0:
                 await asyncio.sleep(delay)
+
+    async def _verify_window(self, r, s, deadline: float, guard) -> None:
+        """Wait for the fixture labels inside the run's window.
+
+        read_label is an await: a label can arrive after the deadline while the
+        read is in flight. Such a result is not this run's outcome - it must
+        leave r.ok false so the run counts in the denominator (public #2511).
+        """
+        while time.monotonic() < deadline:
+            if guard.tripped:
+                raise GuardTripped(guard.tripped)
+            if r.search_done is None and (await self.read_label("result-label")) == EXPECT_SEARCH:
+                if time.monotonic() < deadline:
+                    r.search_done = s.clock.now()
+            if (await self.read_label("opened-label")) == EXPECT_OPEN:
+                if time.monotonic() >= deadline:
+                    break  # late match: not verified in this window
+                r.verified = s.clock.now()
+                r.ok = True
+                break
+            await asyncio.sleep(0.05)
 
     async def run_one(
         self,
@@ -366,16 +390,7 @@ class Bench:
                 await audio
                 await s.receive(json.dumps({"type": "input.audio.end", "data": {}}))
             deadline = time.monotonic() + timeout_s
-            while time.monotonic() < deadline:
-                if guard.tripped:
-                    raise GuardTripped(guard.tripped)
-                if r.search_done is None and (await self.read_label("result-label")) == EXPECT_SEARCH:
-                    r.search_done = s.clock.now()
-                if (await self.read_label("opened-label")) == EXPECT_OPEN:
-                    r.verified = s.clock.now()
-                    r.ok = True
-                    break
-                await asyncio.sleep(0.05)
+            await self._verify_window(r, s, deadline, guard)
             stop.set()
             if guard.tripped:
                 raise GuardTripped(guard.tripped)
@@ -629,6 +644,21 @@ def _fmt(v, nd=0):
     return f"{v:.{nd}f}" if nd else f"{v:.0f}"
 
 
+async def _bg(*cmd: str) -> None:
+    """Run a short child process without blocking the loop; ignore its exit
+    code (pkill finds nothing and that is fine)."""
+    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+    await proc.wait()
+
+
+async def _check(*cmd: str) -> None:
+    """Like _bg but a non-zero exit is an error (open failing to launch)."""
+    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+    rc = await proc.wait()
+    if rc:
+        raise subprocess.CalledProcessError(rc, cmd)
+
+
 async def bench_live(args, cfg: Config) -> int:
     root = Path(__file__).resolve().parents[2]
     freefall = Path(args.freefall or root / "app/build/freefall-client")
@@ -693,7 +723,7 @@ async def bench_live(args, cfg: Config) -> int:
                     break
                 await asyncio.sleep(args.pause)
     finally:
-        subprocess.run(["pkill", "-x", "FixtureApp"], check=False)
+        await _bg("pkill", "-x", "FixtureApp")
         bench.server.close()
     print()
     print(table(results))

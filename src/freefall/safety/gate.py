@@ -1780,6 +1780,26 @@ _SENSITIVE_OTHER = (
     "소유자|명의|복구|시드|문구|비밀"
 )
 SENSITIVE_FIELD = re.compile(rf"{_SENSITIVE_LATIN}|{_SENSITIVE_OTHER}|\b(pin|key|keys|id|ids|dob|otp)\b")
+# The credentials class the confirmation floor promises (its own comment;
+# public #2290). Narrower than SENSITIVE_FIELD on purpose: that list
+# withholds the fast path, where a false match only costs one decider call,
+# while a false match here costs the user a prompt — so `Card number`,
+# `CVV` and `Seed phrase` ask, but `postcard` and `Postal code` stay quiet
+# (the floor's benign-name tests pin that line). Word-boundary anchored, so
+# a stem cannot match inside a longer word.
+_FLOOR_LATIN = (
+    # card and its security code, bank identifiers
+    "card|karte|karten|carte|tarjeta|cartão|cartao|carta|kaart|karta|karty|kart|kartu|thẻ|"
+    "cvv|cvc|csc|cvn|cid|cryptogramme|prüfziffer|pruefziffer|iban|swift|routing|sort code|blz|"
+    # one-time codes, PINs, shared secrets
+    "otp|pin|token|secret|geheim|segredo|secreto|privat|privé|privad|"
+    # wallet recovery material
+    "seed|mnemonic|phrase|recovery|recover|recuper|récupér|wiederherst|herstel|odzysk|"
+    # card expiry and holder
+    "expir|ablauf|gültig|gultig|verval|vencim|caducid|validade|scadenz|ważno|wazno|"
+    "valid thru|valid until|mm/yy|mm / yy|mm/aa|mm/jj"
+)
+SENSITIVE_FLOOR = re.compile(rf"\b(?:{_FLOOR_LATIN})\b", re.IGNORECASE)
 # Scripts of the languages the word lists cover. A name in any other script
 # (Greek, Thai, Hebrew ...) is not understood, so it takes the normal path.
 _KNOWN_SCRIPTS = ("LATIN", "CYRILLIC", "ARABIC", "DEVANAGARI", "CJK", "HIRAGANA", "KATAKANA", "HANGUL")
@@ -2057,17 +2077,20 @@ class SafetyGate:
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
         """Why the action asks whatever the score, or "". A target whose own
         names are a risky word (button "Delete selected", an icon button with
-        help "Move to Trash", a Submit button); or a button in a dialog whose
+        help "Move to Trash", a Submit button); or names that take
+        credentials (Card number, CVV, Seed phrase — the floor's own comment
+        always promised credentials, public #2290; the narrow SENSITIVE_FLOOR
+        list, so `Postal code` stays quiet); or a button in a dialog whose
         title or text is risky (OK under "Delete Report 12?"), unless the
         button backs out (Cancel, No)."""
-        if under and risky(under):
+        if under and (risky(under) or SENSITIVE_FLOOR.search(under)):
             return f"target is {under}"
         for el in SafetyGate._elements(cmd, targets):
             names = element_names(el)
-            if any(risky(n) for n in names):
+            if any(risky(n) or SENSITIVE_FLOOR.search(n) for n in names):
                 return f"target is {element_describe(el)}"
             dialog = element_dialog(el)
-            if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):
+            if dialog and (risky(dialog) or SENSITIVE_FLOOR.search(dialog)) and not BACKS_OUT.match(element_name(el)):
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
         return ""
 

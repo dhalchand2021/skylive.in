@@ -99,14 +99,13 @@ echo The brain keeps running in its own window; close that window to stop it.
 echo.
 
 :ask
-set "TASK="
-set /p "TASK=What should Freefall do? "
-if not defined TASK goto ask
-rem Delayed expansion keeps & | < > ^ in the task as text; quotes are dropped
-rem so the task stays one argument.
-setlocal EnableDelayedExpansion
-set "TASK=!TASK:"=!"
-"!CLIENT!" --text "!TASK!"
-endlocal
+rem The task is read and handed to the client by the bundled Python: the
+rem console line (any length, Unicode included) never passes through cmd's
+rem argument quoting, which cannot round-trip a trailing backslash or an
+rem embedded quote, and set /p stops at 1023 characters (#1061, #1292).
+rem Python exits 2 for a blank or quote-only line: ask again, silently.
+<nul set /p "=What should Freefall do? "
+"%HERE%brain\python\python.exe" -I -B -c "import sys,subprocess;t=sys.stdin.readline();t=t[:-1] if t.endswith(chr(10)) else t;t=t[:-1] if t.endswith(chr(13)) else t;sys.exit(2 if not t.replace(chr(34),'').strip() else subprocess.run([sys.argv[1],'--text',t]).returncode)" "%CLIENT%"
+if errorlevel 2 if not errorlevel 3 goto ask
 echo.
 goto ask

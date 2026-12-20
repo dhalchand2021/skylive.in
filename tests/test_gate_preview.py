@@ -168,3 +168,41 @@ def test_a_line_stopped_after_the_working_label_is_withdrawn(monkeypatch):
     assert stopped and started["cmd_id"] in withdrawn(seen)
     sent = [c["cmd_id"] for e in seen if e["type"] == "computer.commands" for c in e["data"]["cmds"]]
     assert started["cmd_id"] not in sent and not acted
+
+
+def test_a_declined_line_stops_with_the_line_and_its_reason(monkeypatch):
+    """A refusal stops the run naming the line and the gate's reason, not one
+    fixed string (#928): History, the overlay and brain.log all read it."""
+    from freefall.safety.gate import SafetyGate, Verdict
+    from freefall.server import dispatch
+
+    async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None):
+        return Verdict("confirm", "risk 0.90 >= 0.6", 0.9)
+
+    monkeypatch.setattr(SafetyGate, "assess", risky)
+    monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set())
+    planner(monkeypatch, "click 4 6", 'done "ok"')
+    seen, acted = asyncio.run(run_task("background", approve=False))
+    errors = [e["data"] for e in seen if e["type"] == "error"]
+    assert errors, [e["type"] for e in seen]
+    assert errors[0]["message"] == "Task stopped: click 4 6 was not confirmed (risk 0.90 >= 0.6)"
+    assert not acted
+
+
+def test_refused_reason_names_the_verb_error_or_gate_reason():
+    from freefall.clock import ActionTiming
+    from freefall.commands import parse_line
+    from freefall.server.dispatch import _refused_reason
+
+    cmd = parse_line("press return")
+    timing = ActionTiming(0, 0, "press return", 0.0, 0.0, 0.0, 0.0, 0.0)
+    assert _refused_reason(cmd, None, timing) == "press return denied"
+    timing.extra["verdict"] = "deny"
+    timing.extra["verdict_reason"] = "the focused element is unknown (not confirmed)"
+    assert _refused_reason(cmd, None, timing) == "press return was not confirmed (the focused element is unknown)"
+    timing.extra["verdict_reason"] = "deletes: everything on the desktop"
+    assert _refused_reason(cmd, None, timing) == "press return denied (deletes: everything on the desktop)"
+    assert _refused_reason(cmd, "command failed: stale_target", timing) == "press return failed (command failed)"
+    # Typed text never appears in a stop reason, even before redact.
+    typing = parse_line('type "hunter2 hunter2"')
+    assert _refused_reason(typing, None, timing) == "type [redacted] denied (deletes: everything on the desktop)"

@@ -173,6 +173,7 @@ def _candidate_dirs(home: Path) -> list[str]:
     folder cannot shadow a normal install."""
     dirs = [
         str(home / ".local/bin"),
+        str(home / ".codex/bin"),  # the Codex CLI's own install folder (#282)
         "/opt/homebrew/bin",
         "/usr/local/bin",
         str(home / ".npm-global/bin"),
@@ -181,12 +182,19 @@ def _candidate_dirs(home: Path) -> list[str]:
         str(home / ".cargo/bin"),
     ]
     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
+    # The Codex CLI bundled with the ChatGPT desktop app (#2124): a working
+    # fallback when an npm install in the folders above is broken.
+    dirs.append("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin")
     return dirs
 
 
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
+    """A reason this platform cannot check who may replace a CLI, or None.
+
+    POSIX checks the file's owner and mode directly. Windows has no getuid,
+    but it does have the native owner check below (#282), so a Windows Codex
+    install is no longer refused wholesale."""
+    if os.name != "nt" and not hasattr(os, "getuid"):
         return (
             "Freefall could not find a trusted Codex CLI because file ownership checks "
             "are unavailable on this platform. Choose another provider."
@@ -194,8 +202,81 @@ def ownership_issue() -> str | None:
     return None
 
 
+# The Windows counterparts of root/wheel: SIDs that may own a trusted file.
+_SYSTEM_SID = "S-1-5-18"
+_ADMINISTRATORS_SID = "S-1-5-32-544"
+
+
+def _sid_is_trusted(owner: str, user: str | None) -> bool:
+    """`owner` is the current user, SYSTEM or the built-in Administrators
+    group. An empty owner (the check failed) is never trusted."""
+    return bool(owner) and (owner == user or owner in {_SYSTEM_SID, _ADMINISTRATORS_SID})
+
+
+def _windows_file_owner(path: Path) -> str | None:
+    """Owner SID string of `path` on Windows, or None when it cannot be read
+    (fail closed, like a failed stat on POSIX)."""
+    import ctypes
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    owner = ctypes.c_void_p()
+    # SE_FILE_OBJECT + OWNER_SECURITY_INFORMATION: no privilege is needed for
+    # a file this process can read; the SID buffer is allocated by the call.
+    status = advapi.GetNamedSecurityInfoW(
+        ctypes.c_wchar_p(str(path)), 1, 0x1, None, None, None, None, ctypes.byref(owner)
+    )
+    if status != 0 or not owner.value:
+        return None
+    try:
+        sid_str = ctypes.c_wchar_p()
+        if not advapi.ConvertSidToStringSidW(owner, ctypes.byref(sid_str)):
+            return None
+        return sid_str.value
+    finally:
+        ctypes.WinDLL("kernel32", use_last_error=True).LocalFree(owner)
+
+
+def _windows_current_user_sid() -> str | None:
+    """The SID of the account this process runs as, or None."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    token = wintypes.HANDLE()
+    if not kernel32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        return None
+    try:
+        needed = wintypes.DWORD()
+        advapi.GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))  # TokenUser, size probe
+        buf = ctypes.create_string_buffer(needed.value)
+        if not advapi.GetTokenInformation(token, 1, buf, needed, ctypes.byref(needed)):
+            return None
+        # TOKEN_USER { SID_AND_ATTRIBUTES { Sid: PSID } } — the first field.
+        sid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+        sid_str = ctypes.c_wchar_p()
+        if not advapi.ConvertSidToStringSidW(ctypes.c_void_p(sid), ctypes.byref(sid_str)):
+            return None
+        return sid_str.value
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _windows_owner_ok(path: Path) -> bool:
+    """Windows half of `_safe_owner` (#282): the file's owner SID is the
+    current user, SYSTEM or Administrators. The DACL is not parsed; the owner
+    half alone matches what the POSIX branch checks first."""
+    owner = _windows_file_owner(path)
+    if owner is None:
+        return False
+    return _sid_is_trusted(owner, _windows_current_user_sid())
+
+
 def _safe_owner(path: Path) -> bool:
-    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin).
+    On Windows: owned by the current user, SYSTEM or Administrators (#282)."""
+    if os.name == "nt":
+        return _windows_owner_ok(path)
     if ownership_issue():
         return False
     try:
@@ -239,6 +320,12 @@ def _path_dirs(env: dict[str, str]) -> list[str]:
     return out
 
 
+def _codex_names() -> tuple[str, ...]:
+    """The launcher names to look for. npm on Windows installs codex.cmd,
+    not codex.exe (public #2194)."""
+    return ("codex", "codex.exe", "codex.cmd") if os.name == "nt" else ("codex",)
+
+
 def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
     """Absolute path to the user's Codex CLI, or None. Looks only; never installs.
 
@@ -260,10 +347,43 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
-            return found
+        names = _codex_names()
+        for name in names:
+            found = trusted_executable(os.path.join(folder, name))
+            # A wrapper can be trusted and still broken: an nvm npm install
+            # whose native binary is missing exits 1 on every command, which
+            # read as "not signed in" and made sign-in fail forever
+            # (public #2124). Skip candidates that cannot run.
+            if found and _codex_runs(found):
+                return found
     return None
+
+
+_runs_ok: dict[str, bool] = {}
+
+
+def _codex_runs(codex: str) -> bool:
+    """True when `codex --version` exits 0; cached per path for the process."""
+    if codex in _runs_ok:
+        return _runs_ok[codex]
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            [codex, "--version"],
+            capture_output=True,
+            timeout=5,
+            env=child_env(codex),
+        )
+        ok = proc.returncode == 0
+    except subprocess.TimeoutExpired:
+        # Slow to start (cold cache, endpoint scanner): keep the candidate —
+        # only a fast, clean failure proves the wrapper is broken.
+        ok = True
+    except OSError:
+        ok = False
+    _runs_ok[codex] = ok
+    return ok
 
 
 # Environment the Codex CLI gets: what it needs to run and reach the network,
@@ -303,6 +423,9 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
         *_candidate_dirs(home or Path.home()),
         *_SYSTEM_PATH,
     ]
+    if os.name == "nt":
+        sysroot = os.environ.get("SystemRoot") or r"C:\Windows"
+        folders += [sysroot, os.path.join(sysroot, "System32")]
     path: list[str] = []
     for f in folders:
         if f not in path and os.path.isdir(f) and _safe_owner(Path(f)):
@@ -319,6 +442,10 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
             argv,
             capture_output=True,
             text=True,
+            # Codex prints UTF-8; text=True would decode with the Windows
+            # locale (GBK on a Chinese box, public #1373/#2334).
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             stdin=subprocess.DEVNULL,
             env=child_env(argv[0]),

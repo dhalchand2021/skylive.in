@@ -90,7 +90,10 @@ done
 echo "5/6 no build machine paths in what we ship"
 SITE=$(echo "$APPDIR"/python/lib/python3*/site-packages)
 OURS=("$APPDIR/usr" "$APPDIR/AppRun" "$APPDIR/freefall.desktop" "$SITE/freefall" "$SITE"/freefall-*.dist-info)
-LEAKS=$(grep -rlF --binary-files=text -e "$HOME" -e "$ROOT" "${OURS[@]}" || true)
+# Trailing slashes: with HOME=/root a bare "$HOME" also matches the
+# AT-SPI object path compiled into the client ("/org/a11y/atspi/
+# accessible/root"), which is not a build path (public #2114).
+LEAKS=$(grep -rlF --binary-files=text -e "$HOME/" -e "$ROOT/" "${OURS[@]}" || true)
 if [ -n "$LEAKS" ]; then
   echo "build machine paths found in:" >&2
   echo "$LEAKS" >&2

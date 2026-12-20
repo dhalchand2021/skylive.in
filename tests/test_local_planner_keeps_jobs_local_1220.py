@@ -124,6 +124,19 @@ def test_a_local_decider_is_kept_even_unnamed(env):
     assert not any("safety check" in n for n in notes)
 
 
+def test_a_downloaded_voice_keeps_push_to_talk_working(env, monkeypatch):
+    """An unnamed hosted speech-to-text falls back to a voice already on this
+    computer instead of switching push to talk off (public #2321)."""
+    from freefall.audio import local_speech
+
+    cfg = load_config(overrides={"provider": "ollama:m"})
+    cfg.stt, cfg.named = "openai:gpt-4o-mini-transcribe", frozenset()
+    monkeypatch.setattr(local_speech, "downloaded", lambda exclude="": "parakeet:v3")
+    notes = egress.keep_local(cfg)
+    assert cfg.stt == "parakeet:v3"
+    assert any("push to talk uses parakeet:v3 on this computer" in n for n in notes)
+
+
 def test_off_speech_refuses_before_sending():
     stt = make_stt("off", Config())
     assert isinstance(stt, OffSTT)

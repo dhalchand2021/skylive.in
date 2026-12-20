@@ -95,3 +95,49 @@ def test_models_cli_can_list_models_without_a_writable_cache(tmp_path, monkeypat
     assert result["models"][0]["id"] == "available"
     assert result["source"] == "network (cache write failed)"
     assert (tmp_path / "catalog").read_text() == "occupied"
+
+
+def test_a_declared_oversize_catalog_is_refused_before_reading_it():
+    """The 16 MB cap must bound memory: a content-length over the cap is
+    refused without reading the body (public #2072)."""
+    import pytest
+
+    from freefall.catalog import MAX_BYTES, CatalogError
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers={"content-length": str(MAX_BYTES + 1)},
+            content=b"{}",
+        )
+
+    transport = httpx.MockTransport(handler)
+    with pytest.raises(CatalogError, match="larger than"):
+        catalog.fetch("https://models.example/list.json", transport=transport)
+
+
+def test_a_streaming_oversize_catalog_stops_reading_at_the_cap():
+    """A lying or chunked response without a usable content-length is
+    aborted as soon as the accumulated bytes pass the cap - not after the
+    whole body has been materialized (public #2072)."""
+    import pytest
+
+    from freefall.catalog import MAX_BYTES, CatalogError
+
+    pulled = {"bytes": 0}
+
+    class BigStream(httpx.SyncByteStream):
+        def __iter__(self):
+            chunk = b"x" * (1 << 20)
+            while True:
+                pulled["bytes"] += len(chunk)
+                yield chunk
+
+    def handler(request):
+        return httpx.Response(200, stream=BigStream())
+
+    transport = httpx.MockTransport(handler)
+    with pytest.raises(CatalogError, match="larger than"):
+        catalog.fetch("https://models.example/list.json", transport=transport)
+    # Stopped shortly after the cap instead of streaming a gigabyte.
+    assert pulled["bytes"] <= MAX_BYTES + (2 << 20), pulled

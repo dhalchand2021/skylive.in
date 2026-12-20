@@ -7,6 +7,7 @@ import asyncio
 import errno
 import json
 import os
+import re
 import shutil
 import socket
 import sys
@@ -279,11 +280,21 @@ def _ping_specs(cfg: Config) -> list[str]:
 
     # Match adapters, not keys: Gemini Live shares a key with the text adapter.
     selected, _ = split_spec(cfg.provider)
-    return [
+    specs = [
         cfg.provider if VENDORS.get(selected) == VENDORS[vendor] else default
         for vendor, default in DEFAULT_PING_MODELS.items()
         if cfg.api_key(vendor)
     ]
+    # A vendor with no default model (Vercel has none) still runs this brain's
+    # selected model: ping that selection instead of skipping it and printing
+    # "All good" without ever asking the API (#1113).
+    if cfg.provider and cfg.api_key(selected) and cfg.provider not in specs:
+        specs.insert(0, cfg.provider)
+    # A keyless local vendor: the selection itself is the probe, so doctor does
+    # not print "All good" without ever asking the server (public #2453).
+    if selected == "openai-compatible" and cfg.provider and cfg.provider not in specs:
+        specs.insert(0, cfg.provider)
+    return specs
 
 
 async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
@@ -295,13 +306,16 @@ async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
         t0 = time.perf_counter()
         first = None
         text = ""
-        async for chunk in p.stream([Message("user", "Reply with the single word: ok")], max_tokens=20):
+        # 512, not 20: a reasoning model spends a 20-token budget entirely on
+        # reasoning_content and returns empty content, so every reasoning
+        # model reported FAIL even when it answered (public #1235).
+        async for chunk in p.stream([Message("user", "Reply with the single word: ok")], max_tokens=512):
             if first is None:
                 first = (time.perf_counter() - t0) * 1000
             text += chunk
         total = (time.perf_counter() - t0) * 1000
         if not text.strip():
-            return False, "FAIL no text returned within the 20-token ping limit"
+            return False, "FAIL no text returned within the 512-token ping limit"
         return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
     except Exception as exc:
         return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
@@ -334,7 +348,14 @@ def _local_server_status(r, url: str) -> str:
         return f"reachable at {url} (0 models)"
     if not isinstance(data, list):
         return f"unexpected response ({url})"
-    return f"reachable at {url} ({len(data)} models)"
+    # Only entries that carry a usable model id count (#1000): a 200 with
+    # [None, {}, {"id": 42}, {"id": "   "}] is a server with no models.
+    usable = sum(
+        1
+        for row in data
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"].strip()
+    )
+    return f"reachable at {url} ({usable} models)"
 
 
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
@@ -342,23 +363,30 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
 
     out = []
     # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
+    # Connect stays quick; the read gets 5 s: a healthy Ollama with a large
+    # model library streams a big /models JSON and 0.5 s read was falsely
+    # reported as "not running" (public #1838).
+    probe = httpx.Timeout(connect=0.5, read=5.0, write=0.5, pool=0.5)
     async with (
-        httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
-        httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
+        httpx.AsyncClient(timeout=probe, trust_env=False, transport=transport) as local_c,
+        httpx.AsyncClient(timeout=probe, transport=transport) as remote_c,
     ):
-        for vendor in ("ollama", "lmstudio", "vllm"):
+        for vendor in ("ollama", "lmstudio", "vllm", "openai-compatible"):
             try:
                 url = cfg.base_url(vendor)
             except ValueError as exc:
                 out.append((vendor, f"misconfigured: {exc}"))
                 continue
             c = local_c if _is_loopback(url) else remote_c
+            # Probe `localhost` as 127.0.0.1: on Windows the ::1 attempt can
+            # stall the whole probe before IPv4 answers.
+            probe_url = re.sub(r"^(https?://)localhost\b", r"\g<1>127.0.0.1", url)
             # A gateway that asks for a key (public #1283): the vendor's own key,
             # to that vendor's configured address only.
             key = cfg.api_key(vendor)
             headers = {"authorization": f"Bearer {key}"} if key else None
             try:
-                r = await c.get(f"{url}/models", headers=headers)
+                r = await c.get(f"{probe_url}/models", headers=headers)
                 out.append((vendor, _local_server_status(r, url)))
             except Exception:
                 out.append((vendor, f"not running ({url})"))
@@ -369,6 +397,8 @@ LOCAL_SERVERS = {
     "ollama": ("Ollama", "ollama serve"),
     "lmstudio": ("LM Studio", "start the server in LM Studio"),
     "vllm": ("vLLM", "vllm serve <model>"),
+    # The default base URL is loopback and the vendor needs no key (public #2453).
+    "openai-compatible": ("OpenAI-compatible server", "vllm serve <model>, llama.cpp, ..."),
 }
 
 
@@ -569,7 +599,19 @@ def _model_fixes(
 ) -> None:
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
-    if not usable and sys.platform == "win32":
+    if not usable and vendor in LOCAL_SERVERS:
+        # This vendor needs no API key: "no key" is not the problem - the
+        # local server is (public #2453).
+        name, start = LOCAL_SERVERS[vendor]
+        try:
+            where = f" at {cfg.base_url(vendor)}"
+        except ValueError:
+            where = ""
+        fixes.append(
+            f"The configured model {cfg.provider} runs on {name}, which is not serving any model{where}. "
+            f"Start it ({start}) and load a model. This vendor needs no API key."
+        )
+    elif not usable and sys.platform == "win32":
         fixes.append(
             "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
             "For an offline demo run freefall run --provider fake:demo --text hi"
@@ -1046,6 +1088,10 @@ async def _run_async(args, cfg: Config) -> int:
 
     task_text = args.text
     voice_task = None
+    # Set once the task body has run to its else-clause; the early exits
+    # (voice failures, "nothing to do") return from inside the try, and the
+    # closes after the block would never run for them (#2000).
+    finished = False
     try:
         if args.voice or args.voice_file:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
@@ -1086,6 +1132,7 @@ async def _run_async(args, cfg: Config) -> int:
         # The planner can activate another task or finish this one explicitly.
         if result.status == "done" and (record := tasks.get(request.id)) and record.status != "done":
             tasks.done(request.id)
+        finished = True
     finally:
         executor.release_all()
         capturer.stop()
@@ -1094,6 +1141,11 @@ async def _run_async(args, cfg: Config) -> int:
         if voice_task:
             voice_task.cancel()
         await aclose_all()
+        if not finished:
+            # Nothing after this block runs on an early return: close here so
+            # the log handle and the SQLite connection do not outlive it.
+            tele.close()
+            tasks.close()
 
     if result.status == "unverified":
         out(
@@ -1844,12 +1896,28 @@ def cmd_serve(args):
     if not 0 <= args.port <= 65535:
         print(f"error: port must be 0-65535, got {args.port}", file=sys.stderr)
         return 2
-    print(
+    # Printed only once the socket is bound: "listening" before the bind was
+    # a lie when the port was taken (#1048).
+    listening = lambda: print(  # noqa: E731
         f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
         flush=True,
     )
+    # The app's quit/restart sends SIGTERM first (BrainProcess.stopNow), so
+    # the brain must unwind through the same cleanup as Ctrl+C - Session.close,
+    # the control socket, the finally blocks - instead of dying at once and
+    # leaving the task unsettled and control-<port>.sock behind (#1931).
+    # The first SIGTERM restores the default, so a second one still kills a
+    # hung brain immediately.
+    if sys.platform != "win32":
+        import signal
+
+        def _term_to_interrupt(signum, frame):  # noqa: ARG001
+            signal.signal(signum, signal.SIG_DFL)
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, _term_to_interrupt)
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, on_listening=listening))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):

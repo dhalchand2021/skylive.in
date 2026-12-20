@@ -84,3 +84,23 @@ def test_only_selected_adapter_replaces_its_default(monkeypatch):
     assert cli._ping_specs(cfg) == ["claude:chosen", cli.DEFAULT_PING_MODELS["gemini"]]
     monkeypatch.delenv("TEST_A")
     assert cli._ping_specs(cfg) == [cli.DEFAULT_PING_MODELS["gemini"]]
+
+
+def test_a_configured_vendor_with_no_default_model_is_still_pinged(monkeypatch):
+    """Vercel has no entry in DEFAULT_PING_MODELS, so doctor --ping used to
+    make zero requests and print "All good" with the configured model never
+    checked (#1113). The user's own selection is the model to ping."""
+    cfg = Config(
+        provider="vercel:my/model",
+        key_envs={"vercel": ["TEST_VERCEL_KEY"], "openrouter": ["TEST_OPENROUTER_KEY"]},
+    )
+    monkeypatch.setenv("TEST_VERCEL_KEY", "fixture")
+    assert cli._ping_specs(cfg) == ["vercel:my/model"]
+    # With another keyed vendor present, both are pinged: the selection first.
+    monkeypatch.setenv("TEST_OPENROUTER_KEY", "fixture")
+    assert cli._ping_specs(cfg) == ["vercel:my/model", cli.DEFAULT_PING_MODELS["openrouter"]]
+
+
+def test_no_key_for_the_selected_vendor_adds_nothing(monkeypatch):
+    cfg = Config(provider="vercel:my/model", key_envs={"vercel": ["TEST_VERCEL_KEY"]})
+    assert cli._ping_specs(cfg) == []  # no key: nothing to ping, as before

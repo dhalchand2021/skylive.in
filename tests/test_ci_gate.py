@@ -105,6 +105,40 @@ def test_leak_patterns(gate):
     assert not gate.EMAIL.search("cargo-deny" + "@" + "0.22.1")  # a version, not an address
 
 
+def test_email_scan_matches_finditer_and_scales_linearly(gate):
+    """`_emails` must yield exactly what `EMAIL.finditer` yields (#1090), and
+    a multi-megabyte word run with no `@` must cost one scan, not a retry at
+    every character."""
+    import random
+    import time
+
+    rng = random.Random(20261218)
+    alphabet = "abcXY019 @.+-_!/\u00e9"
+    for _ in range(3000):
+        s = "".join(rng.choice(alphabet) for _ in range(rng.randrange(0, 60)))
+        got = [(m.start(), m.end()) for m in gate._emails(s)]
+        want = [(m.start(), m.end()) for m in gate.EMAIL.finditer(s)]
+        assert got == want, repr(s)
+    # Cursor cases finditer gets right and a naive rescan at every @ would not:
+    # Split literals: the repo's leak scan reads this file, and a contiguous
+    # fake address would flag itself (the scanner stays unchanged, #1713).
+    for s in (
+        "a@" "b.com+c@" "y.com",  # cursor lands inside the next local part
+        "a@" "b.com c@" "y.com",  # adjacent match starts exactly at the cursor
+        "a@" "b.com@" "c.com",  # skipped overlap, as finditer skips it
+        ".." "@x.com",  # local part of dots only
+        "@" "x.com",  # no local part
+        "x@" "y",  # no dot after the host
+    ):
+        got = [(m.start(), m.end()) for m in gate._emails(s)]
+        want = [(m.start(), m.end()) for m in gate.EMAIL.finditer(s)]
+        assert got == want, repr(s)
+    big = "a" * 2_000_000 + "!" + "b" * 100  # the pathological no-@ run
+    t0 = time.perf_counter()
+    assert gate._emails(big) == []
+    assert time.perf_counter() - t0 < 1.0  # the old finditer needs minutes here
+
+
 def test_conflict_markers_are_found(gate, tmp_path):
     ours, base, mid, theirs = "<" * 7, "|" * 7, "=" * 7, ">" * 7
     text = f"intro\n{ours} HEAD\nmine\n{base} base\nold\n{mid}\nyours\n{theirs} origin/main\nend\n"

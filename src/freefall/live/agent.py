@@ -15,6 +15,7 @@ the screen; its function calls become Freefall line commands.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import json
 import re
 import sys
@@ -27,6 +28,7 @@ from PIL import Image, ImageChops
 
 from .. import draw
 from ..audio.utterance import is_stop
+from ..audio.vad import EnergyVAD
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
@@ -250,6 +252,59 @@ def act_failed(status: str) -> bool:
     return outcome.startswith(_ACT_FAIL)
 
 
+class _AudioGate:
+    """Forward pre-roll and speech to the provider, never plain silence.
+
+    A mic streams silence by default; forwarding it keeps the provider-side
+    VAD in its closed state so no activity event fires (public #2513). The
+    EnergyVAD opens on speech (keeping a short pre-roll of what came before)
+    and closes after its hangover, which is when send_audio_end runs.
+    """
+
+    PRE_ROLL_S = 0.25
+
+    def __init__(self, send, send_end, rate: int = 24_000) -> None:
+        self._send = send
+        self._send_end = send_end
+        self._rate = rate
+        self._vad = EnergyVAD(rate=rate)
+        self._pre: deque[bytes] = deque()
+        self._pre_samples = 0
+        self._active = False
+
+    async def feed(self, pcm: bytes) -> None:
+        events = self._vad.feed(pcm)
+        if not self._active:
+            if any(e.kind == "start" for e in events):
+                self._active = True
+                pre, self._pre = list(self._pre), deque()
+                self._pre_samples = 0
+                for old in pre:
+                    await self._send(old, self._rate)
+                await self._send(pcm, self._rate)
+            else:
+                self._pre.append(pcm)
+                self._pre_samples += len(pcm) // 2
+                limit = int(self._rate * self.PRE_ROLL_S)
+                while self._pre_samples > limit and self._pre:
+                    self._pre_samples -= len(self._pre.popleft()) // 2
+        elif any(e.kind == "end" for e in events):
+            # The hangover chunk is silence: close the utterance instead of
+            # forwarding it.
+            self._active = False
+            self._pre.clear()
+            self._pre_samples = 0
+            await self._send_end()
+        else:
+            await self._send(pcm, self._rate)
+
+    async def close(self) -> None:
+        """Session shutdown: do not leave an utterance open."""
+        if self._active:
+            self._active = False
+            await self._send_end()
+
+
 class LiveAgent:
     def __init__(
         self,
@@ -354,14 +409,27 @@ class LiveAgent:
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
+        gate = _AudioGate(self.backend.send_audio, self._audio_end)
         while True:
             pcm = await self.audio_q.get()
             if pcm is None:
+                await gate.close()
                 return
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
-            await self.backend.send_audio(pcm, 24000)
+            await gate.feed(pcm)
+
+    async def _audio_end(self) -> None:
+        """End-of-utterance marker, when the backend models one.
+
+        Gemini's session has send_audio_end (it closes the server-side VAD
+        turn); the OpenAI Realtime stream is push-only and needs no end, so
+        the call is skipped there instead of failing.
+        """
+        end = getattr(self.backend, "send_audio_end", None)
+        if end is not None:
+            await end()
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""

@@ -26,7 +26,14 @@ def home(tmp_path: Path) -> Path:
 
 def fake(home: Path, name: str, script: str) -> None:
     p = home / ".local/bin" / name
-    p.write_text("#!/bin/sh\n" + script + "\n")
+    # Every real CLI answers --version; find_codex's liveness probe (#2124)
+    # relies on that before it trusts a candidate.
+    p.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "fake 1.0"; exit 0; fi\n'
+        + script
+        + "\n"
+    )
     p.chmod(0o755)
 
 

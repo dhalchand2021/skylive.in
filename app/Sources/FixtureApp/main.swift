@@ -270,8 +270,14 @@ func renderFixture(to path: String, dark: Bool) -> Int32 {
                                      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return 1 }
     rep.size = size
-    NSAppearance.current = appearance
-    view.cacheDisplay(in: view.bounds, to: rep)
+    let cache = { view.cacheDisplay(in: view.bounds, to: rep) }
+    if let appearance {
+        // NSAppearance.current is deprecated since macOS 12; draw inside the
+        // appearance's own scope instead (public #1996).
+        appearance.performAsCurrentDrawingAppearance(cache)
+    } else {
+        cache()
+    }
     guard let png = rep.representation(using: .png, properties: [:]) else { return 1 }
     var frames: [String: [Double]] = [:]
     func walk(_ v: NSView) {

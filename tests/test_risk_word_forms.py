@@ -362,3 +362,19 @@ def test_gate_runs_ordinary_tasks_that_only_look_risky(task, decider):
     v, slow, elapsed = asyncio.run(gate_verdict(task, decider))
     assert v.action == "allow", (task, v)
     check_backend(v, slow, elapsed, decider)
+
+
+def test_camel_case_humps_read_as_words():
+    """A name written the way UI toolkits write it reads like the spaced
+    words: no word boundary could see inside `deleteButton` or `apiKey`
+    before the humps were split (public #2252)."""
+    from freefall.safety.gate import fast_name_ok
+
+    for name in ("deleteButton", "sendAll", "removeItem", "payNow"):
+        assert risky(name), name
+        assert not fast_name_ok(name), name
+    for name in ("apiKey", "sshKey", "myPin", "CardNumber"):
+        assert not fast_name_ok(name), name
+    for name in ("SettingsButton", "SenderName", "Postpone"):
+        assert fast_name_ok(name), name
+        assert not risky(name), name

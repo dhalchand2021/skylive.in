@@ -72,7 +72,7 @@ MODELS = {
     "parakeet:v3": LocalModel(
         "parakeet-tdt-0.6b-v3-int8",
         "istupakov/parakeet-tdt-0.6b-v3-onnx",
-        "36f28a2de19134f6ff12d6fe9da639041b92ae7f",
+        "676e7dfc730a954fba4463b3c03611ab513fa273",
         {
             "config.json": ("config.json", 131, "7bca5613d27a6afbd685bc7fed04a216e75370c5e62db1d14dbd97bbdc8b29cd"),
             "vocab.txt": ("vocab.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
@@ -294,6 +294,17 @@ def install(
                     ) as resp:
                         resp.raise_for_status()
                         ok = save(resp.iter_bytes(CHUNK))
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    # The pinned revision vanished upstream (the model repo was
+                    # re-uploaded): that is not a connectivity problem (#1720).
+                    raise LocalSpeechError(
+                        "Download failed: this model's files moved upstream (the pinned "
+                        "revision is gone). Try a later Freefall release."
+                    ) from exc
+                raise LocalSpeechError(
+                    f"Download failed ({type(exc).__name__}). Check your connection and try again."
+                ) from exc
             except httpx.HTTPError as exc:
                 raise LocalSpeechError(
                     f"Download failed ({type(exc).__name__}). Check your connection and try again."

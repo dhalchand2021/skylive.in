@@ -124,6 +124,7 @@ def test_a_failed_id_leaves_the_active_task_and_database_unchanged():
     store.note("still here")
     assert store.notes(a.id) == ["still here"]
     assert store.get(a.id).status == "active"
+    store.close()
 
 
 def test_adding_a_second_task_without_activating_leaves_the_first_alone():
@@ -131,6 +132,7 @@ def test_adding_a_second_task_without_activating_leaves_the_first_alone():
     a = store.add("A", activate=True)
     b = store.add("B")
     assert store.get(a.id).status == "active" and store.get(b.id).status == "queued"
+    store.close()
 
 
 def test_activating_a_second_task_queues_the_first_in_one_step():
@@ -139,6 +141,7 @@ def test_activating_a_second_task_queues_the_first_in_one_step():
     b = store.add("B", activate=True)
     assert store.get(a.id).status == "queued" and store.get(b.id).status == "active"
     assert not store.db.in_transaction
+    store.close()
 
 
 # ------------------------------------------------ ids never 0

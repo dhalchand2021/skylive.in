@@ -54,6 +54,25 @@ def test_the_prose_carries_no_number_of_its_own(report):
             assert not re.search(r"\d", step.title + step.what), step.title
 
 
+def test_model_frames_comparison_never_counts_unrecorded_runs_as_zero(report):
+    """A metric no baseline run recorded is 'unavailable', not 0.0 (#955)."""
+    step = report.Step("demo", "", "", watch=(("search", "model_frames"),))
+    before = {"results": {"search": [{"ok": True} for _ in range(5)]}}
+    after = {"results": {"search": [{"ok": True, "model_frames": 4} for _ in range(3)]}}
+    (line,) = report.changes(step, after, before)
+    assert "unavailable before" in line
+    assert "4.0 now" in line
+
+
+def test_model_frames_comparison_averages_only_recorded_runs(report):
+    """Mixed recorded/unrecorded runs average the recorded ones, incl. real 0s (#955)."""
+    step = report.Step("demo", "", "", watch=(("search", "model_frames"),))
+    before = {"results": {"search": [{"ok": True, "model_frames": 1}]}}
+    after = {"results": {"search": [{"ok": True, "model_frames": 0}, {"ok": True, "model_frames": 4}]}}
+    (line,) = report.changes(step, after, before)
+    assert "1.0 before, 2.0 now" in line
+
+
 def test_a_run_file_change_shows_on_the_page(report, tmp_path):
     import shutil
 

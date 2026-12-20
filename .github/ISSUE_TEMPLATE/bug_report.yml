@@ -1,0 +1,57 @@
+name: Bug report
+description: Something in Freefall did not work the way it should.
+title: ""
+labels: []
+body:
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: Search first
+      options:
+        - label: I searched the existing issues and PRs and did not find this one (search-first, per CONTRIBUTING.md).
+          required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The actual behavior. Paste error text, a History row, or a brain.log line if you have one (secrets stay out: Freefall redacts them, please check too).
+      placeholder: The command, the error, what the log said.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: The behavior you wanted instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Smallest set of steps, in order. Include the exact request you typed or spoke if a command is involved.
+      placeholder: |
+        1. …
+        2. …
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform and version
+      description: OS and version, Freefall version or commit, install method (DMG / MSI / AppImage / from source).
+      placeholder: macOS 26.7.3, Freefall v0.3.0, DMG
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider and model
+      description: Which planner and decider (Settings > Models or the --provider value). Skip if not model-related.
+      placeholder: openrouter:google/gemini-3.1-flash-lite, decider local
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots, related issues, workarounds you found.

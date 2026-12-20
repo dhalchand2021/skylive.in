@@ -105,3 +105,21 @@ def test_cli_reports_invalid_env_var_cleanly(monkeypatch, tmp_path, capsys):
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert "FREEFALL_MAX_TURNS" in payload["error"]
+
+
+def test_toml_float_fields_reject_nan_and_inf():
+    """The env path already refuses non-finite numbers; the TOML path must
+    too, or risk_threshold = nan silently disables the confirmation gate
+    (public #2071)."""
+    import math
+
+    import pytest
+
+    from freefall.config import _checked
+
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            _checked("risk_threshold", 0.6, bad)
+    # Finite values and ints for float fields still pass.
+    assert _checked("risk_threshold", 0.6, 0.5) == 0.5
+    assert _checked("risk_threshold", 0.6, 1) == 1.0

@@ -242,6 +242,23 @@ def _unquote(text: str) -> str:
     return s
 
 
+def _quote_close(text: str) -> int | None:
+    """Index of the quote that closes `text[0]`, or None when it never closes.
+    Backslash escapes skip, as in `_unquote`."""
+    s = text.strip()
+    if not s or s[0] not in "\"'":
+        return None
+    i = 1
+    while i < len(s):
+        if s[i] == "\\":
+            i += 2
+            continue
+        if s[i] == s[0]:
+            return i
+        i += 1
+    return None
+
+
 def _unterminated_quote(text: str) -> bool:
     """True when `text` opens a quote that never closes (a cut-off line)."""
     s = text.strip()
@@ -256,6 +273,22 @@ def _unterminated_quote(text: str) -> bool:
             return False
         i += 1
     return True
+
+
+def _glued_command(tail: list[str]) -> str | None:
+    """Why to reject when a second command was glued onto a line whose verb
+    takes a fixed number of arguments (#1052): `scroll 10 20 0 -5 click 30 40`
+    used to drop the click silently. Bracket and parenthesis annotations the
+    brain appends to its own lines (`move 10 72 [release where pressed]`,
+    `drag 10 16 70 74 (button "Delete selected")`) are not commands and keep
+    parsing; anything else that is not a command word keeps its old reading."""
+    if not tail or tail[0].startswith(("[", "(")):
+        return None
+    for t in tail:
+        word = t.lower()
+        if VERB_ALIASES.get(word, word) in VERBS:
+            return "send one command per line"
+    return None
 
 
 def _clean(line: str) -> str:
@@ -422,6 +455,22 @@ def parse_line(
             rest = rest[1:].strip()
         if _unterminated_quote(rest):
             return bad("unterminated quoted string")
+        if rest[:1] in "\"'":
+            # The quote closes before the end of the line. A trailing `;` or
+            # an apostrophe inside the quotes is normal; a trailing command
+            # verb (`open "Google Chrome"wait 1000`) or a second quoted
+            # string is a glued line (#865): refuse it and let the model
+            # retry with one command per line instead of guessing where the
+            # target ends. An unterminated quote was refused above.
+            close = _quote_close(rest)
+            if close is not None and close != len(rest) - 1:
+                tail = rest[close + 1 :].strip().lstrip(";,").strip()
+                glued = re.match(r"([A-Za-z_]+)\b(?:\s|$)", tail)  # a verb word, not `b"` from a quote
+                second = tail[:1] in ('"', "'") and _quote_close(tail) is not None
+                if second or (
+                    glued and VERB_ALIASES.get(glued.group(1).lower(), glued.group(1).lower()) in VERBS
+                ):
+                    return bad(f"{verb} has text after the closing quote: write one command per line")
         text = _unquote(rest)
         if verb in {"type"} and not text:
             return bad("type needs text")
@@ -444,6 +493,8 @@ def parse_line(
             return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
+        if why := _glued_command(tokens[2:]):
+            return bad(why)
         return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
 
     if verb == "click":
@@ -472,6 +523,8 @@ def parse_line(
             return bad("drag needs X1 Y1 X2 Y2")
         if not (in_bounds(v[0], v[1]) and in_bounds(v[2], v[3])):
             return bad("drag point outside screenshot")
+        if why := _glued_command(tokens[4:]):
+            return bad(why)
         return Command("drag", {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}, raw, index)
 
     if verb == "scroll":
@@ -480,6 +533,8 @@ def parse_line(
             return bad("scroll needs X Y DX DY")
         if not in_bounds(v[0], v[1]):
             return bad("scroll point outside screenshot")
+        if why := _glued_command(tokens[4:]):
+            return bad(why)
         return Command("scroll", {"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}, raw, index)
 
     if verb == "inspect":
@@ -531,6 +586,8 @@ def parse_line(
             return bad("wait needs MS")
         if not 0 <= v[0] <= MAX_WAIT_MS:
             return bad(f"wait must be 0-{MAX_WAIT_MS} ms")
+        if why := _glued_command(tokens[1:]):
+            return bad(why)
         return Command("wait", {"ms": v[0]}, raw, index)
 
     if verb == "task":

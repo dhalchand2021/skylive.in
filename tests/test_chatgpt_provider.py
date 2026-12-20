@@ -245,6 +245,23 @@ def test_login_status_is_a_category_never_the_output(rc, out, expected):
     assert chatgpt.login_status("/x/codex", lambda argv: None) == "unknown"
 
 
+def test_the_cli_runs_read_utf8_not_the_windows_locale(monkeypatch):
+    """text=True decodes with the process locale, which is GBK on a Chinese
+    Windows box (public #1373/#2334); Codex prints UTF-8."""
+    import subprocess as sp
+
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(kw)
+        return sp.CompletedProcess(argv, 0, stdout="\u2713 chatgpt", stderr="")
+
+    monkeypatch.setattr(chatgpt.subprocess, "run", fake_run)
+    r = chatgpt._run(["codex", "login", "status"])
+    assert seen.get("encoding") == "utf-8"
+    assert r is not None and r.stdout.startswith("\u2713")
+
+
 def test_login_status_runs_only_the_cli(codex):
     assert chatgpt.login_status(codex.exe) == "chatgpt"
     assert [e["argv"] for e in codex.entries()] == [["login", "status"]]
@@ -885,3 +902,40 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+# --- Windows owner check (#282) -------------------------------------------
+
+def test_windows_sid_trust_predicate():
+    user = "S-1-5-21-111-222-333-1001"
+    assert chatgpt._sid_is_trusted(user, user)             # this user
+    assert chatgpt._sid_is_trusted("S-1-5-18", user)       # SYSTEM
+    assert chatgpt._sid_is_trusted("S-1-5-32-544", user)   # Administrators
+    assert not chatgpt._sid_is_trusted("S-1-5-21-9-9-9-501", user)  # another account
+    assert not chatgpt._sid_is_trusted("", user)           # the check failed
+    assert not chatgpt._sid_is_trusted(user, None)         # whoami failed
+
+
+def test_windows_platform_is_no_longer_refused_wholesale():
+    """ownership_issue() only fires for platforms with neither getuid nor the
+    Windows SID check; Windows itself returns None (#282)."""
+    import types
+
+    real_os = chatgpt.os
+    try:
+        chatgpt.os = types.SimpleNamespace(name="nt")  # no getuid, like Windows
+        assert chatgpt.ownership_issue() is None
+        chatgpt.os = types.SimpleNamespace(name="someother")  # no getuid, no check
+        assert chatgpt.ownership_issue() is not None
+    finally:
+        chatgpt.os = real_os
+
+
+def test_safe_owner_uses_the_windows_branch(monkeypatch, tmp_path):
+    import types
+
+    monkeypatch.setattr(chatgpt, "os", types.SimpleNamespace(name="nt"))
+    monkeypatch.setattr(chatgpt, "_windows_owner_ok", lambda p: True)
+    assert chatgpt._safe_owner(tmp_path)
+    monkeypatch.setattr(chatgpt, "_windows_owner_ok", lambda p: False)
+    assert not chatgpt._safe_owner(tmp_path)

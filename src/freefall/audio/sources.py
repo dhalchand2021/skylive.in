@@ -40,6 +40,12 @@ def write_wav(path: str | Path, pcm: bytes, rate: int) -> None:
         raise ValueError("WAV sample rate must be positive")
     if len(pcm) % 2:
         raise ValueError("PCM16 audio must contain whole samples")
+    # wave.open truncates the destination first and only then writes the
+    # header, so every value the header packs must be validated up front: a
+    # rate that overflows the 32-bit field must not eat an existing
+    # recording (public #1791).
+    if rate >= 2**32:
+        raise ValueError("WAV sample rate out of range")
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)

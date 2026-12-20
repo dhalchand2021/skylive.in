@@ -90,6 +90,9 @@ def test_default_live_model_is_gemini_live_1():
 
 def test_fallbacks_stay_with_the_same_company():
     assert fallbacks("gemini-live:gemini-live-1") == ("gemini-live:gemini-4-live",)
+    # The models/ spelling is the same model to the backend, so the same
+    # fallbacks apply (#1734).
+    assert fallbacks("gemini-live:models/gemini-live-1") == ("gemini-live:gemini-4-live",)
     assert fallbacks("gemini-duplex:gemini-live-duplex-1")[0] == "gemini-live:gemini-live-1"
     assert fallbacks("openai-realtime:gpt-realtime-2.1") == ()
     for alts in FALLBACKS.values():

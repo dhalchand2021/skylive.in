@@ -1397,3 +1397,47 @@ def test_the_legacy_reading_keeps_340s_case_esac_and_arithmetic(text, read):
     from freefall.safety.gate import ansi_c_strings
 
     assert ansi_c_strings(text, legacy=True) == read
+
+
+def test_change_gate_heartbeat_keep_cannot_hide_slow_change():
+    """#2298 mechanism 2: `changed` has a baseline of its own that only moves
+    when the answer was yes, so a heartbeat keep cannot make a change slower
+    than threshold per heartbeat_s invisible forever (a progress bar filling
+    in 1% steps is never 'changed' with the shipped 2 s heartbeat)."""
+    from PIL import ImageDraw
+
+    w, h = 1920, 1080
+
+    def bar(pct: int) -> Image.Image:
+        img = Image.new("RGB", (w, h), (245, 245, 245))
+        ImageDraw.Draw(img).rectangle([400, 500, 400 + max(1, 1200 * pct // 100), 524], fill=(20, 140, 20))
+        return img
+
+    g, t, at = ChangeGate(threshold=1.5, heartbeat_s=2.0), 0.0, []
+    for pct in range(101):
+        keep, changed, _ = g.check(bar(pct), t)
+        if changed:
+            at.append(pct)
+        t += 0.1
+    assert at and at[0] == 0, "the first frame is always a change"
+    assert len(at) > 1, "the fill must cross the threshold again; the heartbeat keep moved the baseline"
+
+
+def test_change_gate_sees_a_control_sized_change():
+    """#2298 mechanism 1: a 120x32 button turning blue is 0.31 of the
+    whole-frame mean and reads as no change; the worst tile carries it."""
+    from PIL import ImageDraw
+
+    w, h = 1920, 1080
+
+    def screen(box: tuple[int, int, int, int] | None = None) -> Image.Image:
+        img = Image.new("RGB", (w, h), (245, 245, 245))
+        if box:
+            ImageDraw.Draw(img).rectangle(box, fill=(20, 90, 220))
+        return img
+
+    g = ChangeGate(threshold=1.5, heartbeat_s=10**9)  # heartbeat off: only real changes count
+    g.check(screen(), 0.0)  # settle on the empty screen
+    keep, changed, score = g.check(screen((400, 500, 520, 532)), 0.1)
+    assert changed, f"a button-sized change must count (frame mean {score:.3f})"
+    assert score < 1.5, "and only because of the tiles: the frame mean alone misses it"

@@ -8,6 +8,8 @@
     zoom in | zoom out         -> press cmd+= | press cmd+-   (ctrl on Windows and Linux)
     find | open the find bar | go back | go forward | reload | new tab | undo
     (and Spanish: buscar en esta página, atrás, adelante, recargar, nueva pestaña, deshacer)
+    (and Simplified Chinese exact phrases: 向下滚动, 上一页, 查找, 后退, 刷新,
+     新标签页, 撤销, 下一个标签页, 放大, 点击, 双击, 右键, 再来一次 — #929)
                                -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
                                   (ctrl+f, alt+left, alt+right, ctrl+r, ctrl+t, ctrl+z off macOS)
                                   all but undo only in a known browser (is_browser)
@@ -161,6 +163,76 @@ _REPEAT = re.compile(
 )
 
 
+# Simplified Chinese exact phrases (#929). Chinese has no spaces between
+# words, so the English _TASKY word check does not apply: the whole request
+# must BE one of these phrases (after the polite prefixes 请/帮我 and a final
+# 。！). Anything longer or with an object ("后退然后搜索", "刷新一下邮件")
+# returns None and goes to the model, exactly like the English grammar.
+# None of these types text, so none of them needs a quote guard beyond the
+# one the shortcut block already runs in.
+_CN_SCROLL = {"向下滚动": 1, "往下滚": 1, "下滚": 1, "向上滚动": -1, "往上滚": -1, "上滚": -1}  # sign: down
+_CN_PAGE = {"下一页": 1, "向下翻页": 1, "往下翻一页": 1, "上一页": -1, "向上翻页": -1, "往上翻一页": -1}
+_CN_SHORTCUT = {  # phrase -> the English shortcut name (keys + BROWSER_ONLY reuse)
+    "查找": "find",
+    "页面内查找": "find",
+    "后退": "back",
+    "返回上一页": "back",
+    "前进": "forward",
+    "刷新": "reload",
+    "刷新页面": "reload",
+    "重新加载": "reload",
+    "新标签页": "new_tab",
+    "打开新标签页": "new_tab",
+    "撤销": "undo",
+    "撤回": "undo",
+}
+_CN_TAB = {"下一个标签页": "next", "上一个标签页": "prev"}
+_CN_ZOOM = {"放大": "in", "缩小": "out"}
+_CN_CLICK = {"点击": ("left", 1), "点一下": ("left", 1), "双击": ("left", 2), "右键": ("right", 1), "右击": ("right", 1)}
+_CN_REPEAT = {"再来一次": 1.0, "继续": 1.0, "再滚一点": 0.5}
+_CN_POLITE = re.compile(r"^(?:请|帮我|麻烦)+")
+_NOT_CN = object()  # sentinel: not a Chinese phrase, keep parsing
+
+
+def _chinese_instant(
+    text: str,
+    *,
+    platform: str | None,
+    app: str | None,
+    last_scroll: tuple[float, int, int] | None,
+    now: float | None,
+) -> Intent | None | object:
+    """Intent for `text` when it is one exact Simplified Chinese phrase,
+    None when the phrase matched but cannot run here (a browser-only phrase
+    outside a browser, a repeat outside its window), or _NOT_CN."""
+    s = unicodedata.normalize("NFC", text).strip()
+    s = _CN_POLITE.sub("", s).rstrip("。！!").strip()
+    if s in _CN_SCROLL:
+        return Intent("scroll", dy=_CN_SCROLL[s] * DEFAULT_NOTCHES * NOTCH_PX)
+    if s in _CN_PAGE:
+        return Intent("scroll", pages=float(_CN_PAGE[s]))
+    if s in _CN_SHORTCUT:
+        name = _CN_SHORTCUT[s]
+        if name in BROWSER_ONLY and not is_browser(app):
+            return None
+        return Intent("press", keys=_shortcut_keys(name, platform))
+    if s in _CN_TAB:
+        return Intent("press", keys=("control", "tab") if _CN_TAB[s] == "next" else ("control", "shift", "tab"))
+    if s in _CN_ZOOM:
+        shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"
+        return Intent("press", keys=(shortcut, "=") if _CN_ZOOM[s] == "in" else (shortcut, "-"))
+    if s in _CN_CLICK:
+        button, count = _CN_CLICK[s]
+        return Intent("click", button=button, count=count)
+    if s in _CN_REPEAT:
+        if last_scroll is not None and now is not None:
+            t, dx, dy = last_scroll
+            if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
+                return Intent("repeat", dx=dx, dy=dy, scale=_CN_REPEAT[s])
+        return None
+    return _NOT_CN
+
+
 class InstantError(ValueError):
     """A matched command that cannot run here; the message is for the user."""
 
@@ -183,6 +255,10 @@ def _quoted(s: str) -> str | None:
     if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'“":
         return s[1:-1]
     if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
+        return s[1:-1]
+    # Dictation normalises the closing ’ to an ASCII apostrophe before this
+    # runs, so accept either closer after a curly opener (#1092).
+    if len(s) >= 2 and s[0] == "‘" and s[-1] in ("’", "'"):
         return s[1:-1]
     return None
 
@@ -260,6 +336,9 @@ def match(
                 # bar" must not become `open "find bar"`.
                 return None
             return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+        cn = _chinese_instant(s, platform=platform, app=app, last_scroll=last_scroll, now=now)
+        if cn is not _NOT_CN:
+            return cn  # an Intent, or None when the phrase cannot run here
 
     if verb == "type" and rest:
         q = _quoted(rest)

@@ -421,3 +421,18 @@ def test_deepseek_stt_refuses_audio_over_its_cap_before_sending(monkeypatch):
 
     asyncio.run(run())
     assert len(seen) == 1, "the long one never left the Mac"
+
+
+def test_write_wav_refuses_an_overflowing_rate_without_truncating(tmp_path):
+    """wave.open truncates the destination before writing the header, so an
+    overflowing rate must be rejected first and the old recording kept
+    (#1791)."""
+    import pytest
+
+    from freefall.audio.sources import write_wav
+
+    path = tmp_path / "rec.wav"
+    path.write_bytes(b"OLD RECORDING")
+    with pytest.raises(ValueError):
+        write_wav(path, b"\x00\x00" * 10, 2**33)
+    assert path.read_bytes() == b"OLD RECORDING"

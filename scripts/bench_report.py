@@ -249,8 +249,15 @@ def changes(step: Step, data: dict, before: dict) -> list[str]:
             out.append(f"- `{name}` {label}: {_count(old, key)} before, {_count(new, key)} now.")
             continue
         if key == "model_frames":  # a mean per run, as in the table
-            a, b = (sum(r.get(key, 0) for r in rs) / max(1, len(rs)) for rs in (old, new))
-            out.append(f"- `{name}` frames to model per run: {a:.1f} before, {b:.1f} now.")
+            # Only runs that recorded the metric count: treating unrecorded as
+            # 0 invents an increase the data cannot establish (#955).
+            def mean(rs: list[dict]) -> float | None:
+                vals = [r[key] for r in rs if key in r]
+                return sum(vals) / len(vals) if vals else None
+
+            a, b = mean(old), mean(new)
+            fmt = lambda v: "unavailable" if v is None else f"{v:.1f}"  # noqa: E731
+            out.append(f"- `{name}` frames to model per run: {fmt(a)} before, {fmt(b)} now.")
             continue
         a, b = _p50(old, key), _p50(new, key)
         fmt = lambda v: "none" if v is None else f"{v:.0f} ms"  # noqa: E731

@@ -609,3 +609,13 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+def test_curly_quoted_type_text_matches_as_one_string():
+    """Curly pairs are what dictation produces: “hello” and ‘hello’ both
+    type hello, a mismatched pair stays unquoted text (#1092)."""
+    from freefall.instant import match
+
+    assert match('type “hello”') and match('type “hello”').text == "hello"
+    assert match("type ‘hello’") and match("type ‘hello’").text == "hello"
+    assert match('type “hello"').text == '“hello"'  # mismatched: not a pair

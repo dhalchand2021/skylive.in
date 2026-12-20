@@ -383,6 +383,10 @@ def _checked(key: str, current: Any, value: Any) -> Any:
         expected, ok = "a number", isinstance(value, (int, float)) and not isinstance(value, bool)
         if ok:
             value = float(value)
+            # tomllib reads `nan`/`inf` literals; the env path refuses them
+            # too (public #2071) - risk_threshold = nan would silently make
+            # every risk check false and skip the confirmation gate.
+            ok = math.isfinite(value)
     elif isinstance(current, str):
         expected, ok = "a string", isinstance(value, str)
     elif isinstance(current, list):
@@ -440,7 +444,16 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
 
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        # Strict like the integer settings: strip first, accept the usual
+        # spellings both ways, and refuse anything else instead of silently
+        # reading a typo as "off" (public #1758).
+        value = raw.strip().lower()
+        if value in {"1", "true", "yes", "on"}:
+            return True
+        if value in {"0", "false", "no", "off"}:
+            return False
+        name = env or "value"
+        raise ConfigError(f"{name} must be true or false, got {raw!r}") from None
     if isinstance(current, int):
         try:
             return int(raw)
@@ -503,11 +516,30 @@ ROUTING_VENDORS = frozenset({"openrouter", "vercel"})
 WRAPPING_VENDORS = {"structured": "structured", "jev": "jev", "typesafe": "jev"}
 
 
+# Vendor spellings that reach the same company (public #1727): `claude:`
+# and `anthropic:` are one service, and the service check must not split them.
+_SERVICE_ALIASES = {
+    "claude": "anthropic",
+    "google": "gemini",
+    "gemini-live": "gemini",
+    "gemini-duplex": "gemini",
+    "gemini-computer-use": "gemini",
+    "gemini-decision": "gemini",
+    "openai-realtime": "openai",
+    "realtime": "openai",
+    "openai-responses": "openai",
+    "openai-decisions": "openai",
+    "decisions": "openai",
+}
+
+
 def _service(spec: str) -> tuple[str, ...]:
     """Who receives the screen for `spec`: equal for two specs only when they
     reach the same company. A self-hosted server (ollama, lmstudio, vllm,
-    openai-compatible) or a direct vendor (openai, anthropic) is its vendor."""
+    openai-compatible) or a direct vendor (openai, anthropic) is its vendor;
+    aliases of one vendor compare equal (#1727)."""
     vendor, rest = split_spec(spec)
+    vendor = _SERVICE_ALIASES.get(vendor, vendor)
     if vendor in WRAPPING_VENDORS:
         inner = _service(rest) if ":" in rest else ()
         return (WRAPPING_VENDORS[vendor], *inner)

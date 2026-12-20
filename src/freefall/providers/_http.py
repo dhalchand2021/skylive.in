@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from typing import Any, AsyncIterator
 
 import httpx
@@ -32,11 +33,32 @@ def timeout_for(url: str) -> httpx.Timeout:
 
 USER_AGENT = "freefall/0.1"
 
-# base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
-# the loop that first used it (its pool holds loop-owned sockets and locks),
-# so a client from a finished loop must never be handed to the next one: the
-# CLI runs several asyncio.run() blocks in one process.
-_clients: dict[str, tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
+# (base URL, proxy route) -> (event loop, pooled client). An httpx.AsyncClient
+# belongs to the loop that first used it (its pool holds loop-owned sockets and
+# locks), so a client from a finished loop must never be handed to the next one:
+# the CLI runs several asyncio.run() blocks in one process. The proxy route is
+# part of the key because httpx resolves the environment's proxy once, when the
+# client is created: after `http_proxy` changes, a pooled client would keep
+# dialling the old, possibly dead, route (#980). A changed route gets a fresh
+# client; the old one is dropped and reclaimed by the GC, like a stale loop's.
+_clients: dict[tuple[str, tuple[str, ...]], tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
+
+_PROXY_ENV = (
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+)
+
+
+def _proxy_route(base_url: str) -> tuple[str, ...]:
+    """The environment's proxy settings as httpx would read them for this base
+    URL. Loopback clients pass `trust_env=False`, so their route is always the
+    empty tuple and they never share a pool with a proxied remote one."""
+    try:
+        if _is_loopback(httpx.URL(base_url).host):
+            return ()
+    except Exception:
+        pass
+    return tuple(f"{k}={os.environ.get(k, '')}" for k in _PROXY_ENV)
 
 
 def _origin(url: str) -> str:
@@ -48,7 +70,8 @@ def _origin(url: str) -> str:
 def client(base_url: str = "") -> httpx.AsyncClient:
     """One pooled client per base URL and event loop so TLS sessions are reused."""
     loop = asyncio.get_running_loop()
-    entry = _clients.get(base_url)
+    key = (base_url, _proxy_route(base_url))
+    entry = _clients.get(key)
     if entry is None or entry[0] is not loop or entry[1].is_closed:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
         c = httpx.AsyncClient(
@@ -56,7 +79,7 @@ def client(base_url: str = "") -> httpx.AsyncClient:
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
         )
-        _clients[base_url] = (loop, c)
+        _clients[key] = (loop, c)
     else:
         c = entry[1]
     return c
@@ -185,4 +208,13 @@ async def post_json(
             status=resp.status_code,
             retry_after=parse_retry_after(resp.headers.get("retry-after")),
         )
-    return resp.json()
+    try:
+        return resp.json()
+    except ValueError:
+        # A captive portal or a misconfigured base URL answers 200 with
+        # HTML: callers handle provider failures through ProviderError, so
+        # the decode error must not escape as JSONDecodeError (public #2073).
+        raise ProviderError(
+            f"HTTP {resp.status_code} from {httpx.URL(url).host}: response is not JSON",
+            status=resp.status_code,
+        ) from None

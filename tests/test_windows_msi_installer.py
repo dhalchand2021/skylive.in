@@ -217,9 +217,14 @@ def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
     notice = START.index("It does not click or type yet.")
     assert notice < START.index('"%CLIENT%"') and "plans each task and shows what it would do" in START
     assert 'start "Freefall brain" /min "%HERE%freefall-brain.cmd" --only-named-hosted' in body
-    # A typed task stays text: delayed expansion, quotes dropped, one argument.
-    assert "setlocal EnableDelayedExpansion" in body and 'set "TASK=!TASK:"=!"' in body
-    assert '"!CLIENT!" --text "!TASK!"' in body
+    # A typed task stays text: the bundled Python reads the console line and
+    # builds the client's argv, so cmd quoting can never corrupt it, and
+    # blank/quote-only lines re-ask instead of sending an empty --text
+    # (#1061, #1292).
+    assert "-I -B -c" in body and "subprocess.run([sys.argv[1],'--text',t])" in body
+    assert "if errorlevel 2 if not errorlevel 3 goto ask" in body
+    assert 'set /p "TASK=' not in body, "the 1023-char set /p read is gone"
+    assert '"!CLIENT!"' not in body, "the client runs under the bundled Python, not cmd"
     assert "--mode" not in body, "the Start menu entry runs in the client's default mode, dry-run"
 
 
@@ -247,7 +252,7 @@ def test_the_launcher_stops_when_the_client_fails_and_never_says_ready(tmp_path)
     script = START.replace(r"bin\freefall-windows.exe", r"bin\freefall-windows.cmd")
     script = script.replace('"%CLIENT%" --fake', 'call "%CLIENT%" --fake')
     script = script.replace('start "Freefall brain" /min "%HERE%', 'call "%HERE%')
-    script = script.replace('set /p "TASK=What should Freefall do? "', "echo TASK-PROMPT& exit /b 0")
+    script = script.replace('<nul set /p "=What should Freefall do? "', "echo TASK-PROMPT& exit /b 0")
     # The owner token comes from the bundled Python; the stand-in prints a fixed one.
     token_call = 'call "%MISSING%" -I -B -c "import secrets; print(secrets.token_hex(32))"'
     assert token_call in script

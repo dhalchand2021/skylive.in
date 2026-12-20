@@ -74,6 +74,34 @@ def tracked_text_files(skip: tuple[str, ...] = SKIP_DIRS) -> list[Path]:
     return files
 
 
+def _emails(line: str) -> list[re.Match[str]]:
+    """The same non-overlapping matches `EMAIL.finditer(line)` yields, in time
+    linear in `len(line)`: only local parts that end at an `@` are tried, so a
+    long word run with no `@` costs one scan instead of a retry at every
+    character (#1090 — the parity fixtures carry multi-megabyte lines and the
+    old scan spent minutes in EMAIL.finditer)."""
+    out: list[re.Match[str]] = []
+    cursor = 0
+    while True:
+        at = line.find("@", cursor)
+        if at < 0:
+            return out
+        start = at
+        while start > 0 and (line[start - 1].isalnum() or line[start - 1] in "_.+-"):
+            start -= 1
+        # Start at the local part's beginning, but never before the previous
+        # match: finditer keeps non-overlapping semantics, including addresses
+        # that begin right where the last match ended.
+        m = EMAIL.match(line, max(start, cursor))
+        if m is not None:
+            out.append(m)
+            cursor = m.end()
+        else:
+            # No valid start at or after the cursor can reach this @ (the
+            # local part cannot cross it), so skip past it.
+            cursor = at + 1
+
+
 def leaks() -> list[str]:
     problems = []
     for p in tracked_text_files():
@@ -85,7 +113,7 @@ def leaks() -> list[str]:
         for i, line in enumerate(text.splitlines(), start=1):
             if MACHINE_PATH.search(line):
                 problems.append(f"{rel}:{i}: machine path: {line.strip()[:160]}")
-            for m in EMAIL.finditer(line):
+            for m in _emails(line):
                 if not EMAIL_OK.search(m.group(0)):
                     problems.append(f"{rel}:{i}: email: {line.strip()[:160]}")
     return problems

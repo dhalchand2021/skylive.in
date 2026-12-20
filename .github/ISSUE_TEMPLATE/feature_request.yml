@@ -1,0 +1,38 @@
+name: Feature request
+description: Propose a change, a new capability, or a problem to solve.
+title: ""
+labels: []
+body:
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: Search first
+      options:
+        - label: I searched the existing issues and PRs, and this is not on the roadmap's on-hold list (CONTRIBUTING.md).
+          required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is hard or impossible to do today, and for whom. A concrete scenario beats a general idea.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What you would add or change. If you want to implement it, say so and sketch the design (files, tests, safety implications).
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety and privacy
+      options:
+        - label: I thought about what leaves the computer, what needs a confirmation, and what Esc twice must still stop.
+          required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Alternatives you considered, prior art, screenshots.

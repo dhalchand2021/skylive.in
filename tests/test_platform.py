@@ -41,12 +41,16 @@ def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
     assert system_prompt(guide=True, platform="macos") == GUIDE_PROMPT
     with pytest.raises(ValueError):
         system_prompt(platform="amiga")
+    # The import-time constant matches this brain's own OS, whatever runs
+    # the suite - captured before the sys patches below.
+    assert SYSTEM_PROMPT == system_prompt(platform=platforms.local_platform())
     # No platform named (older clients): the brain's own OS, as before.
     monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="darwin"))
     assert system_prompt() == mac
     monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="win32"))
     assert system_prompt() == system_prompt(platform="windows")
-    assert SYSTEM_PROMPT in (mac, system_prompt(platform="windows"))
+    monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="linux"))
+    assert system_prompt() == system_prompt(platform="linux")
     # The norm1000 rewrite still applies on top.
     assert "0-1000 grid" in system_prompt("norm1000", platform="windows")
 
@@ -96,9 +100,9 @@ def test_gate_uses_the_clients_platform_not_the_brains(monkeypatch):
     assert not win.needs_risk_check(parse_line("press ctrl+l"))
     assert win.needs_risk_check(parse_line("press cmd+l")), "Win+L is not a navigation shortcut"
 
-    # This brain's own OS reads as macOS; the Linux client's gate follows Linux.
+    # This brain's own OS reads as Linux; the Linux client's gate follows Linux.
     as_brain_host(monkeypatch, "linux")
-    assert platforms.local_platform() == "macos"
+    assert platforms.local_platform() == "linux"
     linux = SafetyGate(platform="linux")
     assert linux.platform == "linux"
     assert linux.rule_check(parse_line("press shift+del")).action == "confirm"

@@ -146,6 +146,29 @@ BACKGROUND_HINT = (
     "the front), and keys go to it all the same: never open it again to bring it forward."
 )
 
+# Linux Background refuses every pointer and key line (BACKGROUND_REFUSAL
+# in clients/linux/src/input.rs), so steering the model to click before
+# typing - as the macOS hint does - steers it straight into a refusal that
+# stops the task (public #2113). Only element commands reach the app.
+LINUX_BACKGROUND_HINT = (
+    "Mode: background. This client takes only element commands here: press #N, type #N and focus #N on the "
+    "elements listed this turn - no clicks, no coordinates, no scrolling and no keys, not even press return. "
+    "wait, say, done and inspect still work. When something needs a shortcut or a key the elements cannot "
+    "send, say with say what is missing instead of planning it."
+)
+
+
+def background_hint(platform: str | None = None) -> str | None:
+    """The per-turn background hint for this client's OS, or None when the
+    platform gets no hint of its own."""
+    resolved = resolve_platform(platform)
+    if resolved == "macos":
+        return BACKGROUND_HINT
+    if resolved == "linux":
+        return LINUX_BACKGROUND_HINT
+    return None
+
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """

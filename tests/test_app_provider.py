@@ -128,6 +128,9 @@ def test_other_errors_get_no_model_hint(monkeypatch):
         ("openai-compatible:a", "openai-compatible:b", True),
         # A direct vendor is one company.
         ("anthropic:claude-haiku-5-5", "anthropic:claude-sonnet-5-5", True),
+        # Aliases of one vendor are one service (#1727).
+        ("claude:claude-haiku-5-5", "anthropic:claude-sonnet-5-5", True),
+        ("anthropic:claude-sonnet-5-5", "claude:claude-haiku-5-5", True),
         # Routing vendors: the model company decides who gets the screen.
         ("openrouter:google/gemini-3.1-flash-lite", "openrouter:google/gemini-3.1-pro", True),
         ("openrouter:google/gemini-3.1-flash-lite", "openrouter:anthropic/claude-haiku-5.5", False),

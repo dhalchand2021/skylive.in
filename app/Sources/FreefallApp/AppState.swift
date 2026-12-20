@@ -1504,7 +1504,7 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
+        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line, via: out.via), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
@@ -1522,26 +1522,31 @@ final class AppState: ObservableObject {
 }
 
 extension Step {
-    /// Plain words for a command line ("click 712 116" -> "Clicked").
-    static func words(for line: String) -> String {
+    /// Plain words for a command line ("click 712 116" -> "Clicked"). A
+    /// dry-run line never ran: History must say "Would click", not "Clicked",
+    /// or a reader believes a click was sent (public #1889).
+    static func words(for line: String, via: String = "") -> String {
         guard let c = CommandParser.parse(line)?.command else { return line }
+        let dry = via == "dry-run"
         switch c {
-        case .type(let t): return "Typed \"\(t)\""
-        case .click: return "Clicked"
-        case .double: return "Double-clicked"
-        case .press(let k): return "Pressed \(k.joined(separator: "+"))"
-        case .scroll: return "Scrolled"
-        case .drag: return "Dragged"
-        case .move: return "Moved"
+        case .type(let t): return dry ? "Would type \"\(t)\"" : "Typed \"\(t)\""
+        case .click: return dry ? "Would click" : "Clicked"
+        case .double: return dry ? "Would double-click" : "Double-clicked"
+        case .press(let k): return dry ? "Would press \(k.joined(separator: "+"))" : "Pressed \(k.joined(separator: "+"))"
+        case .scroll: return dry ? "Would scroll" : "Scrolled"
+        case .drag: return dry ? "Would drag" : "Dragged"
+        case .move: return dry ? "Would move" : "Moved"
         case .wait(let ms): return "Waited \(ms) ms"
-        case .say(let t): return "Said \"\(t)\""
+        case .say(let t): return dry ? "Would say \"\(t)\"" : "Said \"\(t)\""
         case .done(let t): return t.isEmpty ? "Done" : t
         case .inspect: return "Looked closer"
-        case .pressElement: return "Pressed"
-        case .typeElement(_, let t): return "Typed \"\(t)\""
-        case .focusElement: return "Focused"
-        case .open(let name): return "Opened \(name)"
-        case .pointAt(_, _, let l), .pointElement(_, let l): return l.isEmpty ? "Pointed" : "Pointed at \"\(l)\""
+        case .pressElement: return dry ? "Would press" : "Pressed"
+        case .typeElement(_, let t): return dry ? "Would type \"\(t)\"" : "Typed \"\(t)\""
+        case .focusElement: return dry ? "Would focus" : "Focused"
+        case .open(let name): return dry ? "Would open \(name)" : "Opened \(name)"
+        case .pointAt(_, _, let l), .pointElement(_, let l):
+            if dry { return l.isEmpty ? "Would point" : "Would point at \"\(l)\"" }
+            return l.isEmpty ? "Pointed" : "Pointed at \"\(l)\""
         case .draw(let d): return DrawWords.done(d)
         case .clearInk: return "Cleared the drawings"
         default: return line

@@ -90,3 +90,16 @@ def test_valid_values_still_load(tmp_path):
         False,
         ["com.apple.Safari"],
     )
+
+
+def test_boolean_values_are_stripped_and_strict(tmp_path, monkeypatch):
+    """A typo must be a config error, not a silent 'off'; surrounding spaces
+    must not flip a setting (#1758)."""
+    from freefall.config import ConfigError, _coerce
+
+    assert _coerce(True, "1 ") is True
+    assert _coerce(True, " ON") is True
+    assert _coerce(False, "off") is False
+    for bad in ("enabled", "tru", "2", ""):
+        with pytest.raises(ConfigError):
+            _coerce(True, bad, env="FREEFALL_CONFIRMATIONS")

@@ -189,6 +189,16 @@ class OpenAIRealtimeBackend:
         await self._send({"type": "response.create"})
 
     async def events(self) -> AsyncIterator[LiveEvent]:
+        # The newest user item owns the caption. Input transcription events
+        # carry their item id; a delta or final for an older item is late
+        # (delivered after the next utterance started) and must not replace
+        # the caption the user is reading (public #2524, #1807).
+        current_item: str | None = None
+
+        def belongs(ev: dict) -> bool:
+            item_id = ev.get("item_id")
+            return not item_id or current_item is None or item_id == current_item
+
         while True:
             try:
                 ev = json.loads(await self._ws.recv())
@@ -197,13 +207,17 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("closed")
                 return
             kind = ev.get("type", "")
-            if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
+            if kind == "conversation.item.created":
+                item = ev.get("item") or {}
+                if item.get("role") == "user" and item.get("id"):
+                    current_item = item["id"]
+            elif kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta":
                 yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
-            elif kind == "conversation.item.input_audio_transcription.delta":
+            elif kind == "conversation.item.input_audio_transcription.delta" and belongs(ev):
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
-            elif kind == "conversation.item.input_audio_transcription.completed":
+            elif kind == "conversation.item.input_audio_transcription.completed" and belongs(ev):
                 yield LiveEvent("transcript_in", text=ev.get("transcript", ""), final=True)
             elif kind == "input_audio_buffer.speech_started":
                 yield LiveEvent("activity", active=True)

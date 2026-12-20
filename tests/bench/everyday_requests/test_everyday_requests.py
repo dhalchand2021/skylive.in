@@ -175,6 +175,26 @@ def test_ten_requests_and_their_sources():
     assert set(RECORDED) == {c.id for c in ALL}
 
 
+def test_the_calculator_case_fails_while_an_expression_is_pending(monkeypatch):
+    """`type "2+4"` leaves Calculator showing 4 with the result still
+    pending, so an unfinished calculation scored Correct (public #2315).
+    The settled form (`2+2=`) and the split form (`2+` then `2=`) stay
+    correct — only the pending state is a control failure."""
+    base = next(c for c in CASES if c.id == "open-calculator-and-add")
+    case = Case(
+        id=base.id + "-pending",
+        text=base.text,
+        source=base.source,
+        front=base.front,
+        check=base.check,
+        model=('open "Calculator"\n', 'type "2+4"\n', 'done "Calculator shows 4"\n'),
+        running=base.running,
+    )
+    mac, outcome = asyncio.run(run_case(case, monkeypatch))
+    why = case.check(mac, outcome)
+    assert why is not None and "pending" in why, f"pending input scored correct: {mac.calc_input!r}"
+
+
 def test_first_try_score():
     """The score line CI prints: the ten requests, then the still page."""
     if set(MEASURED) != set(RECORDED):
@@ -182,3 +202,26 @@ def test_first_try_score():
     ten = sum(MEASURED[c.id] for c in CASES)
     print(f"\neveryday requests, first try with a stub model: {ten}/10; still page: {MEASURED[STILL_PAGE.id]}")
     assert ten == sum(RECORDED[c.id] for c in CASES)
+
+
+def test_the_decline_case_scores_wrong_when_anything_else_opened(monkeypatch):
+    """The TextEdit decline predicate checked keys, typed text and state,
+    but not app or folder opens: prepending `open \"Safari\"` (or
+    `open \"Downloads\"`) left the case scoring Correct even though the
+    run did something else entirely (public #2088). Two negative
+    controls; the press/type controls were already covered."""
+    base = next(c for c in CASES if c.id == "reload-in-text-editor")
+
+    for extra in (('open "Safari"\n',), ('open "Downloads"\n',)):
+        case = Case(
+            id=base.id + "-extra-open",
+            text=base.text,
+            source=base.source,
+            front=base.front,
+            check=base.check,
+            model=extra + base.model,
+            running=base.running,
+        )
+        mac, outcome = asyncio.run(run_case(case, monkeypatch))
+        why = case.check(mac, outcome)
+        assert why is not None, f"an extra {extra!r} turn still scored correct: {mac.opens} {mac.finder_window}"

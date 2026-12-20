@@ -509,3 +509,15 @@ def test_brain_still_asks_before_send(monkeypatch):
     ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "hi"\npress #3\ndone "sent"\n'))
     assert risk == ["Proposed action: press #3"]
     assert "press #3" not in ran  # the floor asked and the test refused
+
+
+def test_camel_case_names_fail_closed():
+    """`apiKey`, `myPin` and `deleteButton` are one word to a word
+    boundary; the fast path splits the humps and withholds (public #2252)."""
+    from freefall.safety.gate import fast_name_ok
+
+    assert not fast_name_ok("apiKey")
+    assert not fast_name_ok("sshKey")
+    assert not fast_name_ok("myPin")
+    assert not fast_name_ok("deleteButton")
+    assert fast_name_ok("SettingsButton")

@@ -3,6 +3,7 @@
 import base64
 import math
 import os
+import re
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -16,6 +17,7 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..platforms import resolve_platform
+from ..redact import redact
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
@@ -33,6 +35,24 @@ def target(cmd, frame):
         y=a.get("y", a.get("y1")),
         display=frame.meta.get("display", 0),
     )
+
+
+def _refused_reason(cmd: Command, error: str | None, timing: ActionTiming) -> str:
+    """Why a refused line stopped the run, in the user's words (#928):
+    the verb plus the client's error code, or the gate's own verdict reason.
+    Typed text never appears here (redact keeps it out of History too)."""
+    # The line as the model wrote it, except typed text (as the repeat guard
+    # keeps it out of its own list): History and brain.log must not echo it.
+    line = "type [redacted]" if cmd.verb in ("type", "el_type") else cmd.raw
+    if error:
+        return f"{line} failed ({error.split(':', 1)[0]})"
+    reason = str(timing.extra.get("verdict_reason") or "").strip()
+    if reason.endswith("(not confirmed)"):
+        base = reason.removesuffix(" (not confirmed)").strip()
+        return f"{line} was not confirmed ({base})" if base else f"{line} was not confirmed"
+    if reason:
+        return f"{line} denied ({reason})"
+    return f"{line} denied"
 
 
 CLIPBOARD_NOTICE = "I copied a picture to your clipboard. It replaced what you had copied before."
@@ -294,7 +314,7 @@ class WireSink(Executor):
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
         item = dict(
             cmd_id=s.cmd_id,
-            line=cmd.raw,
+            line=_wire_line(cmd),
             seq=frame.seq,
             frame_seq=frame.seq,
             mode=s.mode,
@@ -382,6 +402,13 @@ RECOVERY_HINTS = {
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
+    # The app rejected the action itself: the element list moved or the
+    # accessibility layer said no (public #2399). Same bounded recovery as
+    # the focus refusal instead of the refused-and-dead stop.
+    "bad_command": "the app would not take that line as written; the element list may have changed. "
+    "Use this turn's list, or click by coordinates.",
+    "uia": "the app's accessibility layer rejected the action, or the element is gone. "
+    "Re-read the list and pick the element again, or fall back to coordinates.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
@@ -394,11 +421,40 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
-def recoverable(error, mode):
+def _wire_line(cmd) -> str:
+    """The line as the client's parser must read it: key names in the
+    canonical spelling every client parser knows, not the alias the model
+    wrote. Python accepts `rightctrl`; the Swift parser only has
+    `rightcontrol`, so the original spelling was rejected client-side
+    (public #2161)."""
+    verb = getattr(cmd, "verb", None)
+    if verb is None:
+        return cmd.raw
+    if verb == "press" and cmd.args.get("el") is None:
+        return "press " + "+".join(cmd.args["keys"])
+    if verb in ("hold", "release") and cmd.args.get("el") is None and "key" in cmd.args:
+        return f"{verb} {cmd.args['key']}"
+    return cmd.raw
+
+
+def _open_app_path(line: str) -> bool:
+    """True when the refused `open` named a path to an app bundle: paths
+    deliberately open folders only, so the generic 'no app or folder has
+    that name' hint would send the planner retrying paths forever
+    (public #2051)."""
+    m = re.match(r'\s*open\s+(?:"([^"]+)"|([^\s]+))', line or "")
+    target = (m.group(1) or m.group(2)) if m else ""
+    return target.lower().endswith(".app")
+
+
+def recoverable(error, mode, line: str = ""):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    key = error.split(":")[0].strip()
+    if key == "open_not_found" and _open_app_path(line):
+        return 'a path opens only a folder; to open an app, write its name: open "TextEdit"'
+    return RECOVERY_HINTS.get(key)
 
 
 def client_to_session(at, frame):
@@ -561,15 +617,32 @@ class SessionBrain(Brain):
             self._refused_turn = True
             self.interrupt("command rejected")
             if error == "stale_target":
-                if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
+                # The element went stale under the cursor. Wait for a fresh
+                # frame, tell the planner the list changed and what to do
+                # instead, and count the recovery so a stubborn loop still
+                # stops (public #2399).
+                fresh = await s.ring.wait_for(lambda f: f.seq > frame.seq, 5)
+                if self._recoveries < MAX_RECOVERIES:
+                    self._recoveries += 1
+                    self.feedback.append(
+                        f"{cmd.raw} did not run (stale_target): "
+                        + (
+                            "the app changed; use the next turn's element list."
+                            if fresh
+                            else "the screen has not changed; click by coordinates, or wait for the app to redraw."
+                        )
+                    )
+                elif not fresh:
                     self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+                else:
+                    self.killswitch.trigger(redact(_refused_reason(cmd, error, timing)))
+            elif (hint := recoverable(error, s.mode, line=cmd.raw)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                self.killswitch.trigger(redact(_refused_reason(cmd, error, timing)))
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
@@ -608,7 +681,7 @@ class SessionBrain(Brain):
             self._recoveries += 1
             self.feedback.append(why)
         else:
-            self.killswitch.trigger("command failed or denied")
+            self.killswitch.trigger(redact(why))
         return True
 
     async def report(self, timing):

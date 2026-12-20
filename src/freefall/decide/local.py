@@ -160,12 +160,28 @@ _LOOKALIKES = str.maketrans(
 )
 
 
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _nf(text: str) -> str:
+    """Compatibility forms folded and invisibles dropped, case preserved."""
+    return _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
+
+
+def _fold(text: str) -> str:
+    """`normalize` without the camelCase split: `PassWords` is literally
+    `passwords` and must still read as one word next to `api key`."""
+    return _nf(text).casefold()
+
+
 def normalize(text: str) -> str:
     """The text as a reader sees it: compatibility forms folded (fullwidth
-    Ｓｅｎｄ, math 𝐒𝐞𝐧𝐝 and ligatures become Send; decomposed accents are
-    composed), case folded (Paßwort becomes passwort) and invisible
+    Ｓｅｎｄ, math 𝐒𝐞𝐧ｄ and ligatures become Send; decomposed accents are
+    composed), a space at every camelCase hump (UI toolkits write
+    `deleteButton` and `apiKey` as one word, which no word boundary could
+    see, public #2252), case folded (Paßwort becomes passwort) and invisible
     characters dropped."""
-    return _INVISIBLE.sub("", unicodedata.normalize("NFKC", text)).casefold()
+    return _CAMEL.sub(" ", _nf(text)).casefold()
 
 
 def strip_marks(text: str) -> str:
@@ -184,9 +200,11 @@ _MARKED_SAFE = re.compile(r"\bpagó\b")
 def readings(text: str) -> list[str]:
     """`text` the four ways `risky` reads it: normalized, without combining
     marks, and both with Cyrillic and Greek lookalike letters taken as Latin."""
-    n = normalize(text)
-    s = strip_marks(n)
-    return [n, s, n.translate(_LOOKALIKES), s.translate(_LOOKALIKES)]
+    out: list[str] = []
+    for n in (normalize(text), _fold(text)):
+        s = strip_marks(n)
+        out += [n, s, n.translate(_LOOKALIKES), s.translate(_LOOKALIKES)]
+    return out
 
 
 def _match(text: str) -> bool:
@@ -194,9 +212,10 @@ def _match(text: str) -> bool:
 
 
 def risky(text: str) -> bool:
-    """A risk word in `text`, after `normalize`, read four ways: as is,
-    without combining marks (SUBMİT), and both with Cyrillic and Greek
-    lookalike letters taken as the Latin ones they imitate. The marks are
+    """A risk word in `text`, read the split way (`normalize`), the unsplit
+    way (`PassWords` is `passwords`), and both without combining marks
+    (SUBMİT) and with Cyrillic and Greek lookalike letters taken as the
+    Latin ones they imitate. The marks are
     stripped from a copy only: the accented words in the lists (eliminación)
     and Devanagari vowel signs need them.
 
@@ -204,7 +223,8 @@ def risky(text: str) -> bool:
     boundary never found the word in an accessibility id such as
     `send_button`, the only name an unlabelled icon button has."""
     n = normalize(text).replace("_", " ")
-    for t in (n, strip_marks(_MARKED_SAFE.sub(" ", n))):
+    raw = _fold(text).replace("_", " ")
+    for t in (n, raw, strip_marks(_MARKED_SAFE.sub(" ", n)), strip_marks(_MARKED_SAFE.sub(" ", raw))):
         if _match(t) or _match(t.translate(_LOOKALIKES)):
             return True
     return False

@@ -72,13 +72,26 @@ class EnergyVAD:
         samples = len(pcm) // 2
         self._total_samples += samples
         db = rms_dbfs(pcm)
-        voiced = db > max(self.min_db, self.noise_db + self.margin_db)
+        thr = max(self.min_db, self.noise_db + self.margin_db)
+        voiced = db > thr
+        # A whole frame's level is too coarse for the two counters: a 60 ms
+        # tone inside a bigger chunk counted as the whole chunk's voice, so
+        # the same PCM opened an utterance with one chunk size and not
+        # another (public #2333). Count 10 ms sub-frames instead.
+        sub = max(2, self.rate // 100 * 2)
+        voiced_sub = 0
+        if samples * 2 <= sub:
+            voiced_sub = samples if voiced else 0
+        else:
+            for i in range(0, len(pcm), sub):
+                if rms_dbfs(pcm[i : i + sub]) > thr:
+                    voiced_sub += len(pcm[i : i + sub]) // 2
         if not voiced and not self._active:
             self.noise_db = 0.95 * self.noise_db + 0.05 * db
         out: list[VADEvent] = []
         if not self._active:
             self._pre = (self._pre + [pcm])[-10:]
-            self._voiced_samples = self._voiced_samples + samples if voiced else 0
+            self._voiced_samples = self._voiced_samples + voiced_sub if voiced_sub else 0
             self._peak_db = max(self._peak_db, db) if voiced else -120.0
             if self._voiced_samples * 1000 >= self.start_ms * self.rate:
                 self._active = True
@@ -90,7 +103,9 @@ class EnergyVAD:
         self._buf.extend(pcm)
         if voiced:
             self._peak_db = max(self._peak_db, db)
-        self._silent_samples = 0 if voiced else self._silent_samples + samples
+        # The hangover counts unvoiced sub-frames too: a voiced sliver inside
+        # an otherwise silent frame is still voice (#2333).
+        self._silent_samples = 0 if voiced_sub else self._silent_samples + samples
         self._steady(db, voiced, samples)
         if emit_speech:
             out.append(VADEvent("speech", bytes(self._buf), self._t))

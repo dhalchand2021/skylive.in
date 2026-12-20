@@ -24,7 +24,7 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
-from ..brain.prompt import BACKGROUND_HINT
+from ..brain.prompt import background_hint
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -37,7 +37,7 @@ from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
-from ..tasks import TaskStore
+from ..tasks import Task, TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
@@ -219,10 +219,19 @@ def failure_message(result) -> str:
         text = "Task exceeded its time limit"
     elif result.status == "stuck" and (result.error or "").startswith(REFUSED_STUCK):
         # No model text in it: the reason only counts turns (public #1226).
-        text = (
-            "Stopped: every planned line was refused for several turns, so nothing ran "
-            "(for example a system shortcut, which Background and Private mode never send)"
-        )
+        # When earlier lines already reached the client, say so instead of
+        # claiming nothing ran - that claim made a repeat look safe (#1981).
+        if result.lines_ran:
+            text = (
+                f"Stopped: every planned line was refused for several turns; {result.lines_ran} earlier line(s) ran - "
+                "look at the screen before repeating "
+                "(for example a system shortcut, which Background and Private mode never send)"
+            )
+        else:
+            text = (
+                "Stopped: every planned line was refused for several turns, so nothing ran "
+                "(for example a system shortcut, which Background and Private mode never send)"
+            )
     elif result.status == "stuck":
         # The repeat guard's reason quotes the repeated lines, which can hold
         # text the model typed: never echoed to the overlay, History or log.
@@ -270,6 +279,7 @@ class Session:
         # id is never reused after a reconnect (public #1039).
         self.tasks = TaskStore(next_id=task_ids)
         self.mode = "dry-run"
+        self._mode_restore = None  # per-task mode= override to undo at task end
         self.modes = {"dry-run"}
         self.consent = False
         self._publish_lock = asyncio.Lock()
@@ -489,6 +499,7 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        ep = self.model_endpoint()
         await self.emit(
             "session.created",
             session=self.id,
@@ -501,6 +512,7 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            **({"endpoint": ep} if ep else {}),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
@@ -726,6 +738,21 @@ class Session:
         log(f"push to talk: {short} {redact(detail)}" if detail != short else f"push to talk: {short}")
         await self.emit("error", code="audio", message=short, **({"speech_fallback": True} if fallback else {}))
 
+    def _lookup_task(self, key: object) -> Task | None:
+        """The task an event or status call names, or None. Task ids arrive
+        from the wire as JSON, so a fractional, boolean or out-of-range value
+        must read as an unknown task - never truncate to a real one
+        (`12345.75` used to finish task 12345) and never reach SQLite with an
+        INTEGER that does not fit (public #2406). Decimal strings keep working."""
+        if isinstance(key, str) and key.isascii() and key.isdecimal():
+            digits = key.lstrip("0")
+            if not digits or len(digits) > 19:
+                return None
+            key = int(digits)
+        if type(key) is not int or not 0 < key < 2**63:  # SQLite INTEGER
+            return None
+        return self.tasks.get(key)
+
     async def receive(self, msg):
         if isinstance(msg, bytes):
             self.media(msg)
@@ -877,14 +904,15 @@ class Session:
                     raise ValueError("element tables need a client with a target app")
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
-                key = int(d["task_id"])
-                if not self.tasks.get(key):
+                task = self._lookup_task(d["task_id"])
+                if task is None:
                     raise ValueError("unknown task")
+                key = task.id
                 if self.current == key or (event["type"] == "task.activate" and self.job and not self.job.done()):
                     await self.stop()
                 if event["type"] == "task.activate":
                     # Re-activation keeps the task's origin: a model-added task stays "model".
-                    await self.start(self.tasks.get(key).title, key=key, user=key in self.user_tasks)
+                    await self.start(task.title, key=key, user=key in self.user_tasks)
                 else:
                     self.tasks.done(key)
                     self.asked.discard(key)  # the user closed it: no longer waiting
@@ -1030,8 +1058,10 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
-        if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
-            b.hints.append(BACKGROUND_HINT)
+        if planning and not self.local and self.mode == "background":
+            hint = background_hint(self.platform)
+            if hint:
+                b.hints.append(hint)
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
@@ -1066,6 +1096,41 @@ class Session:
             self._history.clear()
         self._history = [h for h in self._history if h[1] == self.mode and now - h[0] <= HISTORY_TTL_S]
         return [(q, a, user) for _, _, q, a, user in self._history]
+
+    def model_endpoint(self) -> str:
+        """The URL this brain sends screen and text to when it is not on this
+        machine: a remote self-hosted endpoint must reach the app's consent
+        and disclosure, or it would pass as local (public #2286). Loopback
+        stays unreported — it is this machine."""
+        from urllib.parse import urlsplit
+
+        from ..config import split_spec
+
+        vendor, _ = split_spec(self.cfg.provider)
+        if not vendor:
+            return ""
+        try:
+            url = self.cfg.base_url(vendor)
+        except Exception:
+            return ""
+        host = (urlsplit(url).hostname or "").lower()
+        if not host or host == "localhost":
+            return ""
+        try:
+            import ipaddress
+
+            if ipaddress.ip_address(host).is_loopback:
+                return ""
+        except ValueError:
+            pass  # a name, not an address: remote until proven otherwise
+        return url
+
+    def _end_mode_override(self) -> None:
+        """A run_task/start_instant `mode=` override covers one task (public
+        #2268): the session's own mode comes back when the task ends, so the
+        # next call with mode left empty does not inherit it."""
+        if self._mode_restore is not None:
+            self.mode, self._mode_restore = self._mode_restore, None
 
     def remember(self, t, outcome):
         """Keep a finished acting task for follow-ups, only while Memory is on."""
@@ -1111,7 +1176,12 @@ class Session:
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
-        if routine is None and key is None and provider is None:
+        # The Linux Background client refuses every pointer and key line
+        # (BACKGROUND_REFUSAL in clients/linux/src/input.rs), so an instant
+        # plan could never run there: the text goes to the planner, which
+        # sees the element table and can use type #N / press #N (public #1982).
+        instant_ok = not (self.platform == "linux" and (mode or self.mode) == "background")
+        if instant_ok and routine is None and key is None and provider is None:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -1128,10 +1198,13 @@ class Session:
             raise DryRunOnly()
         previous = self.mode
         self.mode = mode or self.mode
+        if mode:
+            self._mode_restore = previous
         try:
             b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
         except Exception:
             self.mode = previous
+            self._mode_restore = None
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
@@ -1220,6 +1293,7 @@ class Session:
         self.stopped.add(t.id)
         self.tasks.done(t.id)
         self.current = None
+        self._end_mode_override()
         with suppress(Exception):  # a disconnected client must not mask cancellation
             await self.label("Listening")
             await self.publish_tasks()
@@ -1296,6 +1370,7 @@ class Session:
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
         self.current = None
+        self._end_mode_override()
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
 
@@ -1327,6 +1402,8 @@ class Session:
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
+        if mode:
+            self._mode_restore = self.mode
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
         if user:
@@ -1421,6 +1498,7 @@ class Session:
                 self._log_instant(intent.kind, status, b.timings if b else ())
         self.tasks.done(t.id)
         self.current = None
+        self._end_mode_override()
         await self.publish_tasks()
         await self.label("Listening")
 
@@ -1751,7 +1829,7 @@ class Session:
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
             case "task_status":
-                t = self.tasks.get(args["id"])
+                t = self._lookup_task(args["id"])
                 if t is None:
                     # Ids are unique per brain, and each brain process starts
                     # in its own block, so this is an id from an earlier app
