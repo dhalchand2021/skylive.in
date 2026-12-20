@@ -11,6 +11,10 @@ Specs:
   jev[:<model>]                  TypeSafe Jev (optional)
   jev:openrouter:<model>         Jev through OpenRouter's Decisions API,
                                  e.g. jev:openrouter:typesafe/jev-1.14
+  drex[:<model>]                 Nace Drex on the Nace console (drex-latest by
+                                 default; NACE_API_KEY)
+  drex:openrouter:<model>        Drex through OpenRouter's Decisions API,
+                                 e.g. drex:openrouter:nace-ai/drex-max-v2
   nemotron[:<model>]             NVIDIA Nemotron 3.5 Decision on your own
                                  vLLM or SGLang server (text only, no key)
 """
@@ -40,6 +44,7 @@ DECIDERS: dict[str, str] = {
     "jev": "jev",
     "typesafe": "jev",
     "nemotron": "nemotron",
+    "drex": "drex",
 }
 
 
