@@ -5,10 +5,11 @@ import ScreenCaptureKit
 import os
 import SwiftUI
 
-/// Private mode's "Pick a window…": the system picker (the one video calls
-/// use), asked only which window the user means. The filter it returns is
-/// read for the window's owning app and then dropped; capture still builds
-/// its own filter from the stored app, as it does for the app list.
+/// Private mode's "Pick an app by one of its windows…": the system picker
+/// (the one video calls use), asked only which window the user means. The
+/// filter it returns is read for the window's owning app and then dropped;
+/// capture still builds its own filter from the stored app, as it does for
+/// the app list.
 @MainActor
 final class WindowPicker: NSObject, ObservableObject, SCContentSharingPickerObserver {
     /// Why the last pick could not be used, for the alert.
@@ -32,7 +33,7 @@ final class WindowPicker: NSObject, ObservableObject, SCContentSharingPickerObse
     /// the menu and the popover are gone.
     func presentFromPopover(close: () -> Void, onPick: @escaping (String) -> Void) {
         note = nil
-        Self.log.notice("popover: Pick a window chosen; closing the popover first")
+        Self.log.notice("popover: Pick an app by one of its windows chosen; closing the popover first")
         close()
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.popoverSettle) {
             NSApp.activate(ignoringOtherApps: true)
@@ -120,14 +121,14 @@ final class WindowPicker: NSObject, ObservableObject, SCContentSharingPickerObse
     }
 }
 
-/// "Pick a window…" next to Private mode's app list. Picking a window shares
-/// the app it belongs to; cancelling changes nothing. Callers set the button
-/// style and the VoiceOver label (`label`, `hint`).
+/// "Pick an app by one of its windows…" next to Private mode's app list.
+/// Picking a window shares the app it belongs to; cancelling changes nothing.
+/// Callers set the button style and the VoiceOver label (`label`, `hint`).
 struct PickWindowButton: View {
     @ObservedObject var state: AppState
     @StateObject private var picker = WindowPicker()
 
-    static let title = "Pick a window…"
+    static let title = "Pick an app by one of its windows…"
     static let label = "Pick a window to share in Private mode"
     static let hint = "Opens the system window picker. Click any window: Freefall shares the app it belongs to, with its other windows on that screen."
 

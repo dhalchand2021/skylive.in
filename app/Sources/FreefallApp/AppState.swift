@@ -522,9 +522,9 @@ final class AppState: ObservableObject {
         return Array(Set(names)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
-    /// "Pick a window…" and the popover's Share menu: share this app in
-    /// Private mode. `value` is what the app list stores for it (for a picked
-    /// window, PrivateAppPick).
+    /// "Pick an app by one of its windows…" and the popover's Share menu:
+    /// share this app in Private mode. `value` is what the app list stores
+    /// for it (for a picked window, PrivateAppPick).
     func sharePickedApp(_ value: String) {
         guard !value.isEmpty else { return }
         privateApp = value

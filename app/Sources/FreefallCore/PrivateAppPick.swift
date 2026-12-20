@@ -1,6 +1,7 @@
-/// Private mode's "Pick a window…": the app that owns the window the user
-/// clicked in the system picker, as the value Private mode stores. Pure, so
-/// the rule is testable without a picker or a running app.
+/// Private mode's "Pick an app by one of its windows…": the app that owns
+/// the window the user clicked in the system picker, as the value Private
+/// mode stores. Pure, so the rule is testable without a picker or a running
+/// app.
 public enum PrivateAppPick {
     /// The picked window's owning app, as the system reports it.
     public struct Picked: Equatable, Sendable {
