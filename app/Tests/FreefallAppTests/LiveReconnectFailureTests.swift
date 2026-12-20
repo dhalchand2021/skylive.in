@@ -115,7 +115,7 @@ private func doubaoLiveState(enabled: Bool = true) -> AppState {
     let state = doubaoLiveState()
     var starts = 0
     state.ensureBrain = { _, _ in starts += 1 }
-    let section = SpeechRecognitionSection(state: state)
+    let notice = SpeechRecognitionNotice(state: state)
     for (model, local, brain) in [("whisper:small", false, false), ("", true, false),
                                   ("parakeet:v3", true, false), ("", false, true)] {
         state.speechModel = model
@@ -133,8 +133,8 @@ private func doubaoLiveState(enabled: Bool = true) -> AppState {
         #expect(reason.contains("Voice stays on this Mac") == local)
         #expect(reason.contains("--stt") == brain)
         #expect(reason.count <= 200 && !state.overlay.model.labelText.contains("…"))
-        #expect(section.note.contains("voice clip") && !section.note.contains("stream"))
-        #expect(!section.note.contains("goes to a cloud service"))
+        #expect(notice.text.contains("voice clip") && !notice.text.contains("stream"))
+        #expect(!notice.text.contains("goes to a cloud service"))
         if brain { #expect(state.overlay.model.labelText.contains("local")) }
         if let chosen = LocalSpeechModel.named(model) {
             #expect(state.overlay.model.labelText.hasPrefix(chosen.name))
@@ -147,18 +147,18 @@ private func doubaoLiveState(enabled: Bool = true) -> AppState {
     let state = doubaoLiveState(enabled: false)
     state.speechModel = "whisper:small"
     state.captureMode = .screen
-    let section = SpeechRecognitionSection(state: state)
+    let notice = SpeechRecognitionNotice(state: state)
     let settings = SettingsView(state: state)
-    #expect(section.note.contains("stream") && settings.captureNote.contains("streams"))
+    #expect(notice.text.contains("stream") && settings.captureNote.contains("streams"))
     state.doubaoLive = true
-    #expect(section.note.contains("voice clip") && !section.note.contains("stream"))
+    #expect(notice.text.contains("voice clip") && !notice.text.contains("stream"))
     #expect(settings.captureNote.contains("voice clip") && !settings.captureNote.contains("streams"))
     #expect(settings.cloudSpeechNote.contains("Doubao Live") && settings.cloudSpeechNote.contains("On this Mac"))
     state.captureMode = .app
     #expect(settings.captureNote.contains("Only that app"))
     state.captureMode = .screen
     state.model = "ep-other"
-    #expect(section.note.contains("stream") && !section.note.contains("Ark"))
+    #expect(notice.text.contains("stream") && !notice.text.contains("Ark"))
     #expect(settings.captureNote.contains("streams") && !settings.captureNote.contains("Ark"))
     #expect(!settings.cloudSpeechNote.contains("Doubao"))
 }
