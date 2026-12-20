@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import math
+import sys
 from collections import Counter
 
 
@@ -32,6 +32,12 @@ def _legacy_fixed_point(trials, field):
 
 def click_timing(data, provider, trials):
     """A raw hit cannot override the selected provider's position check."""
+    # Position checks are optional in legacy reports. Validate any recorded
+    # duration before deciding whether to include it in the comparison.
+    for row in trials:
+        ms = row.get("first_hit_ms")
+        if ms is not None and (type(ms) not in (int, float) or not 0 <= ms <= sys.float_info.max):
+            raise ValueError("invalid first-hit latency")
     summaries = data["summary"]
     if not any("latency_status" in s or "position_checks" in s for s in summaries.values()):
         if provider == "fake:fixed" or any(_legacy_fixed_point(trials, field) for field in ("point_px", "point_model")):
@@ -75,8 +81,7 @@ def click_timing(data, provider, trials):
     ):
         raise ValueError("impossible position counts")
     for r in hits:
-        t = r.get("first_hit_ms")
-        if r.get("first_correct") is not True or type(t) not in (int, float) or not math.isfinite(t) or t < 0:
+        if r.get("first_correct") is not True or r.get("first_hit_ms") is None:
             raise ValueError("invalid successful click latency")
     return None if passed else expected
 

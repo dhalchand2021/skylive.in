@@ -19,6 +19,19 @@ clock. Endpoint-only replays have no task success flag and are not accepted.
   p50 and p95 are recomputed with inclusive linear interpolation over
   successes with a recorded time. This deliberately differs from the
   nearest-rank p95 displayed by `bench live`. Missing times stay missing.
+- A failed speed run with `"state": null` counts as `incomplete`. This can
+  happen when the connection closes before the final task update. An
+  absent state field still defaults to `unknown`. Failed attempts never
+  contribute latency samples, even when an earlier action was timed.
+- Live files record a run number within each mode/client, without a
+  workload ID. The second example reports each side independently and
+  exits 1 even if both have the same run numbers. JSON sets `paired` to
+  zero and lists every local `[mode/client, run]` in `left_only` or
+  `right_only`. It omits transitions and paired estimates. Equal counts
+  do not establish a tie. Each summary count is checked against that
+  side's recorded rows, regardless of where its run numbers start.
+- A recorded click-v1 first-hit time must be finite and nonnegative,
+  including in older reports. A paired difference can still be negative.
 - For click-v1, a provider with no position check or no passed check
   contributes no times, even if a fixed point hit one layout repeatedly.
   Pass counts, losses and improvements remain available. Each side uses
@@ -38,11 +51,13 @@ clock. Endpoint-only replays have no task success flag and are not accepted.
   click row omits `acted`, historical times remain descriptive only
   and cannot verify movement. Other scenarios and clocks keep their
   usual timing rules.
-- The paired latency change is the median of right minus left for the same
-  case and repeat, restricted to pairs where both succeeded and both
-  produced the selected clock. A negative change is faster on the right.
+- For speed and click-v1, the paired latency change is the median of right
+  minus left for the same case and repeat, restricted to pairs where both
+  succeeded and both produced the selected clock. A negative change is
+  faster on the right.
   Never compare this value without the two success rates and paired count.
-- JSON adds loss and recovery IDs, failure reasons and one-sided samples.
+- JSON lists failure reasons and unpaired samples, plus loss and recovery
+  IDs for paired comparisons.
   Duplicate keys are errors. A mismatched trial plan, incompatible settings
   or differing input fingerprints suppresses paired estimates and exits 1.
   Parse or usage errors exit 2. A valid comparison exits 0 even if it

@@ -104,7 +104,10 @@ def normalize(data, select=None, metric=None):
             complete &= full
             withheld = speed_click_timing(trials, complete=full) if name == "click" and clock == "action_ms" else None
             for r in trials:
-                put(name, r["run"], r["ok"], r.get(clock), name, r.get("state", "unknown"), withheld=withheld)
+                state = r.get("state", "unknown")
+                if state is None and r["ok"] is False:
+                    state = "incomplete"  # A clean close can leave the final state unset.
+                put(name, r["run"], r["ok"], r.get(clock), name, state, withheld=withheld)
     elif "runs" in data and "summary" in data:
         kind = "live"
         clock = metric or "end_to_verified_ms"
@@ -129,14 +132,14 @@ def normalize(data, select=None, metric=None):
         for r in data["runs"]:
             if r["mode"] + "/" + r.get("client", "headless") == select:
                 put(
-                    "fixture-search",
+                    select,
                     r["run"],
                     r["ok"],
                     r.get(clock),
-                    "fixture-search",
+                    select,
                     "verified" if r["ok"] else "unverified",
                 )
-        complete = len(rows) == groups[select] and all(n <= len(rows) for _, n in rows)
+        complete = len(rows) == groups[select]
     else:
         raise ValueError("unrecognized report format")
     if not rows or metric and metric != clock:
@@ -178,11 +181,16 @@ def compare(left, right, seed=1):
     other, other_clock, other_signature, b, complete_b = right
     if (kind, clock) != (other, other_clock):
         raise ValueError("different benchmark types or timing origins")
-    common = sorted(a.keys() & b.keys())
+    # A Live run number is local to its mode/client. It does not identify a workload.
+    common = set() if kind == "live" else a.keys() & b.keys()
     reasons = []
     if not complete_a or not complete_b:
-        reasons.append("missing planned rows")
-    if a.keys() != b.keys():
+        reasons.append("Live summary and row counts differ" if kind == "live" else "missing planned rows")
+    if kind == "live":
+        reasons.append(
+            "Live reports lack workload IDs. Run numbers are local to each side. Paired estimates unavailable."
+        )
+    elif a.keys() != b.keys():
         reasons.append("unpaired cases")
     if signature != other_signature:
         reasons.append("different conditions")
@@ -195,8 +203,8 @@ def compare(left, right, seed=1):
         left=describe(a),
         right=describe(b),
         paired=len(common),
-        left_only=sorted(a.keys() - b.keys()),
-        right_only=sorted(b.keys() - a.keys()),
+        left_only=sorted(a.keys() - common),
+        right_only=sorted(b.keys() - common),
         warnings=reasons,
     )
     if reasons:
@@ -208,7 +216,7 @@ def compare(left, right, seed=1):
     improvements = []
     blocks = defaultdict(list)
     times = []
-    for k in common:
+    for k in sorted(common):
         x, y = a[k], b[k]
         change = int(y.success) - int(x.success)
         blocks[x.family].append(change)
@@ -250,9 +258,11 @@ def markdown(data):
         lines.append(
             f"| {side} | {d['passed']} / {d['n']} | {d['timed']} | {show(d['p50_ms'])} | {show(d['p95_ms'])} |"
         )
-    lines.extend(
-        ["", f"Matched {data['paired']}, left only {len(data['left_only'])}, right only {len(data['right_only'])}."]
-    )
+    lines.append("")
+    if data["kind"] != "live":
+        lines.append(
+            f"Matched {data['paired']}, left only {len(data['left_only'])}, right only {len(data['right_only'])}."
+        )
     for side in ("left", "right"):
         for reason in data[side].get("timing_withheld", []):
             lines.append(f"Some {side} timings were withheld ({reason}).")

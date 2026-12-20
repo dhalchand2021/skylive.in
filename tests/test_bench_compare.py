@@ -61,6 +61,15 @@ def test_failures_and_paired_latency_use_different_denominators():
     assert d["delta_pp_ci95"] is None
 
 
+def test_legacy_click_duration_cannot_be_negative_but_a_paired_delta_can():
+    left, right = clicks(1), clicks(1)
+    right["trials"][0]["first_hit_ms"] = 0
+    assert paired(left, right)["median_delta_ms"] == -100
+    right["trials"][0]["first_hit_ms"] = -1
+    with pytest.raises(ValueError, match="invalid first-hit latency"):
+        paired(left, right)
+
+
 def test_missing_failure_is_not_an_improvement():
     a, b = clicks(), clicks()
     b["trials"].pop()
@@ -113,7 +122,58 @@ def test_live_keeps_negative_and_missing_times_and_reports_linear_p95():
     d = paired(live([100, 200]), live([-10, None]), "end_to_first_ms")
     assert d["left"]["p95_ms"] == 195
     assert d["right"]["timed"] == 1 and d["right"]["p50_ms"] == -10
-    assert d["median_delta_ms"] == -110 and d["warnings"]
+    assert d["paired"] == 0 and "median_delta_ms" not in d and d["warnings"]
+
+
+def test_live_counts_rows_even_when_run_numbers_start_later():
+    a, b = live([100, 200]), live([50, 80])
+    for i, row in enumerate(b["runs"], 7):
+        row["run"] = i
+    data = paired(a, b, "end_to_first_ms")
+    assert data["right_only"] == [("planner/headless", 7), ("planner/headless", 8)]
+    assert data["right"]["n"] == 2 and len(data["warnings"]) == 1
+    assert data["paired"] == 0 and "delta_pp" not in data
+    b["summary"][0]["runs"] = 3
+    partial = paired(a, b, "end_to_first_ms")
+    assert partial["right"] == data["right"]
+    assert "Live summary and row counts differ" in partial["warnings"]
+
+
+@pytest.mark.parametrize("runs", [2, 3])
+def test_live_run_numbers_are_local_to_each_side(tmp_path, capsys, runs):
+    report = live([100, 200])
+    report["runs"][0]["ok"] = False
+    other = live([-10, 50, None][:runs])
+    other["runs"][1]["ok"] = False
+    for key in ("summary", "runs"):
+        report[key].extend(dict(row, mode="live") for row in other[key])
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps(report))
+    args = [
+        str(path),
+        str(path),
+        "--left",
+        "planner/headless",
+        "--right",
+        "live/headless",
+        "--metric",
+        "end_to_first_ms",
+    ]
+    assert cmp.main([*args, "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["left"]["n"] == 2 and data["left"]["passed"] == 1 and data["left"]["p50_ms"] == 200
+    assert data["right"]["n"] == runs and data["right"]["passed"] == runs - 1
+    assert data["right"]["timed"] == 1 and data["right"]["p50_ms"] == -10
+    assert data["right"]["failures"] == {"unverified": 1}
+    assert data["paired"] == 0
+    assert data["left_only"] == [["planner/headless", 1], ["planner/headless", 2]]
+    assert data["right_only"] == [["live/headless", i] for i in range(1, runs + 1)]
+    assert (
+        not {"delta_pp", "transitions", "regressions", "improvements", "median_delta_ms", "paired_times"} & data.keys()
+    )
+    assert cmp.main(args) == 1
+    text = capsys.readouterr().out
+    assert "workload IDs" in text and "Matched" not in text and "Right minus left" not in text
 
 
 def test_incompatible_clocks_and_endpoint_only_data():
@@ -121,6 +181,42 @@ def test_incompatible_clocks_and_endpoint_only_data():
         paired(live([10]), clicks())
     with pytest.raises(ValueError, match="endpoint-only"):
         cmp.normalize(dict(results={}, args={"replay": True}))
+
+
+def test_speed_keeps_a_run_that_closed_before_the_final_update():
+    row = dict(
+        run=1,
+        ok=False,
+        state=None,
+        endpoint_ms=None,
+        feedback_ms=None,
+        pointer_ms=None,
+        action_ms=None,
+        answer_ms=None,
+        done_ms=None,
+        acted=[],
+    )
+    report = dict(args={"runs": 2}, results={"search": [row, dict(row, run=2, state="timeout")]})
+    other = dict(
+        args={"runs": 2}, results={"search": [dict(row, ok=True, state="done", action_ms=50), dict(run=2, ok=False)]}
+    )
+    data = paired(report, other)
+    assert data["left"]["n"] == 2 and data["left"]["passed"] == data["left"]["timed"] == 0
+    assert data["left"]["failures"] == {"incomplete": 1, "timeout": 1}
+    assert data["right"]["failures"] == {"unknown": 1}
+    assert data["improvements"] == [("search", 1)] and data["paired_times"] == 0
+    assert row["state"] is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [dict(ok=True), dict(ok=0), dict(state=False), dict(action_ms="5"), dict(action_ms=float("inf"))],
+    ids=["null-success", "integer-flag", "non-text-state", "text-time", "nonfinite-time"],
+)
+def test_incomplete_speed_rows_still_validate_fields(fields):
+    row = dict({"run": 1, "ok": False, "state": None}, **fields)
+    with pytest.raises(ValueError):
+        cmp.normalize(dict(args={"runs": 1}, results={"search": [row]}))
 
 
 def test_offline_report_and_machine_readable_diff(tmp_path, capsys):
