@@ -41,6 +41,27 @@ private func ended(_ s: inout SpeechInstall) -> String? { s.ended() }
         #expect(begin(&s, "whisper:small"))  // Try again
     }
 
+    @Test func refreshingMissingModelsKeepsTheDownloadErrorUntilRetryOrReady() {
+        var s = SpeechInstall()
+        let id = "parakeet:v3"
+        let reason = "Download failed for config.json (HTTP 404 from Hugging Face)."
+        #expect(begin(&s, id))
+        s.install(line: "error \(reason)")
+        #expect(ended(&s) == nil)
+
+        s.status(line: "\(id) missing")
+        s.status(line: "whisper:small ready")
+        #expect(s.state(id) == .failed(reason))
+        #expect(s.installed == ["whisper:small"])
+
+        #expect(begin(&s, id))
+        #expect(s.state(id) == .downloading(0))
+        s.install(line: "error \(reason)")
+        #expect(ended(&s) == nil)
+        s.status(line: "\(id) ready")
+        #expect(s.state(id) == .ready)
+    }
+
     @Test func aDownloadThatStopsEarlyIsAFailure() {
         var s = SpeechInstall()
         #expect(begin(&s, "canary:180m-flash"))

@@ -294,9 +294,17 @@ def install(
                     ) as resp:
                         resp.raise_for_status()
                         ok = save(resp.iter_bytes(CHUNK))
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                message = f"Download failed for {name} (HTTP {status} from Hugging Face)."
+                if status in (404, 410):
+                    message += " Update Freefall or choose another model."
+                elif status >= 500:
+                    message += " Try again later."
+                raise LocalSpeechError(message) from exc
             except httpx.HTTPError as exc:
                 raise LocalSpeechError(
-                    f"Download failed ({type(exc).__name__}). Check your connection and try again."
+                    f"Download failed for {name} ({type(exc).__name__}). Check your connection and try again."
                 ) from exc
             if not ok:
                 raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")

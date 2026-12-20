@@ -25,9 +25,11 @@ public struct SpeechInstall: Equatable, Sendable {
     public var installed: [String] { LocalSpeechModel.all.map(\.id).filter { states[$0] == .ready } }
 
     /// A `speech-model status` line ("<spec> ready" or "<spec> missing").
-    /// The model being downloaded keeps its progress.
+    /// Keep progress during a download. After a failure, "missing" confirms
+    /// the model is absent, so keep the reason until a retry or a ready report.
     public mutating func status(line: String) {
         guard let s = LocalSpeechModel.status(line: line), s.id != working else { return }
+        if s.state == .missing, case .failed = state(s.id) { return }
         states[s.id] = s.state
     }
 
