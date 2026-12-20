@@ -13,7 +13,9 @@ Offline: scripted planner, fake decider, synthetic frames, dry-run backend.
 
 import asyncio
 
-from test_brain import make
+from freefall.types import Frame
+
+from test_brain import DISPLAY, make
 
 HELD = "frame held: focused password field has no bounds"
 
@@ -80,3 +82,21 @@ def test_a_takeover_while_the_app_holds_the_screen_is_handled_before_the_next_tu
     assert result.status == "done" and result.turns == 1
     assert "The user interrupted" in provider.calls[0]["messages"][1].content
     assert [e.kind for e in backend.posted] == ["mouse_move", "mouse_down", "mouse_up"]
+
+
+def test_a_stop_at_the_final_frame_check_is_reported_as_stopped():
+    """The wait ends on the stop while the fresh frame it wanted is already
+    there: the run reports the stop, not a capture error."""
+    hold = Hold()
+    brain, provider, backend = planner("click 10 10\n", hold)
+
+    async def run():
+        job = await started(brain, hold)
+        hold.on = False
+        brain.ring.push(Frame(b"\xff\xd8jpeg", 1280, 831, brain.clock.now() + 1, display=DISPLAY))
+        brain.killswitch.trigger("Esc pressed twice")
+        return await asyncio.wait_for(job, 3)
+
+    result = asyncio.run(run())
+    assert (result.status, result.summary) == ("stopped", "Esc pressed twice")
+    assert result.error is None

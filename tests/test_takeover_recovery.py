@@ -124,3 +124,44 @@ def test_a_takeover_past_the_deadline_ends_the_run_instead_of_waiting():
     result = asyncio.run(asyncio.wait_for(brain.run("open the window"), 5))
     assert result.status == "stopped" and result.summary == "the user took over"
     assert "time limit" in (result.error or "")
+
+
+def test_a_stop_during_the_takeover_recovery_ends_the_run_as_stopped():
+    """Esc twice while the recovery waits for the user to be idle: the next turn
+    must not start, even though a fresh frame is already there for it."""
+    brain, provider, _ = make(["click 10 10\n", 'say "going on"\n'], idle=Idle(0.0))
+
+    async def run():
+        job = asyncio.create_task(brain.run("open the window"))
+        while brain.takeovers == 0:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)  # the recovery is in its wait for the user
+        brain.killswitch.trigger("Esc pressed twice")
+        return await asyncio.wait_for(job, 5)
+
+    result = asyncio.run(run())
+    assert (result.status, result.summary) == ("stopped", "Esc pressed twice")
+    assert result.error is None
+    assert len(provider.calls) == 1  # no turn planned after the stop
+
+
+def test_a_takeover_while_the_input_is_being_released_is_not_lost():
+    """A second takeover that lands while the recovery is letting go of held
+    input was cleared with the first one and never handled."""
+    brain, provider, _ = make(["click 10 10\n", 'say "going on"\n'], idle=Idle(0.0, 2.0))
+    release_all = brain.executor.release_all
+    fired = []
+
+    def release_then_take_over():
+        held = release_all()
+        if not fired:
+            fired.append(1)
+            brain.interrupt("user mouse_down")
+        return held
+
+    brain.executor.release_all = release_then_take_over
+    result = asyncio.run(brain.run("open the window"))
+    # Both takeovers were handled: the model is told once per takeover.
+    assert turn_context(provider, 1).count(TAKEOVER) == 2
+    assert not brain.interrupted.is_set()
+    assert result.status != "stopped"
