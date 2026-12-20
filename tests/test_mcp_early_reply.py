@@ -38,9 +38,12 @@ async def run_task(app, mcp, monkeypatch, verb, seq):
     monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: judge)
     app.session.media(frame(seq))
     app.after = lambda client: client.session.media(frame(seq + 1, "blue"))
+    previous = app.session.job
     start = await mcp.call_tool("freefall_run_task", {"text": "Show the list"})
     assert not start.isError
-    await asyncio.wait_for(app.session.job, timeout=4)
+    job = app.session.job
+    assert job is not None and job is not previous, "freefall_run_task did not start a new job"
+    await asyncio.wait_for(job, timeout=4)
     assert streamed.is_set() and len(planner.calls) == 2
     assert sum("step_done" in c["questions"] for c in judge.calls) == 1
     final = app.data("task.updated")[-1]
