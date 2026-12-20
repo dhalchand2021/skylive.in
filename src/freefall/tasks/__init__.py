@@ -1,4 +1,11 @@
-"""Task store (SQLite): active / queued / done tasks, notes and history."""
+"""Task store (SQLite): active / queued / done tasks, notes and history.
+
+`history` is diagnostic: one row per task add, activate and done. Nothing reads
+it back, so it is capped at the newest HISTORY_ROWS rows, and the rows past the
+cap are removed on the next write, in the same transaction as that write. An
+install that has run for a long time trims its history the first time it writes
+after an upgrade; the tasks and notes tables are never touched by that prune.
+"""
 
 from __future__ import annotations
 

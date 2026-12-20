@@ -69,6 +69,34 @@ def test_the_cap_survives_a_reopen(tmp_path, monkeypatch):
         assert texts(store) == ["6", "7", "8"]
 
 
+def test_an_install_seeded_under_a_larger_cap_trims_on_its_first_write(tmp_path, monkeypatch):
+    """The upgrade case: rows were written while the cap was larger, the new
+    build opens the same file with the smaller cap, and the first write brings
+    the table down to it without touching tasks or notes."""
+    path = tmp_path / "tasks.sqlite"
+    monkeypatch.setattr("freefall.tasks.HISTORY_ROWS", 100)
+    with closing(TaskStore(path)) as store:
+        first = store.add("book the flight")
+        second = store.add("send the report")
+        store.note_for(first.id, "seat 12A")
+        store.note_for(second.id, "before 6pm")
+        for i in range(120):
+            store.log("task_done", f"row {i}", first.id)
+        assert count(store) == 100
+
+    monkeypatch.setattr("freefall.tasks.HISTORY_ROWS", 5)
+    with closing(TaskStore(path)) as store:
+        assert count(store) == 100, "opening the file does not rewrite it"
+        store.log("task_activate", "one more", second.id)
+
+        assert count(store) == 5
+        assert texts(store) == ["row 116", "row 117", "row 118", "row 119", "one more"]
+        assert store.get(first.id).title == "book the flight"
+        assert store.get(second.id).title == "send the report"
+        assert store.notes(first.id) == ["seat 12A"]
+        assert store.notes(second.id) == ["before 6pm"]
+
+
 def test_a_row_with_no_task_still_counts(tmp_path):
     """`log` is also used without a task id; those rows are pruned the same way."""
     with closing(TaskStore(tmp_path / "tasks.sqlite")) as store:
