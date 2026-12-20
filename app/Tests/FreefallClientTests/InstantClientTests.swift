@@ -67,19 +67,29 @@ import Testing
         #expect(opens.calls.first?.0 == .link(url: url, browser: browser))
     }
 
-    @Test func webLinksOpenInTheBrowserInFront() throws {
+    @Test func webLinksOpenInTheBrowserTheTaskOpened() throws {
         let opens = Opens()
         let e = executor(.drive, opens: opens)
         let safari = URL(fileURLWithPath: "/Applications/Safari.app")
-        e.frontBrowser = { _ in safari }
+        e.isBrowser = { app, _ in app.lastPathComponent == "Safari.app" }
         let page = try #require(URL(string: "https://de.wikipedia.org/wiki/One_Piece"))
+        // No browser opened in this task: the default browser.
+        #expect(e.execute(.open(target: page.absoluteString), mapping: nil).ok)
+        #expect(opens.calls.last?.0 == .link(url: page, browser: nil))
+        // open "Safari", then the page: Safari.
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
         #expect(e.execute(.open(target: page.absoluteString), mapping: nil).ok)
         #expect(opens.calls.last?.0 == .link(url: page, browser: safari))
-        // Mail links keep their handler, and no browser in front means the default.
+        // Mail links keep their handler.
         let mail = try #require(URL(string: "mailto:a@example.com"))
         #expect(e.execute(.open(target: mail.absoluteString), mapping: nil).ok)
         #expect(opens.calls.last?.0 == .link(url: mail, browser: nil))
-        e.frontBrowser = { _ in nil }
+        // An app that is no browser, or a new task, gives the default back.
+        #expect(e.execute(.open(target: "FixtureApp"), mapping: nil).ok)
+        #expect(e.execute(.open(target: page.absoluteString), mapping: nil).ok)
+        #expect(opens.calls.last?.0 == .link(url: page, browser: nil))
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        e.openedApp = nil
         #expect(e.execute(.open(target: page.absoluteString), mapping: nil).ok)
         #expect(opens.calls.last?.0 == .link(url: page, browser: nil))
     }

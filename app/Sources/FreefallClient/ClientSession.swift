@@ -168,6 +168,8 @@ public final class ClientSession {
     /// running, or a key or mouse button still held. Stop clears all of it.
     public var inputUnfinished: Bool { inFlight != nil || !queue.isEmpty || !executor.held.isEmpty }
     let work = DispatchQueue(label: "freefall.exec")
+    /// The task whose opens decide where web links go (Executor.openedApp).
+    var openedForTask: String?
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
     /// Whether the app's microphone is capturing right now (push to talk
@@ -230,13 +232,6 @@ public final class ClientSession {
             return bundle
         }
         executor.targetBrowser = browser
-        // "open Safari", then a page: the page opens in the browser in front,
-        // not in the default browser.
-        executor.frontBrowser = { url in
-            guard let front = NSWorkspace.shared.frontmostApplication?.bundleURL?.standardizedFileURL else { return nil }
-            let browsers = NSWorkspace.shared.urlsForApplications(toOpen: url).map { $0.standardizedFileURL }
-            return browsers.contains(front) ? front : nil
-        }
         // Private Drive types only while the app capture is bound to is in front.
         executor.boundTarget = { [weak self] in
             guard let self, self.config.isPrivate else { return nil }
@@ -951,6 +946,11 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
+                if t.state == "active", t.task_id != openedForTask {
+                    // A new task: a browser an earlier task opened no longer decides where links go.
+                    openedForTask = t.task_id
+                    work.async { [executor] in executor.openedApp = nil }
+                }
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }
