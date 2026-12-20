@@ -312,6 +312,26 @@ def test_pairing_token_expires_and_limits_are_enforced():
     asyncio.run(run())
 
 
+def test_pairing_info_expiry_counts_down_and_resets_on_new_pairing():
+    async def run():
+        clock = [100.0]
+        svc = await service(now=lambda: clock[0])
+        info = svc.new_pairing()
+        assert info["expires_in"] == 600 and svc.info["expires_in"] == 600
+        clock[0] += 120
+        assert svc.info["expires_in"] == 480
+        clock[0] += 600
+        assert svc.info["expires_in"] == 0
+        fresh = svc.new_pairing()
+        assert fresh["expires_in"] == 600 and svc.info["expires_in"] == 600
+        await pair(svc.port, fresh)
+        assert svc.info["expires_in"] == 0
+        await svc.stop()
+        assert svc.info is None
+
+    asyncio.run(run())
+
+
 def test_malformed_and_oversized_requests_are_rejected():
     async def run():
         clock = [100.0]

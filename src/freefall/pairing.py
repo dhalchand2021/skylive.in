@@ -9,6 +9,10 @@ stored only as a hash, and revoking it refuses the next request at once.
 Requests are checked for the expected Host and same-origin POSTs, rate
 limited per device, and pairing attempts back off per IP. The mobile page is
 self-contained and text-only.
+
+Platform support: the Python service runs wherever the brain runs (macOS,
+Linux and Windows). The macOS app provides the Settings UI; the Windows and
+Linux Rust clients do not expose a phone pairing UI yet.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import inspect
 import ipaddress
 import json
 import math
@@ -23,7 +28,7 @@ import secrets
 import socket
 import time
 from dataclasses import dataclass
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Callable, Protocol, runtime_checkable
 
 MAX_BODY = 16 * 1024
 MAX_DEVICES = 8
@@ -241,12 +246,14 @@ class PairingService:
         host: str | None = None,  # tests bind 127.0.0.1; production discovers the LAN address
         now=time.monotonic,
         pair_ttl_s: float = PAIR_TTL_S,
+        on_change: Callable[[], Any] | None = None,
     ):
         self.link = link
         self.now = now
         self.pair_ttl_s = pair_ttl_s
         self._bind_host = host
         self._host: str | None = None
+        self.on_change = on_change
         self._server: asyncio.AbstractServer | None = None
         self._port = 0
         self._devices: dict[str, Device] = {}
@@ -255,6 +262,7 @@ class PairingService:
         self._token_exp = 0.0
         self._pair_backoff: dict[str, tuple[int, float]] = {}  # peer IP -> (failures, blocked_until)
         self._last_request: dict[str, float] = {}  # device id -> last request time
+        self._info: dict[str, Any] | None = None
 
     @property
     def running(self) -> bool:
@@ -263,6 +271,24 @@ class PairingService:
     @property
     def port(self) -> int:
         return self._port
+
+    @property
+    def info(self) -> dict[str, Any] | None:
+        """The current pair URL info (token in fragment), or None when stopped.
+
+        expires_in counts down from the one-time token's expiry and is 0 once
+        the token is used or expired; new_pairing starts a fresh 600 s token.
+        """
+        if not self._info:
+            return None
+        remaining = max(0, math.ceil(self._token_exp - self.now())) if self._token_hash else 0
+        return {**self._info, "expires_in": remaining}
+
+    async def _changed(self) -> None:
+        if self.on_change is not None:
+            result = self.on_change()
+            if inspect.isawaitable(result):
+                await result
 
     async def start(self) -> dict[str, Any]:
         """Listen on the Mac's private LAN IPv4 address and return a fresh pairing URL."""
@@ -289,7 +315,8 @@ class PairingService:
         self._token_hash = _hash(token)
         self._token_exp = self.now() + self.pair_ttl_s
         base = f"http://{self._host}:{self._port}"
-        return {"address": base, "pair_url": f"{base}/pair#{token}", "expires_in": self.pair_ttl_s}
+        self._info = {"address": base, "pair_url": f"{base}/pair#{token}", "expires_in": self.pair_ttl_s}
+        return dict(self._info)
 
     async def stop(self) -> None:
         server, self._server = self._server, None
@@ -300,6 +327,7 @@ class PairingService:
         self._token_hash = None
         self._pair_backoff.clear()
         self._last_request.clear()
+        self._info = None
         if server is not None:
             server.close()
             await server.wait_closed()
@@ -399,6 +427,7 @@ class PairingService:
             device = Device(id=secrets.token_hex(4), name=name, key_hash=_hash(key), created_at=now)
             self._devices[device.id] = device
             self._by_hash[device.key_hash] = device
+            await self._changed()
             return 200, json.dumps({"id": device.id, "name": device.name, "key": key}).encode(), js
         device = self._auth(headers)
         if device is None:
