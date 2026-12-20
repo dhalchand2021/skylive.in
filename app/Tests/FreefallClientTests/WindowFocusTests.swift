@@ -55,14 +55,30 @@ import Testing
         #expect(out.error == "stopped" && !out.ok)
     }
 
+    @Test func titleWordsSurviveWithoutAnAppHint() {
+        var raised = ""
+        let windows = ["Work", "Work in Progress", "Work in Progress Notes"].map { title in
+            WindowFocus.Candidate(title: title) { _ in raised = title; return true }
+        }
+        let request = WindowFocus.scope("Work in Progress", appNames: [["preview"]])
+        #expect(request.app == nil)
+        #expect(request.query == ["work", "in", "progress"])
+        let result = WindowFocus.choose(request.query, from: windows, mode: .drive, clock: SessionClock())
+        #expect(result.ok && raised == "Work in Progress")
+    }
+
     @Test func applicationHintsAreSeparateFromTitleWords() {
         let editor = ["visual", "studio", "code"]
         for phrase in ["reports VS Code", "reports in VSCode", "reports in Visual Studio Code"] {
             let result = WindowFocus.scope(phrase, appNames: [editor, ["code"]])
             #expect(result.query == ["reports"] && result.app == editor)
         }
-        let missing = WindowFocus.scope("reports in Preview", appNames: [editor])
-        #expect(missing.app == ["preview"])
+        let missing = WindowFocus.scope("work in progress [in] Preview", appNames: [editor])
+        #expect(missing.query == ["work", "in", "progress"] && missing.app == ["preview"])
+        let suffix = WindowFocus.scope("work in progress VS Code", appNames: [editor])
+        #expect(suffix.query == ["work", "in", "progress"] && suffix.app == editor)
+        let scoped = WindowFocus.scope("work in progress in Preview", appNames: [["preview"]])
+        #expect(scoped.query == ["work", "in", "progress"] && scoped.app == ["preview"])
     }
 
     @Test func modesThatCannotRaiseAWindowRefuseBeforeLookup() {

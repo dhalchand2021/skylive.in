@@ -54,18 +54,26 @@ enum WindowFocus {
         return 50 + 30 * exact / query.count
     }
 
-    /// An explicit "in APP" always limits the search. Also recognize a spoken app suffix.
-    static func scope(_ text: String, appNames: [[String]]) -> (query: [String], app: [String]?) {
-        var query = words(text)
+    private static func expandEditor(_ terms: [String]) -> [String] {
         // VS Code's bundle is named Visual Studio Code; macOS may display it as Code.
-        if query.suffix(2) == ["vs", "code"] { query = Array(query.dropLast(2)) + ["visual", "studio", "code"] }
-        if query.last == "vscode" { query = Array(query.dropLast()) + ["visual", "studio", "code"] }
-        if let i = query.lastIndex(of: "in"), i + 1 < query.count {
-            return (Array(query[..<i]), Array(query[(i + 1)...]))
+        if terms.suffix(2) == ["vs", "code"] { return Array(terms.dropLast(2)) + ["visual", "studio", "code"] }
+        if terms.last == "vscode" { return Array(terms.dropLast()) + ["visual", "studio", "code"] }
+        return terms
+    }
+
+    /// The server marks an explicit app even when it is not running. A word
+    /// like "in" within a title is ordinary text unless an app follows it.
+    static func scope(_ text: String, appNames: [[String]]) -> (query: [String], app: [String]?) {
+        if let split = text.range(of: " [in] ") {
+            return (words(String(text[..<split.lowerBound])), expandEditor(words(String(text[split.upperBound...]))))
         }
+        let query = expandEditor(words(text))
         let suffix = appNames.filter { !$0.isEmpty && query.suffix($0.count).elementsEqual($0) }
             .max { $0.count < $1.count }
-        return (suffix.map { Array(query.dropLast($0.count)) } ?? query, suffix)
+        guard let suffix else { return (query, nil) }
+        var title = query.dropLast(suffix.count)
+        if title.last == "in" { title = title.dropLast() }
+        return (Array(title), suffix)
     }
 
     static func run(_ text: String, mode: InputMode, targetApp: String?, clock: SessionClock, isCurrent: () -> Bool) -> ExecOutcome {

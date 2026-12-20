@@ -125,7 +125,9 @@ def test_everything_else_goes_to_the_model(text):
         ("Open my demo project VS Code window", "demo project VS Code"),
         ("open demo project VS Code", "demo project VS Code"),
         ("Focus the window named Summer Notes in Preview", "Summer Notes in Preview"),
-        ("Open the Summer Notes window in Preview", "Summer Notes in Preview"),
+        ("Open the Summer Notes window in Preview", "Summer Notes [in] Preview"),
+        ("Switch to the Work in Progress window", "Work in Progress"),
+        ("Switch to the Work in Progress window in Preview", "Work in Progress [in] Preview"),
     ],
 )
 def test_window_focus_requires_client_capability(text, query):
@@ -133,7 +135,17 @@ def test_window_focus_requires_client_capability(text, query):
     assert instant.plan(instant.match(text, window_focus=True), 10, 10) == [f'open "[window] {query}"']
 
 
-@pytest.mark.parametrize("text", ["open a new browser window", "open Summer and send the window", "open a new window"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "open a new browser window",
+        "open Summer and send the window",
+        "open a new window",
+        "open Summer [in] Preview window",
+        "open Summer window in Preview [in] Notes",
+        "open Summer window in Preview then quit",
+    ],
+)
 def test_window_lookup_does_not_swallow_other_tasks(text):
     assert instant.match(text, window_focus=True) is None
 

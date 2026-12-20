@@ -261,16 +261,18 @@ def match(
         window = _WINDOW.fullmatch(s)
         if window:
             query = (window["suffix"] or window["prefix"]).strip()
-            if window["app"]:
-                query += " in " + window["app"]
+            scope = (window["app"] or "").strip()
+            # Keep an explicit "window in APP" separate from title words.
+            # Neither user field can contain the bracketed separator.
+            name = query + (" in " + scope if scope else "")
             if (
                 query
                 and not _ARTICLE.match(query)
-                and len(query) <= 120
-                and _OPEN_NAME.fullmatch(query)
-                and not _WINDOW_TASK.search(query)
+                and len(name) <= 120
+                and _OPEN_NAME.fullmatch(name)
+                and not _WINDOW_TASK.search(name)
             ):
-                return Intent("open", text="[window] " + query)
+                return Intent("open", text="[window] " + query + (" [in] " + scope if scope else ""))
 
     # Quoted words are text to act on, never a shortcut ("search 'undo'").
     if not any(q in s for q in "\"'“”‘«»"):
