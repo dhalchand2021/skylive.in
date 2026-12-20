@@ -72,7 +72,13 @@ enum WindowFocus {
             .max { $0.count < $1.count }
         guard let suffix else { return (query, nil) }
         var title = query.dropLast(suffix.count)
-        if title.last == "in" { title = title.dropLast() }
+        if title.last == "in" {
+            title = title.dropLast()
+        } else if suffix.count == 1 && !title.isEmpty {
+            // “Summer Notes” still names a document when Notes is open.
+            // Ask for “Summer in Notes” to scope it to the app.
+            return (query, nil)
+        }
         return (Array(title), suffix)
     }
 

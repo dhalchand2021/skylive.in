@@ -67,6 +67,14 @@ import Testing
         #expect(result.ok && raised == "Work in Progress")
     }
 
+    @Test func aSingleWordAppNameCanAlsoBePartOfTheTitle() {
+        let apps = [["notes"], ["preview"]]
+        let plain = WindowFocus.scope("Summer Notes", appNames: apps)
+        #expect(plain.app == nil && plain.query == ["summer", "notes"])
+        let scoped = WindowFocus.scope("Summer Notes in Preview", appNames: apps)
+        #expect(scoped.app == ["preview"] && scoped.query == plain.query)
+    }
+
     @Test func applicationHintsAreSeparateFromTitleWords() {
         let editor = ["visual", "studio", "code"]
         for phrase in ["reports VS Code", "reports in VSCode", "reports in Visual Studio Code"] {
