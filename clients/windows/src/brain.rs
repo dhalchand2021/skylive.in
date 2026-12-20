@@ -90,13 +90,26 @@ impl StartedBrain {
         let mut brain = StartedBrain { child, output, readers };
         let start = Instant::now();
         loop {
-            if let Ok(Some(status)) = brain.child.try_wait() {
-                brain.stop();
-                return Err(format!(
-                    "the brain exited ({}) before it listened on {addr}.{}",
-                    describe(status),
-                    brain.printed()
-                ));
+            match wait_state(&mut brain.child) {
+                Waited::Exited(status) => {
+                    brain.stop();
+                    return Err(format!(
+                        "the brain exited ({}) before it listened on {addr}.{}",
+                        describe(status),
+                        brain.printed()
+                    ));
+                }
+                Waited::Failed(e) => {
+                    // A wait that failed says nothing about the brain. Waiting
+                    // out the deadline on it would report a timeout for a
+                    // process this client cannot see.
+                    brain.stop();
+                    return Err(format!(
+                        "the brain's state could not be read before it listened on {addr} ({e}).{}",
+                        brain.printed()
+                    ));
+                }
+                Waited::Running => {}
             }
             if listening(addr) {
                 return Ok(brain);
@@ -121,13 +134,26 @@ impl StartedBrain {
 
     /// When the brain has exited during the run: why, with its output.
     pub fn exited(&mut self) -> Option<String> {
-        let status = self.child.try_wait().ok().flatten()?;
-        self.stop();
-        Some(format!(
-            "the brain exited ({}) during the run.{}",
-            describe(status),
-            self.printed()
-        ))
+        match wait_state(&mut self.child) {
+            Waited::Exited(status) => {
+                self.stop();
+                Some(format!(
+                    "the brain exited ({}) during the run.{}",
+                    describe(status),
+                    self.printed()
+                ))
+            }
+            Waited::Failed(e) => {
+                // Not an exit, and not a brain this client can rely on either:
+                // the run ends with what happened rather than in silence.
+                self.stop();
+                Some(format!(
+                    "the brain's state could not be read during the run ({e}); it may still be running.{}",
+                    self.printed()
+                ))
+            }
+            Waited::Running => None,
+        }
     }
 
     /// Stop the brain and collect the rest of its output. Safe to repeat.
@@ -152,15 +178,16 @@ impl StartedBrain {
         let _ = self.child.kill();
         let deadline = Instant::now() + wait;
         loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) | Err(_) => break,
-                Ok(None) if Instant::now() >= deadline => {
+            match wait_state(&mut self.child) {
+                Waited::Exited(_) => break,
+                Waited::Failed(e) => return Some(could_not_check(pid, &e)),
+                Waited::Running if Instant::now() >= deadline => {
                     return Some(format!(
                         "the brain (pid {pid}) did not stop within {} s; it may still be running",
                         wait.as_secs()
                     ));
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Waited::Running => std::thread::sleep(Duration::from_millis(20)),
             }
         }
         // A reader ends when its pipe closes. A process the brain started
@@ -221,6 +248,28 @@ fn read_lines(stream: impl Read + Send + 'static, output: Arc<Mutex<Vec<String>>
             }
         }
     })
+}
+
+/// What a `try_wait` told the client. A wait that failed is its own answer:
+/// it says nothing about whether the brain is still running, so it is never
+/// read as an exit, and never as a live process either.
+enum Waited {
+    Exited(ExitStatus),
+    Running,
+    Failed(std::io::Error),
+}
+
+fn wait_state(child: &mut Child) -> Waited {
+    match child.try_wait() {
+        Ok(Some(status)) => Waited::Exited(status),
+        Ok(None) => Waited::Running,
+        Err(e) => Waited::Failed(e),
+    }
+}
+
+/// The stop could not be confirmed: say so, and say what it means.
+fn could_not_check(pid: u32, e: &std::io::Error) -> String {
+    format!("the brain (pid {pid}) could not be checked for exit ({e}); it may still be running")
 }
 
 fn describe(status: ExitStatus) -> String {
@@ -481,6 +530,38 @@ mod tests {
         assert_eq!(
             why,
             "the brain exited (exit code 4) during the run. Its output:\nbrain: error: boom"
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_wait_says_an_exit_and_a_running_brain_apart() {
+        let mut child = sh("exit 7").spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match wait_state(&mut child) {
+                Waited::Exited(status) => {
+                    assert_eq!(status.code(), Some(7));
+                    break;
+                }
+                Waited::Running => assert!(Instant::now() < deadline, "the child should exit"),
+                Waited::Failed(e) => panic!("a plain exit is not a failed wait: {e}"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut sleeper = sh("sleep 5").spawn().unwrap();
+        assert!(matches!(wait_state(&mut sleeper), Waited::Running));
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+    }
+
+    #[test]
+    fn a_failed_wait_is_not_reported_as_a_stop() {
+        let e = std::io::Error::other("the wait itself failed");
+        let why = could_not_check(4242, &e);
+        assert_eq!(
+            why,
+            "the brain (pid 4242) could not be checked for exit (the wait itself failed); \
+             it may still be running"
         );
     }
 }
