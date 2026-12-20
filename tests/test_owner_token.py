@@ -260,3 +260,32 @@ def test_cmd_serve_reads_owner_token_from_stdin_before_exit_watcher(monkeypatch,
 
     monkeypatch.setattr(sys, "stdin", type("S", (), {"buffer": BytesIO(b"short\n")})())
     assert cli.cmd_serve(args) == 2
+
+
+def test_serve_clears_owner_token_env_even_when_passed_explicitly(monkeypatch):
+    import os
+    from contextlib import asynccontextmanager
+
+    async def run():
+        @asynccontextmanager
+        async def fake_listen(*_args, **_kwargs):
+            yield
+
+        @asynccontextmanager
+        async def fake_control(*_args, **_kwargs):
+            yield
+
+        async def fake_start_control(_hub, _path):
+            return fake_control()
+
+        monkeypatch.setenv(OWNER_TOKEN_ENV, "leftover-" + "0" * 32)
+        monkeypatch.setattr(server_mod, "listen", fake_listen)
+        monkeypatch.setattr(server_mod, "_start_windows_control", fake_start_control)
+        monkeypatch.setattr(server_mod.asyncio, "start_unix_server", fake_start_control, raising=False)
+        task = asyncio.create_task(server_mod.serve("127.0.0.1", 0, Config(), owner_token=APP_OWNER_TOKEN))
+        await asyncio.sleep(0.02)
+        assert OWNER_TOKEN_ENV not in os.environ
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())

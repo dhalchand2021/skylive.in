@@ -307,7 +307,8 @@ def ws_logger() -> logging.Logger:
 
 
 async def serve(host, port, cfg, owner_token: str | None = None):
-    hub = Hub(cfg, owner_token=owner_token if owner_token is not None else take_owner_token())
+    env_token = take_owner_token()
+    hub = Hub(cfg, owner_token=owner_token if owner_token is not None else env_token)
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":
