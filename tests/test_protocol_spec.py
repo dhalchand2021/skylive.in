@@ -448,7 +448,10 @@ def test_every_error_code_the_brain_answers_is_documented():
     brain = SPEC.get("x-brain-errors", [])
     assert len(client) == len(set(client)), "duplicate entry in x-client-errors"
     assert len(brain) == len(set(brain)), "duplicate entry in x-brain-errors"
-    assert not set(client) & set(brain), f"in both lists: {sorted(set(client) & set(brain))}"
+    # A code can be sent by both sides: mode_unavailable comes from the brain
+    # when the session does not offer the mode and from the client when its
+    # own mode check refuses the line. What matters is that each side's codes
+    # are listed, which the two scans below check.
     for code in (*client, *brain):
         assert re.fullmatch(r"[a-z][a-z_]*", code), f"not a code: {code!r}"
     documented = set(client) | set(brain)
@@ -457,3 +460,32 @@ def test_every_error_code_the_brain_answers_is_documented():
     )
     answered = set(Session.INSTANT_ERRORS)
     assert answered <= documented, f"instant-command errors not documented: {sorted(answered - documented)}"
+
+
+def test_every_error_code_the_macos_client_returns_is_documented():
+    """The client list against the codes the shipped Swift client returns.
+
+    Each refusal is an `ExecOutcome(ok: false, error: "code")` or a
+    `fail("code")` in the client sources, so the scan reads the codes the
+    client can actually send rather than a list kept by hand: open_failed and
+    open_timeout came back from the app's own open path and mode_unavailable
+    from its mode check, and none of the three were in the spec.
+    """
+    documented = set(SPEC.get("x-client-errors", []))
+    sources = sorted((ROOT / "app/Sources/FreefallClient").rglob("*.swift"))
+    assert sources, "the Swift client sources are not where the scan expects them"
+    returned = {}
+    for path in sources:
+        text = path.read_text(encoding="utf-8")
+        # `error:` on an ExecOutcome, `fail(` in the executor, and the open
+        # path's `return "open_failed"`/`return "open_timeout"`: a bare return
+        # without an underscore there is a route name (`none`, `cgevent`), not
+        # an error code.
+        for match in re.finditer(
+            r'error:\s*"([a-z][a-z_]*)"|\bfail\("([a-z][a-z_]*)"\)|\breturn "([a-z]+_[a-z_]*)"', text
+        ):
+            code = match.group(1) or match.group(2) or match.group(3)
+            returned.setdefault(code, set()).add(path.name)
+    assert returned, "no error codes found in the Swift client: the scan is wrong"
+    missing = sorted(set(returned) - documented)
+    assert not missing, f"client codes not documented: {missing}"

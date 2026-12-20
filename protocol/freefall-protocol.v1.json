@@ -27,7 +27,8 @@
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element",
     "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused",
     "ax_focus_failed", "copy_failed", "off_target_app", "open_invalid_url", "open_not_found",
-    "replacement_unverified", "selection_unverified", "target_changed", "target_not_front"],
+    "replacement_unverified", "selection_unverified", "target_changed", "target_not_front",
+    "open_failed", "open_timeout", "mode_unavailable"],
   "x-brain-errors": ["open_scheme_refused", "mode_unavailable", "guide_mode"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
