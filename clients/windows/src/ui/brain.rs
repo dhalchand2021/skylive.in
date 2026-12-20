@@ -36,6 +36,12 @@ pub const CUSTOM_PROVIDER: &str = "Custom";
 /// Credential Manager entry (and brain environment variable) for the Custom provider API key.
 pub const CUSTOM_MODEL_KEY_ACCOUNT: &str = "CUSTOM_OPENAPI_KEY";
 
+/// Maximum accepted length for a configured API or speech URL (matches Win32 EDIT `EM_SETLIMITTEXT`).
+pub const MAX_URL_CHARS: usize = 512;
+
+/// What Settings says when a configured URL exceeds [`MAX_URL_CHARS`].
+pub const URL_TOO_LONG_RULE: &str = "URL is too long (maximum 512 characters).";
+
 /// What Setup / Settings > Models says about a custom model API URL it refuses.
 pub const CUSTOM_URL_RULE: &str = "Enter an http:// or https:// URL without a username, password, query or fragment.";
 
@@ -53,10 +59,12 @@ pub const VOICE_LOCAL_URL: &str = "http://127.0.0.1:8178/v1";
 pub const VOICE_STT_KEY_ACCOUNT: &str = "FREEFALL_STT_API_KEY";
 
 /// What Settings > Voice says about a custom speech API URL it refuses.
-pub const STT_URL_RULE: &str = "Enter an http:// or https:// URL without a username, password, query or fragment.";
+pub const STT_URL_RULE: &str =
+    "Enter an http://, https://, ws:// or wss:// URL without a username, password, query or fragment.";
 
-/// What Settings > Voice says when a remote speech API URL uses cleartext http://.
-pub const STT_URL_TLS_RULE: &str = "Use https:// for a remote speech API, or turn on Allow HTTP for private networks.";
+/// What Settings > Voice says when a remote speech API URL uses cleartext http:// or ws://.
+pub const STT_URL_TLS_RULE: &str =
+    "Use https:// or wss:// for a remote speech API, or turn on Allow HTTP for private networks.";
 
 /// Live voice models offered in Settings > Voice.
 pub const LIVE_PROVIDERS: [(&str, &str); 4] = [
@@ -377,8 +385,9 @@ pub fn brain_key_accounts_with_voice(
     out
 }
 
-fn validate_http_url(
+fn validate_url(
     value: &str,
+    allow_ws: bool,
     allow_cleartext: bool,
     syntax_err: &'static str,
     tls_err: &'static str,
@@ -387,17 +396,27 @@ fn validate_http_url(
     if v.is_empty() {
         return Ok(String::new());
     }
+    if v.chars().count() > MAX_URL_CHARS {
+        return Err(URL_TOO_LONG_RULE);
+    }
     if !v.chars().all(|c| c.is_ascii_graphic()) || v.contains('#') || v.contains('?') || v.contains('\\') {
         return Err(syntax_err);
     }
     let Some((scheme, rest)) = v.split_once("://") else {
         return Err(syntax_err);
     };
-    let is_http = scheme.eq_ignore_ascii_case("http");
-    let is_https = scheme.eq_ignore_ascii_case("https");
-    if !is_http && !is_https {
+    let canonical_scheme = if scheme.eq_ignore_ascii_case("https") {
+        "https"
+    } else if scheme.eq_ignore_ascii_case("http") {
+        "http"
+    } else if allow_ws && scheme.eq_ignore_ascii_case("wss") {
+        "wss"
+    } else if allow_ws && scheme.eq_ignore_ascii_case("ws") {
+        "ws"
+    } else {
         return Err(syntax_err);
-    }
+    };
+    let is_cleartext = matches!(canonical_scheme, "http" | "ws");
     let authority = rest.split('/').next().unwrap_or("");
     if authority.is_empty() || authority.contains('@') {
         return Err(syntax_err);
@@ -419,23 +438,58 @@ fn validate_http_url(
     if !host_ok || port.is_some_and(|p| !p.parse::<u16>().is_ok_and(|n| n > 0)) {
         return Err(syntax_err);
     }
-    if is_http && !super::disclosure::is_loopback(host) && !allow_cleartext {
+    if is_cleartext && !super::disclosure::is_loopback(host) && !allow_cleartext {
         return Err(tls_err);
     }
-    let canonical_scheme = if is_https { "https" } else { "http" };
     Ok(format!("{canonical_scheme}://{}", rest.trim_end_matches('/')))
 }
 
-/// Validate a custom Cloud Speech API base URL (`https://...`, or `http://` on
-/// loopback only unless `allow_cleartext` is set). Empty returns `Ok("")`.
+/// Split an optional `?model=<id>` query parameter from a pasted speech API URL
+/// (for example `wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen-audio-3.1-realtime-flash`).
+/// Only a single safe `model=<id>` parameter is accepted; any other query string
+/// (such as `?api_key=...`) is rejected so credentials never enter settings.
+pub fn split_stt_url_model(raw: &str) -> Result<(String, Option<String>), &'static str> {
+    let v = raw.trim();
+    if v.is_empty() {
+        return Ok((String::new(), None));
+    }
+    if v.chars().count() > MAX_URL_CHARS {
+        return Err(URL_TOO_LONG_RULE);
+    }
+    if v.contains('#') {
+        return Err(STT_URL_RULE);
+    }
+    let Some((base, query)) = v.split_once('?') else {
+        return Ok((v.to_string(), None));
+    };
+    if query.is_empty() || query.contains('&') || query.contains('?') {
+        return Err(STT_URL_RULE);
+    }
+    let Some((key, val)) = query.split_once('=') else {
+        return Err(STT_URL_RULE);
+    };
+    let ok_val = !val.is_empty()
+        && val.len() <= 200
+        && val
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'));
+    if key != "model" || !ok_val {
+        return Err(STT_URL_RULE);
+    }
+    Ok((base.to_string(), Some(sanitize_stt_model(val))))
+}
+
+/// Validate a custom Cloud Speech API base URL (`https://...`, `wss://...`, or
+/// `http://` / `ws://` on loopback only unless `allow_cleartext` is set).
+/// Empty returns `Ok("")`.
 pub fn validate_stt_url(value: &str, allow_cleartext: bool) -> Result<String, &'static str> {
-    validate_http_url(value, allow_cleartext, STT_URL_RULE, STT_URL_TLS_RULE)
+    validate_url(value, true, allow_cleartext, STT_URL_RULE, STT_URL_TLS_RULE)
 }
 
 /// Validate a Custom private model API base URL (`https://...`, or `http://`
 /// on loopback or when `allow_http` is enabled). Empty returns `Ok("")`.
 pub fn validate_custom_model_url(value: &str, allow_http: bool) -> Result<String, &'static str> {
-    validate_http_url(value, allow_http, CUSTOM_URL_RULE, CUSTOM_URL_TLS_RULE)
+    validate_url(value, false, allow_http, CUSTOM_URL_RULE, CUSTOM_URL_TLS_RULE)
 }
 
 /// True when `value` is a valid non-loopback `http://` URL.
@@ -447,6 +501,20 @@ pub fn is_remote_http_url(value: &str) -> bool {
         return false;
     };
     if !scheme.eq_ignore_ascii_case("http") {
+        return false;
+    }
+    super::disclosure::url_host(&clean).is_some_and(|h| !super::disclosure::is_loopback(h))
+}
+
+/// True when `value` is a valid non-loopback cleartext speech URL (`http://` or `ws://`).
+pub fn is_remote_cleartext_url(value: &str) -> bool {
+    let Ok(clean) = validate_stt_url(value, true) else {
+        return false;
+    };
+    let Some((scheme, _)) = clean.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("ws") {
         return false;
     }
     super::disclosure::url_host(&clean).is_some_and(|h| !super::disclosure::is_loopback(h))
@@ -1005,7 +1073,51 @@ mod tests {
             validate_stt_url("https://api.example.com/v1#frag", false),
             Err(STT_URL_RULE)
         );
-        assert_eq!(validate_stt_url("ws://127.0.0.1:8000/v1", false), Err(STT_URL_RULE));
+        // WebSocket speech URLs: wss:// always allowed, ws:// on loopback or with allow_cleartext.
+        assert_eq!(
+            validate_stt_url("WSS://dashscope.aliyuncs.com/api-ws/v1/realtime/", false),
+            Ok("wss://dashscope.aliyuncs.com/api-ws/v1/realtime".into())
+        );
+        assert_eq!(
+            validate_stt_url("ws://127.0.0.1:8000/v1/realtime/", false),
+            Ok("ws://127.0.0.1:8000/v1/realtime".into())
+        );
+        assert_eq!(
+            validate_stt_url("ws://10.0.0.5:8000/api-ws/v1/realtime", false),
+            Err(STT_URL_TLS_RULE)
+        );
+        assert_eq!(
+            validate_stt_url("ws://10.0.0.5:8000/api-ws/v1/realtime/", true),
+            Ok("ws://10.0.0.5:8000/api-ws/v1/realtime".into())
+        );
+        assert!(is_remote_cleartext_url("ws://10.0.0.5:8000/api-ws/v1/realtime"));
+        assert!(is_remote_cleartext_url("http://10.0.0.5:8000/v1"));
+        assert!(!is_remote_cleartext_url("ws://127.0.0.1:8000/api-ws/v1/realtime"));
+        assert!(!is_remote_cleartext_url(
+            "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+        ));
+        // Unsupported schemes and overly long URLs are rejected.
+        assert_eq!(validate_stt_url("ftp://example.com/v1", false), Err(STT_URL_RULE));
+        let overlong = format!("https://example.com/{}", "a".repeat(MAX_URL_CHARS));
+        assert_eq!(validate_stt_url(&overlong, false), Err(URL_TOO_LONG_RULE));
+        assert_eq!(validate_custom_model_url(&overlong, false), Err(URL_TOO_LONG_RULE));
+        // Splitting optional `?model=<id>` from a pasted realtime URL while refusing other query keys.
+        assert_eq!(
+            split_stt_url_model("wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen-audio-3.1-realtime-flash"),
+            Ok((
+                "wss://dashscope.aliyuncs.com/api-ws/v1/realtime".into(),
+                Some("qwen-audio-3.1-realtime-flash".into()),
+            ))
+        );
+        assert_eq!(
+            split_stt_url_model("wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=a&api_key=sk-secret"),
+            Err(STT_URL_RULE)
+        );
+        assert_eq!(
+            split_stt_url_model("wss://dashscope.aliyuncs.com/api-ws/v1/realtime?api_key=sk-secret"),
+            Err(STT_URL_RULE)
+        );
+        assert_eq!(split_stt_url_model(&overlong), Err(URL_TOO_LONG_RULE));
         assert_eq!(sanitize_stt_model("  whisper-1\n\t "), "whisper-1");
 
         // Voice keys handed to brain only when voice is not local.

@@ -420,10 +420,19 @@ impl Settings {
             self.provider = p.name.to_string();
         }
         let allow_cleartext = std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
-        self.voice_stt_url =
-            super::brain::validate_stt_url(&self.voice_stt_url, self.voice_stt_allow_http || allow_cleartext)
-                .unwrap_or_default();
         self.voice_stt_model = super::brain::sanitize_stt_model(&self.voice_stt_model);
+        if let Ok((base, extracted_model)) = super::brain::split_stt_url_model(&self.voice_stt_url) {
+            self.voice_stt_url =
+                super::brain::validate_stt_url(&base, self.voice_stt_allow_http || allow_cleartext).unwrap_or_default();
+            if self.voice_stt_model.is_empty()
+                && !self.voice_stt_url.is_empty()
+                && let Some(m) = extracted_model
+            {
+                self.voice_stt_model = m;
+            }
+        } else {
+            self.voice_stt_url.clear();
+        }
         self.custom_model_url =
             super::brain::validate_custom_model_url(&self.custom_model_url, self.custom_allow_http || allow_cleartext)
                 .unwrap_or_default();
@@ -855,6 +864,40 @@ mod tests {
         }
         .sanitized();
         assert_eq!(lan_http.voice_stt_url, "http://10.0.0.5:8080/v1");
+
+        // wss:// URL with `?model=...` splits cleanly into URL + model when model is empty.
+        let qwen_ws = Settings {
+            voice_stt_provider: VoiceSttProvider::Qwen,
+            voice_stt_url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen-audio-3.1-realtime-flash".into(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(qwen_ws.voice_stt_url, "wss://dashscope.aliyuncs.com/api-ws/v1/realtime");
+        assert_eq!(qwen_ws.voice_stt_model, "qwen-audio-3.1-realtime-flash");
+        assert_eq!(
+            qwen_ws.effective_stt(false),
+            (
+                Some("qwen:qwen-audio-3.1-realtime-flash".into()),
+                Some("wss://dashscope.aliyuncs.com/api-ws/v1/realtime".into()),
+            )
+        );
+
+        // Remote ws:// requires voice_stt_allow_http; query params other than `model` are stripped out.
+        let blocked_ws = Settings {
+            voice_stt_url: "ws://10.0.0.5:8080/api-ws/v1/realtime".into(),
+            voice_stt_allow_http: false,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(blocked_ws.voice_stt_url, "");
+
+        let allowed_ws = Settings {
+            voice_stt_url: "ws://10.0.0.5:8080/api-ws/v1/realtime/".into(),
+            voice_stt_allow_http: true,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(allowed_ws.voice_stt_url, "ws://10.0.0.5:8080/api-ws/v1/realtime");
     }
 
     #[test]

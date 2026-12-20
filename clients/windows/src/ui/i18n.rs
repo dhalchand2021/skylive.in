@@ -1456,9 +1456,10 @@ const ZH: &[(&str, &str)] = &[
         "DeepSeek 语音识别固定使用内置模型。",
     ),
     (
-        "Supports qwen3-asr-flash, qwen3-omni-flash, etc. Leave blank for default.",
-        "支持 qwen3-asr-flash、qwen3-omni-flash 等模型，留空使用默认模型。",
+        "Supports qwen3-asr-flash, qwen-audio-3.1-realtime-flash, etc. Leave blank for default.",
+        "支持 qwen3-asr-flash、qwen-audio-3.1-realtime-flash 等，留空使用默认模型。",
     ),
+    ("Supports https:// or wss://", "支持 https:// 或 wss://"),
     (
         "Supports Doubao Seed multimodal models or Ark endpoint IDs.",
         "支持豆包 Seed 多模态模型或方舟推理接入点 ID（ep-...）。",
@@ -1468,8 +1469,8 @@ const ZH: &[(&str, &str)] = &[
         "支持 Groq 托管的 Whisper 模型（如 whisper-large-v3-turbo）。",
     ),
     (
-        "Allow http:// for private or LAN speech servers. Leave off to require https://.",
-        "允许私有或局域网语音服务使用 http://；关闭时仅允许 https://。",
+        "Allow http:// or ws:// for private or LAN speech servers. Leave off to require https:// or wss://.",
+        "允许私有或局域网语音服务使用 http:// 或 ws://；关闭时仅允许 https:// 或 wss://。",
     ),
     (
         "Kept in Windows Credential Manager (usually required for custom cloud APIs).",
@@ -1492,8 +1493,16 @@ const ZH: &[(&str, &str)] = &[
         "可选，保存在 Windows 凭据管理器中；留空时复用主模型密钥。",
     ),
     (
-        "Use https:// for a remote speech API, or turn on Allow HTTP for private networks.",
-        "远程语音接口请使用 https://，或为内网/私有服务开启“允许 HTTP”。",
+        "URL is too long (maximum 512 characters).",
+        "接口地址过长（最多 512 个字符）。",
+    ),
+    (
+        "Enter an http://, https://, ws:// or wss:// URL without a username, password, query or fragment.",
+        "请输入 http://、https://、ws:// 或 wss:// 地址，且不能包含用户名、密码、查询参数或锚点。",
+    ),
+    (
+        "Use https:// or wss:// for a remote speech API, or turn on Allow HTTP for private networks.",
+        "远程语音接口请使用 https:// 或 wss://，或为内网/私有服务开启“允许 HTTP”。",
     ),
     (
         "Enter an https:// URL (or http:// on this PC only), without a username, password, query or fragment.",

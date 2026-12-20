@@ -32,9 +32,10 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DeleteObject,
-    EndPaint, GetDC, HBRUSH, HDC, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ReleaseDC, SelectObject,
-    SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, GetDC, HBRUSH,
+    HDC, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -2313,16 +2314,26 @@ unsafe extern "system" fn edit_proc(
             WM_PAINT => {
                 let r = DefSubclassProc(hwnd, msg, wparam, lparam);
                 if GetWindowTextLengthW(hwnd) == 0 {
-                    let color = APP.with(|a| a.try_borrow().ok().and_then(|g| g.as_ref().map(|a| a.palette.ink3)));
-                    let dc = GetDC(Some(hwnd));
-                    let font = SendMessageW(hwnd, WM_GETFONT, None, None);
-                    let old = SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(font.0 as *mut _));
-                    SetBkMode(dc, TRANSPARENT);
-                    SetTextColor(dc, COLORREF(color.unwrap_or(Rgba::BLACK.opacity(0.5)).colorref()));
-                    let text: Vec<u16> = tr("Ask Freefall to do something").encode_utf16().collect();
-                    let _ = TextOutW(dc, 2, 0, &text);
-                    SelectObject(dc, old);
-                    ReleaseDC(Some(hwnd), dc);
+                    let mut rc = RECT::default();
+                    if GetClientRect(hwnd, &mut rc).is_ok() {
+                        rc.left += 2;
+                        rc.right = (rc.right - 2).max(rc.left);
+                        let color = APP.with(|a| a.try_borrow().ok().and_then(|g| g.as_ref().map(|a| a.palette.ink3)));
+                        let dc = GetDC(Some(hwnd));
+                        let font = SendMessageW(hwnd, WM_GETFONT, None, None);
+                        let old = SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(font.0 as *mut _));
+                        SetBkMode(dc, TRANSPARENT);
+                        SetTextColor(dc, COLORREF(color.unwrap_or(Rgba::BLACK.opacity(0.5)).colorref()));
+                        let mut text: Vec<u16> = tr("Ask Freefall to do something").encode_utf16().collect();
+                        let _ = DrawTextW(
+                            dc,
+                            &mut text,
+                            &mut rc,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                        );
+                        SelectObject(dc, old);
+                        ReleaseDC(Some(hwnd), dc);
+                    }
                 }
                 return r;
             }

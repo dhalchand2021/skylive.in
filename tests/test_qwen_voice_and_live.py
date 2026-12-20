@@ -31,7 +31,7 @@ from freefall.audio.stt import (
     make_stt,
 )
 from freefall.cli import main, voice_check
-from freefall.config import Config, realtime_ws_url
+from freefall.config import MAX_BASE_URL_CHARS, Config, check_base_url, realtime_ws_url
 from freefall.live import make_backend
 from freefall.live.agent import LiveAgent
 from freefall.live.base import resample_pcm16
@@ -438,3 +438,169 @@ def test_unloadable_local_speech_runtime_is_not_ready(monkeypatch, module, error
         assert calls.count(module) == 1
     finally:
         local_speech._runtime_imports.cache_clear()
+
+
+# ------------------------------------------------------------------ WebSocket / Qwen Realtime STT
+
+
+def test_stt_base_url_accepts_wss_and_enforces_length_and_cleartext_rules(monkeypatch):
+    monkeypatch.delenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", raising=False)
+    monkeypatch.delenv("FREEFALL_STT_BASE_URL", raising=False)
+
+    # wss:// and loopback ws:// are accepted for STT; remote ws:// requires cleartext opt-in.
+    cfg = Config(stt_base_url="wss://dashscope.aliyuncs.com/api-ws/v1/realtime/")
+    assert cfg.stt_base_url_for("qwen") == "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+
+    cfg_local = Config(stt_base_url="ws://127.0.0.1:8080/api-ws/v1/realtime/")
+    assert cfg_local.stt_base_url_for("qwen") == "ws://127.0.0.1:8080/api-ws/v1/realtime"
+
+    with pytest.raises(ValueError, match="cleartext ws://"):
+        Config(stt_base_url="ws://10.0.0.5:8080/api-ws/v1/realtime").stt_base_url_for("qwen")
+
+    monkeypatch.setenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "1")
+    assert (
+        Config(stt_base_url="ws://10.0.0.5:8080/api-ws/v1/realtime").stt_base_url_for("qwen")
+        == "ws://10.0.0.5:8080/api-ws/v1/realtime"
+    )
+
+    # Non-WS base URLs still reject ws/wss, and oversized URLs are rejected without echoing.
+    with pytest.raises(ValueError, match="http:// or https://"):
+        check_base_url("openai", "wss://api.openai.com/v1")
+    overlong = "https://example.com/" + "a" * MAX_BASE_URL_CHARS
+    with pytest.raises(ValueError, match="too long"):
+        check_base_url("stt", overlong, allow_ws=True)
+
+    # realtime_ws_url must not duplicate an existing /realtime path suffix.
+    assert (
+        realtime_ws_url("wss://dashscope.aliyuncs.com/api-ws/v1/realtime", "qwen-audio-3.1-realtime-flash")
+        == "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen-audio-3.1-realtime-flash"
+    )
+
+    # HTTP-only STT backends fail cleanly on wss:// instead of opaque httpx protocol errors.
+    monkeypatch.setenv("GEMINI_API_KEY", TEST_KEY)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", TEST_KEY)
+    monkeypatch.setenv("ARK_API_KEY", TEST_KEY)
+    ws_cfg = Config(stt_base_url="wss://dashscope.aliyuncs.com/api-ws/v1/realtime")
+    for spec in ("gemini:gemini-3.5-flash-lite", "deepseek:asr", "ark:doubao-seed-2-2-turbo-261215"):
+        with pytest.raises(ValueError, match="requires an http:// or https://"):
+            make_stt(spec, ws_cfg)
+
+
+def _fake_ws_connector(replies: list[dict], captured: dict):
+    class _FakeWS:
+        def __init__(self):
+            self._it = iter(replies)
+
+        async def send(self, payload: str):
+            captured.setdefault("sent", []).append(json.loads(payload))
+
+        async def recv(self):
+            try:
+                return json.dumps(next(self._it))
+            except StopIteration:
+                from websockets.exceptions import ConnectionClosedOK
+
+                raise ConnectionClosedOK(None, None) from None
+
+    class _FakeCM:
+        async def __aenter__(self):
+            return _FakeWS()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    def _connect(url, **kwargs):
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return _FakeCM()
+
+    return _connect
+
+
+def test_qwen_audio_realtime_flash_transcribes_over_wss(monkeypatch):
+    monkeypatch.setenv("DASHSCOPE_API_KEY", TEST_KEY)
+    monkeypatch.delenv("FREEFALL_STT_API_KEY", raising=False)
+    monkeypatch.delenv("FREEFALL_STT_BASE_URL", raising=False)
+    captured: dict = {}
+    replies = [
+        {"type": "session.created"},
+        {"type": "response.text.delta", "delta": "打开"},
+        {"type": "response.output_text.delta", "delta": "系统设置"},
+        {"type": "response.done", "response": {"status": "completed"}},
+    ]
+    monkeypatch.setattr(stt_mod, "ws_connect", _fake_ws_connector(replies, captured))
+
+    # Even with Qwen's default HTTP URL, picking qwen-audio-3.1-realtime-flash auto-routes to /api-ws/v1/realtime.
+    rec = make_stt("qwen:qwen-audio-3.1-realtime-flash", Config(stt_language="zh"))
+    assert isinstance(rec, QwenTranscription)
+    assert rec.is_realtime
+    assert not rec.is_asr_model
+    assert rec.ws_url == "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen-audio-3.1-realtime-flash"
+
+    text = asyncio.run(rec.transcribe(VOICED, 24000))
+    assert text == "打开系统设置"
+    assert captured["url"] == rec.ws_url
+    assert captured["kwargs"]["ssl"] is not None
+    assert captured["kwargs"]["additional_headers"]["Authorization"] == f"Bearer {TEST_KEY}"
+    assert captured["kwargs"]["additional_headers"]["OpenAI-Beta"] == "realtime=v1"
+    sent = captured["sent"]
+    assert sent[0]["type"] == "session.update"
+    assert sent[0]["session"]["input_audio_format"] == "pcm16"
+    assert sent[0]["session"]["turn_detection"] is None
+    assert any(m["type"] == "input_audio_buffer.append" for m in sent)
+    assert sent[-2] == {"type": "input_audio_buffer.commit"}
+    assert sent[-1] == {"type": "response.create", "response": {"modalities": ["text"]}}
+
+
+def test_qwen_asr_realtime_uses_workspace_wss_and_session_finish(monkeypatch):
+    monkeypatch.setenv("FREEFALL_STT_API_KEY", TEST_KEY)
+    monkeypatch.setenv(
+        "FREEFALL_STT_BASE_URL",
+        "wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime",
+    )
+    captured: dict = {}
+    replies = [
+        {"type": "session.created"},
+        {"type": "conversation.item.input_audio_transcription.text", "text": "你好", "stash": "世界"},
+        {"type": "conversation.item.input_audio_transcription.completed", "transcript": "你好世界"},
+        {"type": "session.finished"},
+    ]
+    monkeypatch.setattr(stt_mod, "ws_connect", _fake_ws_connector(replies, captured))
+
+    rec = make_stt("qwen:qwen3-asr-flash-realtime", Config(stt_language="zh-CN"))
+    assert isinstance(rec, QwenTranscription)
+    assert rec.is_realtime and rec.is_asr_model
+    assert rec.ws_url == "wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model=qwen3-asr-flash-realtime"
+    assert asyncio.run(rec.transcribe(VOICED, 16000)) == "你好世界"
+    sent = captured["sent"]
+    assert sent[0]["session"]["input_audio_format"] == "pcm"
+    assert sent[0]["session"]["sample_rate"] == 16000
+    assert sent[0]["session"]["input_audio_transcription"] == {"language": "zh"}
+    assert sent[-2] == {"type": "input_audio_buffer.commit"}
+    assert sent[-1] == {"type": "session.finish"}
+
+
+def test_openai_compatible_loopback_ws_skips_ssl_and_proxy_and_errors_are_sanitized(monkeypatch):
+    monkeypatch.delenv("FREEFALL_STT_API_KEY", raising=False)
+    monkeypatch.setenv("FREEFALL_STT_BASE_URL", "ws://127.0.0.1:8080/api-ws/v1/realtime")
+    captured: dict = {}
+    replies = [
+        {"type": "response.text.delta", "delta": "open browser"},
+        {"type": "response.done", "response": {"status": "completed"}},
+    ]
+    monkeypatch.setattr(stt_mod, "ws_connect", _fake_ws_connector(replies, captured))
+
+    rec = make_stt("openai-compatible:qwen-audio-3.1-realtime-flash", Config())
+    assert isinstance(rec, OpenAITranscription)
+    assert rec.is_realtime
+    assert asyncio.run(rec.transcribe(VOICED, 16000)) == "open browser"
+    assert captured["kwargs"]["ssl"] is None
+    assert captured["kwargs"]["proxy"] is None
+
+    # Error events redact any echoed key tokens.
+    secret = "sk-test-secret-token-1234567890"
+    err_replies = [{"type": "error", "error": {"message": f"invalid key {secret}"}}]
+    monkeypatch.setattr(stt_mod, "ws_connect", _fake_ws_connector(err_replies, {}))
+    with pytest.raises(RuntimeError) as exc:
+        asyncio.run(rec.transcribe(VOICED, 16000))
+    assert secret not in str(exc.value)

@@ -248,7 +248,7 @@ impl Form<'_> {
                 sub.text(k, t, Font::MONO, p.ink2, Align::Center);
             }
             Trailing::Controls(cs) => {
-                let mut x = right - tw_trailing;
+                let mut x = (right - tw_trailing).max(self.x + 12.0);
                 for c in cs {
                     let w = c.width(ms);
                     match c {
@@ -260,7 +260,8 @@ impl Form<'_> {
                             value,
                             ..
                         } => {
-                            let f = Rect::new(x, cy - 12.0, w, 24.0);
+                            let fw = w.min((right - x).max(40.0));
+                            let f = Rect::new(x, cy - 12.0, fw, 24.0);
                             sub.fill(f, 5.0, p.surface);
                             sub.stroke(f.inset(0.25, 0.25), 5.0, p.hairline_strong, 0.5);
                             sub.hit_area(f, Hit::Input(id));
@@ -673,7 +674,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
             let model_ph = settings.voice_stt_provider.default_model();
             let model_note = match settings.voice_stt_provider {
                 VoiceSttProvider::Qwen => {
-                    Some("Supports qwen3-asr-flash, qwen3-omni-flash, etc. Leave blank for default.")
+                    Some("Supports qwen3-asr-flash, qwen-audio-3.1-realtime-flash, etc. Leave blank for default.")
                 }
                 VoiceSttProvider::Doubao => Some("Supports Doubao Seed multimodal models or Ark endpoint IDs."),
                 VoiceSttProvider::Groq => Some("Supports Whisper models on Groq (e.g. whisper-large-v3-turbo)."),
@@ -701,10 +702,10 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 f.row("Provider", Some(stt_note), Trailing::Controls(provider_ctls));
                 f.row(
                     "API URL",
-                    None,
+                    Some("Supports https:// or wss://"),
                     Trailing::Controls(vec![Ctl::Field {
                         id: FieldId::VoiceSttUrl,
-                        w: 270.0,
+                        w: 310.0,
                         secret: false,
                         mono: true,
                         placeholder: url_ph,
@@ -716,7 +717,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 }
                 f.row(
                     "Allow HTTP (unencrypted)",
-                    Some("Allow http:// for private or LAN speech servers. Leave off to require https://."),
+                    Some("Allow http:// or ws:// for private or LAN speech servers. Leave off to require https:// or wss://."),
                     Trailing::Switch(settings.voice_stt_allow_http, Some(Setting::VoiceSttAllowHttp)),
                 );
                 if settings.voice_stt_provider == VoiceSttProvider::Deepseek {
@@ -731,7 +732,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         model_note,
                         Trailing::Controls(vec![Ctl::Field {
                             id: FieldId::VoiceSttModel,
-                            w: 270.0,
+                            w: 310.0,
                             secret: false,
                             mono: true,
                             placeholder: model_ph,
@@ -1032,7 +1033,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         Some("OpenAI-compatible base URL (/v1 is added automatically when omitted)."),
                         Trailing::Controls(vec![Ctl::Field {
                             id: FieldId::CustomModelUrl,
-                            w: 270.0,
+                            w: 310.0,
                             secret: false,
                             mono: true,
                             placeholder: "https://api.example.com/v1",
@@ -1052,7 +1053,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         Some("Display name shown in Freefall (optional)."),
                         Trailing::Controls(vec![Ctl::Field {
                             id: FieldId::CustomModelAlias,
-                            w: 270.0,
+                            w: 310.0,
                             secret: false,
                             mono: false,
                             placeholder: "My private model",
@@ -1064,7 +1065,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         Some("Exact model ID sent to the API."),
                         Trailing::Controls(vec![Ctl::Field {
                             id: FieldId::Model,
-                            w: 270.0,
+                            w: 310.0,
                             secret: false,
                             mono: true,
                             placeholder: "Model ID (required)",
@@ -1595,7 +1596,7 @@ mod tests {
         };
         let v = View {
             tab: 1,
-            scroll: 320.0,
+            scroll: 350.0,
             ..View::default()
         };
         let settings = Settings {
@@ -1638,7 +1639,7 @@ mod tests {
 
         // Replacing a saved voice key shows Cancel + Save + secret field, and preserves scroll drafts & error.
         let mut v_rep = v.clone();
-        v_rep.scroll = 360.0;
+        v_rep.scroll = 390.0;
         v_rep.voice_key_draft.begin_replacement();
         v_rep.voice_key_draft.value = "sk-new".into();
         v_rep.voice_stt_url_draft = Some("http://bad-remote.example/v1".into());
@@ -1808,5 +1809,48 @@ mod tests {
             &Estimate,
         );
         assert!(s4.texts().contains(&"Very Long Pri\u{2026}"));
+    }
+
+    #[test]
+    fn voice_and_custom_url_inputs_stay_inside_card_bounds() {
+        let m = Model::new("Ctrl+Space", true, Vec::new());
+        let card_left = SIDEBAR + 24.0 + 12.0;
+        let card_right = WIDTH - 24.0 - 12.0;
+
+        let voice_settings = Settings {
+            voice_stt_provider: VoiceSttProvider::Qwen,
+            voice_stt_url: "wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime".into(),
+            voice_stt_model: "qwen-audio-3.1-realtime-flash".into(),
+            ..Settings::default()
+        };
+        let sv = layout(
+            &voice_settings,
+            &m,
+            &facts(),
+            &View {
+                tab: 1,
+                scroll: 300.0,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        let url_input = sv
+            .inputs
+            .iter()
+            .find(|i| i.id == FieldId::VoiceSttUrl)
+            .expect("VoiceSttUrl input present");
+        assert!(url_input.rect.x >= card_left, "left bound: {:?}", url_input.rect);
+        assert!(
+            url_input.rect.right() <= card_right + 0.5,
+            "right bound: {:?}",
+            url_input.rect
+        );
+        assert!(url_input.rect.w >= 300.0, "wide enough for URLs: {:?}", url_input.rect);
+        assert!(sv.texts().contains(&"Supports https:// or wss://"));
+
+        for inp in &sv.inputs {
+            assert!(inp.rect.x >= card_left - 0.5 && inp.rect.right() <= card_right + 0.5);
+        }
     }
 }

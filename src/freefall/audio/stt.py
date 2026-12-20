@@ -23,18 +23,25 @@ means the service detects it.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import ipaddress
+import json
 import math
 import re
+import ssl
 import time
 import wave
 from typing import Protocol
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
+import certifi
 import httpx
+from websockets.asyncio.client import connect as ws_connect
+from websockets.exceptions import ConnectionClosed, WebSocketException
 
-from ..config import Config, split_spec
+from ..config import Config, realtime_ws_url, split_spec, ws_proxy
 from ..platforms import THIS_COMPUTER
 from ..providers._http import _safe_error_text, client
 from .local_speech import LocalTranscription, is_local
@@ -142,6 +149,190 @@ def _strip_endpoint_suffix(base_url: str, suffix: str) -> str:
     return u
 
 
+def _is_ws_url(url: str) -> bool:
+    return urlsplit(url).scheme.lower() in {"ws", "wss"}
+
+
+def _require_http_url(base_url: str, label: str) -> str:
+    if _is_ws_url(base_url):
+        raise ValueError(f"{label} requires an http:// or https:// base URL")
+    return base_url
+
+
+def _realtime_ws_target(base_url: str, model: str, *, qwen: bool) -> str:
+    parts = urlsplit(base_url)
+    path_lower = parts.path.rstrip("/").lower()
+    if qwen and path_lower in {"", "/compatible-mode/v1"}:
+        scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}.get(parts.scheme.lower(), "wss")
+        return urlunsplit((scheme, parts.netloc, "/api-ws/v1/realtime", urlencode({"model": model}), ""))
+    return realtime_ws_url(base_url, model)
+
+
+def _is_qwen_ws_target(base_url: str, model: str) -> bool:
+    host = (urlsplit(base_url).hostname or "").lower().rstrip(".")
+    return (
+        "qwen" in model.lower()
+        or host in {"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"}
+        or host.endswith(".maas.aliyuncs.com")
+    )
+
+
+async def _transcribe_realtime_ws(
+    ws_url: str,
+    *,
+    api_key: str | None,
+    pcm: bytes,
+    rate: int,
+    target_rate: int,
+    is_asr_model: bool,
+    language: str,
+    prompt: str,
+    label: str,
+    timeout_s: float = 30.0,
+) -> str:
+    """Transcribe one push-to-talk clip over a DashScope / OpenAI Realtime WebSocket."""
+    from .sources import resample
+
+    audio_pcm = resample(pcm, rate, target_rate)
+    if not audio_pcm:
+        return ""
+    headers: dict[str, str] = {"OpenAI-Beta": "realtime=v1"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if ws_url.lower().startswith("wss://") else None
+    if is_asr_model:
+        asr_cfg: dict[str, object] = {}
+        if language:
+            asr_cfg["language"] = language
+        session_update: dict[str, object] = {
+            "type": "session.update",
+            "session": {
+                "modalities": ["text"],
+                "input_audio_format": "pcm",
+                "sample_rate": target_rate,
+                "input_audio_transcription": asr_cfg,
+                "turn_detection": None,
+            },
+        }
+    else:
+        hint = f"The speaker uses {language_name(language)}. " if language else ""
+        session_update = {
+            "type": "session.update",
+            "session": {
+                "modalities": ["text"],
+                "instructions": hint + prompt,
+                "input_audio_format": "pcm16",
+                "turn_detection": None,
+            },
+        }
+
+    # 100 ms frames keep every WebSocket frame small (3.2 KB at 16 kHz / 4.8 KB at 24 kHz).
+    chunk_bytes = max(320, target_rate * 2 // 10)
+    try:
+        async with asyncio.timeout(timeout_s):
+            async with ws_connect(
+                ws_url,
+                ssl=ssl_ctx,
+                additional_headers=headers,
+                proxy=ws_proxy(ws_url),
+                open_timeout=min(15.0, timeout_s),
+                max_size=16 << 20,
+            ) as ws:
+                await ws.send(json.dumps(session_update))
+                for offset in range(0, len(audio_pcm), chunk_bytes):
+                    chunk = audio_pcm[offset : offset + chunk_bytes]
+                    if chunk:
+                        await ws.send(
+                            json.dumps(
+                                {
+                                    "type": "input_audio_buffer.append",
+                                    "audio": base64.b64encode(chunk).decode("ascii"),
+                                }
+                            )
+                        )
+                await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
+                if is_asr_model:
+                    await ws.send(json.dumps({"type": "session.finish"}))
+                else:
+                    await ws.send(json.dumps({"type": "response.create", "response": {"modalities": ["text"]}}))
+
+                deltas: list[str] = []
+                completed_transcript = ""
+                partial_transcript = ""
+                final_text = ""
+                while True:
+                    try:
+                        raw = await ws.recv()
+                    except ConnectionClosed:
+                        break
+                    if not isinstance(raw, (str, bytes)):
+                        continue
+                    try:
+                        ev = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(ev, dict):
+                        continue
+                    kind = str(ev.get("type") or "")
+                    if kind == "error":
+                        err = ev.get("error")
+                        msg = err.get("message", "") if isinstance(err, dict) else str(err or ev.get("message") or "")
+                        raise RuntimeError(
+                            f"{label} error: {_safe_error_text(str(msg).encode('utf-8', 'replace'), 200)}"
+                        )
+                    if kind == "conversation.item.input_audio_transcription.completed":
+                        completed_transcript = str(ev.get("transcript") or "").strip()
+                        if is_asr_model and completed_transcript:
+                            break
+                    elif kind == "conversation.item.input_audio_transcription.text":
+                        partial_transcript = (str(ev.get("text") or "") + str(ev.get("stash") or "")).strip()
+                    elif kind == "conversation.item.input_audio_transcription.failed":
+                        err = ev.get("error")
+                        msg = err.get("message", "") if isinstance(err, dict) else str(err or "")
+                        raise RuntimeError(
+                            f"{label} error: {_safe_error_text(str(msg).encode('utf-8', 'replace'), 200)}"
+                        )
+                    elif kind in {
+                        "response.text.delta",
+                        "response.output_text.delta",
+                        "response.audio_transcript.delta",
+                        "response.output_audio_transcript.delta",
+                    }:
+                        delta = ev.get("delta")
+                        if isinstance(delta, str) and delta:
+                            deltas.append(delta)
+                    elif kind in {"response.text.done", "response.output_text.done"}:
+                        text = ev.get("text")
+                        if isinstance(text, str) and text.strip():
+                            final_text = text.strip()
+                    elif kind in {"response.audio_transcript.done", "response.output_audio_transcript.done"}:
+                        text = ev.get("transcript")
+                        if isinstance(text, str) and text.strip():
+                            final_text = text.strip()
+                    elif kind == "response.done":
+                        resp_obj = ev.get("response")
+                        if isinstance(resp_obj, dict) and resp_obj.get("status") == "failed":
+                            details = resp_obj.get("status_details")
+                            err = details.get("error") if isinstance(details, dict) else None
+                            msg = err.get("message", "") if isinstance(err, dict) else str(details or "failed")
+                            raise RuntimeError(
+                                f"{label} error: {_safe_error_text(str(msg).encode('utf-8', 'replace'), 200)}"
+                            )
+                        break
+                    elif kind == "session.finished":
+                        break
+    except TimeoutError:
+        raise RuntimeError(f"{label} timed out") from None
+    except (WebSocketException, OSError) as exc:
+        raise RuntimeError(
+            f"{label} connection failed: {_safe_error_text(str(exc).encode('utf-8', 'replace'), 200)}"
+        ) from exc
+
+    if is_asr_model:
+        return (completed_transcript or partial_transcript or "".join(deltas).strip() or final_text).strip()
+    return ("".join(deltas).strip() or final_text or completed_transcript or partial_transcript).strip()
+
+
 def _json_dict(resp: httpx.Response, label: str) -> dict:
     try:
         data = resp.json()
@@ -153,6 +344,8 @@ def _json_dict(resp: httpx.Response, label: str) -> dict:
 
 
 class OpenAITranscription:
+    MAX_REALTIME_SECONDS = 180.0
+
     def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai", language: str = ""):
         self.model = model
         self.vendor = vendor
@@ -170,12 +363,46 @@ class OpenAITranscription:
         return data
 
     @property
+    def is_realtime(self) -> bool:
+        return _is_ws_url(self.base_url)
+
+    @property
+    def ws_url(self) -> str:
+        return _realtime_ws_target(
+            self.base_url,
+            self.model,
+            qwen=_is_qwen_ws_target(self.base_url, self.model),
+        )
+
+    @property
     def key_missing(self) -> bool:
         return not self._key and self.vendor not in KEYLESS_VENDORS
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if self.key_missing:
             raise MissingSTTKey(self.name)
+        if self.is_realtime:
+            if not pcm or len(pcm) % 2 or rate <= 0:
+                return ""
+            if (seconds := pcm_seconds(pcm, rate)) > self.MAX_REALTIME_SECONDS:
+                raise AudioTooLong(VENDOR_LABELS.get(self.vendor, self.vendor), seconds, self.MAX_REALTIME_SECONDS)
+            qwen_like = _is_qwen_ws_target(self.base_url, self.model)
+            is_asr = "asr" in self.model.lower().rsplit("/", 1)[-1]
+            t0 = time.perf_counter()
+            self.last_request = {"model": self.model, "transport": "websocket"}
+            text = await _transcribe_realtime_ws(
+                self.ws_url,
+                api_key=self._key,
+                pcm=pcm,
+                rate=rate,
+                target_rate=LOCAL_RATE if qwen_like else 24_000,
+                is_asr_model=is_asr,
+                language=self.language,
+                prompt=QwenTranscription._PROMPT,
+                label="Realtime STT",
+            )
+            self.last_ms = (time.perf_counter() - t0) * 1000
+            return text
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
@@ -200,7 +427,7 @@ class GeminiTranscription:
         self.model = (model or "gemini-3.5-flash-lite").removeprefix("models/")
         self.name = f"gemini:{self.model}"
         self._key = api_key
-        self.base_url = base_url
+        self.base_url = _require_http_url(base_url, "Gemini STT")
         self.language = normalize_language(language)
         self.last_ms = 0.0
 
@@ -372,7 +599,7 @@ class DeepSeekTranscription:
     def __init__(self, api_key: str | None, base_url: str):
         self.name = "deepseek:asr"
         self._key = api_key
-        self.base_url = _strip_endpoint_suffix(base_url, "/v1/tools/asr")
+        self.base_url = _strip_endpoint_suffix(_require_http_url(base_url, "DeepSeek STT"), "/v1/tools/asr")
         self.last_ms = 0.0
 
     @property
@@ -401,12 +628,14 @@ class DeepSeekTranscription:
 
 
 class QwenTranscription:
-    """Alibaba Cloud Model Studio (DashScope) speech-to-text over OpenAI-compatible
-    `/chat/completions` with an inline WAV Data URI (`input_audio.data`).
+    """Alibaba Cloud Model Studio (DashScope) speech-to-text.
 
-    Works with dedicated ASR models (`qwen3-asr-flash`, `qwen-audio-asr`) as well
-    as Qwen Omni multimodal models (`qwen3-omni-flash`, `qwen-omni-turbo`), with no
-    vendor SDK. Audio is resampled to 16 kHz mono WAV to keep payloads compact.
+    Supports both:
+    - HTTP OpenAI-compatible `/chat/completions` with an inline WAV Data URI
+      (`qwen3-asr-flash`, `qwen-audio-asr`, `qwen3-omni-flash`, `qwen-omni-turbo`), and
+    - Realtime WebSocket (`/api-ws/v1/realtime?model=...`) when a `ws://`/`wss://`
+      URL or a realtime model (`qwen-audio-3.1-realtime-flash`,
+      `qwen3-asr-flash-realtime`, `qwen3.8-omni-flash-realtime`) is configured.
     """
 
     DEFAULT_MODEL = "qwen3-asr-flash"
@@ -433,6 +662,18 @@ class QwenTranscription:
     def is_asr_model(self) -> bool:
         tail = self.model.lower().rsplit("/", 1)[-1]
         return "asr" in tail
+
+    @property
+    def is_realtime(self) -> bool:
+        return (
+            _is_ws_url(self.base_url)
+            or "realtime" in self.model.lower()
+            or "/api-ws/" in urlsplit(self.base_url).path.lower()
+        )
+
+    @property
+    def ws_url(self) -> str:
+        return _realtime_ws_target(self.base_url, self.model, qwen=True)
 
     def payload(self, audio_b64: str) -> dict:
         data_uri = f"data:audio/wav;base64,{audio_b64}"
@@ -506,6 +747,22 @@ class QwenTranscription:
             return ""
         if (seconds := pcm_seconds(pcm, rate)) > self.MAX_SECONDS:
             raise AudioTooLong("Qwen", seconds, self.MAX_SECONDS)
+        if self.is_realtime:
+            t0 = time.perf_counter()
+            self.last_request = {"model": self.model, "transport": "websocket", "asr": self.is_asr_model}
+            text = await _transcribe_realtime_ws(
+                self.ws_url,
+                api_key=self._key,
+                pcm=pcm,
+                rate=rate,
+                target_rate=LOCAL_RATE,
+                is_asr_model=self.is_asr_model,
+                language=self.language,
+                prompt=self._PROMPT,
+                label="Qwen Realtime STT",
+            )
+            self.last_ms = (time.perf_counter() - t0) * 1000
+            return text
         from .sources import resample
 
         wav = pcm_to_wav(resample(pcm, rate, LOCAL_RATE), LOCAL_RATE)
@@ -541,7 +798,7 @@ class ArkTranscription:
             else:
                 raise ValueError("ark speech-to-text needs a model")
         self.name = f"{vendor}:{model}"
-        base_url = _strip_endpoint_suffix(config.stt_base_url_for("ark"), "/responses")
+        base_url = _strip_endpoint_suffix(_require_http_url(config.stt_base_url_for("ark"), "Ark STT"), "/responses")
         self.provider = ArkProvider(model, config, api_key=config.stt_api_key("ark"), base_url=base_url)
         self.language = normalize_language(language)
 

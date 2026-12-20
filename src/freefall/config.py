@@ -161,10 +161,12 @@ def realtime_ws_url(base_url: str, model: str) -> str:
 
     `https` becomes `wss` and `http` becomes `ws`, in any letter case. The
     model is query-encoded, so a slash or space in the id cannot break the URL.
+    If `base_url` already ends with `/realtime`, it is not duplicated.
     """
     parts = urlsplit(base_url)
     scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}.get(parts.scheme.lower(), "wss")
-    path = parts.path.rstrip("/") + "/realtime"
+    base_path = parts.path.rstrip("/")
+    path = base_path if base_path.lower().endswith("/realtime") else f"{base_path}/realtime"
     return urlunsplit((scheme, parts.netloc, path, urlencode({"model": model}), ""))
 
 
@@ -175,13 +177,18 @@ def ws_proxy(url: str) -> bool | None:
     return None if _is_loopback(urlsplit(url).hostname) else True
 
 
-def check_base_url(vendor: str, url: str) -> None:
+MAX_BASE_URL_CHARS = 512
+
+
+def check_base_url(vendor: str, url: str, *, allow_ws: bool = False) -> None:
     """Raise ValueError for a provider URL that would leak keys or screenshots.
 
     Keys and frames go to this URL. Credentials in the URL end up in logs, and
-    cleartext http to another host sends both over the network unencrypted.
+    cleartext http/ws to another host sends both over the network unencrypted.
     The error never echoes the URL, which may hold a credential.
     """
+    if len(url) > MAX_BASE_URL_CHARS:
+        raise ValueError(f"base URL for {vendor!r} is too long (maximum {MAX_BASE_URL_CHARS} characters)")
     try:
         parts = urlsplit(url)
         host = parts.hostname
@@ -190,13 +197,17 @@ def check_base_url(vendor: str, url: str) -> None:
         raise ValueError(f"base URL for {vendor!r} is not a valid URL") from None
     if parts.username is not None or parts.password is not None or "@" in parts.netloc:
         raise ValueError(f"base URL for {vendor!r} must not contain credentials")
-    if parts.scheme not in ("http", "https") or not host:
-        raise ValueError(f"base URL for {vendor!r} must be an http:// or https:// URL")
+    allowed = ("http", "https", "ws", "wss") if allow_ws else ("http", "https")
+    if parts.scheme not in allowed or not host:
+        schemes = "http://, https://, ws:// or wss://" if allow_ws else "http:// or https://"
+        raise ValueError(f"base URL for {vendor!r} must be an {schemes} URL")
     cleartext_ok = os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") == "1"
-    if parts.scheme == "http" and not _is_loopback(host) and not cleartext_ok:
+    if parts.scheme in ("http", "ws") and not _is_loopback(host) and not cleartext_ok:
+        secure = "wss://" if parts.scheme == "ws" else "https://"
         raise ValueError(
-            f"base URL for {vendor!r} uses cleartext http:// to {host!r}, which would send keys and screenshots "
-            "unencrypted; use https://, an SSH tunnel to a local port, or set FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1"
+            f"base URL for {vendor!r} uses cleartext {parts.scheme}:// to {host!r}, which would send keys and "
+            f"screenshots unencrypted; use {secure}, an SSH tunnel to a local port, or set "
+            "FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1"
         )
 
 
@@ -359,14 +370,14 @@ class Config:
     def base_url(self, vendor: str) -> str:
         url = self.base_url_unchecked(vendor)
         if url:
-            check_base_url(vendor, url)
+            check_base_url(vendor, url, allow_ws=vendor in ("dashscope", "qwen-omni"))
         return url
 
     def stt_base_url_for(self, vendor: str) -> str:
         """Dedicated cloud STT base URL (`FREEFALL_STT_BASE_URL` / `stt_base_url`) when set, else `vendor`'s URL."""
         override = (os.environ.get("FREEFALL_STT_BASE_URL") or self.stt_base_url or "").strip()
         if override:
-            check_base_url("stt", override)
+            check_base_url("stt", override, allow_ws=True)
             return override.rstrip("/")
         return self.base_url(vendor)
 

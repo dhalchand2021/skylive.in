@@ -92,7 +92,7 @@ pub fn local_server(base_url: Option<&str>) -> Option<String> {
     }
 }
 
-/// The host (and explicit non-default port) of an http(s) URL, without credentials or path.
+/// The host (and explicit non-default port) of an http(s) or ws(s) URL, without credentials or path.
 pub fn url_host_port(url: &str) -> Option<String> {
     let (scheme, rest) = url.trim().split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next()?;
@@ -110,9 +110,9 @@ pub fn url_host_port(url: &str) -> Option<String> {
     if host.is_empty() {
         return None;
     }
-    let default_port = if scheme.eq_ignore_ascii_case("https") {
+    let default_port = if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") {
         Some(443u16)
-    } else if scheme.eq_ignore_ascii_case("http") {
+    } else if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws") {
         Some(80u16)
     } else {
         None
@@ -663,5 +663,57 @@ mod tests {
             None,
         );
         assert!(r_local.is_empty());
+    }
+
+    #[test]
+    fn websocket_speech_urls_disclose_host_and_non_default_ports() {
+        assert_eq!(
+            url_host_port("wss://speech.example.com:443/api-ws/v1/realtime"),
+            Some("speech.example.com".into())
+        );
+        assert_eq!(
+            url_host_port("wss://speech.example.com:8443/api-ws/v1/realtime"),
+            Some("speech.example.com:8443".into())
+        );
+        assert_eq!(
+            url_host_port("ws://10.0.0.5:80/api-ws/v1/realtime"),
+            Some("10.0.0.5".into())
+        );
+        assert_eq!(
+            cloud_stt_recipient(
+                super::super::store::VoiceSttProvider::Qwen,
+                "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+                false,
+                true,
+            ),
+            Some("Alibaba Cloud".into())
+        );
+        assert_eq!(
+            cloud_stt_recipient(
+                super::super::store::VoiceSttProvider::Qwen,
+                "wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime",
+                false,
+                true,
+            ),
+            Some("Alibaba Cloud".into())
+        );
+        assert_eq!(
+            cloud_stt_recipient(
+                super::super::store::VoiceSttProvider::OpenaiCompatible,
+                "ws://10.0.0.5:8080/api-ws/v1/realtime",
+                false,
+                true,
+            ),
+            Some("the speech server at 10.0.0.5:8080".into())
+        );
+        assert_eq!(
+            cloud_stt_recipient(
+                super::super::store::VoiceSttProvider::OpenaiCompatible,
+                "ws://127.0.0.1:8080/api-ws/v1/realtime",
+                false,
+                true,
+            ),
+            None
+        );
     }
 }

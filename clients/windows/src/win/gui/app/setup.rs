@@ -12,8 +12,8 @@ use freefall_client_core::protocol::Mode;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
-    DeleteObject, GetDC, HDC, InvalidateRect, OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject, SetBkColor, SetBkMode,
-    SetTextColor, TRANSPARENT, TextOutW,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, GetDC, HDC,
+    InvalidateRect, OUT_DEFAULT_PRECIS, ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB};
@@ -434,7 +434,7 @@ impl App {
         } else if self.settings.has_custom_cloud_stt(has_voice_key) {
             if let Some(ref url) = stt_url {
                 cmd.env("FREEFALL_STT_BASE_URL", url);
-                if self.settings.voice_stt_allow_http && brain::is_remote_http_url(url) {
+                if self.settings.voice_stt_allow_http && brain::is_remote_cleartext_url(url) {
                     allow_cleartext_env = true;
                 }
             } else {
@@ -688,26 +688,50 @@ impl App {
     fn apply_voice_stt_url(&mut self, i: usize, text: &str) -> bool {
         let allow_cleartext = self.settings.voice_stt_allow_http
             || std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
-        match brain::validate_stt_url(text, allow_cleartext) {
-            Ok(clean) => {
+        let parsed = brain::split_stt_url_model(text).and_then(|(base, extracted_model)| {
+            brain::validate_stt_url(&base, allow_cleartext).map(|clean| (clean, extracted_model))
+        });
+        match parsed {
+            Ok((clean, extracted_model)) => {
+                let mut changed = false;
+                let fill_model = extracted_model.filter(|_| {
+                    let draft_empty = self
+                        .pages
+                        .get(i)
+                        .and_then(|pg| pg.settings.voice_stt_model_draft.as_deref())
+                        .is_none_or(|d| d.trim().is_empty());
+                    self.settings.voice_stt_model.trim().is_empty() && draft_empty
+                });
                 if let Some(pg) = self.pages.get_mut(i) {
                     pg.settings.voice_stt_url_error = None;
                     pg.settings.voice_stt_url_draft = None;
+                    if fill_model.is_some() {
+                        pg.settings.voice_stt_model_draft = None;
+                    }
                 }
                 if clean != self.settings.voice_stt_url {
                     self.settings.voice_stt_url = clean;
-                    self.store.save_settings(&self.settings);
-                    return true;
+                    changed = true;
                 }
+                if let Some(model) = fill_model
+                    && model != self.settings.voice_stt_model
+                {
+                    self.settings.voice_stt_model = model;
+                    changed = true;
+                }
+                if changed {
+                    self.store.save_settings(&self.settings);
+                }
+                changed
             }
             Err(msg) => {
                 if let Some(pg) = self.pages.get_mut(i) {
                     pg.settings.voice_stt_url_draft = Some(text.to_string());
                     pg.settings.voice_stt_url_error = Some(msg.to_string());
                 }
+                false
             }
         }
-        false
     }
 
     fn apply_voice_stt_model(&mut self, i: usize, text: &str) -> bool {
@@ -728,17 +752,19 @@ impl App {
     /// Returns true if settings changed.
     pub(super) fn flush_voice_stt_fields(&mut self, i: usize) -> bool {
         let mut changed = false;
-        let url = self
-            .field_text(i, FieldId::VoiceSttUrl)
-            .or_else(|| self.pages.get(i).and_then(|p| p.settings.voice_stt_url_draft.clone()));
-        if let Some(url) = url {
-            changed |= self.apply_voice_stt_url(i, &url);
-        }
+        // Commit model before URL so an empty native model field never overwrites
+        // a `?model=...` value extracted from a pasted realtime WebSocket URL.
         let model = self
             .field_text(i, FieldId::VoiceSttModel)
             .or_else(|| self.pages.get(i).and_then(|p| p.settings.voice_stt_model_draft.clone()));
         if let Some(model) = model {
             changed |= self.apply_voice_stt_model(i, &model);
+        }
+        let url = self
+            .field_text(i, FieldId::VoiceSttUrl)
+            .or_else(|| self.pages.get(i).and_then(|p| p.settings.voice_stt_url_draft.clone()));
+        if let Some(url) = url {
+            changed |= self.apply_voice_stt_url(i, &url);
         }
         changed
     }
@@ -1462,6 +1488,7 @@ impl App {
                         let style = WS_CHILD
                             | WS_VISIBLE
                             | WS_TABSTOP
+                            | WS_CLIPSIBLINGS
                             | WINDOW_STYLE(0x0080 /* ES_AUTOHSCROLL */)
                             | if inp.secret {
                                 WINDOW_STYLE(0x0020 /* ES_PASSWORD */)
@@ -1485,9 +1512,15 @@ impl App {
                         )
                     };
                     let Ok(hwnd) = made else { continue };
-                    // SAFETY: subclassing our own control.
+                    // SAFETY: subclassing and configuring our own control.
                     unsafe {
                         let _ = SetWindowSubclass(hwnd, Some(field_proc), field_index(inp.id), 0);
+                        SendMessageW(
+                            hwnd,
+                            0x00C5, /* EM_SETLIMITTEXT */
+                            Some(WPARAM(field_max_chars(inp.id))),
+                            None,
+                        );
                         if inp.secret {
                             // A bullet, as in Windows' own password boxes.
                             SendMessageW(hwnd, 0x00CC /* EM_SETPASSWORDCHAR */, Some(WPARAM(0x25CF)), None);
@@ -1529,6 +1562,13 @@ impl App {
                         PCWSTR(family.as_ptr()),
                     );
                     SendMessageW(f.hwnd, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+                    // Keep text flush inside our 7px box inset instead of extra Win32 default edit margins.
+                    SendMessageW(
+                        f.hwnd,
+                        0x00D3, /* EM_SETMARGINS */
+                        Some(WPARAM(3 /* EC_LEFTMARGIN | EC_RIGHTMARGIN */)),
+                        Some(LPARAM(0)),
+                    );
                     if !f.font.is_invalid() {
                         let _ = DeleteObject(f.font.into());
                     }
@@ -1542,7 +1582,7 @@ impl App {
                     None,
                     ((r.x + 7.0) * scale).round() as i32,
                     (r.mid_y() * scale).round() as i32 - line / 2,
-                    ((r.w - 14.0) * scale).round() as i32,
+                    ((r.w - 14.0).max(8.0) * scale).round() as i32,
                     line,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
@@ -1952,7 +1992,7 @@ impl App {
                     }
                 } else {
                     let env_cleartext = std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
-                    if !env_cleartext && brain::is_remote_http_url(&self.settings.voice_stt_url) {
+                    if !env_cleartext && brain::is_remote_cleartext_url(&self.settings.voice_stt_url) {
                         let prev = std::mem::take(&mut self.settings.voice_stt_url);
                         for pg in self.pages.iter_mut() {
                             if pg.kind == PageKind::Settings {
@@ -1998,8 +2038,18 @@ fn read_tail(p: &std::path::Path, n: u64) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+/// Maximum UTF-16 character count accepted by each native Win32 EDIT control.
+fn field_max_chars(id: FieldId) -> usize {
+    match id {
+        FieldId::VoiceSttUrl | FieldId::CustomModelUrl | FieldId::BrainUrl => brain::MAX_URL_CHARS,
+        FieldId::Key | FieldId::VoiceSttKey => 512,
+        FieldId::CustomModelAlias => 80,
+        FieldId::Model | FieldId::VoiceSttModel | FieldId::AppNote | FieldId::HistorySearch => 200,
+    }
+}
+
 /// A text field in Settings or the first-run window: Enter applies it, Tab
-/// moves on, an empty field shows its placeholder.
+/// moves on, an empty field shows its placeholder clipped cleanly inside the box.
 unsafe extern "system" fn field_proc(
     hwnd: HWND,
     msg: u32,
@@ -2038,20 +2088,37 @@ unsafe extern "system" fn field_proc(
                             .and_then(|g| g.as_ref().and_then(|a| a.placeholder(hwnd)))
                     });
                     if let Some((text, color)) = ph {
-                        let dc = GetDC(Some(hwnd));
-                        let font = SendMessageW(hwnd, WM_GETFONT, None, None);
-                        let old = SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(font.0 as *mut _));
-                        SetBkMode(dc, TRANSPARENT);
-                        SetTextColor(dc, COLORREF(color.colorref()));
-                        let t: Vec<u16> = text.encode_utf16().collect();
-                        let _ = TextOutW(dc, 2, 0, &t);
-                        SelectObject(dc, old);
-                        ReleaseDC(Some(hwnd), dc);
+                        let mut rc = RECT::default();
+                        if GetClientRect(hwnd, &mut rc).is_ok() {
+                            rc.left += 2;
+                            rc.right = (rc.right - 2).max(rc.left);
+                            let dc = GetDC(Some(hwnd));
+                            let font = SendMessageW(hwnd, WM_GETFONT, None, None);
+                            let old = SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(font.0 as *mut _));
+                            SetBkMode(dc, TRANSPARENT);
+                            SetTextColor(dc, COLORREF(color.colorref()));
+                            let mut t: Vec<u16> = text.encode_utf16().collect();
+                            let _ = DrawTextW(
+                                dc,
+                                &mut t,
+                                &mut rc,
+                                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                            );
+                            SelectObject(dc, old);
+                            ReleaseDC(Some(hwnd), dc);
+                        }
                     }
                 }
                 return r;
             }
-            WM_SETFOCUS | WM_KILLFOCUS | WM_CHAR | WM_KEYUP | WM_PASTE | WM_CUT => {
+            WM_KILLFOCUS => {
+                let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+                // Scroll long unfocused URLs back to the beginning so the scheme/host stay visible.
+                SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+                let _ = InvalidateRect(Some(hwnd), None, true);
+                return r;
+            }
+            WM_SETFOCUS | WM_CHAR | WM_KEYUP | WM_PASTE | WM_CUT => {
                 let r = DefSubclassProc(hwnd, msg, wparam, lparam);
                 let _ = InvalidateRect(Some(hwnd), None, true);
                 return r;
