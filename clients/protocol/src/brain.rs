@@ -363,11 +363,18 @@ pub struct DrawEvent {
     pub by: Option<DrawBy>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioStart {
+    pub recording_id: String,
+}
+
 /// A decoded client event, as the brain receives it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientEvent {
     SessionCreate(SessionCreate),
     InputTextAppend(InputTextAppend),
+    InputAudioStart(AudioStart),
     InputAudioEnd,
     CommandResults(CommandResults),
     InputNack(InputNack),
@@ -406,6 +413,7 @@ impl ClientEvent {
         Ok(match kind {
             ev::SESSION_CREATE => ClientEvent::SessionCreate(d(kind, data)?),
             ev::INPUT_TEXT_APPEND => ClientEvent::InputTextAppend(d(kind, data)?),
+            ev::INPUT_AUDIO_START => ClientEvent::InputAudioStart(d(kind, data)?),
             ev::INPUT_AUDIO_END => d::<Empty>(kind, data).map(|_| ClientEvent::InputAudioEnd)?,
             ev::COMMAND_RESULTS => ClientEvent::CommandResults(d(kind, data)?),
             ev::INPUT_NACK => ClientEvent::InputNack(d(kind, data)?),
@@ -433,6 +441,7 @@ impl ClientEvent {
         match self {
             ClientEvent::SessionCreate(_) => ev::SESSION_CREATE,
             ClientEvent::InputTextAppend(_) => ev::INPUT_TEXT_APPEND,
+            ClientEvent::InputAudioStart(_) => ev::INPUT_AUDIO_START,
             ClientEvent::InputAudioEnd => ev::INPUT_AUDIO_END,
             ClientEvent::CommandResults(_) => ev::COMMAND_RESULTS,
             ClientEvent::InputNack(_) => ev::INPUT_NACK,
@@ -584,6 +593,13 @@ pub struct LiveTranscript {
     pub text: String,
     #[serde(rename = "final", default, skip_serializing_if = "Option::is_none")]
     pub is_final: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioTranscriptPartial {
+    pub recording_id: String,
+    pub text: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

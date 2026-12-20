@@ -97,6 +97,7 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "reasoning_effort": getattr(args, "reasoning_effort", None),
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
@@ -123,10 +124,12 @@ def _key_vendor(spec: str) -> str | None:
         "off",  # push to talk turned off (audio/stt.py OffSTT)
         "nemotron",
         "ollama",
+        "omlx",
         "lmstudio",
         "vllm",
         "openai-compatible",
         "whisper-local",
+        "fluidvoice",
         "chatgpt",
         "codex",
         "parakeet",
@@ -346,7 +349,7 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
         httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
     ):
-        for vendor in ("ollama", "lmstudio", "vllm"):
+        for vendor in LOCAL_SERVERS:
             try:
                 url = cfg.base_url(vendor)
             except ValueError as exc:
@@ -369,6 +372,7 @@ LOCAL_SERVERS = {
     "ollama": ("Ollama", "ollama serve"),
     "lmstudio": ("LM Studio", "start the server in LM Studio"),
     "vllm": ("vLLM", "vllm serve <model>"),
+    "omlx": ("oMLX", "omlx start"),
 }
 
 
@@ -668,7 +672,7 @@ LOCAL_STT_START = (
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for speech-to-text. Sends no audio."""
     from .audio import local_speech
-    from .audio.stt import LOCAL_VENDOR, language_name, probe_local
+    from .audio.stt import FLUIDVOICE_VENDOR, LOOPBACK_STT_VENDORS, language_name, probe_local
 
     vendor, _ = split_spec(cfg.stt)
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
@@ -686,7 +690,16 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         issue = local_speech.problem(cfg.stt)
         status = "ready" if issue is None else "not ready"
         return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
-    if vendor != LOCAL_VENDOR:
+    if vendor == FLUIDVOICE_VENDOR:
+        base = cfg.base_url_unchecked(vendor)
+        status = asyncio.run(probe(base) if probe else probe_local(base, health_path="health"))
+        line = f"{cfg.stt}, audio stays on this Mac: {status}, language set in FluidVoice"
+        if status.startswith("answers"):
+            return line, None
+        if status.startswith("REFUSED"):
+            return line, "Set FREEFALL_FLUIDVOICE_BASE_URL to a literal loopback URL, such as http://127.0.0.1:47733/v1."
+        return line, "Open FluidVoice and enable its Local API. Check the port in FREEFALL_FLUIDVOICE_BASE_URL."
+    if vendor not in LOOPBACK_STT_VENDORS:
         where = "sent to " + (cfg.base_url(vendor) or vendor)
         key = _key_vendor(cfg.stt)
         missing = key is not None and cfg.api_key(key) is None
@@ -698,7 +711,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
                 "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
             )
         return line, fix
-    base = cfg.base_url_unchecked(LOCAL_VENDOR)
+    base = cfg.base_url_unchecked(vendor)
     status = asyncio.run((probe or probe_local)(base))
     line = f"{cfg.stt}, audio stays on this Mac: {status}{lang}"
     if status.startswith("answers"):
@@ -1556,6 +1569,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="the app's model choice: used unless the config file or the environment sets provider",
     )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    serve.add_argument("--reasoning-effort", choices=("none", "low", "medium", "high"),
+                       help="planner thinking effort for OpenAI-compatible providers")
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(
@@ -1748,12 +1763,13 @@ def serve_notes(cfg: Config) -> list[str]:
         supplied = set(filter(None, (from_app or "").split(",")))
         where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
         notes.append(f"model {cfg.provider} uses {src}, {where}")
-    from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
+    from .audio.stt import LOOPBACK_STT_VENDORS, LocalURLError, language_name, loopback_url
 
-    if split_spec(cfg.stt)[0] == LOCAL_VENDOR:
+    stt_vendor, _ = split_spec(cfg.stt)
+    if stt_vendor in LOOPBACK_STT_VENDORS:
         try:
             notes.append(
-                f"speech-to-text {cfg.stt} at {loopback_url(cfg.base_url_unchecked(LOCAL_VENDOR))}: "
+                f"speech-to-text {cfg.stt} at {loopback_url(cfg.base_url_unchecked(stt_vendor))}: "
                 "audio stays on this Mac"
             )
         except LocalURLError as exc:

@@ -38,6 +38,19 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     return (s, { recorded })
 }
 
+@MainActor @Test func optionalOMLXKeyReadinessReflectsWhetherItIsSaved() {
+    let (s, recorded) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .allowed))
+    s.provider = "oMLX"
+    s.keyIsSaved = { _ in false }
+    s.recordStatus()
+    #expect(recorded().last?.modelKey == "not-needed")
+    #expect(s.reportFacts().modelKey == "not-needed")
+    s.keyIsSaved = { $0 == "OMLX_API_KEY" }
+    s.recordStatus()
+    #expect(recorded().last?.modelKey == "saved")
+    #expect(s.reportFacts().modelKey == "saved")
+}
+
 @MainActor @Test func typedRequestWithoutScreenRecordingIsNotSentAndSaysWhatToTurnOn() {
     let (s, recorded) = readinessState(.init(screenRecording: false, accessibility: true, microphone: .allowed))
     s.draft = "open the Downloads folder"

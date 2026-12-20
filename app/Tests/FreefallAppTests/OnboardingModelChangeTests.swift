@@ -2,6 +2,50 @@ import Foundation
 import FreefallCore
 import Testing
 @testable import FreefallApp
+@testable import FreefallClient
+
+@MainActor
+@Test func omlxWaitsForAModelBeforeStartingAnOwnedBrain() {
+    let state = onboardingState()
+    state.autoStartBrain = true
+    state.brainURL = "ws://127.0.0.1:8765/v1/session"
+    let oldSession = ClientSession(config: SessionConfig())
+    state.session = oldSession
+    state.status = .connected
+    var launches = 0
+    state.ensureBrain = { _, _ in launches += 1 }
+    state.provider = "oMLX"
+    state.model = ""
+    state.brainSettingsChanged()
+    #expect(state.session == nil)
+    #expect(launches == 0)
+    #expect(state.brainNote?.contains("model") == true)
+    state.draft = "open Notes"
+    state.ask(state.draft)
+    #expect(state.draft == "open Notes")
+    #expect(state.pendingText.isEmpty)
+    state.startListening()
+    #expect(!state.listening)
+    state.setLive(true)
+    #expect(!state.live)
+    state.connect()
+    #expect(launches == 0)
+    state.model = "vision-model"
+    state.connect()
+    #expect(launches == 1)
+}
+
+@MainActor
+@Test func externallyManagedBrainDoesNotRequireAnAppModel() {
+    let state = onboardingState()
+    state.provider = "oMLX"
+    state.model = "  "
+    state.autoStartBrain = false
+    #expect(!state.waitingForOMLXModel)
+    state.autoStartBrain = true
+    state.brainURL = "wss://brain.example.com/v1/session"
+    #expect(!state.waitingForOMLXModel)
+}
 
 /// Regression: during Run onboarding again, picking Fully local or Demo
 /// changed the setting but not the running brain, so frames kept going to the

@@ -141,6 +141,7 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
             if mode != oldValue, let active = session {
+                detachAudioSession()
                 active.close()
                 session = nil
                 status = .off
@@ -347,6 +348,18 @@ final class AppState: ObservableObject {
         }
     }
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    /// Planner reasoning sent to OpenAI-compatible local providers. `none`
+    /// turns thinking off when the provider supports that control.
+    @Published var reasoningEffort: String {
+        didSet {
+            guard BrainLaunch.reasoningEfforts.contains(reasoningEffort) else {
+                reasoningEffort = "none"
+                return
+            }
+            defaults.set(reasoningEffort, forKey: "reasoningEffort")
+            if reasoningEffort != oldValue { brainSettingsChanged() }
+        }
+    }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
@@ -434,6 +447,7 @@ final class AppState: ObservableObject {
     private let audioWatchLock = NSLock()
     private var stopAudioWatch: (() -> Void)?
     private var audioGeneration = 0
+    private var audioSession: ClientSession?
     private var audioWarningShowing = false
     static let noAudioWarning = "No microphone audio"
     var confirmStarted: [String: Date] = [:]
@@ -506,8 +520,11 @@ final class AppState: ObservableObject {
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
-        speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
+        let savedSpeechModel = d.string(forKey: "speechModel") ?? ""
+        speechModel = savedSpeechModel == "fluidvoice" ? savedSpeechModel : (LocalSpeechModel.named(savedSpeechModel)?.id ?? "")
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
+        let savedEffort = d.string(forKey: "reasoningEffort") ?? "none"
+        reasoningEffort = BrainLaunch.reasoningEfforts.contains(savedEffort) ? savedEffort : "none"
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
@@ -550,11 +567,15 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
+            + ["--reasoning-effort", reasoningEffort]
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
     @Published var brainReportsVoiceLocal: Bool?
+    @Published var brainReportsSTT: String?
     /// The planner, safety check and speech-to-text the connected brain
     /// reported (`session.created`; speech-to-text only when it leaves the
     /// Mac). A brain the app did not start can use other companies than the
@@ -564,7 +585,15 @@ final class AppState: ObservableObject {
     /// True only when the connected brain reported that the voice stays on
     /// this Mac: what the disclosure says, and what drops the Live model's
     /// company from the recipients. The setting alone never counts.
-    var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
+    var brainIsLocal: Bool {
+        guard BrainLaunch.localEndpoint(brainURL) != nil else { return false }
+        guard let session else { return true }
+        return BrainLaunch.localEndpoint(session.connection.url.absoluteString) != nil
+    }
+    var brainUsesFluidVoice: Bool { brainReportsSTT?.split(separator: ":").first == "fluidvoice" }
+    var voiceStaysLocal: Bool {
+        brainIsLocal && BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal)
+    }
 
     /// "Voice stays on this Mac" turned on or off: Live streams the microphone
     /// to its model, so turning it on ends Live; then restart our brain.
@@ -580,15 +609,23 @@ final class AppState: ObservableObject {
     /// Live is on), OpenAI when its key is saved (speech-to-text and the
     /// safety check), and whoever the connected brain reported it uses.
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal, decider: deciderSpec,
-                              brainSpecs: brainReportsSpecs,
-                              baseURL: { self.brainBaseURL(vendor: $0) })
+        var recipients = Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+                                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
+                                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
+                                               brainSpecs: brainReportsSpecs,
+                                               baseURL: { self.brainBaseURL(vendor: $0) })
+        let urls = [brainURL, session?.connection.url.absoluteString].compactMap { $0 }
+        for url in urls where BrainLaunch.localEndpoint(url) == nil {
+            if let host = BrainLaunch.sessionURL(url)?.host {
+                let remote = "the brain at \(host)"
+                if !recipients.contains(remote) { recipients.append(remote) }
+            }
+        }
+        return recipients
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
-    var localBaseURL: String? { brainBaseURL(vendor: "ollama") }
+    var localBaseURL: String? { brainBaseURL(vendor: BrainLaunch.provider(named: provider).vendor == "omlx" ? "omlx" : "ollama") }
 
     /// What the connected brain says its safety checker is
     /// (`session.created.decider`); nil before it says so.
@@ -713,23 +750,48 @@ final class AppState: ObservableObject {
     }
 
     /// Writes the status file `freefall-client doctor` reads (no keys, no text).
+    var modelKeyStatus: String {
+        let p = BrainLaunch.provider(named: provider)
+        guard let account = p.keyAccount else { return "not-needed" }
+        if keyIsSaved(account) { return "saved" }
+        return p.keyOptional ? "not-needed" : "missing"
+    }
     func recordStatus(_ permissions: InputReadiness.Permissions? = nil) {
-        let account = BrainLaunch.provider(named: provider).keyAccount
-        let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
         recordReadiness(InputReadiness.Status(checkedAt: Date(), appPath: Bundle.main.bundlePath,
                                               permissions: permissions ?? currentPermissions(), provider: provider,
-                                              modelKey: key, talkShortcutProblem: shortcutNote))
+                                              modelKey: modelKeyStatus, talkShortcutProblem: shortcutNote))
     }
 
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
         let p = BrainLaunch.provider(named: provider)
-        guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
+        guard !p.keyOptional, let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
     var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
+
+    var waitingForOMLXModel: Bool {
+        !firstLook && autoStartBrain && BrainLaunch.localEndpoint(brainURL) != nil
+            && BrainLaunch.provider(named: provider).vendor == "omlx"
+            && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private static let omlxModelNeeded = "Choose an oMLX model in Settings > Models."
+
+    private func waitForOMLXModel() {
+        connectionAttempt = UUID()
+        reconnectWork?.cancel()
+        reconnectWork = nil
+        detachAudioSession()
+        session?.close()
+        session = nil
+        if live { endLive(notify: false) }
+        wantsLive = false
+        brainNote = Self.omlxModelNeeded
+        status = .unreachable(Self.omlxModelNeeded)
+        failPending(Self.omlxModelNeeded)
+    }
 
     // MARK: - Session
 
@@ -737,13 +799,19 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        if waitingForOMLXModel {
+            waitForOMLXModel()
+            return
+        }
         reconnectWork?.cancel()  // a connect now replaces a scheduled retry
         reconnectWork = nil
         let attempt = UUID()
         connectionAttempt = attempt
+        detachAudioSession()
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
+        brainReportsSTT = nil
         brainReportsSpecs = []
         brainReportsDecider = nil
         // Nothing is captured or sent before the user accepted the disclosure.
@@ -827,6 +895,10 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        if waitingForOMLXModel {
+            waitForOMLXModel()
+            return
+        }
         // Before the consent (a brain left from the first look), never connect:
         // connect() would ask for the disclosure, and accepting it would start
         // a capturing session before the permissions page. Stop the brain; the
@@ -890,6 +962,7 @@ final class AppState: ObservableObject {
     }
 
     func openSession(at url: URL) {
+        detachAudioSession()
         session?.close()
         session = nil
         var cfg = SessionConfig()
@@ -948,11 +1021,12 @@ final class AppState: ObservableObject {
             self.status = .connected
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
+            self.brainReportsSTT = created.stt
             self.brainReportsDecider = created.decider
             // An older brain reports its planner and checker but not `stt`:
             // its speech-to-text is named as unknown unless the voice stays here.
             let reportsJobs = created.provider != nil || created.decider != nil
-            let stt = created.voice_local == true
+            let stt = self.voiceStaysLocal
                 ? nil : created.stt ?? (reportsJobs ? Disclosure.unknownSpeechSpec : nil)
             self.brainReportsSpecs = [created.provider, created.decider, stt].compactMap { $0 }
             // The brain sends screen, text or audio to a company the user
@@ -961,6 +1035,7 @@ final class AppState: ObservableObject {
             // close before anything is sent, and ask with that company named.
             // Queued requests wait for the answer.
             guard self.disclosureAccepted else {
+                self.detachAudioSession()
                 s.close()
                 self.session = nil
                 self.status = .off
@@ -979,8 +1054,11 @@ final class AppState: ObservableObject {
                 self.notify(.reconnected, state: .done)
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
+            if self.live && !self.voiceKeptLocal && self.brainReportsVoiceLocal != true && !self.brainUsesFluidVoice {
                 s.startLive(provider: LiveProviders.forApp(self.liveProvider))
+                self.audioWatchLock.lock()
+                self.audioSession = s
+                self.audioWatchLock.unlock()
             } else if self.live {
                 self.endLive(notify: false)
             }
@@ -988,14 +1066,22 @@ final class AppState: ObservableObject {
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
+            self.detachAudioSession()
             // Only a connection that was up, or a retry, recovers by itself:
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
+            self.brainNote = why
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
-            if lost { self.recover(after: why) }
+            // A local brain can finish starting just after the first socket
+            // attempt. Retry that initial failure once through the normal
+            // backoff policy instead of leaving the app permanently offline.
+            let needsPermission = why.hasPrefix("Drive requires Input Monitoring")
+            if lost || (!needsPermission && self.autoStartBrain && BrainLaunch.localEndpoint(self.brainURL) != nil) {
+                self.recover(after: why)
+            }
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
@@ -1032,6 +1118,11 @@ final class AppState: ObservableObject {
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        if waitingForOMLXModel {
+            waitForOMLXModel()
+            notify(CompanionNotice(short: "Choose an oMLX model", full: Self.omlxModelNeeded), state: .error)
+            return
+        }
         // Name a missing permission now, instead of sending a request no frame can follow.
         if let problem = checkReadiness(for: .typed) {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
@@ -1143,6 +1234,7 @@ final class AppState: ObservableObject {
         firstLook = false
         forcedMode = nil
         pendingText.removeAll()
+        detachAudioSession()
         session?.close()
         session = nil
         status = .off
@@ -1190,11 +1282,12 @@ final class AppState: ObservableObject {
 
     /// Starts the watchdog for one capture run and wires the mic callbacks to
     /// that run's generation, so a late callback from an earlier run is ignored.
-    private func beginAudioCapture(requiresLive: Bool) {
+    private func beginAudioCapture() {
         audioWarningShowing = false
         audioWatchLock.lock()
         audioGeneration &+= 1
         let gen = audioGeneration
+        audioSession = status == .connected ? session : nil
         audioWatch.start(now: audioClock())
         audioWatchLock.unlock()
         mic.onLevel = { [weak self] lv in
@@ -1206,12 +1299,10 @@ final class AppState: ObservableObject {
         mic.onChunk = { [weak self] c in
             guard let self else { return }
             self.audioWatchLock.lock()
-            let current = self.audioGeneration
-            self.audioWatchLock.unlock()
-            guard current == gen else { return }
-            if requiresLive && !self.live { return }
+            guard self.audioGeneration == gen else { self.audioWatchLock.unlock(); return }
             self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            self.audioSession?.sendAudio(c, seq: self.audioSeq)
+            self.audioWatchLock.unlock()
             self.noteAudio(gen, at: self.audioClock())
         }
         stopAudioWatch?()
@@ -1224,8 +1315,22 @@ final class AppState: ObservableObject {
         audioWarningShowing = false
         audioWatchLock.lock()
         audioGeneration &+= 1
+        audioSession = nil
         audioWatch.stop()
         audioWatchLock.unlock()
+    }
+
+    private func detachAudioSession() {
+        audioWatchLock.lock()
+        audioSession = nil
+        audioWatchLock.unlock()
+        guard listening, !live else { return }
+        endAudioCapture()
+        mic.stop()
+        session?.cancelTalk()
+        listening = false
+        overlay.model.setMicLevel(0)
+        overlay.model.set(state: .idle)
     }
 
     private func noteAudio(_ gen: Int, at t: TimeInterval) {
@@ -1301,11 +1406,23 @@ final class AppState: ObservableObject {
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
+        if waitingForOMLXModel {
+            waitForOMLXModel()
+            notify(CompanionNotice(short: "Choose an oMLX model", full: Self.omlxModelNeeded), state: .error)
+            return
+        }
+        if !brainIsLocal && (brainUsesFluidVoice || brainReportsVoiceLocal == true) {
+            wantsLive = false
+            notify(CompanionNotice(short: "Remote brain keeps voice local",
+                                   full: "To use Live, change the remote brain's speech-to-text setting."), state: .error)
+            return
+        }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
-        if voiceKeptLocal || voiceStaysLocal {
+        if voiceKeptLocal || voiceStaysLocal || brainUsesFluidVoice {
             wantsLive = false
-            notify(.liveRefused(model: LocalSpeechModel.named(speechModel), whisperServer: voiceLocal), state: .error)
+            notify(.liveRefused(model: LocalSpeechModel.named(speechModel), whisperServer: voiceLocal,
+                                fluidVoice: speechModel == "fluidvoice"), state: .error)
             return
         }
         // The Live model's company must be in what the user accepted; if it
@@ -1316,9 +1433,15 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
+        if !brainIsLocal && status != .connected {
+            if status != .connecting { connect() }
+            notify(CompanionNotice(short: "Connect before using voice",
+                                   full: "Wait for the remote brain to connect, then turn Live on again."), state: .error)
+            return
+        }
         if listening { stopListening() }
         mic.deviceID = chosenMicrophone
-        beginAudioCapture(requiresLive: true)
+        beginAudioCapture()
         do { try mic.start() } catch {
             endAudioCapture()
             overlay.model.showError("Microphone unavailable")
@@ -1345,22 +1468,38 @@ final class AppState: ObservableObject {
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
+        if waitingForOMLXModel {
+            waitForOMLXModel()
+            notify(CompanionNotice(short: "Choose an oMLX model", full: Self.omlxModelNeeded), state: .error)
+            return
+        }
+        if !brainIsLocal && (speechModel == "fluidvoice" || brainUsesFluidVoice) {
+            notify(CompanionNotice(short: "FluidVoice needs a local brain",
+                                   full: "To use FluidVoice, set a brain on this Mac in Settings > Brain."), state: .error)
+            return
+        }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
+        if session == nil || status != .connected {
+            if status != .connecting { connect() }
+            notify(CompanionNotice(short: "Connect before using voice",
+                                   full: "Wait for the brain to connect, then try the talk keys again."), state: .error)
+            return
+        }
         // A denied microphone records silence: say so instead of showing Listening.
         if let problem = checkReadiness(for: .spoken) {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return
         }
-        if session == nil || status != .connected { connect() }
         session?.resumeInput()
         mic.deviceID = chosenMicrophone
         session?.beginTalk()
-        beginAudioCapture(requiresLive: false)
+        beginAudioCapture()
         do {
             try mic.start()
             listening = true
             overlay.model.set(state: .listening)
         } catch {
+            session?.cancelTalk()
             endAudioCapture()
             overlay.model.showError("Microphone unavailable")
         }

@@ -14,7 +14,7 @@ enum KeyCheckPhase: Equatable {
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"), ("oMLX", "oMLX"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -259,14 +259,22 @@ extension OnboardingView {
                         } else {
                             SecureField("Paste your \(chosen.name) key", text: $keyDraft.value)
                                 .textFieldStyle(.roundedBorder).font(.body)
-                                .onSubmit(checkAndSaveKey)
+                                .onSubmit {
+                                    if chosen.keyOptional { saveKey() } else { checkAndSaveKey() }
+                                }
                         }
                     }
-                    .obControl("\(chosen.name) API key", hint: "Checked with \(chosen.name), then saved to the login Keychain, never to a file. Return does this.")
-                    Button(keyCheck == .checking ? "Checking" : "Check and save", action: checkAndSaveKey)
+                    .obControl("\(chosen.name) API key", hint: chosen.keyOptional
+                               ? "Optional server key, saved to the login Keychain."
+                               : "Checked with \(chosen.name), then saved to the login Keychain, never to a file. Return does this.")
+                    Button(chosen.keyOptional ? "Save key" : (keyCheck == .checking ? "Checking" : "Check and save")) {
+                        if chosen.keyOptional { saveKey() } else { checkAndSaveKey() }
+                    }
                         .buttonStyle(OBSecondaryButton())
                         .disabled(!keyDraft.canSave || keyCheck == .checking)
-                        .obControl("Check and save key", hint: "Asks \(chosen.name) whether the key works (a free request, no screenshot), then saves it to the login Keychain")
+                        .obControl(chosen.keyOptional ? "Save key" : "Check and save key",
+                                   hint: chosen.keyOptional ? "Saves the optional key to the login Keychain."
+                                   : "Asks \(chosen.name) whether the key works (a free request, no screenshot), then saves it to the login Keychain")
                 }
             }
             if case .done(let verdict) = keyCheck {
@@ -289,7 +297,9 @@ extension OnboardingView {
                 Label("Could not save to Keychain. Try again.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(OB.ink)
             }
-            Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
+            Text(chosen.keyOptional
+                 ? "Optional oMLX API key. Kept as \(account) in your login Keychain."
+                 : "Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
                 .font(.callout).foregroundStyle(OB.ink2)
         }
     }
@@ -306,7 +316,9 @@ extension OnboardingView {
                         .onSubmit { state.applyBrainSettings() }  // as in Settings: a running brain picks it up
                 }
             }
-            .obControl("Model name", hint: "The model id for \(chosen.name). The default is fine.")
+            .obControl("Model name", hint: chosen.keyOptional
+                       ? "Enter the model id shown in oMLX."
+                       : "The model id for \(chosen.name). The default is fine.")
         }
     }
 

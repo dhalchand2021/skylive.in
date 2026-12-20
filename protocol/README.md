@@ -43,6 +43,11 @@ on one side and not here fails the tests.
 
 ## Rules every client keeps
 
+- A client that displays provisional push-to-talk text sends `input.audio.start`
+  with a fresh recording ID before its audio. The brain may send
+  `audio.transcript.partial` for that ID. The client discards a partial after
+  release or cancellation and ignores IDs from earlier recordings. A partial
+  is display-only. The brain transcribes the full recording on release.
 - Dry-run is the default mode: plan every event, post nothing.
 - Guide mode never acts: the client itself refuses every input-posting line
   (click, press, type, element lines) in a guide session, whatever the brain sends.

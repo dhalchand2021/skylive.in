@@ -7,6 +7,54 @@ import Testing
 /// microphone, yet its overlay showed Listening. Offline: brain events are
 /// handed to the session directly, no socket, no microphone.
 @MainActor @Suite struct HeadlessLiveTests {
+    @Test func partialTranscriptsOnlyAppearForTheCurrentRecording() {
+        let s = session(sendsMicrophone: true)
+        s.partialTranscriptsEnabled = true
+        s.beginTalk()
+        let first = s.recordingID!
+        s.handle(Envelope(type: EventType.audioTranscriptPartial, ts: 0,
+                          data: ["recording_id": .string(first), "text": .string("hello")]))
+        #expect(s.overlay?.model.bubble?.text == "hello")
+        s.endAudio()
+        #expect(s.overlay?.model.bubble == nil)
+        s.beginTalk()
+        s.handle(Envelope(type: EventType.audioTranscriptPartial, ts: 0,
+                          data: ["recording_id": .string(first), "text": .string("stale")]))
+        #expect(s.overlay?.model.bubble?.text != "stale")
+        let second = s.recordingID!
+        s.handle(Envelope(type: EventType.audioTranscriptPartial, ts: 0,
+                          data: ["recording_id": .string(second), "text": .string("new")]))
+        #expect(s.overlay?.model.bubble?.text == "new")
+        s.endAudio()
+        #expect(s.overlay?.model.bubble == nil)
+        s.handle(Envelope(type: EventType.audioTranscriptPartial, ts: 0,
+                          data: ["recording_id": .string(second), "text": .string("late")]))
+        #expect(s.overlay?.model.bubble?.text != "late")
+    }
+
+    @Test func clearingAPartialPreservesANewerReply() {
+        let s = session(sendsMicrophone: true)
+        s.partialTranscriptsEnabled = true
+        s.beginTalk()
+        let id = s.recordingID!
+        s.handle(Envelope(type: EventType.audioTranscriptPartial, ts: 0,
+                          data: ["recording_id": .string(id), "text": .string("partial")]))
+        s.overlay?.model.say("reply")
+        s.cancelTalk()
+        #expect(s.overlay?.model.bubble?.text == "reply")
+    }
+
+    @Test func audioStartIsSentOnlyForFluidVoice() {
+        let s = session(sendsMicrophone: true)
+        var events: [String] = []
+        s.connection.sentTap = { events.append($0.type) }
+        s.beginTalk()
+        #expect(!events.contains(EventType.inputAudioStart))
+        s.endAudio()
+        s.partialTranscriptsEnabled = true
+        s.beginTalk()
+        #expect(events.contains(EventType.inputAudioStart))
+    }
     func session(sendsMicrophone: Bool) -> ClientSession {
         var cfg = SessionConfig()
         cfg.sendsMicrophone = sendsMicrophone

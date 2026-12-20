@@ -1,6 +1,6 @@
 import Foundation
 import FreefallClient
-import FreefallCore
+@testable import FreefallCore
 import Testing
 @testable import FreefallApp
 
@@ -91,6 +91,125 @@ private func watchState(_ mic: FakeMic) -> AppState {
 }
 
 // MARK: - Push to talk
+@MainActor @Test func replacingSessionCancelsHeldTalkAndDropsLateAudio() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let old = state.session!
+    state.ensureBrain = { _, _ in }
+    state.startListening()
+    let late = mic.onChunk!
+    let events = old.connection.sentEvents
+    state.connect()
+    let replacement = ClientSession(config: SessionConfig())
+    state.session = replacement
+    late(Data([0, 0]))
+    #expect(!state.listening && mic.stops == 1)
+    #expect(old.connection.sentEvents == events)
+    #expect(replacement.connection.sentFrames == 0)
+}
+
+@MainActor @Test func liveAudioWaitsForReplacementSessionHandshake() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.ensureBrain = { _, _ in }
+    state.setLive(true)
+    #expect(state.live)
+    state.connect()
+    let replacement = ClientSession(config: SessionConfig())
+    state.session = replacement
+    state.wire(replacement)
+    mic.emit()
+    #expect(replacement.connection.sentFrames == 0)
+    replacement.events.connected(SessionCreated(session: "replacement", provider: nil,
+                                                 decider: nil, stt: nil, voice_local: false))
+    mic.emit()
+    #expect(state.live && replacement.connection.sentFrames == 1)
+    state.endLive(notify: false)
+}
+
+@MainActor @Test func disconnectCancelsHeldTalkWithoutEndingAudio() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let old = state.session!
+    state.wire(old)
+    state.startListening()
+    let late = mic.onChunk!
+    let events = old.connection.sentEvents
+    state.status = .connecting
+    old.events.disconnected("lost")
+    late(Data([0, 0]))
+    #expect(!state.listening && mic.stops == 1)
+    #expect(old.connection.sentEvents == events)
+    #expect(old.connection.sentFrames == 0)
+}
+
+@MainActor @Test func remoteBrainCannotReceiveFluidVoiceAudio() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.brainURL = "ws://remote.example:8765/v1/session"
+    #expect(state.recipients(includeLive: false).contains("the brain at remote.example"))
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+    state.speechModel = "fluidvoice"
+    state.startListening()
+    #expect(mic.starts == 0)
+    #expect(!state.listening)
+    #expect(state.answer?.contains("FluidVoice") == true)
+
+    state.speechModel = ""
+    var config = SessionConfig()
+    config.brainURL = URL(string: state.brainURL)!
+    let remoteSession = ClientSession(config: config)
+    state.session = remoteSession
+    state.wire(remoteSession)
+    remoteSession.events.connected(SessionCreated(session: "remote", provider: "fake:demo",
+                                                   decider: "local", stt: "fluidvoice", voice_local: true))
+    state.startListening()
+    #expect(mic.starts == 0)
+    #expect(!state.voiceStaysLocal)
+    #expect(state.brainReportsSTT == "fluidvoice")
+}
+
+@MainActor @Test func localBrainCanReceiveFluidVoiceAudio() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.speechModel = "fluidvoice"
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+    state.session = ClientSession(config: SessionConfig())
+    state.status = .connected
+    state.startListening()
+    #expect(mic.starts == 1)
+    #expect(state.listening)
+    state.stopListening()
+}
+
+@MainActor @Test func remoteBrainMustConnectBeforeOpeningMicrophone() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.brainURL = "ws://remote.example:8765/v1/session"
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+    state.status = .connecting
+    state.startListening()
+    #expect(mic.starts == 0)
+    #expect(!state.listening)
+    state.setLive(true)
+    #expect(mic.starts == 0)
+    #expect(!state.live)
+}
+@MainActor @Test func localBrainMustConnectBeforePushToTalk() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.status = .connecting
+    var attempts = 0
+    state.ensureBrain = { _, _ in attempts += 1 }
+    state.startListening()
+    #expect(mic.starts == 0 && !state.listening)
+    #expect(attempts == 0)
+    #expect(state.overlay.model.labelText == "Connect before using voice")
+    state.status = .connected
+    state.startListening()
+    #expect(mic.starts == 1 && state.listening)
+    state.stopListening()
+}
 
 @MainActor @Test func pushToTalkWarnsWhenNoPCMArrivesAndClearsOnRecovery() {
     let mic = FakeMic()

@@ -120,8 +120,9 @@ struct SpeechRecognitionSection: View {
 
     var body: some View {
         Section(header: FormHeader("Speech recognition")) {
-            Picker("Understand speech with", selection: $state.speechModel) {
-                Text("Cloud").tag("")
+            Picker("Transcription", selection: $state.speechModel) {
+                Text(state.voiceLocal ? "Whisper server (on this Mac)" : "Cloud").tag("")
+                Text("FluidVoice (on this Mac)").tag("fluidvoice")
                 ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
                     Text($0.name + " (on this Mac)").tag($0.id)
                 }
@@ -174,8 +175,12 @@ struct SpeechRecognitionSection: View {
     }
 
     var note: String {
-        state.speechModel.isEmpty
-            ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
-            : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
+        if state.speechModel == "fluidvoice" {
+            return "Enable Local API in FluidVoice. Use the talk shortcut to transcribe."
+        }
+        if state.voiceKeptLocal {
+            return "Audio stays on this Mac. Live mode is off."
+        }
+        return "Audio goes to a cloud service. Download a model below to transcribe locally."
     }
 }

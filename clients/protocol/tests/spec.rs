@@ -164,6 +164,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<SessionCreate>(&s, "SessionCreate");
     check::<Display>(&s, "Display");
     check::<InputTextAppend>(&s, "InputTextAppend");
+    check::<AudioStart>(&s, "AudioStart");
     check::<Empty>(&s, "Empty");
     check::<CommandResults>(&s, "CommandResults");
     check::<CommandResult>(&s, "CommandResult");
@@ -192,6 +193,7 @@ fn brain_payloads_round_trip_with_every_field() {
     check::<InkDraw>(&s, "InkDraw");
     check::<LiveState>(&s, "LiveState");
     check::<LiveTranscript>(&s, "LiveTranscript");
+    check::<AudioTranscriptPartial>(&s, "AudioTranscriptPartial");
     check::<LiveActivity>(&s, "LiveActivity");
 }
 

@@ -10,7 +10,13 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public var onOpen: (() -> Void)?
     public var onClose: ((String) -> Void)?
     var task: URLSessionWebSocketTask?
-    lazy var session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+    lazy var session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        // The brain is a loopback service. Never route its WebSocket through
+        // a system or environment proxy.
+        configuration.connectionProxyDictionary = [:]
+        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    }()
     public private(set) var isOpen = false
     public private(set) var sentFrames = 0
     public private(set) var sentEvents = 0

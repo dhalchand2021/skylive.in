@@ -13,6 +13,7 @@ from contextlib import AsyncExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
 from io import BytesIO
 
+import httpx
 from PIL import Image
 
 from .. import draw, instant
@@ -20,7 +21,7 @@ from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
-from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
+from ..audio.stt import AudioTooLong, FLUIDVOICE_VENDOR, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
@@ -255,6 +256,7 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+FLUIDVOICE_PREVIEW_TIMEOUT_S = 4.0
 
 
 class Session:
@@ -314,6 +316,9 @@ class Session:
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
+        self.recording_id = None
+        self.partial_task = None
+        self.partial_bytes = 0
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
@@ -538,13 +543,16 @@ class Session:
             if self.audio_overflow:
                 return  # past the cap: dropped until input.audio.end, which says so
             if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
-                # Not an invalid event: the user just talked long. Nothing of
-                # this recording is transcribed or sent anywhere.
+                # Not an invalid event: the user just talked long. Discard the
+                # recording and cancel any provisional transcription.
                 self.drop_audio()
                 self.audio_overflow = True
                 return
             self.audio.extend(payload)
-            self.feed_early(payload)
+            if split_spec(self.cfg.stt)[0] == FLUIDVOICE_VENDOR:
+                self.feed_partial()
+            else:
+                self.feed_early(payload)
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
@@ -605,9 +613,46 @@ class Session:
     def drop_audio(self):
         """Discard the push to talk recording so far, and its early transcription."""
         self.audio.clear()
+        self.cancel_partial()
         if self.early is not None:
             self.early.cancel()
             self.early = None
+    def cancel_partial(self):
+        self.recording_id = None
+        self.partial_bytes = 0
+        if self.partial_task is not None:
+            self.partial_task.cancel()
+            self.partial_task = None
+    def feed_partial(self):
+        # Upload at most one snapshot at a time, roughly one second apart.
+        if self.recording_id is None or not early_enabled(self.cfg) or len(self.audio) - self.partial_bytes < 24000 * 2:
+            return
+        if self.transcription is not None and not self.transcription.done():
+            return
+        if self.partial_task is not None:
+            if not self.partial_task.done() or self.partial_task.result() is False:
+                return
+        pcm = bytes(self.audio)
+        self.partial_bytes = len(pcm)
+        if not heard_speech(pcm, 24000):
+            return
+        recording_id = self.recording_id
+        async def preview():
+            try:
+                async with asyncio.timeout(FLUIDVOICE_PREVIEW_TIMEOUT_S):
+                    text = clean_transcript(await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000))
+                if text and self.recording_id == recording_id:
+                    await self.emit("audio.transcript.partial", recording_id=recording_id, text=text)
+            except TimeoutError:
+                return False
+            except LocalSpeechError as exc:
+                if isinstance(exc.__cause__, httpx.TimeoutException):
+                    return False
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass  # Final transcription reports failures on release.
+        self.partial_task = asyncio.create_task(preview())
 
     def feed_early(self, payload):
         if self.early is None:
@@ -647,9 +692,13 @@ class Session:
         tags dropped, a stop word stops, anything else is the user's task)."""
         await self.listen(b"", transcript=text)
 
-    async def listen(self, pcm, early=None, transcript: str | None = None):
+    async def listen(self, pcm, early=None, transcript: str | None = None, partial=None):
         try:
             failure = None
+            if partial is not None:
+                # FluidVoice may keep working after an HTTP client cancels.
+                # Wait for the preview before submitting the full recording.
+                await partial
             text = transcript
             if text is None and early is not None:
                 # Started in the pause before release; None when they spoke
@@ -724,7 +773,8 @@ class Session:
         (`speech_fallback`, Apple's on-device speech on macOS)."""
         self.last_error = detail
         log(f"push to talk: {short} {redact(detail)}" if detail != short else f"push to talk: {short}")
-        await self.emit("error", code="audio", message=short, **({"speech_fallback": True} if fallback else {}))
+        app_fallback = fallback and split_spec(self.cfg.stt)[0] != FLUIDVOICE_VENDOR
+        await self.emit("error", code="audio", message=short, **({"speech_fallback": True} if app_fallback else {}))
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
@@ -735,6 +785,13 @@ class Session:
         if not isinstance(d, dict):
             raise ValueError("invalid event data")
         match event["type"]:
+            case "input.audio.start":
+                recording_id = d.get("recording_id")
+                if not isinstance(recording_id, str) or not 1 <= len(recording_id) <= 128:
+                    raise ValueError("invalid recording_id")
+                self.drop_audio()
+                self.audio_overflow = False
+                self.recording_id = recording_id
             case "media.frame.meta":
                 if type(d["seq"]) is not int or (
                     "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
@@ -765,13 +822,20 @@ class Session:
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
             case "input.audio.end":
+                self.recording_id = None
+                self.partial_bytes = 0
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.drop_audio()
+                    outcome = (
+                        "The recording was discarded."
+                        if split_spec(self.cfg.stt)[0] == FLUIDVOICE_VENDOR
+                        else "Nothing was sent."
+                    )
                     await self.audio_error(
                         f"Over {MAX_TALK_S} s. Say it in parts.",
                         f"That push to talk ran past {MAX_TALK_S} s, the most Freefall transcribes at a "
-                        "time. Nothing was sent. Say it in shorter parts, or type it.",
+                        f"time. {outcome} Say it in shorter parts, or type it.",
                     )
                     return
                 # Both are ordinary at the talk keys, not protocol errors: a
@@ -782,13 +846,15 @@ class Session:
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
                     return
                 if not self.audio:
+                    self.cancel_partial()
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                partial, self.partial_task = self.partial_task, None
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, partial=partial))
                 self.audio.clear()
             case "input.text.append":
                 replay = d.get("replay", False)
