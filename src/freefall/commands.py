@@ -337,8 +337,10 @@ def _element_line(verb, verb_raw, verb_word, rest, raw, index, elements, element
         kind = "el_type"
     if elements is None:
         if elements_only:
-            return bad("no element table this turn, and coordinates are refused in this mode; "
-                       "say with say that no control is available")
+            return bad(
+                "no element table this turn, and coordinates are refused in this mode; "
+                "say with say that no control is available"
+            )
         return bad("no element table this turn; use coordinates")
     el = elements.get(n)
     if not isinstance(el, dict):
@@ -358,8 +360,13 @@ def _element_line(verb, verb_raw, verb_word, rest, raw, index, elements, element
 
 
 def parse_line(
-    line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None,
-    elements_only: bool = False
+    line: str,
+    *,
+    width: int | None = None,
+    height: int | None = None,
+    index: int = 0,
+    elements=None,
+    elements_only: bool = False,
 ) -> Parsed | None:
     """Parse one line. Returns None for blank lines and prose.
 
@@ -680,13 +687,25 @@ class LineParser:
             line = rest
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
-            p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements,
-                           elements_only=self.elements_only)
+            p = parse_line(
+                line,
+                width=GRID + 1,
+                height=GRID + 1,
+                index=self.count,
+                elements=self.elements,
+                elements_only=self.elements_only,
+            )
             if isinstance(p, Command):
                 p = grid_to_frame(p, self.width, self.height)
         else:
-            p = parse_line(line, width=self.width, height=self.height, index=self.count, elements=self.elements,
-                           elements_only=self.elements_only)
+            p = parse_line(
+                line,
+                width=self.width,
+                height=self.height,
+                index=self.count,
+                elements=self.elements,
+                elements_only=self.elements_only,
+            )
         if p is None:
             if stripped:
                 self.prose.append(stripped)
