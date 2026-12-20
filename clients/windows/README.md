@@ -74,8 +74,10 @@ menu-bar popover:
   connection uses a fresh nonce and mutual HMAC owner proofs before any
   screen, audio or commands; the owner token stays in the child environment
   and private helper pipes, never arguments or WebSocket messages.
-- **Disclosure.** Before the first frame goes to a provider, the app says
-  what is sent and to whom, and asks once per provider.
+- **Disclosure.** Before the first request, the app lists who receives
+  screen, text and audio data and asks you to accept those recipients. For
+  a first voice request, accept the prompt and hold the talk shortcut again
+  if you released it to respond.
 
 - **Which app.** "Private mode" names one app (as `--private`): only its
   windows are captured and read. Without one, Background works in the app

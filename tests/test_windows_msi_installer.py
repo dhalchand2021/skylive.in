@@ -330,7 +330,7 @@ def test_ci_and_release_install_check_and_remove_the_msi():
         'Join-Path $env:ProgramData "Microsoft\\Windows\\Start Menu\\Programs"',
         '"Freefall" = "freefall.cmd"',
         '"Freefall App" = "bin\\freefall-app.exe"',
-        'Join-Path $InstallDir $Shortcuts[$Name]',
+        "Join-Path $InstallDir $Shortcuts[$Name]",
         "/qn",
         "/l*v",
         "-notin @(0, 3010, 1641)",
