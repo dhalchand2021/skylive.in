@@ -1515,6 +1515,10 @@ const ZH: &[(&str, &str)] = &[
         "Configure it in Settings > Models, or pick another model.",
         "请在“设置 > 模型”中完成配置，或选择其他模型。",
     ),
+    (
+        "Set an API URL to see where data goes",
+        "请先填写接口地址，以查看数据去向",
+    ),
 ];
 
 #[cfg(test)]
@@ -1673,8 +1677,19 @@ mod tests {
         assert_eq!(z("Model name"), "模型名称");
         assert_eq!(z("Password / API key"), "密钥 / 密码");
         assert_eq!(
-            z("Data goes to the custom server at 10.0.0.5"),
-            "数据发送给位于 10.0.0.5 的自定义服务器"
+            z("Set an API URL to see where data goes"),
+            "请先填写接口地址，以查看数据去向"
         );
+        assert_eq!(
+            z("Data goes to the custom server at 10.0.0.5:8080"),
+            "数据发送给位于 10.0.0.5:8080 的自定义服务器"
+        );
+        assert_eq!(
+            z(
+                "Custom model needs an API URL and model name before it can work. Configure it in Settings > Models, or pick another model."
+            ),
+            "自定义私有模型需要先填写接口地址和模型名称才能工作。请在“设置 > 模型”中完成配置，或选择其他模型。"
+        );
+        assert_eq!(z("Use Custom"), "使用 自定义模型");
     }
 }

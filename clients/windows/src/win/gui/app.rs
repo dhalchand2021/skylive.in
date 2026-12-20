@@ -887,7 +887,17 @@ impl App {
     fn click(&mut self, hit: Hit) {
         match hit {
             Hit::Settings => self.open_page(PageKind::Settings),
-            Hit::Retry => self.retry_brain(),
+            Hit::Retry => {
+                if crate::ui::brain::is_custom_provider(&self.settings.provider)
+                    && let Some(idx) = self
+                        .pages
+                        .iter()
+                        .position(|p| p.kind == PageKind::Settings && p.settings.tab == 2)
+                {
+                    let _ = self.flush_custom_model_fields(idx);
+                }
+                self.retry_brain();
+            }
             Hit::UseOffer => match self.model.offer.as_ref().and_then(|o| o.provider) {
                 Some(name) => self.choose_provider(name),
                 None => self.open_models(),
@@ -1636,7 +1646,15 @@ impl App {
                     pg.history = history::View::default();
                 }
             }
-            Hit::Retry => self.retry_brain(),
+            Hit::Retry => {
+                if self.pages[i].kind == PageKind::Settings
+                    && self.pages[i].settings.tab == 2
+                    && crate::ui::brain::is_custom_provider(&self.settings.provider)
+                {
+                    let _ = self.flush_custom_model_fields(i);
+                }
+                self.retry_brain();
+            }
             other => {
                 let _ = self.settings_click(i, other);
             }

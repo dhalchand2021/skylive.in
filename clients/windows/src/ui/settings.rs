@@ -368,6 +368,23 @@ impl Form<'_> {
         self.y += h;
     }
 
+    fn error_row(&mut self, text: &str) {
+        let lw = (self.w - 24.0).max(120.0);
+        let nh = self.ms.height(text, Font::CALLOUT, lw).ceil();
+        let h = (nh + 16.0).max(32.0);
+        let r = Rect::new(self.x, self.y, self.w, h);
+        self.s.ops.push(Op::Text {
+            rect: Rect::new(self.x + 12.0, self.y + 8.0, lw, nh),
+            text: text.to_string(),
+            font: Font::CALLOUT,
+            color: self.p.cutaway,
+            align: Align::Leading,
+            wrap: true,
+        });
+        self.rows.push(r);
+        self.y += h;
+    }
+
     fn note(&mut self, text: &str) {
         let h = self.ms.height(text, Font::CALLOUT, self.w - 8.0).ceil();
         self.s.wrapped(
@@ -906,8 +923,8 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     } else {
                         "Not configured"
                     };
-                    let short_label: String = if raw_label.chars().count() > 24 {
-                        format!("{}\u{2026}", raw_label.chars().take(23).collect::<String>())
+                    let short_label: String = if raw_label.chars().count() > 14 {
+                        format!("{}\u{2026}", raw_label.chars().take(13).collect::<String>())
                     } else {
                         raw_label.to_string()
                     };
@@ -926,7 +943,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                             },
                             Ctl::Popup {
                                 text: brain::provider(&settings.provider).name,
-                                w: 140.0,
+                                w: 130.0,
                                 mono: false,
                                 hit: Hit::PickProvider,
                             },
@@ -984,6 +1001,14 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                             value: url_val,
                         }]),
                     );
+                    if let Some(err) = v.custom_url_error.as_deref() {
+                        f.error_row(err);
+                    }
+                    f.row(
+                        "Allow HTTP (unencrypted)",
+                        Some("Allow http:// for private or LAN servers. Leave off to require https://."),
+                        Trailing::Switch(settings.custom_allow_http, Some(Setting::CustomAllowHttp)),
+                    );
                     f.row(
                         "Model alias",
                         Some("Display name shown in Freefall (optional)."),
@@ -1007,11 +1032,6 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                             placeholder: "Model ID (required)",
                             value: model_val,
                         }]),
-                    );
-                    f.row(
-                        "Allow HTTP (unencrypted)",
-                        Some("Allow http:// for private or LAN servers. Leave off to require https://."),
-                        Trailing::Switch(settings.custom_allow_http, Some(Setting::CustomAllowHttp)),
                     );
                     if custom_key_saved && !v.custom_key_draft.replacing {
                         f.row(
@@ -1063,11 +1083,6 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         f.row("Could not save to Credential Manager. Try again.", None, Trailing::None);
                     }
                 });
-                if let Some(err) = v.custom_url_error.as_deref() {
-                    f.y -= 8.0;
-                    f.error_note(err);
-                    f.y += 12.0;
-                }
             }
             if let Some(note) = facts.brain_note {
                 f.y -= 8.0;
@@ -1706,5 +1721,24 @@ mod tests {
                 .any(|i| i.id == FieldId::CustomModelKey && i.secret && i.value == "sk-custom-test")
         );
         assert!(s3.texts().contains(&brain::CUSTOM_URL_TLS_RULE));
+
+        // Long aliases truncate cleanly in the compact Provider and model status pill.
+        let long_alias = Settings {
+            custom_model_alias: "Very Long Private Enterprise Model Alias".into(),
+            ..settings
+        };
+        let s4 = layout(
+            &long_alias,
+            &m,
+            &facts(),
+            &View {
+                tab: 2,
+                scroll: 0.0,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        assert!(s4.texts().contains(&"Very Long Pri\u{2026}"));
     }
 }

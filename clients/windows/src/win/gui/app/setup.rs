@@ -61,8 +61,32 @@ pub(super) struct SetupState {
     pub hover: Option<Hit>,
 }
 
-/// A finished key check: provider, the key that was checked, the verdict.
-pub(super) type KeyChecked = (String, String, Verdict);
+/// A finished key check: provider, the key that was checked, optional custom base URL, and verdict.
+pub(super) type KeyChecked = (String, String, Option<String>, Verdict);
+
+fn custom_drafts_mut(
+    pg: &mut Page,
+) -> (
+    &mut Option<String>,
+    &mut Option<String>,
+    &mut Option<String>,
+    &mut Option<String>,
+) {
+    match pg.kind {
+        PageKind::Onboarding => (
+            &mut pg.setup.custom_url_draft,
+            &mut pg.setup.custom_alias_draft,
+            &mut pg.setup.custom_model_draft,
+            &mut pg.setup.custom_url_error,
+        ),
+        _ => (
+            &mut pg.settings.custom_url_draft,
+            &mut pg.settings.custom_alias_draft,
+            &mut pg.settings.custom_model_draft,
+            &mut pg.settings.custom_url_error,
+        ),
+    }
+}
 
 fn zero_string(s: &mut String) {
     // SAFETY: volatile zeroing of our own UTF-8 buffer before clearing.
@@ -199,9 +223,12 @@ impl App {
         for pg in self.pages.iter_mut() {
             pg.setup.draft.clear();
             pg.setup.check = Phase::Idle;
-            pg.setup.custom_url_error = None;
             pg.settings.custom_key_draft.clear();
-            pg.settings.custom_url_error = None;
+            let (url_d, alias_d, model_d, err) = custom_drafts_mut(pg);
+            *url_d = None;
+            *alias_d = None;
+            *model_d = None;
+            *err = None;
         }
         self.brain_settings_changed();
     }
@@ -263,9 +290,17 @@ impl App {
         // A new model or key deserves a new try.
         self.brain_failed = false;
         self.brain_why = None;
+        self.model.brain_note = None;
         let running = self.brain.is_some();
         match brain::settings_change(running, self.model.status == Status::Connected) {
-            brain::SettingsChange::Nothing => {}
+            brain::SettingsChange::Nothing => {
+                if self.settings.start_brain
+                    && self.model.status == Status::Unreachable
+                    && (!brain::is_custom_provider(&self.settings.provider) || self.settings.custom_model_ready())
+                {
+                    self.check_brain();
+                }
+            }
             brain::SettingsChange::Reconnect => self.check_brain(),
             brain::SettingsChange::Restart => {
                 if self.brain_fingerprint != Some(self.wanted_fingerprint()) {
@@ -330,6 +365,10 @@ impl App {
     /// there is nothing to start (a remote brain URL, no brain installed).
     pub(super) fn start_brain(&mut self) -> bool {
         if self.brain.is_some() || self.brain_failed {
+            return false;
+        }
+        if brain::is_custom_provider(&self.settings.provider) && !self.settings.custom_model_ready() {
+            self.model.brain_note = Some("Custom model needs an API URL and model name before it can work.".into());
             return false;
         }
         let Some((host, port)) = brain::local_endpoint(&self.settings.brain) else {
@@ -571,11 +610,12 @@ impl App {
             let config = system::brain_config_text();
             let env = |k: &str| std::env::var(k).ok();
             let base = custom_base
+                .clone()
                 .or_else(|| keycheck::vendor(&provider).and_then(|v| disclosure::base_url(v, &env, config.as_deref())));
             let cleartext =
                 custom_allow_http || std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
             let verdict = keycheck::check(&provider, &key, base.as_deref(), cleartext, net::status);
-            let _ = sender.send((provider, key, verdict));
+            let _ = sender.send((provider, key, custom_base, verdict));
             // SAFETY: wakes the UI thread; the window outlives the check.
             unsafe {
                 let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
@@ -583,12 +623,20 @@ impl App {
         });
     }
 
-    pub(super) fn key_checked(&mut self, (provider, key, verdict): KeyChecked) {
+    pub(super) fn key_checked(&mut self, (provider, mut key, checked_base, verdict): KeyChecked) {
         let Some(i) = self.pages.iter().position(|p| p.kind == PageKind::Onboarding) else {
+            zero_string(&mut key);
             return;
         };
+        let current_custom_base = (brain::is_custom_provider(&provider)
+            && !self.settings.custom_model_url.trim().is_empty())
+        .then(|| self.settings.effective_custom_url());
         let st = &self.pages[i].setup;
-        if self.settings.provider != provider || st.draft.value.trim() != key {
+        let stale = self.settings.provider != provider
+            || st.draft.value.trim() != key
+            || (brain::is_custom_provider(&provider) && current_custom_base != checked_base);
+        zero_string(&mut key);
+        if stale {
             return; // changed meanwhile
         }
         self.pages[i].setup.check = Phase::Done(verdict);
@@ -608,6 +656,9 @@ impl App {
     }
 
     pub(super) fn save_settings_key(&mut self, i: usize) {
+        if brain::is_custom_provider(&self.settings.provider) {
+            let _ = self.flush_custom_model_fields(i);
+        }
         let accounts = brain::key_accounts();
         let account = accounts[self.pages[i].settings.key_account.min(accounts.len() - 1)];
         if self.pages[i].settings.draft.save(|v| keys::save(account, v)) {
@@ -741,16 +792,9 @@ impl App {
         match brain::validate_custom_model_url(text, allow_http) {
             Ok(clean) => {
                 if let Some(pg) = self.pages.get_mut(i) {
-                    match pg.kind {
-                        PageKind::Onboarding => {
-                            pg.setup.custom_url_error = None;
-                            pg.setup.custom_url_draft = None;
-                        }
-                        _ => {
-                            pg.settings.custom_url_error = None;
-                            pg.settings.custom_url_draft = None;
-                        }
-                    }
+                    let (url_d, _, _, err) = custom_drafts_mut(pg);
+                    *err = None;
+                    *url_d = None;
                 }
                 if clean != self.settings.custom_model_url {
                     self.settings.custom_model_url = clean;
@@ -760,16 +804,9 @@ impl App {
             }
             Err(msg) => {
                 if let Some(pg) = self.pages.get_mut(i) {
-                    match pg.kind {
-                        PageKind::Onboarding => {
-                            pg.setup.custom_url_draft = Some(text.to_string());
-                            pg.setup.custom_url_error = Some(msg.to_string());
-                        }
-                        _ => {
-                            pg.settings.custom_url_draft = Some(text.to_string());
-                            pg.settings.custom_url_error = Some(msg.to_string());
-                        }
-                    }
+                    let (url_d, _, _, err) = custom_drafts_mut(pg);
+                    *url_d = Some(text.to_string());
+                    *err = Some(msg.to_string());
                 }
             }
         }
@@ -778,10 +815,8 @@ impl App {
 
     fn apply_custom_model_alias(&mut self, i: usize, text: &str) -> bool {
         if let Some(pg) = self.pages.get_mut(i) {
-            match pg.kind {
-                PageKind::Onboarding => pg.setup.custom_alias_draft = None,
-                _ => pg.settings.custom_alias_draft = None,
-            }
+            let (_, alias_d, _, _) = custom_drafts_mut(pg);
+            *alias_d = None;
         }
         let clean = brain::sanitize_custom_alias(text);
         if clean != self.settings.custom_model_alias {
@@ -794,10 +829,8 @@ impl App {
 
     fn apply_custom_model_name(&mut self, i: usize, text: &str) -> bool {
         if let Some(pg) = self.pages.get_mut(i) {
-            match pg.kind {
-                PageKind::Onboarding => pg.setup.custom_model_draft = None,
-                _ => pg.settings.custom_model_draft = None,
-            }
+            let (_, _, model_d, _) = custom_drafts_mut(pg);
+            *model_d = None;
         }
         let clean = brain::sanitize_custom_model_name(text);
         let mut changed = false;
@@ -1887,7 +1920,9 @@ impl App {
                 self.settings.custom_allow_http = !self.settings.custom_allow_http;
                 if self.settings.custom_allow_http {
                     for idx in 0..self.pages.len() {
-                        if matches!(self.pages[idx].kind, PageKind::Settings | PageKind::Onboarding) {
+                        if self.pages[idx].kind == PageKind::Onboarding
+                            || (self.pages[idx].kind == PageKind::Settings && self.pages[idx].settings.tab == 2)
+                        {
                             let _ = self.flush_custom_model_fields(idx);
                         }
                     }
@@ -1896,16 +1931,10 @@ impl App {
                     if !env_cleartext && brain::is_remote_http_url(&self.settings.custom_model_url) {
                         let prev = std::mem::take(&mut self.settings.custom_model_url);
                         for pg in self.pages.iter_mut() {
-                            match pg.kind {
-                                PageKind::Onboarding => {
-                                    pg.setup.custom_url_draft = Some(prev.clone());
-                                    pg.setup.custom_url_error = Some(brain::CUSTOM_URL_TLS_RULE.to_string());
-                                }
-                                PageKind::Settings => {
-                                    pg.settings.custom_url_draft = Some(prev.clone());
-                                    pg.settings.custom_url_error = Some(brain::CUSTOM_URL_TLS_RULE.to_string());
-                                }
-                                PageKind::History => {}
+                            if pg.kind != PageKind::History {
+                                let (url_d, _, _, err) = custom_drafts_mut(pg);
+                                *url_d = Some(prev.clone());
+                                *err = Some(brain::CUSTOM_URL_TLS_RULE.to_string());
                             }
                         }
                     }

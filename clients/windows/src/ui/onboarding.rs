@@ -438,8 +438,14 @@ impl Setup<'_> {
             brain::provider(provider).default_model
         };
         let (custom_url, custom_alias) = if brain::is_custom_provider(provider) {
+            let valid_url = self.custom_url_error.is_none()
+                && brain::validate_custom_model_url(self.custom_model_url, self.custom_allow_http)
+                    .is_ok_and(|u| !u.is_empty());
+            if !valid_url {
+                return "Set an API URL to see where data goes".into();
+            }
             (
-                (!self.custom_model_url.trim().is_empty()).then_some(self.custom_model_url),
+                Some(self.custom_model_url),
                 (!self.custom_model_alias.trim().is_empty()).then_some(self.custom_model_alias),
             )
         } else {
@@ -1341,6 +1347,15 @@ fn custom_model_block(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
         pen.s.glyph(Glyph::Warning, x + 6.5, y + 8.0, 12.0, o.accent_text);
         y = pen.para(x + 20.0, y, w - 20.0, err, CALLOUT, o.accent_text) + 8.0;
     }
+    y = pen.switch(
+        x,
+        y,
+        w,
+        "Allow HTTP (unencrypted)",
+        Some("For private or LAN servers without HTTPS."),
+        u.custom_allow_http,
+        Setting::CustomAllowHttp,
+    ) + 12.0;
     let col_gap = 12.0;
     let col_w = (w - col_gap) / 2.0;
     pen.s.text(
@@ -1375,15 +1390,6 @@ fn custom_model_block(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
         u.model,
     );
     y += 38.0;
-    y = pen.switch(
-        x,
-        y,
-        w,
-        "Allow HTTP (unencrypted)",
-        Some("For private or LAN servers without HTTPS."),
-        u.custom_allow_http,
-        Setting::CustomAllowHttp,
-    ) + 12.0;
     pen.s.text(
         Rect::new(x, y, w, 16.0),
         "Password / API key",
@@ -2603,7 +2609,7 @@ mod tests {
         assert!(t.contains(&"Model name"));
         assert!(t.contains(&"Allow HTTP (unencrypted)"));
         assert!(t.contains(&"Password / API key"));
-        assert!(t.contains(&"Data goes to Lab Qwen (10.0.0.5)"));
+        assert!(t.contains(&"Data goes to Lab Qwen (10.0.0.5:8080)"));
         assert!(
             s.inputs
                 .iter()
@@ -2621,6 +2627,16 @@ mod tests {
         );
         assert!(s.inputs.iter().any(|i| i.id == FieldId::Key && i.secret));
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::CustomAllowHttp)));
+
+        // Blank or invalid Custom URL must not claim "Data stays on this PC".
+        let mut u_empty = setup(&f1, brain::CUSTOM_PROVIDER, &draft, &demo, &none);
+        u_empty.height = 1000.0;
+        assert_eq!(
+            u_empty.data_line(brain::CUSTOM_PROVIDER),
+            "Set an API URL to see where data goes"
+        );
+        let (s_empty, _) = layout(&u_empty, Ob::new(Appearance::Light), &Estimate);
+        assert!(s_empty.texts().contains(&"Set an API URL to see where data goes"));
 
         // When Custom key is saved, Remove button is offered alongside Replace.
         let saved = |a: &str| a == brain::CUSTOM_MODEL_KEY_ACCOUNT;

@@ -411,12 +411,10 @@ impl Settings {
         self.custom_model_name = super::brain::sanitize_custom_model_name(&self.custom_model_name);
         if super::brain::is_custom_provider(&self.provider) {
             let clean_model = super::brain::sanitize_custom_model_name(&self.model);
-            if self.custom_model_name.is_empty() && !clean_model.is_empty() {
-                self.custom_model_name = clean_model.clone();
-                self.model = clean_model;
-            } else if clean_model.is_empty() && !self.custom_model_name.is_empty() {
+            if clean_model.is_empty() && !self.custom_model_name.is_empty() {
                 self.model = self.custom_model_name.clone();
             } else {
+                self.custom_model_name = clean_model.clone();
                 self.model = clean_model;
             }
         }
@@ -802,5 +800,18 @@ mod tests {
         assert_eq!(allowed.effective_custom_url(), "http://10.0.0.5:8080/v1");
         assert_eq!(allowed.model, "private-qwen");
         assert!(allowed.custom_model_ready());
+
+        // Manually editing `model` in settings.json stays synced with `custom_model_name`.
+        let edited = Settings {
+            provider: super::super::brain::CUSTOM_PROVIDER.into(),
+            model: "updated-model".into(),
+            custom_model_name: "stale-model".into(),
+            custom_model_url: "https://llm.example.com/v1".into(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(edited.model, "updated-model");
+        assert_eq!(edited.custom_model_name, "updated-model");
+        assert_eq!(edited.effective_custom_model(), "updated-model");
     }
 }

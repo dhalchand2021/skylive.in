@@ -90,20 +90,58 @@ pub fn local_server(base_url: Option<&str>) -> Option<String> {
     }
 }
 
+/// The host (and explicit non-default port) of an http(s) URL, without credentials or path.
+pub fn url_host_port(url: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        let (h, tail) = inner.split_once(']')?;
+        let p = tail.strip_prefix(':');
+        (h, p)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        Some(443u16)
+    } else if scheme.eq_ignore_ascii_case("http") {
+        Some(80u16)
+    } else {
+        None
+    };
+    let parsed_port = port.and_then(|p| p.parse::<u16>().ok()).filter(|&n| n > 0);
+    let host_disp = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    match parsed_port {
+        Some(p) if Some(p) != default_port => Some(format!("{host_disp}:{p}")),
+        _ => Some(host_disp),
+    }
+}
+
 /// The Custom private model's server when it is not on this PC.
+/// Includes non-default ports so changing services on a shared host triggers fresh consent.
 pub fn custom_server(base_url: Option<&str>, alias: Option<&str>) -> Option<String> {
     let raw = base_url?.trim();
     if raw.is_empty() {
         return None;
     }
     let alias = alias.map(str::trim).filter(|a| !a.is_empty());
-    match url_host(raw) {
-        None => Some(format!("the custom server at {raw}")),
-        Some(h) if is_loopback(h) => None,
-        Some(h) => Some(match alias {
-            Some(a) => format!("{a} ({h})"),
-            None => format!("the custom server at {h}"),
+    match (url_host(raw), url_host_port(raw)) {
+        (Some(h), _) if is_loopback(h) => None,
+        (_, Some(hp)) => Some(match alias {
+            Some(a) => format!("{a} ({hp})"),
+            None => format!("the custom server at {hp}"),
         }),
+        _ => Some(format!("the custom server at {raw}")),
     }
 }
 
@@ -516,15 +554,25 @@ mod tests {
     fn custom_server_disclosure_respects_loopback_and_alias() {
         assert_eq!(custom_server(None, None), None);
         assert_eq!(custom_server(Some("http://127.0.0.1:8000/v1"), Some("Local")), None);
+        assert_eq!(custom_server(Some("http://[::1]:8000/v1"), Some("Local")), None);
         assert_eq!(
             custom_server(Some("http://10.0.0.5:8080"), None),
-            Some("the custom server at 10.0.0.5".into())
+            Some("the custom server at 10.0.0.5:8080".into())
         );
         assert_eq!(
-            custom_server(Some("https://llm.corp.internal/v1"), Some("Corp Qwen")),
+            custom_server(Some("https://llm.corp.internal:443/v1"), Some("Corp Qwen")),
             Some("Corp Qwen (llm.corp.internal)".into())
         );
-        let r = recipients_with_custom(
+        assert_eq!(
+            custom_server(Some("http://10.0.0.5:80/v1"), Some("Corp Qwen")),
+            Some("Corp Qwen (10.0.0.5)".into())
+        );
+        assert_eq!(
+            custom_server(Some("http://[2001:db8::1]:9000/v1"), None),
+            Some("the custom server at [2001:db8::1]:9000".into())
+        );
+        // Changing port on the same host produces a distinct recipient so consent is re-checked.
+        let r1 = recipients_with_custom(
             brain::CUSTOM_PROVIDER,
             "qwen-private",
             None,
@@ -535,7 +583,28 @@ mod tests {
             true,
             None,
         );
-        assert_eq!(r, s(&["Lab Qwen (10.0.0.5)"]));
+        let r2 = recipients_with_custom(
+            brain::CUSTOM_PROVIDER,
+            "qwen-private",
+            None,
+            false,
+            None,
+            Some("http://10.0.0.5:9090"),
+            Some("Lab Qwen"),
+            true,
+            None,
+        );
+        assert_eq!(r1, s(&["Lab Qwen (10.0.0.5:8080)"]));
+        assert_eq!(r2, s(&["Lab Qwen (10.0.0.5:9090)"]));
+        let mut consent = Consent::default();
+        consent.accept(&r1);
+        assert!(consent.covers(&r1));
+        assert!(!consent.covers(&r2));
+        // Alias matching a built-in provider still includes the real remote host:port.
+        assert_eq!(
+            custom_server(Some("http://10.0.0.5:8080"), Some("OpenAI")),
+            Some("OpenAI (10.0.0.5:8080)".into())
+        );
         let r_local = recipients_with_custom(
             brain::CUSTOM_PROVIDER,
             "qwen-private",

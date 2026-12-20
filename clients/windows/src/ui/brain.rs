@@ -382,7 +382,8 @@ fn validate_http_url(
     if is_http && !super::disclosure::is_loopback(host) && !allow_cleartext {
         return Err(tls_err);
     }
-    Ok(v.trim_end_matches('/').to_string())
+    let canonical_scheme = if is_https { "https" } else { "http" };
+    Ok(format!("{canonical_scheme}://{}", rest.trim_end_matches('/')))
 }
 
 /// Validate a custom Cloud Speech API base URL (`https://...`, or `http://` on
@@ -415,10 +416,15 @@ pub fn is_remote_http_url(value: &str) -> bool {
 /// strips trailing slashes and accidental `/chat/completions`, and appends `/v1`
 /// when only `scheme://host[:port]` was entered without an explicit path.
 pub fn normalize_custom_model_url(value: &str) -> String {
-    let mut s = value.trim().trim_end_matches('/').to_string();
-    if s.is_empty() {
-        return s;
+    let trimmed = value.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
     }
+    let mut s = if let Some((scheme, rest)) = trimmed.split_once("://") {
+        format!("{}://{rest}", scheme.to_ascii_lowercase())
+    } else {
+        trimmed.to_string()
+    };
     const SUFFIX: &str = "/chat/completions";
     if s.len() > SUFFIX.len() && s[s.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX) {
         s.truncate(s.len() - SUFFIX.len());
@@ -1013,12 +1019,38 @@ mod tests {
             validate_custom_model_url("http://user:pass@10.0.0.5:8080", true),
             Err(CUSTOM_URL_RULE)
         );
+        assert_eq!(
+            validate_custom_model_url("http://10.0.0.5:", true),
+            Err(CUSTOM_URL_RULE)
+        );
+        assert_eq!(
+            validate_custom_model_url("http://10.0.0.5:0", true),
+            Err(CUSTOM_URL_RULE)
+        );
+        assert_eq!(
+            validate_custom_model_url("HTTPS://Api.Example.com/v1/", false),
+            Ok("https://Api.Example.com/v1".into())
+        );
+        assert_eq!(
+            validate_custom_model_url("HTTP://[::1]:8000/", false),
+            Ok("http://[::1]:8000".into())
+        );
         assert!(is_remote_http_url("http://10.0.0.5:8080"));
         assert!(!is_remote_http_url("http://127.0.0.1:8080"));
+        assert!(!is_remote_http_url("http://[::1]:8000"));
         assert!(!is_remote_http_url("https://10.0.0.5:8080"));
         assert_eq!(
-            normalize_custom_model_url("http://10.0.0.5:8080"),
+            normalize_custom_model_url("HTTP://10.0.0.5:8080"),
             "http://10.0.0.5:8080/v1"
+        );
+        assert_eq!(normalize_custom_model_url("http://[::1]:8000"), "http://[::1]:8000/v1");
+        assert_eq!(
+            normalize_custom_model_url("https://open.bigmodel.cn/api/paas/v4/"),
+            "https://open.bigmodel.cn/api/paas/v4"
+        );
+        assert_eq!(
+            normalize_custom_model_url("https://dashscope.aliyuncs.com/compatible-mode/v1"),
+            "https://dashscope.aliyuncs.com/compatible-mode/v1"
         );
         assert_eq!(
             normalize_custom_model_url("http://10.0.0.5:8080/"),
