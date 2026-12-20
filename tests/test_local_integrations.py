@@ -83,6 +83,31 @@ def test_fluidvoice_transcribes_loopback_wav_without_cloud_credentials(monkeypat
     assert asyncio.run(backend.transcribe(b"\0\0" * 480, 24000)) == "Hello"
 
 
+@pytest.mark.parametrize("text", ["", "   \t\n"])
+def test_fluidvoice_accepts_empty_text_as_silence(monkeypatch, text):
+    def respond(request):
+        return httpx.Response(200, json={"text": text})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(respond), **kwargs))
+    backend = stt.make_stt("fluidvoice", Config())
+
+    assert asyncio.run(backend.transcribe(b"\0\0" * 480, 24000)) == ""
+
+
+@pytest.mark.parametrize("payload", [{}, {"text": None}, {"text": False}, {"text": 42}, {"text": []}])
+def test_fluidvoice_rejects_malformed_text_response(monkeypatch, payload):
+    def respond(request):
+        return httpx.Response(200, json=payload)
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(respond), **kwargs))
+    backend = stt.make_stt("fluidvoice", Config())
+
+    with pytest.raises(LocalSpeechError, match="answer unreadable"):
+        asyncio.run(backend.transcribe(b"\0\0" * 480, 24000))
+
+
 def test_fluidvoice_connection_error_points_to_local_api(monkeypatch):
     original = httpx.AsyncClient
 

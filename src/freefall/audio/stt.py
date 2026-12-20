@@ -305,11 +305,17 @@ class LoopbackTranscription(OpenAITranscription):
                 f"{self.display_name} error (HTTP {resp.status_code}). Try again or type.",
             )
         try:
-            return (resp.json().get("text") or "").strip()
-        except (ValueError, AttributeError):
+            payload = resp.json()
+            text = payload["text"]
+        except (KeyError, TypeError, ValueError):
             raise LocalSpeechError(
                 f"{self.display_name} answer unreadable.", f"{self.display_name} returned an unreadable answer."
             ) from None
+        if not isinstance(text, str):
+            raise LocalSpeechError(
+                f"{self.display_name} answer unreadable.", f"{self.display_name} returned an unreadable answer."
+            )
+        return text.strip()
 
 
 class LocalWhisper(LoopbackTranscription):
