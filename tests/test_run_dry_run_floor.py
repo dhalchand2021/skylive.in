@@ -91,6 +91,7 @@ def _run_with_the_screen_and_brain_stubbed(monkeypatch):
     class RecordingBrain(real_brain):
         def __init__(self, **kwargs):
             seen["config"] = kwargs["config"]
+            seen["front_app"] = kwargs.get("front_app")
             super().__init__(**kwargs)
 
     monkeypatch.setattr(providers, "get_provider", lambda *_: FakeProvider(script='done "ok"\n'))
@@ -101,6 +102,12 @@ def _run_with_the_screen_and_brain_stubbed(monkeypatch):
         backends, "make_backend", lambda *_: SimpleNamespace(name="fake", grab=lambda *_: Image.new("RGB", (64, 48)))
     )
     monkeypatch.setattr(brain_module, "Brain", RecordingBrain)
+    # No front app is read: on macOS the live run would otherwise ask
+    # LaunchServices (`lsappinfo`) what is in front, which is neither the run
+    # path this test is about nor hermetic.
+    from freefall.act import focus
+
+    monkeypatch.setattr(focus, "make_front_app", lambda: None)
     return seen
 
 
@@ -121,3 +128,5 @@ def test_a_live_run_passes_the_live_mode_to_the_brain(data_dir, monkeypatch, cap
     out = capsys.readouterr().out
     assert code == 0, out
     assert seen["config"].dry_run is False
+    # The live run asked for no front app, so nothing here reads the desktop.
+    assert seen["front_app"] is None
