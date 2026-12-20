@@ -15,6 +15,7 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     let state = AppState.shared
+    let desktopRouter = DesktopAppRouter()
     var statusItem: NSStatusItem?
     let popover = NSPopover()
     var windows: [String: NSWindow] = [:]
@@ -61,9 +62,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: PopoverView(
             state: state,
-            openSettings: { [weak self] in self?.show("settings") },
-            openHistory: { [weak self] in self?.show("history") },
+            openApp: { [weak self] pane in self?.openDesktopApp(pane) },
             openOnboarding: { [weak self] in self?.show("onboarding") }))
+
+        NSApp.setActivationPolicy(state.hideFromDock ? .accessory : .regular)
+        state.$hideFromDock
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { hide in
+                NSApp.setActivationPolicy(hide ? .accessory : .regular)
+                if !hide {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
+            .store(in: &dockObservers)
 
         state.overlay.model.visible = state.showBuddy
         state.overlay.model.hideWhenIdle = !state.keepBuddyWhenIdle
@@ -149,13 +161,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            openDesktopApp(.overview)
+        }
+        return true
+    }
+
+    func openDesktopApp(_ pane: SettingsView.Pane = .overview) {
+        desktopRouter.selectedPane = pane
+        show("settings")
+    }
+
     func show(_ name: String) {
         popover.performClose(nil)
         let w: NSWindow
         if let existing = windows[name] {
             w = existing
         } else {
-            let created = AppWindows.make(name, state: state, onboardingDone: { [weak self] in
+            let created = AppWindows.make(name, state: state, router: desktopRouter, onboardingDone: { [weak self] in
                 if name == "onboarding" { self?.state.onboardingVisible = false }
                 self?.windows[name]?.close()
                 if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
@@ -183,7 +207,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 }
 
 enum AppWindows {
-    static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {},
+    static func make(_ name: String, state: AppState, router: DesktopAppRouter? = nil,
+                     onboardingDone: @escaping () -> Void = {},
                      openOnboarding: @escaping () -> Void = {}) -> NSWindow {
         let view: AnyView
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
@@ -193,9 +218,9 @@ enum AppWindows {
             view = AnyView(OnboardingView(state: state, finish: onboardingDone))
             style.insert(.fullSizeContentView)
         case "settings":
-            view = AnyView(SettingsView(state: state, openOnboarding: openOnboarding))
-            title = "Settings"
-            style.insert(.fullSizeContentView)
+            view = AnyView(SettingsView(state: state, router: router, openOnboarding: openOnboarding))
+            title = "Freefall"
+            style.insert([.fullSizeContentView, .resizable])
         case "history":
             view = AnyView(HistoryView(state: state))
             title = "History"
@@ -214,7 +239,13 @@ enum AppWindows {
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
         }
-        if name == "settings" || name == "history" {
+        if name == "settings" {
+            w.titleVisibility = .hidden
+            w.titlebarAppearsTransparent = true
+            w.minSize = NSSize(width: 740, height: 540)
+            w.setContentSize(NSSize(width: 820, height: 600))
+        }
+        if name == "history" {
             // Quiet chrome like the mock: no visible title, content runs under the bar.
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
@@ -287,6 +318,6 @@ if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
 } else {
     let delegate = AppDelegate()
     app.delegate = delegate
-    app.setActivationPolicy(.accessory)
+    app.setActivationPolicy(AppState.shared.hideFromDock ? .accessory : .regular)
     withExtendedLifetime(delegate) { app.run() }
 }

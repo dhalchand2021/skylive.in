@@ -6,6 +6,7 @@ import SwiftUI
 /// (See, Send, Think, Act, App, Check). 780 x 520.
 struct HistoryView: View {
     @ObservedObject var state: AppState
+    var embedded: Bool = false
     @ObservedObject private var accessibility = AccessibilitySettings.shared
     @Environment(\.dismiss) private var dismiss
     @State var selection: String?
@@ -37,30 +38,18 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: $selection) {
-                ForEach(groups, id: \.0) { g in
-                    Section(g.0) {
-                        ForEach(g.1) { t in row(t).tag(t.id) }
-                    }
-                }
-            }
-            .focused($listFocused)
-            .searchable(text: $query, placement: .sidebar, prompt: "Search tasks")
-            .navigationSplitViewColumnWidth(230)
-        } detail: {
-            if let t = Self.detailTask(from: state.tasks, matching: query, selection: selection) {
-                detail(t)
+        Group {
+            if embedded {
+                embeddedBody
             } else {
-                Text(query.isEmpty ? "No tasks yet" : "No tasks match your search").font(T.body).foregroundStyle(P.ink2)
+                standaloneBody
             }
         }
         .tint(P.canopy)
-        .frame(width: 780, height: 520)
         .onExitCommand {
             if !query.isEmpty {
                 query = ""
-            } else {
+            } else if !embedded {
                 dismiss()
                 NSApp.keyWindow?.close()
             }
@@ -77,6 +66,106 @@ struct HistoryView: View {
         .onDisappear {
             copiedResetTask?.cancel()
             copiedResetTask = nil
+        }
+    }
+
+    private var standaloneBody: some View {
+        NavigationSplitView {
+            List(selection: $selection) {
+                ForEach(groups, id: \.0) { g in
+                    Section(g.0) {
+                        ForEach(g.1) { t in row(t).tag(t.id) }
+                    }
+                }
+            }
+            .focused($listFocused)
+            .searchable(text: $query, placement: .sidebar, prompt: "Search tasks")
+            .navigationSplitViewColumnWidth(230)
+        } detail: {
+            detailPane
+        }
+        .frame(width: 780, height: 520)
+    }
+
+    private var embeddedBody: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(P.ink3)
+                        .accessibilityHidden(true)
+                    TextField("Search tasks", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(T.callout)
+                        .foregroundStyle(P.ink)
+                        .accessibilityLabel("Search tasks")
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(P.ink3)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
+                .padding(10)
+
+                Divider().overlay(P.hairline)
+
+                if groups.isEmpty {
+                    VStack(spacing: 6) {
+                        Image(systemName: "clock")
+                            .font(.system(size: 20))
+                            .foregroundStyle(P.ink3)
+                            .accessibilityHidden(true)
+                        Text(query.isEmpty ? "No tasks yet" : "No matches")
+                            .font(T.callout)
+                            .foregroundStyle(P.ink2)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(selection: $selection) {
+                        ForEach(groups, id: \.0) { g in
+                            Section(g.0) {
+                                ForEach(g.1) { t in row(t).tag(t.id) }
+                            }
+                        }
+                    }
+                    .listStyle(.inset)
+                    .focused($listFocused)
+                }
+            }
+            .frame(width: 190)
+            .background(P.surface)
+
+            Divider().overlay(P.hairline)
+
+            detailPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var detailPane: some View {
+        if let t = Self.detailTask(from: state.tasks, matching: query, selection: selection) {
+            detail(t)
+        } else {
+            VStack(spacing: 8) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 24))
+                    .foregroundStyle(P.ink3)
+                    .accessibilityHidden(true)
+                Text(query.isEmpty ? "No tasks yet" : "No tasks match your search")
+                    .font(T.body)
+                    .foregroundStyle(P.ink2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(P.surface)
         }
     }
 
@@ -183,18 +272,18 @@ struct HistoryView: View {
     }
 
     var legend: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: embedded ? 7 : 12) {
             ForEach(0..<6) { i in
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     clockSwatch(index: i)
                         .frame(width: 9, height: 9)
                         .clipShape(RoundedRectangle(cornerRadius: 2))
                     Text(Self.clockNames[i]).font(T.caption).foregroundStyle(P.ink2)
                 }
             }
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Hatch().frame(width: 9, height: 9).clipShape(RoundedRectangle(cornerRadius: 2))
-                Text("Waited for you").font(T.caption).foregroundStyle(P.ink2)
+                Text(embedded ? "Wait" : "Waited for you").font(T.caption).foregroundStyle(P.ink2)
             }
         }
         .accessibilityHidden(true)
@@ -211,14 +300,15 @@ struct HistoryView: View {
 
     func actionRow(_ n: Int, _ s: Step, scale: Double) -> some View {
         let values = [s.see, s.send, s.think, s.act, s.app, s.check].map { $0 ?? 0 }
-        let width: Double = 230
-        return HStack(spacing: 10) {
+        let nameWidth: Double = embedded ? 115 : 170
+        let width: Double = embedded ? 110 : 230
+        return HStack(spacing: embedded ? 8 : 10) {
             Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(1)
                 Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
             }
-            .frame(width: 170, alignment: .leading)
+            .frame(width: nameWidth, alignment: .leading)
             Image(systemName: s.ok ? "checkmark" : "xmark")
                 .font(T.caption.weight(.bold))
                 .foregroundStyle(s.ok ? P.landedText : P.cutawayText)
@@ -251,9 +341,9 @@ struct HistoryView: View {
                 }
             }
             .help(zip(Self.clockNames, values).map { "\($0) \(Int($1)) ms" }.joined(separator: "  "))
-            Spacer()
+            Spacer(minLength: 4)
             Text(String(format: "%.2f s", s.totalMs / 1000)).font(T.monoStrong.monospacedDigit()).foregroundStyle(P.ink)
-                .fixedSize().frame(width: 58, alignment: .trailing)
+                .fixedSize().frame(width: 54, alignment: .trailing)
         }
         .padding(.vertical, 9)
         .accessibilityElement(children: .ignore)

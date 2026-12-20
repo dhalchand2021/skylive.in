@@ -159,6 +159,9 @@ final class AppState: ObservableObject {
         }
     }
     @Published var showDockBar: Bool { didSet { defaults.set(showDockBar, forKey: "showDockBar") } }
+    @Published var hideFromDock: Bool { didSet { defaults.set(hideFromDock, forKey: "hideFromDock") } }
+    @Published var microphoneUID: String { didSet { defaults.set(microphoneUID, forKey: "microphoneUID") } }
+    @Published var availableMicrophones: [AudioInputDevice] = []
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double {
         didSet {
@@ -212,6 +215,29 @@ final class AppState: ObservableObject {
             defaults.set(pointerTolerance.rawValue, forKey: "pointerTolerance")
             if pointerTolerance != oldValue, session != nil { connect() }  // the input tap reads it at session start
         }
+    }
+
+    /// The active microphone UID, or `""` (System default) when unset or unplugged.
+    var effectiveMicrophoneUID: String {
+        guard !microphoneUID.isEmpty,
+              availableMicrophones.contains(where: { $0.uid == microphoneUID }) else {
+            return ""
+        }
+        return microphoneUID
+    }
+
+    /// The name of the currently selected microphone, or "System default" if
+    /// unset or unplugged.
+    var selectedMicrophoneName: String {
+        guard !microphoneUID.isEmpty,
+              let device = availableMicrophones.first(where: { $0.uid == microphoneUID }) else {
+            return "System default"
+        }
+        return device.name
+    }
+
+    func refreshMicrophones() {
+        availableMicrophones = AudioInputDevices.list()
     }
 
     // Spoken replies (Settings > Voice). Applied to the next session.
@@ -314,6 +340,8 @@ final class AppState: ObservableObject {
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         keepBuddyWhenIdle = d.bool(forKey: "keepBuddyWhenIdle")
         showDockBar = d.object(forKey: "showDockBar") as? Bool ?? true
+        hideFromDock = d.object(forKey: "hideFromDock") as? Bool ?? true
+        microphoneUID = d.string(forKey: "microphoneUID") ?? ""
         followCursor = d.bool(forKey: "followCursor")
         speed = d.object(forKey: "speed") as? Double ?? 1.0
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
@@ -894,7 +922,7 @@ final class AppState: ObservableObject {
             self.audioSeq &+= 1
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
-        do { try mic.start() } catch {
+        do { try mic.start(deviceUID: microphoneUID) } catch {
             overlay.model.showError("Microphone unavailable")
             return
         }
@@ -956,7 +984,7 @@ final class AppState: ObservableObject {
                 self.lastDiagnostic = msg
                 self.overlay.model.showError(plain.title)
             }
-            localSpeech.start(autoStopOnSilence: autoStopOnSilence)
+            localSpeech.start(autoStopOnSilence: autoStopOnSilence, deviceUID: microphoneUID)
             return
         }
 
@@ -968,7 +996,7 @@ final class AppState: ObservableObject {
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
         do {
-            try mic.start()
+            try mic.start(deviceUID: microphoneUID)
             listening = true
             overlay.model.set(state: .listening)
         } catch {

@@ -462,13 +462,14 @@ struct IconButton: View {
     let symbol: String
     let label: String
     var size: CGFloat = 32
+    var symbolSize: CGFloat = 13
     var tint: Color = P.ink2
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: symbolSize, weight: .medium))
                 .foregroundStyle(tint)
                 .frame(width: size, height: size)
                 .contentShape(Rectangle())
@@ -476,6 +477,29 @@ struct IconButton: View {
         .buttonStyle(.plain)
         .help(label)
         .accessibilityLabel(label)
+    }
+}
+
+/// Uniform rounded icon tile used across the menu-bar popover and Desktop App.
+struct IconTile: View {
+    let symbol: String
+    let color: Color
+    var size: CGFloat = 32
+    var symbolSize: CGFloat = 15
+    var cornerRadius: CGFloat = 8
+    var filled: Bool = false
+    var weight: Font.Weight = .semibold
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: symbolSize, weight: weight))
+            .foregroundStyle(filled ? P.surface : color)
+            .frame(width: size, height: size)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(filled ? color : color.opacity(0.14))
+            )
+            .accessibilityHidden(true)
     }
 }
 
@@ -579,10 +603,10 @@ extension InputMode {
     }
     var note: String {
         switch self {
-        case .dryRun: return "Shows what it would do. Nothing is clicked."
-        case .background: return "Acts in your apps while you keep working. Your pointer stays put."
-        case .drive: return "Uses your real mouse and keyboard. Move to take over."
-        case .guide: return "Explains, points and draws. You do the clicking; it never acts."
+        case .dryRun: return "Previews the exact clicks and typing it would do, without acting."
+        case .background: return "Acts in your apps in the background while your pointer stays put."
+        case .drive: return "Moves your mouse and types for you. Press Esc twice to stop."
+        case .guide: return "Points and explains only. Never moves your mouse or types."
         }
     }
 }
