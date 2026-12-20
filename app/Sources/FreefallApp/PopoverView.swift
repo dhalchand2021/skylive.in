@@ -345,10 +345,16 @@ struct PopoverView: View {
             }
             ForEach(state.recent) { t in
                 HStack(spacing: 8) {
-                    StepGlyph(status: t.landed ? .done : .failed)
-                    Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+                    StepGlyph(status: t.resultStatus)
+                    if t.needsInput == true {
+                        Text(t.notes.last ?? t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1)
+                        Spacer()
+                        Text("Needs input").font(T.caption).foregroundStyle(P.ink2).fixedSize()
+                    } else {
+                        Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+                    }
                     Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
                 }
                 .frame(height: 26)

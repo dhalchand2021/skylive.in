@@ -34,7 +34,12 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var notes: [String] = []
     var steps: [Step] = []
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
-    var landed: Bool { state == "done" }
+    var needsInput: Bool?  // absent in older history
+    var resultStatus: Step.Status {
+        if state == "active" { return .active }
+        if state == "done" { return needsInput == true ? .waiting : .done }
+        return .failed
+    }
 }
 
 /// A request waiting for the brain. A string literal is a typed request.
@@ -59,12 +64,13 @@ enum TaskBook {
         if let i = tasks.firstIndex(where: { $0.run == key }) {
             tasks[i].state = t.state
             tasks[i].title = t.title
+            tasks[i].needsInput = t.needsInput
             if let n = t.notes { tasks[i].notes = n }
             if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? now }
         } else {
             let ended: Date? = t.state == "done" || t.state == "stopped" ? now : nil
             tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: t.state, started: now, ended: ended,
-                                    mode: mode, notes: t.notes ?? []), at: 0)
+                                    mode: mode, notes: t.notes ?? [], needsInput: t.needsInput), at: 0)
         }
         tasks = retainingHistory(tasks, session: session)
     }

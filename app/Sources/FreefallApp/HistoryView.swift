@@ -62,13 +62,17 @@ struct HistoryView: View {
 
     func row(_ t: TaskRecord) -> some View {
         HStack(spacing: 8) {
-            StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed)
+            StepGlyph(status: t.resultStatus)
             VStack(alignment: .leading, spacing: 1) {
                 Text(t.title).font(T.body).lineLimit(1)
                 Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)
             }
             Spacer()
-            Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+            if t.needsInput == true {
+                Text("Needs input").font(T.caption).foregroundStyle(P.ink2).fixedSize()
+            } else {
+                Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+            }
         }
         .frame(height: 34)
         .accessibilityElement(children: .combine)
@@ -82,6 +86,9 @@ struct HistoryView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(t.title).font(T.title).foregroundStyle(P.ink)
                     Text(meta(t, waited: waited)).font(T.caption).foregroundStyle(P.ink2)
+                }
+                if t.needsInput == true {
+                    Text("Include your answer in a new request.").font(T.callout).foregroundStyle(P.ink)
                 }
                 if !t.notes.isEmpty {
                     Text(t.notes.joined(separator: " ")).font(T.body).foregroundStyle(P.ink2)

@@ -273,7 +273,7 @@ class Session:
         self.modes = {"dry-run"}
         self.consent = False
         self._publish_lock = asyncio.Lock()
-        self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
+        self._published_tasks: dict[int, tuple[str, bool, bool, bool]] = {}
         self._last_note_id = 0
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
@@ -946,20 +946,28 @@ class Session:
     async def publish_tasks(self, completed=None, candidate=None):
         if self.ws is None:
             return
-        # One connection per session: send each task once, then only when its
-        # state, stopped flag, origin or notes change. Titles never change, and
-        # a new note invalidates its task even when nothing else did.
+        # A new note invalidates a task even when its state is unchanged.
+        # Finishing a question can change only the outcome: the run already
+        # ended. Only send that update to clients that opted in.
+        outcomes = "task.outcome" in self.capabilities
         async with self._publish_lock:
             for note_id, key in self.tasks.note_targets_since(self._last_note_id):
                 if key is not None:
                     self._published_tasks.pop(key, None)
                 self._last_note_id = note_id
             for t in self.tasks.list():
-                version = (t.status, t.id in self.stopped, t.id in self.user_tasks)
+                version = (t.status, t.id in self.stopped, t.id in self.user_tasks, outcomes and t.id in self.asked)
                 routine = t.id == completed and candidate is not None
                 if not routine and self._published_tasks.get(t.id) == version:
                     continue
-                data = self.describe(t)
+                if outcomes:
+                    # Share MCP's interpretation of a question, omitting its
+                    # null outcome for active or queued tasks on this wire.
+                    data = self.describe_mcp(t)
+                    if data["outcome"] is None:
+                        del data["outcome"]
+                else:
+                    data = self.describe(t)
                 if routine and data["state"] == "done":
                     # Always sent, even when "done" already went out without it.
                     data["routine"] = candidate.payload()
