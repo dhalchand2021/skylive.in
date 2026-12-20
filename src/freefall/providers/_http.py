@@ -16,8 +16,14 @@ DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 USER_AGENT = "freefall/0.1"
 # One SSE event is buffered until the blank line that ends it. A server that
 # opens an event and never ends it would otherwise grow this process's memory
-# for as long as it keeps sending, so one event past this size is refused. A
-# model answer, even a long one, is far below it.
+# for as long as it keeps sending, so one event past this size is refused. The
+# size is UTF-8 bytes, counted from the event's first line: one character can be
+# four bytes, and the cap bounds memory rather than characters.
+#
+# A single line that never ends is not covered here. The reader yields whole
+# lines, so a line with no newline is still inside the HTTP library's own buffer
+# when this cap is checked; that buffer, not this one, is what a server holding
+# one endless line grows. A model answer, even a long one, is far below the cap.
 MAX_EVENT_BYTES = 4 * 1024 * 1024
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
