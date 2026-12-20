@@ -39,6 +39,23 @@ def test_semantic_change_is_detected(intent, line, reason):
     assert bench.check(intent, "macos", bench.LAYOUTS["main"], [line]) == reason
 
 
+@pytest.mark.parametrize(
+    "intent,extra",
+    [
+        ("find", "move 200 150"),
+        ("replace", "scroll 200 150 0 40"),
+        ("single", "scroll 200 150 0 40"),
+        ("drag", "scroll 200 150 0 40"),
+        ("scroll", "wait 50"),
+    ],
+)
+def test_expected_events_cannot_hide_an_unrelated_event(intent, extra):
+    mapping = bench.LAYOUTS["secondary"]
+    lines = bench.plan(intent, "macos")
+    assert bench.check(intent, "macos", mapping, lines) == "passed"
+    assert bench.check(intent, "macos", mapping, [extra, *lines]) == "unexpected_input"
+
+
 def test_negative_origin_and_fractional_scale():
     m = bench.LAYOUTS["secondary"]
     assert m.to_global(0, 0) == (-1199.2, -119.2)

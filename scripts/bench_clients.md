@@ -16,6 +16,11 @@ to 1200 × 900 points. The plans cover find, select all, replace, period,
 single, double and right clicks, scrolling, dragging, field focus, Escape
 and reading a region.
 
+For input plans, an event kind outside the intended action fails the
+check even when the expected events are present. For example, a valid
+click accompanied by a scroll fails. Drag plans can include the pauses
+between movements.
+
 A pass checks *Python planning* only. It cannot establish that a particular
 keyboard layout or native application accepts the events. In particular,
 the period case does not distinguish hardware key codes. The readback case

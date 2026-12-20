@@ -77,6 +77,7 @@ def check(name, platform, mapping, lines):
     text = "".join(e.text for e in events if e.kind == "unicode")
     if len(up) != len(down) or Counter(keys) != Counter(releases) or held.keys or held.button:
         return "unbalanced"
+    kinds = {e.kind for e in events}
     mod = "cmd" if platform == "macos" else "control"
     expected = {
         "select_all": [mod, "a"],
@@ -87,22 +88,32 @@ def check(name, platform, mapping, lines):
         "cancel": ["escape"],
     }
     if name in expected:
-        if keys != expected[name] or down or text != ("New" if name == "replace" else ""):
+        allowed = {"key_down", "key_up"}
+        if name == "replace":
+            allowed.add("unicode")
+        if kinds - allowed:
+            return "unexpected_input"
+        if keys != expected[name] or (name == "replace" and text != "New"):
             return "wrong_input"
         if name == "replace" and events[-1].kind != "unicode":
             return "wrong_order"
         return "passed"
-    if keys or text:
-        return "unexpected_input"
 
     def at(event, point):
         return mapping.to_shot(event.x, event.y) == point
 
     if name == "scroll":
+        if kinds - {"mouse_move", "scroll"}:
+            return "unexpected_input"
         scrolls = [e for e in events if e.kind == "scroll"]
-        if down or len(scrolls) != 1 or scrolls[0].dy >= 0 or not at(scrolls[0], POINT):
+        if len(scrolls) != 1 or scrolls[0].dy >= 0 or not at(scrolls[0], POINT):
             return "wrong_scroll"
     else:
+        allowed = {"mouse_move", "mouse_down", "mouse_up"}
+        if name == "drag":
+            allowed.update(("mouse_drag", "sleep"))
+        if kinds - allowed:
+            return "unexpected_input"
         n = 2 if name == "double" else 1
         if len(down) != n or any(e.button != ("right" if name == "right" else "left") for e in down + up):
             return "wrong_button"
