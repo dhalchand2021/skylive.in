@@ -112,7 +112,7 @@ IMPERATIVE_I18N_PLAIN = re.compile(
 # A verb embedded in a report like 手錶顯示步數 is weak evidence on its own.
 _ZH_ACTION = re.compile(r"打[开開]|关闭|關閉|搜[索寻尋]|查找|点击|點擊|[输輸]入|[显顯]示")
 _ZH_REQUEST = re.compile(
-    r"[请請]|麻[烦煩]|(?:你|可以)?[帮幫](?:我|忙)|[给給替]我|你能|你可以|能不能|我想|我要|"
+    r"[请請]|麻[烦煩]|你?[帮幫](?:我|忙)|[给給替]我|你能|你可以|能不能|我想|我要|"
     r"先|再|然[后後]|[现現]在|把|[将將]|在|用|[从從]|去"
 )
 # 输入法 (input method) and 显示器 (monitor) can also span a verb and
@@ -125,7 +125,9 @@ _ZH_NOUN = re.compile(
 
 def _chinese_imperative(text: str) -> bool:
     for clause in re.split(r"[，。！？、；,.!?;\n]+", text):
-        words = _ZH_NOUN.sub(" ", clause.strip())
+        # 可以 can introduce a request or a report (可以看到他打开日历).
+        # The rest of the clause still needs to start like a request.
+        words = _ZH_NOUN.sub(" ", clause.strip().removeprefix("可以").lstrip())
         if not (_ZH_ACTION.match(words) or _ZH_REQUEST.match(words)):
             continue
         for action in _ZH_ACTION.finditer(words):
