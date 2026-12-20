@@ -8,9 +8,11 @@ when a user pointed runs_dir at a folder that holds other things.
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
+import sys
 from pathlib import Path
-
 
 from freefall import telemetry
 from freefall.clock import SessionClock
@@ -42,6 +44,58 @@ def test_older_logs_are_removed_and_the_newest_are_kept(tmp_path):
     assert len(removed) == len(before) + 1 - telemetry.KEEP_RUNS, "the new log is one of the ones kept"
     assert removed == before[: len(removed)], "the oldest go first"
     assert sorted(after)[-telemetry.KEEP_RUNS :] == after
+
+
+def test_a_reopened_session_keeps_the_log_it_is_writing(tmp_path):
+    """Reopening an old session must not delete the file that session has open.
+
+    The log is the oldest by mtime, and every other log has the same time, so a
+    tie broken by name puts it first in line for removal. It has to stay: the
+    session writes into it and `freefall replay` reads it by name."""
+    existing = old_log(tmp_path, 0)
+    for stamp in range(1, telemetry.KEEP_RUNS + 1):
+        old_log(tmp_path, stamp)
+    for path in tmp_path.iterdir():
+        os.utime(path, (500, 500))
+
+    log = Telemetry(tmp_path, SessionClock(), session_id="20260101-000000-abcdef")
+    log.event("start")
+
+    assert existing.exists(), "the log this session is writing is never removed"
+    assert json.loads(existing.read_text(encoding="utf-8").splitlines()[-1])["type"] == "start"
+    assert len(logs(tmp_path)) == telemetry.KEEP_RUNS, "it takes one of the kept slots, it does not add one"
+
+
+def test_a_log_another_process_is_writing_is_best_effort(tmp_path):
+    """The protection is per process, and that is documented as best effort.
+
+    A log another process holds open can be the oldest one, so it can be
+    removed while that process is still writing into it. What must hold is that
+    the writer keeps writing: its descriptor grows and nothing raises. Windows
+    cannot remove a file another process holds open, so there the name stays.
+    """
+    first = Telemetry(tmp_path, SessionClock(), session_id="20260101-000000-aaaaaa")
+    first.event("before")
+    os.utime(first.path, (1000000000, 1000000000))  # the oldest, and no tie
+
+    child = """
+import sys
+from freefall.clock import SessionClock
+from freefall.telemetry import Telemetry
+
+for i in range(50):
+    log = Telemetry(sys.argv[1], SessionClock(), session_id=f"20260102-0000{i:02d}-bbbbbb")
+    log.event("start")
+    log.close()
+"""
+    subprocess.run([sys.executable, "-c", child, str(tmp_path)], check=True, capture_output=True, timeout=120)
+
+    size_before = os.fstat(first._fh.fileno()).st_size
+    first.event("after")
+    assert os.fstat(first._fh.fileno()).st_size > size_before, "the writer keeps writing into the file it holds"
+    if sys.platform == "win32":
+        assert first.path.exists(), "Windows cannot remove a file another process holds open"
+    assert len(logs(tmp_path)) <= telemetry.KEEP_RUNS + 1, "the folder stays bounded either way"
 
 
 def test_a_folder_below_the_limit_is_untouched(tmp_path):
