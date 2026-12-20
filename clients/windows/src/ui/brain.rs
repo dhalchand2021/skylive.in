@@ -34,7 +34,7 @@ pub const CHATGPT_PROVIDER: &str = "ChatGPT plan";
 pub const CUSTOM_PROVIDER: &str = "Custom";
 
 /// Credential Manager entry (and brain environment variable) for the Custom provider API key.
-pub const CUSTOM_MODEL_KEY_ACCOUNT: &str = "OPENAI_COMPATIBLE_API_KEY";
+pub const CUSTOM_MODEL_KEY_ACCOUNT: &str = "CUSTOM_OPENAPI_KEY";
 
 /// What Setup / Settings > Models says about a custom model API URL it refuses.
 pub const CUSTOM_URL_RULE: &str = "Enter an http:// or https:// URL without a username, password, query or fragment.";

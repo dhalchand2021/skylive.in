@@ -208,10 +208,8 @@ pub enum Hit {
     PickKeyAccount,
     SaveKey,
     ReplaceKey,
-    SaveCustomKey,
-    ReplaceCustomKey,
-    CancelCustomKeyReplace,
-    RemoveCustomKey,
+    CancelKeyReplace,
+    RemoveKey,
     RunOnboarding,
     /// Settings > General: the interface language popup.
     PickLanguage,
@@ -286,7 +284,6 @@ pub enum FieldId {
     VoiceSttKey,
     CustomModelUrl,
     CustomModelAlias,
-    CustomModelKey,
 }
 
 /// Where a native text field goes, and what it starts with.

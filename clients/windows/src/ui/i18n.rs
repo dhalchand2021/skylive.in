@@ -1569,8 +1569,8 @@ const ZH: &[(&str, &str)] = &[
         "无鉴权服务可留空；填写后保存在 Windows 凭据管理器中。",
     ),
     (
-        "Optional for keyless servers. Kept as OPENAI_COMPATIBLE_API_KEY in Windows Credential Manager.",
-        "无鉴权服务可留空；填写后以 OPENAI_COMPATIBLE_API_KEY 保存在 Windows 凭据管理器中。",
+        "Optional for keyless servers. Kept as CUSTOM_OPENAPI_KEY in Windows Credential Manager.",
+        "无鉴权服务可留空；填写后以 CUSTOM_OPENAPI_KEY 保存在 Windows 凭据管理器中。",
     ),
     (
         "Custom model needs an API URL and model name before it can work.",

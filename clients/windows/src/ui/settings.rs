@@ -56,7 +56,6 @@ pub struct View {
     pub custom_url_draft: Option<String>,
     pub custom_alias_draft: Option<String>,
     pub custom_model_draft: Option<String>,
-    pub custom_key_draft: Draft,
     pub custom_url_error: Option<String>,
 }
 
@@ -1027,7 +1026,6 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     .custom_model_draft
                     .as_deref()
                     .unwrap_or(settings.effective_custom_model());
-                let custom_key_saved = (facts.key_saved)(brain::CUSTOM_MODEL_KEY_ACCOUNT);
                 section!("Custom private model", {
                     f.row(
                         "API URL",
@@ -1073,55 +1071,6 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                             value: model_val,
                         }]),
                     );
-                    if custom_key_saved && !v.custom_key_draft.replacing {
-                        f.row(
-                            "Password / API key",
-                            Some("Saved in Credential Manager"),
-                            Trailing::Controls(vec![
-                                Ctl::Button {
-                                    text: "Replace",
-                                    hit: Hit::ReplaceCustomKey,
-                                    enabled: true,
-                                },
-                                Ctl::Button {
-                                    text: "Remove",
-                                    hit: Hit::RemoveCustomKey,
-                                    enabled: true,
-                                },
-                            ]),
-                        );
-                    } else {
-                        let mut key_ctls = vec![
-                            Ctl::Field {
-                                id: FieldId::CustomModelKey,
-                                w: if custom_key_saved { 142.0 } else { 204.0 },
-                                secret: true,
-                                mono: false,
-                                placeholder: "Paste API key or password",
-                                value: &v.custom_key_draft.value,
-                            },
-                            Ctl::Button {
-                                text: "Save",
-                                hit: Hit::SaveCustomKey,
-                                enabled: v.custom_key_draft.can_save(),
-                            },
-                        ];
-                        if custom_key_saved {
-                            key_ctls.push(Ctl::Button {
-                                text: "Cancel",
-                                hit: Hit::CancelCustomKeyReplace,
-                                enabled: true,
-                            });
-                        }
-                        f.row(
-                            "Password / API key",
-                            Some("Optional for keyless servers. Saved in Windows Credential Manager."),
-                            Trailing::Controls(key_ctls),
-                        );
-                    }
-                    if v.custom_key_draft.save_failed {
-                        f.row("Could not save to Credential Manager. Try again.", None, Trailing::None);
-                    }
                 });
             }
             if let Some(note) = facts.brain_note {
@@ -1136,6 +1085,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
             }
             let accounts = brain::key_accounts();
             let account = accounts[v.key_account.min(accounts.len() - 1)];
+            let key_saved = (facts.key_saved)(account);
             section!("API keys", {
                 f.row(
                     "Key",
@@ -1147,32 +1097,52 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         hit: Hit::PickKeyAccount,
                     }]),
                 );
-                if (facts.key_saved)(account) && !v.draft.replacing {
+                if key_saved && !v.draft.replacing {
                     f.row(
                         "Saved in Credential Manager",
                         None,
-                        Trailing::Button("Replace", Hit::ReplaceKey),
-                    );
-                } else {
-                    f.row(
-                        "",
-                        None,
                         Trailing::Controls(vec![
-                            Ctl::Field {
-                                id: FieldId::Key,
-                                w: f.w - 24.0 - 84.0,
-                                secret: true,
-                                mono: false,
-                                placeholder: "Paste the key",
-                                value: "",
+                            Ctl::Button {
+                                text: "Replace",
+                                hit: Hit::ReplaceKey,
+                                enabled: true,
                             },
                             Ctl::Button {
-                                text: "Save",
-                                hit: Hit::SaveKey,
-                                enabled: v.draft.can_save(),
+                                text: "Remove",
+                                hit: Hit::RemoveKey,
+                                enabled: true,
                             },
                         ]),
                     );
+                } else {
+                    let field_w = if key_saved {
+                        f.w - 24.0 - 156.0
+                    } else {
+                        f.w - 24.0 - 84.0
+                    };
+                    let mut key_ctls = vec![
+                        Ctl::Field {
+                            id: FieldId::Key,
+                            w: field_w,
+                            secret: true,
+                            mono: false,
+                            placeholder: "Paste the key",
+                            value: &v.draft.value,
+                        },
+                        Ctl::Button {
+                            text: "Save",
+                            hit: Hit::SaveKey,
+                            enabled: v.draft.can_save(),
+                        },
+                    ];
+                    if key_saved {
+                        key_ctls.push(Ctl::Button {
+                            text: "Cancel",
+                            hit: Hit::CancelKeyReplace,
+                            enabled: true,
+                        });
+                    }
+                    f.row("", None, Trailing::Controls(key_ctls));
                 }
                 if v.draft.save_failed {
                     f.row("Could not save to Credential Manager. Try again.", None, Trailing::None);
@@ -1743,9 +1713,14 @@ mod tests {
     #[test]
     fn models_tab_exposes_custom_private_model_section() {
         let m = Model::new("Ctrl+Space", true, Vec::new());
+        let custom_key_idx = brain::key_accounts()
+            .iter()
+            .position(|a| *a == brain::CUSTOM_MODEL_KEY_ACCOUNT)
+            .expect("CUSTOM_OPENAPI_KEY must be in key_accounts");
         let v = View {
             tab: 2,
-            scroll: 180.0,
+            scroll: 220.0,
+            key_account: custom_key_idx,
             ..View::default()
         };
         let settings = Settings {
@@ -1764,7 +1739,9 @@ mod tests {
         assert!(t.contains(&"Model alias"));
         assert!(t.contains(&"Model name"));
         assert!(t.contains(&"Allow HTTP (unencrypted)"));
-        assert!(t.contains(&"Password / API key"));
+        // Unified under API keys (CUSTOM_OPENAPI_KEY) — no duplicate Password/API key row inside Custom section.
+        assert!(!t.contains(&"Password / API key"));
+        assert!(t.contains(&"CUSTOM_OPENAPI_KEY"));
         assert!(
             s.inputs
                 .iter()
@@ -1780,30 +1757,36 @@ mod tests {
                 .iter()
                 .any(|i| i.id == FieldId::Model && i.value == "private-qwen-27b")
         );
-        assert!(s.inputs.iter().any(|i| i.id == FieldId::CustomModelKey && i.secret));
+        assert!(s.inputs.iter().any(|i| i.id == FieldId::Key && i.secret));
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::CustomAllowHttp)));
 
-        // When key is saved, Replace and Remove buttons appear instead of CustomModelKey.
+        // When CUSTOM_OPENAPI_KEY is saved, API keys shows Replace and Remove buttons instead of the secret field.
         let mut f_saved = facts();
         f_saved.key_saved = &|a| a == brain::CUSTOM_MODEL_KEY_ACCOUNT;
         let s2 = layout(&settings, &m, &f_saved, &v, &Palette::light(), &Estimate);
-        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::ReplaceCustomKey));
-        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::RemoveCustomKey));
-        assert!(s2.inputs.iter().all(|i| i.id != FieldId::CustomModelKey));
+        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::ReplaceKey));
+        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::RemoveKey));
+        assert!(s2.inputs.iter().all(|i| i.id != FieldId::Key));
 
-        // Replacing preserves drafts & shows Cancel + Save + inline error.
-        let mut v_rep = v.clone();
-        v_rep.custom_key_draft.begin_replacement();
-        v_rep.custom_key_draft.value = "sk-custom-test".into();
+        // Replacing in API keys preserves typed/pasted draft value in FieldId::Key (never wiped back to "")
+        // and exposes Save + Cancel, alongside any Custom URL inline error.
+        let mut v_rep = View {
+            tab: 2,
+            scroll: 260.0,
+            key_account: custom_key_idx,
+            ..View::default()
+        };
+        v_rep.draft.begin_replacement();
+        v_rep.draft.value = "sk-custom-test".into();
         v_rep.custom_url_draft = Some("http://10.0.0.5:8080".into());
         v_rep.custom_url_error = Some(brain::CUSTOM_URL_TLS_RULE.into());
         let s3 = layout(&settings, &m, &f_saved, &v_rep, &Palette::light(), &Estimate);
-        assert!(s3.hits.iter().any(|(_, h)| *h == Hit::CancelCustomKeyReplace));
-        assert!(s3.hits.iter().any(|(_, h)| *h == Hit::SaveCustomKey));
+        assert!(s3.hits.iter().any(|(_, h)| *h == Hit::CancelKeyReplace));
+        assert!(s3.hits.iter().any(|(_, h)| *h == Hit::SaveKey));
         assert!(
             s3.inputs
                 .iter()
-                .any(|i| i.id == FieldId::CustomModelKey && i.secret && i.value == "sk-custom-test")
+                .any(|i| i.id == FieldId::Key && i.secret && i.value == "sk-custom-test")
         );
         assert!(s3.texts().contains(&brain::CUSTOM_URL_TLS_RULE));
 

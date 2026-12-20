@@ -1419,7 +1419,7 @@ fn key_row(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
         let tag = pen.status_tag(x, y + 15.0, true, text);
         let rep = pen.text_button(tag.right() + 6.0, y + 15.0, "Replace", true, Hit::ReplaceKey, true);
         if is_custom {
-            pen.text_button(rep.right() + 8.0, y + 15.0, "Remove", false, Hit::RemoveCustomKey, true);
+            pen.text_button(rep.right() + 8.0, y + 15.0, "Remove", false, Hit::RemoveKey, true);
         }
     } else {
         let checking = u.check == Phase::Checking;
@@ -1489,7 +1489,7 @@ fn key_row(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
     }
     y += 6.0;
     let hint = if is_custom {
-        "Optional for keyless servers. Kept as OPENAI_COMPATIBLE_API_KEY in Windows Credential Manager.".to_string()
+        "Optional for keyless servers. Kept as CUSTOM_OPENAPI_KEY in Windows Credential Manager.".to_string()
     } else {
         format!(
             "Get one at {}. Kept as {account} in Windows Credential Manager.",
@@ -2643,6 +2643,6 @@ mod tests {
         u.key_saved = &saved;
         let (s2, _) = layout(&u, Ob::new(Appearance::Light), &Estimate);
         assert!(s2.hits.iter().any(|(_, h)| *h == Hit::ReplaceKey));
-        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::RemoveCustomKey));
+        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::RemoveKey));
     }
 }

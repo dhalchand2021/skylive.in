@@ -1190,7 +1190,6 @@ impl App {
                     let changed =
                         brain::is_custom_provider(&self.settings.provider) && self.flush_custom_model_fields(i);
                     self.pages[i].settings.draft.clear();
-                    self.pages[i].settings.custom_key_draft.clear();
                     if changed {
                         self.brain_settings_changed();
                     }
@@ -1200,8 +1199,16 @@ impl App {
                 self.pages[i].settings.recording_shortcut = None;
                 if t == 1 {
                     self.refresh_speech_models();
-                } else if t == 2 && self.chatgpt_sign_in == brain::ChatGptSignIn::Unchecked {
-                    self.check_chatgpt_plan();
+                } else if t == 2 {
+                    if let Some(acc) = brain::provider(&self.settings.provider).key_account
+                        && let Some(idx) = brain::key_accounts().iter().position(|a| *a == acc)
+                    {
+                        self.pages[i].settings.key_account = idx;
+                        self.pages[i].settings.draft.clear();
+                    }
+                    if self.chatgpt_sign_in == brain::ChatGptSignIn::Unchecked {
+                        self.check_chatgpt_plan();
+                    }
                 } else if t == 5 {
                     self.refresh_app_notes();
                 }

@@ -194,6 +194,21 @@ def test_groq_stt_defaults_and_qwen_planner_think_off(monkeypatch):
     assert payload["enable_thinking"] is False
 
 
+def test_custom_openapi_key_env_priority_and_redaction(monkeypatch):
+    from freefall import redact
+
+    custom_secret = "test-custom-key-" + "0" * 10
+    compat_secret = "test-compat-key-" + "0" * 10
+    monkeypatch.delenv("CUSTOM_OPENAPI_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", compat_secret)
+    assert Config().api_key("openai-compatible") == compat_secret
+
+    monkeypatch.setenv("CUSTOM_OPENAPI_KEY", custom_secret)
+    assert Config().api_key("openai-compatible") == custom_secret
+    assert Config().api_key_source("openai-compatible") == "CUSTOM_OPENAPI_KEY"
+    assert custom_secret not in redact.redact(f"provider echoed {custom_secret}")
+
+
 # ------------------------------------------------------------------ Qwen Live PRs (#1184, #1254, #2486, #1339, #714)
 
 

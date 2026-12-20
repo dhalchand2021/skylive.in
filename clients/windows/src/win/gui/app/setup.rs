@@ -109,8 +109,7 @@ fn field_id(n: usize) -> FieldId {
         6 => FieldId::VoiceSttModel,
         7 => FieldId::VoiceSttKey,
         8 => FieldId::CustomModelUrl,
-        9 => FieldId::CustomModelAlias,
-        _ => FieldId::CustomModelKey,
+        _ => FieldId::CustomModelAlias,
     }
 }
 
@@ -126,7 +125,6 @@ fn field_index(id: FieldId) -> usize {
         FieldId::VoiceSttKey => 7,
         FieldId::CustomModelUrl => 8,
         FieldId::CustomModelAlias => 9,
-        FieldId::CustomModelKey => 10,
     }
 }
 
@@ -220,10 +218,16 @@ impl App {
             p.default_model.to_string()
         };
         self.store.save_settings(&self.settings);
+        let key_idx = p
+            .key_account
+            .and_then(|acc| brain::key_accounts().iter().position(|a| *a == acc));
         for pg in self.pages.iter_mut() {
             pg.setup.draft.clear();
             pg.setup.check = Phase::Idle;
-            pg.settings.custom_key_draft.clear();
+            if let Some(idx) = key_idx {
+                pg.settings.key_account = idx;
+                pg.settings.draft.clear();
+            }
             let (url_d, alias_d, model_d, err) = custom_drafts_mut(pg);
             *url_d = None;
             *alias_d = None;
@@ -449,6 +453,7 @@ impl App {
             }
             if !self.key_saved(brain::CUSTOM_MODEL_KEY_ACCOUNT) {
                 cmd.env_remove(brain::CUSTOM_MODEL_KEY_ACCOUNT);
+                cmd.env_remove("OPENAI_COMPATIBLE_API_KEY");
             }
             if self.settings.custom_allow_http && brain::is_remote_http_url(&custom_url) {
                 allow_cleartext_env = true;
@@ -914,33 +919,27 @@ impl App {
         }
     }
 
-    pub(super) fn save_custom_model_key(&mut self, i: usize) {
-        if i >= self.pages.len() {
-            return;
+    pub(super) fn remove_settings_key(&mut self, i: usize) {
+        let accounts = brain::key_accounts();
+        let account = accounts[self.pages[i].settings.key_account.min(accounts.len() - 1)];
+        let _ = keys::delete(account);
+        if let Some(pg) = self.pages.get_mut(i) {
+            pg.settings.draft.clear();
         }
-        let mut changed = self.flush_custom_model_fields(i);
-        if self.pages[i]
-            .settings
-            .custom_key_draft
-            .save(|v| keys::save(brain::CUSTOM_MODEL_KEY_ACCOUNT, v))
-        {
-            self.clear_field(i, FieldId::CustomModelKey);
-            self.refresh_keys();
-            changed = true;
-        }
-        if changed {
-            self.brain_settings_changed();
-        }
+        self.clear_field(i, FieldId::Key);
+        self.refresh_keys();
+        self.brain_settings_changed();
     }
 
-    pub(super) fn remove_custom_model_key(&mut self, i: usize) {
-        let _ = keys::delete(brain::CUSTOM_MODEL_KEY_ACCOUNT);
+    pub(super) fn remove_setup_key(&mut self, i: usize) {
+        let Some(account) = brain::provider(&self.settings.provider).key_account else {
+            return;
+        };
+        let _ = keys::delete(account);
         if let Some(pg) = self.pages.get_mut(i) {
-            pg.settings.custom_key_draft.clear();
             pg.setup.draft.clear();
             pg.setup.check = Phase::Idle;
         }
-        self.clear_field(i, FieldId::CustomModelKey);
         self.clear_field(i, FieldId::Key);
         self.refresh_keys();
         self.brain_settings_changed();
@@ -1155,8 +1154,10 @@ impl App {
             Hit::ReplaceKey => {
                 self.pages[i].setup.draft.begin_replacement();
                 self.pages[i].setup.check = Phase::Idle;
+                self.layout_page(i);
+                self.focus_field(i, FieldId::Key);
             }
-            Hit::RemoveCustomKey => self.remove_custom_model_key(i),
+            Hit::RemoveKey => self.remove_setup_key(i),
             Hit::CaptureScope(private) => {
                 self.settings.capture_mode = if private {
                     crate::ui::store::CaptureMode::App
@@ -1370,25 +1371,20 @@ impl App {
                 {
                     pg.settings.key_account = n;
                     pg.settings.draft.clear();
+                    self.clear_field(i, FieldId::Key);
                 }
             }
             Hit::SaveKey => self.save_settings_key(i),
-            Hit::ReplaceKey => self.pages[i].settings.draft.begin_replacement(),
-            Hit::SaveCustomKey => self.save_custom_model_key(i),
-            Hit::ReplaceCustomKey => {
-                if let Some(pg) = self.pages.get_mut(i) {
-                    pg.settings.custom_key_draft.begin_replacement();
-                }
+            Hit::ReplaceKey => {
+                self.pages[i].settings.draft.begin_replacement();
                 self.layout_page(i);
-                self.focus_field(i, FieldId::CustomModelKey);
+                self.focus_field(i, FieldId::Key);
             }
-            Hit::CancelCustomKeyReplace => {
-                if let Some(pg) = self.pages.get_mut(i) {
-                    pg.settings.custom_key_draft.clear();
-                }
-                self.clear_field(i, FieldId::CustomModelKey);
+            Hit::CancelKeyReplace => {
+                self.pages[i].settings.draft.clear();
+                self.clear_field(i, FieldId::Key);
             }
-            Hit::RemoveCustomKey => self.remove_custom_model_key(i),
+            Hit::RemoveKey => self.remove_settings_key(i),
             Hit::Input(id) => self.focus_field(i, id),
             _ => {}
         }
@@ -1443,7 +1439,7 @@ impl App {
                 k += 1;
             } else {
                 let mut f = self.pages[i].fields.remove(k);
-                if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey | FieldId::CustomModelKey) {
+                if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey) {
                     zero_string(&mut f.pushed);
                 }
                 // SAFETY: our own child window and font.
@@ -1574,7 +1570,7 @@ impl App {
             unsafe {
                 let _ = SetWindowTextW(f.hwnd, w!(""));
             }
-            if matches!(id, FieldId::Key | FieldId::VoiceSttKey | FieldId::CustomModelKey) {
+            if matches!(id, FieldId::Key | FieldId::VoiceSttKey) {
                 zero_string(&mut f.pushed);
             } else {
                 f.pushed.clear();
@@ -1600,23 +1596,34 @@ impl App {
                     zero_string(&mut f.pushed);
                     f.pushed = text.clone();
                 }
-                let pg = &mut self.pages[i];
-                match pg.kind {
-                    PageKind::Onboarding => {
-                        zero_string(&mut pg.setup.draft.value);
-                        pg.setup.draft.value = text;
-                        pg.setup.draft.save_failed = false;
-                        if pg.setup.check != Phase::Checking {
-                            pg.setup.check = Phase::Idle;
+                let needs_layout = {
+                    let pg = &mut self.pages[i];
+                    match pg.kind {
+                        PageKind::Onboarding => {
+                            let was_ready = pg.setup.draft.can_save();
+                            let had_fail = pg.setup.draft.save_failed;
+                            let had_done = pg.setup.check != Phase::Idle && pg.setup.check != Phase::Checking;
+                            zero_string(&mut pg.setup.draft.value);
+                            pg.setup.draft.value = text;
+                            pg.setup.draft.save_failed = false;
+                            if pg.setup.check != Phase::Checking {
+                                pg.setup.check = Phase::Idle;
+                            }
+                            pg.setup.draft.can_save() != was_ready || had_fail || had_done
+                        }
+                        _ => {
+                            let was_ready = pg.settings.draft.can_save();
+                            let had_fail = pg.settings.draft.save_failed;
+                            zero_string(&mut pg.settings.draft.value);
+                            pg.settings.draft.value = text;
+                            pg.settings.draft.save_failed = false;
+                            pg.settings.draft.can_save() != was_ready || had_fail
                         }
                     }
-                    _ => {
-                        zero_string(&mut pg.settings.draft.value);
-                        pg.settings.draft.value = text;
-                        pg.settings.draft.save_failed = false;
-                    }
+                };
+                if needs_layout {
+                    self.layout_page(i);
                 }
-                self.layout_page(i);
             }
             FieldId::AppNote => {
                 self.pages[i].settings.note_draft = text;
@@ -1708,24 +1715,6 @@ impl App {
                     _ => pg.settings.custom_model_draft = draft,
                 }
             }
-            FieldId::CustomModelKey => {
-                if let Some(f) = self.pages[i]
-                    .fields
-                    .iter_mut()
-                    .find(|f| f.id == FieldId::CustomModelKey)
-                {
-                    zero_string(&mut f.pushed);
-                    f.pushed = text.clone();
-                }
-                let was_ready = self.pages[i].settings.custom_key_draft.can_save();
-                let had_fail = self.pages[i].settings.custom_key_draft.save_failed;
-                zero_string(&mut self.pages[i].settings.custom_key_draft.value);
-                self.pages[i].settings.custom_key_draft.value = text;
-                self.pages[i].settings.custom_key_draft.save_failed = false;
-                if self.pages[i].settings.custom_key_draft.can_save() != was_ready || had_fail {
-                    self.layout_page(i);
-                }
-            }
             _ => {}
         }
     }
@@ -1741,7 +1730,6 @@ impl App {
             FieldId::VoiceSttKey if enter => self.save_voice_stt_key(i),
             FieldId::CustomModelUrl => self.commit_custom_model_url(i, &text),
             FieldId::CustomModelAlias => self.commit_custom_model_alias(i, &text),
-            FieldId::CustomModelKey if enter => self.save_custom_model_key(i),
             FieldId::Key if enter => match self.pages[i].kind {
                 PageKind::Onboarding => {
                     let tx = self.checks_tx.clone();
@@ -1750,11 +1738,7 @@ impl App {
                 _ => self.save_settings_key(i),
             },
             FieldId::AppNote if enter => self.add_app_note(i),
-            FieldId::Key
-            | FieldId::AppNote
-            | FieldId::HistorySearch
-            | FieldId::VoiceSttKey
-            | FieldId::CustomModelKey => {}
+            FieldId::Key | FieldId::AppNote | FieldId::HistorySearch | FieldId::VoiceSttKey => {}
         }
         self.relayout_pages();
         self.relayout();
@@ -1808,7 +1792,7 @@ impl App {
 
     pub(super) fn destroy_fields(&mut self, i: usize) {
         for mut f in self.pages[i].fields.drain(..) {
-            if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey | FieldId::CustomModelKey) {
+            if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey) {
                 zero_string(&mut f.pushed);
             }
             // SAFETY: remove our subclass before the parent destroys the child, then free our font.

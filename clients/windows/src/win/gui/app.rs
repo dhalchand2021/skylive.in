@@ -1635,10 +1635,8 @@ impl App {
             | Hit::PickKeyAccount
             | Hit::SaveKey
             | Hit::ReplaceKey
-            | Hit::SaveCustomKey
-            | Hit::ReplaceCustomKey
-            | Hit::CancelCustomKeyReplace
-            | Hit::RemoveCustomKey
+            | Hit::CancelKeyReplace
+            | Hit::RemoveKey
             | Hit::Input(_) => self.models_click(i, hit),
             Hit::OpenData => system::open_folder(&system::data_dir()),
             Hit::ClearHistory => {
@@ -1671,6 +1669,12 @@ impl App {
         if let Some(i) = self.pages.iter().position(|p| p.kind == PageKind::Settings) {
             self.pages[i].settings.tab = 2;
             self.pages[i].settings.scroll = 0.0;
+            if let Some(acc) = crate::ui::brain::provider(&self.settings.provider).key_account
+                && let Some(idx) = crate::ui::brain::key_accounts().iter().position(|a| *a == acc)
+            {
+                self.pages[i].settings.key_account = idx;
+                self.pages[i].settings.draft.clear();
+            }
             self.layout_page(i);
         }
     }
@@ -1712,7 +1716,6 @@ impl App {
             && crate::ui::brain::is_custom_provider(&self.settings.provider)
             && self.flush_custom_model_fields(i);
         self.pages[i].settings.voice_key_draft.clear();
-        self.pages[i].settings.custom_key_draft.clear();
         self.pages[i].settings.draft.clear();
         self.pages[i].setup.draft.clear();
         self.destroy_fields(i);

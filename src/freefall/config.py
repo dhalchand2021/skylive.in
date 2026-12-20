@@ -35,7 +35,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "ark": ["ARK_API_KEY"],
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
-    "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
+    "openai-compatible": ["CUSTOM_OPENAPI_KEY", "OPENAI_COMPATIBLE_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
