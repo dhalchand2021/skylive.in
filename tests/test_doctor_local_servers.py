@@ -27,6 +27,30 @@ def test_local_servers_requires_200_openai_json_and_skips_loopback_proxy(monkeyp
     assert status["vllm"] == f"unexpected response ({cfg.base_url('vllm')})"
 
 
+def test_only_the_second_client_failing_closes_the_first(monkeypatch):
+    # The pair is built one client at a time. When only the second build fails,
+    # the first one is already open and is closed before the report: a doctor
+    # run must not leave a pool behind on the way to saying what is wrong.
+    closed: list[str] = []
+
+    class First:
+        async def aclose(self):
+            closed.append("local")
+
+    calls = {"n": 0}
+
+    def build(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return First()
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(httpx, "AsyncClient", build)
+    status = dict(asyncio.run(_local_servers(Config())))
+    assert all(value == "cannot check (No such file or directory)" for value in status.values())
+    assert closed == ["local"]
+
+
 def test_local_servers_loopback_does_not_hit_proxy(monkeypatch):
     seen_trust_env = []
     real_client = httpx.AsyncClient

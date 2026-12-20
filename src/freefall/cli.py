@@ -234,6 +234,13 @@ def _local_server_status(r, url: str) -> str:
 LOCAL_SERVER_VENDORS = ("ollama", "lmstudio", "vllm")
 
 
+def _cannot_check(exc: Exception) -> list[tuple[str, str]]:
+    """The doctor line for every local server when the client cannot be built:
+    the path the TLS stack could not read, or the failure's own name."""
+    why = getattr(exc, "strerror", None) or type(exc).__name__
+    return [(vendor, f"cannot check ({why})") for vendor in LOCAL_SERVER_VENDORS]
+
+
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     import httpx
 
@@ -243,13 +250,21 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     # request and outside the per-vendor try below, and doctor would end in a
     # traceback: the one command whose job is to say what is wrong with the
     # environment. Report it per vendor instead.
+    # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
     try:
-        # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
         local_c = httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport)
+    except Exception as exc:
+        return _cannot_check(exc)
+    try:
         remote_c = httpx.AsyncClient(timeout=0.5, transport=transport)
     except Exception as exc:
-        why = getattr(exc, "strerror", None) or type(exc).__name__
-        return [(vendor, f"cannot check ({why})") for vendor in LOCAL_SERVER_VENDORS]
+        # Only the second build failed: the first client exists, and a pair
+        # half built must not leave its pool behind.
+        try:
+            await local_c.aclose()
+        except Exception:
+            pass
+        return _cannot_check(exc)
     async with local_c, remote_c:
         for vendor in LOCAL_SERVER_VENDORS:
             try:
