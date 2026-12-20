@@ -21,13 +21,15 @@ import pytest
 from freefall import cli
 
 
-def run_cli(*argv: str, stdout=None, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+def run_cli(
+    *argv: str, stdout=None, stderr=None, env_extra: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env.update(env_extra or {})
     return subprocess.run(
         [sys.executable, "-m", "freefall.cli", *argv],
         stdout=stdout if stdout is not None else subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=stderr if stderr is not None else subprocess.PIPE,
         text=False,
         env=env,
         timeout=120,
@@ -126,3 +128,67 @@ def test_the_brain_log_survives_a_code_page_that_cannot_encode_the_line(monkeypa
     assert "provider error" not in logged
     assert 'say: "' in logged  # the line was logged
     assert "\\U0001fae5" in logged  # escaped, not dropped
+
+
+class ReaderGone(io.StringIO):
+    """A stream whose reader is gone: `when` says where the pipe breaks."""
+
+    def __init__(self, when: str):
+        super().__init__()
+        self.when = when
+
+    def write(self, text):
+        if self.when == "write":
+            raise BrokenPipeError(32, "Broken pipe")
+        return super().write(text)
+
+    def flush(self):
+        if self.when == "flush":
+            raise BrokenPipeError(32, "Broken pipe")
+        return super().flush()
+
+
+def test_a_pipe_that_breaks_at_the_flush_ends_the_way_a_break_at_the_write_does(monkeypatch):
+    """Where a broken pipe shows up depends on the buffer, not on the command:
+    the write fails when the line is long enough or the stream unbuffered, the
+    flush on the way out when it was still buffered. Both end at 141."""
+
+    def echo(_args):
+        print("a line the terminal takes")
+        return 0
+
+    monkeypatch.setattr(cli, "cmd_doctor", echo)
+    monkeypatch.setattr(sys, "stdout", ReaderGone("write"))
+    at_the_write = cli.main(["doctor"])
+    monkeypatch.setattr(sys, "stdout", ReaderGone("flush"))
+    at_the_flush = cli.main(["doctor"])
+    assert at_the_write == at_the_flush == 141
+
+
+def test_a_closed_stderr_leaves_stdout_open_and_ends_the_same_way(monkeypatch):
+    """The error message cannot be written because stderr's reader is gone;
+    what the command already printed on stdout is still there, and the status
+    is the one a broken stdout gives."""
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", ReaderGone("write"))
+
+    def prints_then_fails(_args):
+        print("checked the keys")
+        raise cli.ConfigError("no key for anthropic")
+
+    monkeypatch.setattr(cli, "cmd_doctor", prints_then_fails)
+    assert cli.main(["doctor"]) == 141
+    assert "checked the keys" in out.getvalue()
+
+
+def test_a_closed_stderr_pipe_ends_the_command_the_same_way():
+    """The same case through the entry point: `freefall --nonsense` writes its
+    usage to stderr, whose reader is gone, and nothing raises."""
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    try:
+        done = run_cli("--nonsense", stderr=write_fd)
+    finally:
+        os.close(write_fd)
+    assert done.returncode == 141, done.returncode

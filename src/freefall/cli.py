@@ -1704,51 +1704,81 @@ def _prepare_output() -> None:
             continue
 
 
-def _finish_output() -> None:
+def _finish_output() -> bool:
     """Flush what was printed, and leave the shell without a traceback when the
     reader is gone. A `print` does not fail at the write: the line lands in the
     buffer, and the missing pipe is discovered at the flush, or at exit where
-    the interpreter can only say "Exception ignored"."""
+    the interpreter can only say "Exception ignored".
+
+    True when a flush found its reader gone, so the command can end with the
+    status a broken write ends with. The stream that broke is the one pointed
+    at /dev/null: the other one is still the caller's."""
+    broken = False
     for stream in (sys.stdout, sys.stderr):
         if stream is None:
             continue
         try:
             stream.flush()
         except BrokenPipeError:
-            _silence_stdout()
-            return
+            broken = True
+            _silence(stream)
+    return broken
 
 
-def _silence_stdout() -> None:
-    """Point stdout at /dev/null after the reader went away, so the flush the
+def _say(line: str, stream) -> bool:
+    """Print one last line, and give up quietly when the stream's reader is
+    gone. False: the line did not arrive."""
+    try:
+        print(line, file=stream)
+        return True
+    except BrokenPipeError:
+        _silence(stream)
+        return False
+
+
+def _silence(stream) -> None:
+    """Point a stream whose reader went away at /dev/null, so the flush the
     interpreter does on the way out cannot raise a second time."""
     try:
         null = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(null, sys.stdout.fileno())
-        os.close(null)
+        try:
+            os.dup2(null, stream.fileno())
+        finally:
+            os.close(null)
     except (AttributeError, OSError, ValueError):
         pass
 
 
 def main(argv: list[str] | None = None) -> int:
     _prepare_output()
+    code = 0
     try:
         args = build_parser().parse_args(argv)
-        return int(args.func(args) or 0)
+        code = int(args.func(args) or 0)
     except ConfigError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
+        code = 2 if _say(f"error: {exc}", sys.stderr) else 141
     except BrokenPipeError:
         # The reader went away (`freefall doctor | head -3`). Nothing is left
         # to say to it, and a traceback on stderr is noise the user did not
-        # ask for; 141 is the status a shell reports for SIGPIPE.
-        _silence_stdout()
-        return 141
+        # ask for; 141 is the status a shell reports for SIGPIPE. Which stream
+        # broke is not known here, so neither can raise on the way out.
+        _silence(sys.stdout)
+        _silence(sys.stderr)
+        code = 141
     except KeyboardInterrupt:
-        print("\nstopped (Ctrl-C)", file=sys.stderr)
-        return 130
+        _say("\nstopped (Ctrl-C)", sys.stderr)  # the interrupt is the fact, even if stderr is gone
+        code = 130
+    except SystemExit as exc:
+        # argparse ends `--help` and a bad flag with SystemExit, which would
+        # leave this function before the flush below could report a broken
+        # pipe. The status it asked for is kept.
+        code = exc.code if isinstance(exc.code, int) else 0 if exc.code is None else 1
     finally:
-        _finish_output()
+        if _finish_output():
+            # The pipe broke at the flush instead of at the write: the same
+            # status either way.
+            code = 141
+    return code
 
 
 if __name__ == "__main__":
