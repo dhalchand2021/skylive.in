@@ -6,6 +6,11 @@ disk before the replace, the replace is made durable, a file a crash left
 empty still reads as no notes, a temp file a killed write left behind is
 cleared, and a file that has content but does not parse is still refused and
 never overwritten.
+
+Flushing the folder is best effort and is asserted where it can happen: the
+bytes are flushed before the rename on every platform, and the folder after it
+on POSIX. Windows cannot open a folder for fsync, so there the test pins that
+no folder flush is attempted instead.
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -72,7 +78,10 @@ def test_the_notes_reach_the_disk_before_the_file_is_replaced(tmp_path, monkeypa
     assert calls.count(("replace", False)) == 1
     renamed = calls.index(("replace", False))
     assert ("fsync", False) in calls[:renamed], "the temp file must be flushed before the rename"
-    assert ("fsync", True) in calls[renamed:], "the rename itself must be made durable"
+    if sys.platform != "win32":
+        assert ("fsync", True) in calls[renamed:], "the rename itself must be made durable"
+    else:
+        assert ("fsync", True) not in calls, "a folder cannot be flushed on Windows, so none is attempted"
 
 
 def test_clearing_the_notes_makes_the_delete_durable(tmp_path, monkeypatch):
@@ -96,7 +105,10 @@ def test_clearing_the_notes_makes_the_delete_durable(tmp_path, monkeypatch):
 
     assert not path.exists()
     removed = calls.index(("unlink", False))
-    assert ("fsync", True) in calls[removed:], "the folder must be flushed after the delete"
+    if sys.platform != "win32":
+        assert ("fsync", True) in calls[removed:], "the folder must be flushed after the delete"
+    else:
+        assert ("fsync", True) not in calls, "a folder cannot be flushed on Windows, so none is attempted"
 
 
 def test_a_directory_that_cannot_be_fsynced_does_not_fail_the_write(tmp_path, monkeypatch):

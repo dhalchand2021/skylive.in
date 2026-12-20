@@ -69,10 +69,12 @@ def _while_shared(op):
 
 
 def _fsync_dir(path: Path) -> None:
-    """Make a rename or a delete in `path` durable. A rename can reach the
-    disk before the bytes it points at, and a power cut then leaves an empty
-    notes file. Windows cannot open a folder to fsync it, and a filesystem may
-    refuse the call, so a failure here never fails the write."""
+    """Make a rename or a delete in `path` durable, as far as the platform
+    allows. A rename can reach the disk before the bytes it points at, and a
+    power cut then leaves an empty notes file. Best effort by design: Windows
+    cannot open a folder to fsync it, and a filesystem may refuse the call, so
+    a failure here never fails the write. The flush of the file itself, before
+    the rename, is what every platform does and what the write depends on."""
     if os.name == "nt":
         return
     try:
