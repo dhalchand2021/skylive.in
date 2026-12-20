@@ -373,6 +373,8 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 None => show(ToUi::Point(at, cmd.line.clone())),
             }
         }));
+        // The handshake supplies the actual recipients before the worker can
+        // capture a frame, send a request, or tell the UI to open the microphone.
         let created = c.start(Duration::from_secs(5))?;
         let recipients = disclosure::recipients(&created, &disclosure::env_base_url);
         let text = app::disclosure(&disclosure::line(&created, &disclosure::env_base_url));
@@ -397,6 +399,8 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             }),
         );
         gate.check(&recipients, &mut |_| {})?;
+        // Ignore input from startup and the consent dialog. Poll separately so
+        // a hook failure still stops the session before the first request.
         monitor.discard_pending();
         c.poll_user()?;
         if c.stopped() {

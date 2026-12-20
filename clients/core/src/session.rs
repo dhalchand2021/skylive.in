@@ -657,8 +657,6 @@ impl<T: Transport> Client<T> {
         }
     }
 
-    /// The OS user-input monitor, polled between brain messages and before
-    /// every command.
     pub fn set_confirm_asker(&mut self, asker: ConfirmAsker) {
         self.asker = Some(asker);
     }
@@ -668,6 +666,7 @@ impl<T: Transport> Client<T> {
     }
 
     /// Push to talk: PCM16, 24 kHz, mono, sent while the talk keys are held.
+    /// The caller must check recipient consent before recording or sending audio.
     pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
         if pcm.is_empty() || pcm.len() % 2 != 0 {
             return Err("audio: PCM16 needs whole samples".into());
@@ -683,6 +682,8 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_AUDIO_END, &json!({ "pointer": pointer }))
     }
 
+    /// The OS user-input monitor, polled between brain messages and before
+    /// every command.
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
     }
