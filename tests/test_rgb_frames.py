@@ -71,3 +71,14 @@ def test_copy_does_not_copy_an_rgb_frame(monkeypatch):
     out = crop_png(_frame(), dict(x=10, y=10, w=40, h=40))
     assert out is not None and (out["width"], out["height"]) == (40, 40)
     assert calls == []
+
+
+def test_a_live_frame_still_reads_its_pixels_after_the_image_closes():
+    """Live's diff loop opens a frame inside `with Image.open(...)` and uses the
+    image after the block, so the data has to be loaded before the file closes:
+    `as_rgb` hands back the decoded image itself, not a copy of it."""
+    with Image.open(BytesIO(_jpeg())) as im:
+        im.load()
+        img = as_rgb(im)
+    assert img.getpixel((0, 0)) == (255, 255, 255)
+    assert len(img.tobytes()) == W * H * 3
