@@ -16,6 +16,8 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -166,6 +168,45 @@ def test_everyday_request_first_try(case, monkeypatch):
     assert (why is None) == RECORDED[case.id], (
         f"{case.id} is now {'correct' if why is None else 'wrong'} ({why}); update RECORDED and docs/bench-everyday.md"
     )
+
+
+def test_final_task_update_arrives_after_job_completion(monkeypatch):
+    """Delay processing of Calculator's final update until after the job ends."""
+    case = next(c for c in CASES if c.id == "open-calculator-and-add")
+    connection = ws_connection
+    delayed = False
+    delivered = False
+
+    @asynccontextmanager
+    async def delayed_connection(handler, path):
+        nonlocal delayed, delivered
+        async with connection(handler, path) as ws:
+
+            async def recv():
+                nonlocal delayed, delivered
+                raw = await ws.recv()
+                if isinstance(raw, str):
+                    event = json.loads(raw)
+                    data = event["data"]
+                    if event["type"] == "task.updated" and data.get("title") == case.text and data["state"] == "done":
+                        session = next(iter(handler.__self__.sessions))
+                        await asyncio.shield(session.job)
+                        assert session.job.done()
+                        # Model delayed processing after receipt, so the old
+                        # 50 ms per-read timeout cancels the wrapper.
+                        delayed = True
+                        await asyncio.sleep(0.1)
+                        delivered = True
+                return raw
+
+            yield SimpleNamespace(send=ws.send, recv=recv)
+
+    monkeypatch.setattr(__name__ + ".ws_connection", delayed_connection)
+    mac, outcome = asyncio.run(run_case(case, monkeypatch))
+    assert delayed, "the final update must be delayed after job completion"
+    assert delivered, "the harness must let delayed processing finish"
+    assert outcome.state == "done"
+    assert case.check(mac, outcome) is None
 
 
 def test_ten_requests_and_their_sources():
