@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,13 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 MAKE = shutil.which("make")
 
-pytestmark = pytest.mark.skipif(MAKE is None, reason="needs make")
+# The fixtures are `#!/bin/sh` scripts and the last case runs the recipe line
+# through /bin/sh, so they need a POSIX shell as well as make: a Windows machine
+# with make installed on its own has neither the shebang nor /bin/sh.
+pytestmark = [
+    pytest.mark.skipif(MAKE is None, reason="needs make"),
+    pytest.mark.skipif(sys.platform == "win32", reason="the fixtures are POSIX shell scripts"),
+]
 
 
 def tree(tmp_path: Path, tools: dict[str, str]) -> Path:
@@ -52,7 +59,7 @@ def test_the_pinned_toolchain_goes_first_on_path(tmp_path):
     bin_dir = tree(tmp_path, {"rustup": "#!/bin/sh\necho /opt/pinned/bin/cargo\n"})
     result = plan(tmp_path, bin_dir)
     assert result.returncode == 0, result.stderr
-    assert 'PATH="$(t=\'/opt/pinned/bin/cargo\'; printf \'%s\' "${t%cargo}"):$PATH" cargo fmt' in result.stdout
+    assert "PATH=\"$(t='/opt/pinned/bin/cargo'; printf '%s' \"${t%cargo}\"):$PATH\" cargo fmt" in result.stdout
 
 
 def test_a_toolchain_path_with_a_space_keeps_every_word(tmp_path):
@@ -60,7 +67,7 @@ def test_a_toolchain_path_with_a_space_keeps_every_word(tmp_path):
     spaced = tmp_path / "My Tools" / "toolchains" / "1.98.1" / "bin"
     spaced.mkdir(parents=True)
     cargo = spaced / "cargo"
-    cargo.write_text("#!/bin/sh\necho \"cargo ran as $0\"\n")
+    cargo.write_text('#!/bin/sh\necho "cargo ran as $0"\n')
     cargo.chmod(0o755)
 
     bin_dir = tree(tmp_path, {"rustup": f"#!/bin/sh\necho '{spaced}/cargo'\n"})
