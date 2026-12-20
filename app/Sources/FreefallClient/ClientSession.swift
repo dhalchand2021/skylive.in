@@ -525,8 +525,9 @@ public final class ClientSession {
     }
 
     /// This push to talk's audio, kept on this Mac only for the on-device
-    /// fallback; a new push to talk starts a new copy. The microphone's thread
-    /// appends while the main thread starts, ends and takes it: one lock.
+    /// fallback; a new push to talk starts a new recording with its own id.
+    /// The microphone's thread appends to the live buffer while the main
+    /// thread starts, ends and takes: one lock.
     /// Recordings already sent to the brain wait in order for its answer:
     /// transcription is one at a time, so a later push to talk that was
     /// refused as busy must not take the place of the one it did not hear.
@@ -535,16 +536,39 @@ public final class ClientSession {
     /// runs) or when an audio error answers it. A task finishing is not a
     /// sign that a newer recording was transcribed: it may have been
     /// released while that task was still running.
+    /// Records are tracked by id, not by their samples: two recordings can
+    /// hold the same bytes and are still different recordings.
     final class TalkAudio: @unchecked Sendable {
+        struct Record {
+            let id: Int
+            let data: Data
+        }
+
         private let lock = NSLock()
         private var pcm = Data()
         private var keeping = false
-        private var waiting: [Data] = []
+        private var nextID = 0
+        private var liveID: Int?
+        private var waiting: [Record] = []
+        /// A transcription success may settle one recording. It is re-armed
+        /// when a recording is released; the active task and the Thinking
+        /// label of one transcription settle the same recording once.
+        private var settleArmed = false
 
-        func begin(keeping on: Bool) { lock.withLock { pcm = Data(); keeping = on } }
+        func begin(keeping on: Bool) {
+            lock.withLock {
+                nextID += 1
+                liveID = nextID
+                pcm = Data()
+                keeping = on
+            }
+        }
         func end() {
             lock.withLock {
-                if keeping { waiting.append(pcm) }
+                if keeping, let id = liveID {
+                    waiting.append(Record(id: id, data: pcm))
+                    settleArmed = true
+                }
                 keeping = false
             }
         }
@@ -559,19 +583,43 @@ public final class ClientSession {
             lock.withLock {
                 guard !waiting.isEmpty else { return Data() }
                 let recording = waiting.removeFirst()
-                if pcm == recording { pcm = Data() }
-                return recording
+                settleArmed = false
+                if liveID == recording.id {
+                    pcm = Data()
+                    liveID = nil
+                }
+                return recording.data
             }
         }
         /// The newest recording was refused before transcription (busy or
         /// empty): it must not be offered to the on-device fallback.
         func dropNewest() { lock.withLock { if !waiting.isEmpty { waiting.removeLast() } } }
-        /// The oldest recording was transcribed: the task its text started is now active.
-        func settleOldest() { lock.withLock { if !waiting.isEmpty { waiting.removeFirst() } } }
+        /// The oldest recording was transcribed: the task its text started is
+        /// now active. Only the first such sign for a released recording
+        /// settles; the rest of that transcription's events leave the queue.
+        func settleOldest() {
+            lock.withLock {
+                guard settleArmed, !waiting.isEmpty else { return }
+                let recording = waiting.removeFirst()
+                settleArmed = false
+                if liveID == recording.id {
+                    pcm = Data()
+                    liveID = nil
+                }
+            }
+        }
         /// The user stopped: the brain cancels the transcription it was running
         /// and drops any audio, so none of the recordings waiting for an
         /// answer will get one. A new push to talk starts a new queue.
-        func clear() { lock.withLock { waiting.removeAll(); pcm = Data(); keeping = false } }
+        func clear() {
+            lock.withLock {
+                waiting.removeAll()
+                pcm = Data()
+                liveID = nil
+                keeping = false
+                settleArmed = false
+            }
+        }
         var copy: Data { lock.withLock { pcm } }
     }
 
