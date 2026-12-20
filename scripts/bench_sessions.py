@@ -18,8 +18,8 @@ FLOWS = ("search", "replace", "switch", "routine")
 LIMIT = 40
 
 
-def context(flow, turns):
-    """Use the same task, summary and note inputs that the brain passes to its prompt."""
+def _history(flow, turns):
+    """Observe the prompt and the note writes from the same in-memory task."""
     store = TaskStore()
     try:
         current = store.add("Continue the fixture " + flow)
@@ -50,7 +50,10 @@ def context(flow, turns):
             visible.append("EARLY_FACT" in text)
             if "OTHER_TASK_ONLY" in text or active.id != current.id:
                 raise ValueError("cross-task context")
-        return dict(
+        notes = [f"note-{key}" for key, task in store.note_targets_since(0) if task == current.id]
+        if len(notes) != turns:
+            raise ValueError("incomplete task history")
+        observation = dict(
             turns=turns,
             request_retained=current.title in text,
             early_fact_visible=visible[-1],
@@ -58,15 +61,25 @@ def context(flow, turns):
             context_bytes=sizes,
             early_fact_stored="EARLY_FACT" in store.notes(current.id, limit=LIMIT),
         )
+        return observation, notes
     finally:
         store.close()
 
 
+def context(flow, turns):
+    return _history(flow, turns)[0]
+
+
 def example(flow, turns, after):
-    """A synthetic checkpoint. The acknowledgement boundary changes the remaining work."""
+    _, notes = _history(flow, turns)
+    return _checkpoint(flow, turns, after, notes)
+
+
+def _checkpoint(flow, turns, after, notes):
+    """Freeze the saved notes. Only events after the interruption contribute to elapsed_ms."""
     key = f"{flow}-{turns}-" + ("after" if after else "before")
     binding = dict(session=key, task=flow, target="Fixture")
-    completed = ["focus"] + (["edit"] if after else [])
+    completed = ["focus", *notes] + (["edit"] if after else [])
     remaining = ([] if after else ["edit"]) + ["finish"]
     events = []
     for step in remaining:
@@ -161,16 +174,28 @@ def score(trace):
     )
 
 
+def _demo():
+    traces, observations = [], []
+    for flow in FLOWS:
+        for turns in (5, 15, 30):
+            observation, notes = _history(flow, turns)
+            observations.append(dict(flow=flow, **observation))
+            traces.extend(_checkpoint(flow, turns, after, notes) for after in (False, True))
+    return traces, observations
+
+
 def controls():
-    return [example(f, n, after) for f in FLOWS for n in (5, 15, 30) for after in (False, True)]
+    return _demo()[0]
 
 
 def report(traces=None):
     demo = traces is None
-    results = [score(row) for row in (controls() if demo else traces)]
+    observations = []
+    if demo:
+        traces, observations = _demo()
+    results = [score(row) for row in traces]
     if not results or len({r["id"] for r in results}) != len(results):
         raise ValueError("empty or duplicate traces")
-    observations = [dict(flow=f, **context(f, n)) for f in FLOWS for n in (5, 15, 30)] if demo else []
     return dict(
         schema="session-replay-v1",
         source="control" if demo else "recorded",
@@ -188,11 +213,11 @@ def main(argv=None):
     group.add_argument("--emit-demo", action="store_true")
     group.add_argument("--replay", type=Path)
     args = p.parse_args(argv)
-    if args.emit_demo:
-        for trace in controls():
-            print(json.dumps(trace))
-        return 0
     try:
+        if args.emit_demo:
+            for trace in controls():
+                print(json.dumps(trace))
+            return 0
         if args.replay:
             with args.replay.open(encoding="utf-8") as f:
                 data = report(json.loads(line) for line in f if line.strip())

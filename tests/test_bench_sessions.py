@@ -21,6 +21,32 @@ def test_earlier_ack_changes_remaining_progress(after):
     assert row["passed"] and row["acknowledged"] == (1 if after else 2)
 
 
+def test_checkpoint_histories_grow_but_only_the_remaining_events_are_timed():
+    rows = {t["id"]: t for t in bench.controls()}
+    for flow in bench.FLOWS:
+        previous = []
+        for turns in (5, 15, 30):
+            before = rows[f"{flow}-{turns}-before"]
+            after = rows[f"{flow}-{turns}-after"]
+            notes = before["completed"][1:]  # after focus
+            assert len(notes) == turns and notes[: len(previous)] == previous
+            assert all(step.startswith("note-") for step in notes)
+            assert after["completed"] == [*before["completed"], "edit"]
+            assert before["events"][1:] == after["events"]
+            assert (len(before["events"]), before["elapsed_ms"]) == (3, 300)
+            assert (len(after["events"]), after["elapsed_ms"]) == (2, 200)
+            previous = notes
+
+
+def test_switched_task_rejects_replaying_a_note_outside_the_prompt():
+    trace = bench.example("switch", 30, False)
+    assert len(trace["completed"]) == 31  # focus plus only this task's notes
+    first = trace["completed"][1]
+    trace["events"].insert(0, dict(kind="ack", step=first, epoch=trace["epoch"]))
+    trace["budget"] += 1
+    assert "duplicate_step" in bench.score(trace)["errors"]
+
+
 def test_duplicate_edit_is_not_a_success_even_with_the_same_final_state():
     t = bench.example("replace", 15, True)
     t["events"].insert(0, dict(kind="ack", step="edit", epoch=2))
