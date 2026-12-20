@@ -12,15 +12,15 @@ final class DesktopAppRouter: ObservableObject {
 }
 
 /// Freefall Desktop Hub: sidebar navigation + Overview guide, Activity, Models,
-/// Voice & Mic, Safety & Privacy, and General & Dock.
+/// Voice, Safety, and General.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
         case overview = "Overview"
         case activity = "Activity"
         case models = "Models"
-        case voiceMic = "Voice & Mic"
-        case safetyPrivacy = "Safety & Privacy"
-        case general = "General & Dock"
+        case voiceMic = "Voice"
+        case safetyPrivacy = "Safety"
+        case general = "General"
 
         var id: String { rawValue }
 
@@ -70,7 +70,6 @@ struct SettingsView: View {
                     )
                     Text(p.rawValue)
                         .font(activePane == p ? T.headline : T.body)
-                        .foregroundStyle(P.ink)
                 }
                 .padding(.vertical, 3)
                 .tag(p)
@@ -78,19 +77,7 @@ struct SettingsView: View {
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 190, ideal: 200, max: 230)
         } detail: {
-            Group {
-                switch activePane {
-                case .overview: overview
-                case .activity:
-                    HistoryView(state: state, embedded: true)
-                case .models: models
-                case .voiceMic: voiceMic
-                case .safetyPrivacy: safetyPrivacy
-                case .general: general
-                }
-            }
-            .toggleStyle(CanopySwitch())
-            .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Text(activePane.rawValue)
                         .font(T.title)
@@ -99,13 +86,22 @@ struct SettingsView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
-                .padding(.bottom, activePane == .activity ? 10 : 6)
-                .background(activePane == .activity ? P.surface : Color.clear)
-                .overlay(alignment: .bottom) {
-                    if activePane == .activity {
-                        Divider().overlay(P.hairline)
+                .padding(.bottom, 10)
+                .background(P.surface)
+                Divider().overlay(P.hairline)
+                Group {
+                    switch activePane {
+                    case .overview: overview
+                    case .activity:
+                        HistoryView(state: state, embedded: true)
+                    case .models: models
+                    case .voiceMic: voiceMic
+                    case .safetyPrivacy: safetyPrivacy
+                    case .general: general
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .toggleStyle(CanopySwitch())
             }
         }
         .tint(P.canopy)
@@ -228,7 +224,7 @@ struct SettingsView: View {
                     symbol: "hand.point.up.left.fill",
                     color: P.skyText,
                     badge: "Read only",
-                    summary: "Watch & explain only.",
+                    summary: "Points and explains only.",
                     detail: "Highlights where to click and tells you what to do. Never moves your mouse or types."
                 )
                 modeCard(
@@ -323,7 +319,7 @@ struct SettingsView: View {
 
     private var rulesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Rules & safety")
+            Text("Rules")
                 .font(T.headline)
                 .foregroundStyle(P.ink)
             VStack(spacing: 0) {
@@ -444,7 +440,7 @@ struct SettingsView: View {
                 Toggle("Show floating Dock bar", isOn: $state.showDockBar)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
             }
-            Section(header: FormHeader("Dock & menu bar")) {
+            Section(header: FormHeader("Dock")) {
                 Toggle(isOn: $state.hideFromDock) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Hide from Dock")
@@ -625,7 +621,7 @@ struct SettingsView: View {
                     fallbackNote: { _ in "Uses default visual targeting" }
                 )
                 actionModelRow(
-                    title: "Safety & routing",
+                    title: "Safety checker",
                     provider: $state.deciderProvider,
                     model: $state.deciderModel,
                     extraOptions: ["Auto", "Local (offline)"],
