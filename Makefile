@@ -273,7 +273,7 @@ ci-secrets: tools-gitleaks
 # advisories, licenses and sources (crates.io only) with cargo-deny.
 ci-deps: tools-python tools-cargo-deny
 	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
-	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip -r .scratch/ci/pins.txt
+	$(TPY)/python scripts/ci/audit_pins.py .scratch/ci/pins.txt .scratch/ci/audit-pins
 	@if [ -f scripts/brain-lock.txt ]; then \
 		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock.txt; fi
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt

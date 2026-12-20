@@ -145,5 +145,14 @@ def test_markers_are_evaluated_strictly(dmg):
     assert not dmg._for_platform("pywin32==312; sys_platform == 'win32'", "darwin", "3.13")
     both = "onnx-asr==0.10.0; python_version >= '3.12' and python_version < '3.14'"
     assert dmg._for_platform(both, "win32", "3.13") and not dmg._for_platform(both, "win32", "3.14")
+    assert dmg._for_platform("x==1; platform_machine == 'arm64'", "darwin", "3.13", "arm64")
+    assert not dmg._for_platform("x==1; platform_machine == 'arm64'", "darwin", "3.13", "x86_64")
     with pytest.raises(SystemExit, match="unsupported marker"):
-        dmg._for_platform("x==1; platform_machine == 'arm64'", "darwin", "3.13")
+        dmg._for_platform("x==1; platform_machine > 'arm64'", "darwin", "3.13")
+
+
+def test_genai_runtime_markers_keep_intel_models(dmg):
+    intel = dmg.pinned(ROOT / "pyproject.toml", platform="darwin", machine="x86_64")
+    arm = dmg.pinned(ROOT / "pyproject.toml", platform="darwin", machine="arm64")
+    assert intel["onnxruntime"] == "1.23.2" and "onnxruntime-genai" not in intel
+    assert arm["onnxruntime"] == "1.32.0" and arm["onnxruntime-genai"] == "0.20.0"

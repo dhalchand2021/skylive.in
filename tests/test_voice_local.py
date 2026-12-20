@@ -190,6 +190,7 @@ def test_language_codes_normalize_and_reject_junk():
     assert normalize_language("ES") == "es" and normalize_language("pt-BR") == "pt"
     assert normalize_language("pt_BR") == "pt" and normalize_language("zh-Hans") == "zh"
     assert language_name("es") == "Spanish" and language_name("hi") == "Hindi"
+    assert language_name("it") == "Italian"
     for bad in ("--provider", "español", "e", "es es", "12"):
         with pytest.raises(ValueError):
             normalize_language(bad)
@@ -274,7 +275,7 @@ def test_whisper_local_is_the_default_loopback_spec():
     assert stt.base_url == "http://127.0.0.1:8178/v1" and stt.language == "es"
     assert make_stt("whisper-local:Systran/faster-whisper-small", cfg).model == "Systran/faster-whisper-small"
     assert voice_stays_local(cfg) and not voice_stays_local(Config())
-    for spec in ("parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"):
+    for spec in ("parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo", "nemotron-asr:3.5"):
         assert voice_stays_local(Config(stt=spec)), spec
 
 

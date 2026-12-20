@@ -122,8 +122,10 @@ extension OnboardingView {
 
     @ViewBuilder func speechAction(_ m: LocalSpeechModel, _ s: SpeechModelState, inUse: Bool) -> some View {
         switch s {
-        case .checking, .unavailable:
+        case .checking:
             if speech.available && !speech.needsRuntime && !isStatic { ProgressView().controlSize(.small) }
+        case .unavailable:
+            Text("Not available on this Mac").font(.callout).foregroundStyle(OB.ink2)
         case .missing, .failed:
             Button(s == .missing ? "Download" : "Try again") { download(m) }
                 .buttonStyle(OBSecondaryButton())

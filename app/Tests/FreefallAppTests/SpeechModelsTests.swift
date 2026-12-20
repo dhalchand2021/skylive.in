@@ -51,6 +51,13 @@ import Testing
         #expect(m.working == nil)
     }
 
+    @Test func aModelUnknownToAnOlderBrainIsUnavailable() async throws {
+        let m = try models("case \"$2\" in status) echo \"parakeet:v3 missing\";; esac")
+        m.refresh()
+        await wait(m) { m.state("nemotron-asr:3.5") == .unavailable }
+        #expect(m.state("nemotron-asr:3.5") == .unavailable)
+    }
+
     @Test func aRejectedHashIsShownAndNothingIsSelected() async throws {
         let m = try models(#"echo "progress 0.9"; echo "error The downloaded file vocab.txt is not the expected one. Try again."; exit 1"#)
         var picked = false

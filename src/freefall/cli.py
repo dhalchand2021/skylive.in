@@ -122,6 +122,7 @@ def _key_vendor(spec: str) -> str | None:
         "fake",
         "off",  # push to talk turned off (audio/stt.py OffSTT)
         "nemotron",
+        "nemotron-asr",
         "ollama",
         "lmstudio",
         "vllm",
@@ -1571,7 +1572,7 @@ def build_parser() -> argparse.ArgumentParser:
         "model",
         nargs="?",
         default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo", "nemotron-asr:3.5"],
     )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
@@ -1896,7 +1897,10 @@ def cmd_speech_model(args):
         if not runtime:
             print("needs-runtime", flush=True)
         for spec in local_speech.MODELS:
-            print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
+            if runtime and not local_speech.model_runtime_available(spec):
+                print(spec, "unavailable", flush=True)
+            else:
+                print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
         return 0
     # Cancel in the app is a SIGTERM: exit through the cleanup, which deletes
     # the partial file.
@@ -1915,6 +1919,8 @@ def cmd_speech_model(args):
             raise local_speech.LocalSpeechError(local_speech.UNSUPPORTED)
         if not runtime:
             raise local_speech.LocalSpeechError(local_speech.NO_RUNTIME)
+        if not local_speech.model_runtime_available(args.model):
+            raise local_speech.LocalSpeechError(local_speech.NEMOTRON_NO_RUNTIME)
         local_speech.install(args.model, progress)
     except local_speech.LocalSpeechError as exc:
         print(f"error {exc}", flush=True)
