@@ -3,6 +3,8 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
+use std::time::Duration;
+
 use freefall_client_core::backend::AxAction;
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
@@ -63,6 +65,7 @@ pub mod property {
     pub const AUTOMATION_ID: i32 = 30011;
     pub const HELP_TEXT: i32 = 30013;
     pub const IS_PASSWORD: i32 = 30019;
+    pub const IS_OFFSCREEN: i32 = 30022;
     pub const CLASS_NAME: i32 = 30012;
     /// WindowPattern.IsModal.
     pub const WINDOW_IS_MODAL: i32 = 30077;
@@ -70,7 +73,7 @@ pub mod property {
     /// system knows it (an older one refuses the id).
     pub const IS_DIALOG: i32 = 30174;
 
-    pub const CACHED: [i32; 8] = [
+    pub const CACHED: [i32; 9] = [
         BOUNDING_RECTANGLE,
         PROCESS_ID,
         CONTROL_TYPE,
@@ -79,6 +82,7 @@ pub mod property {
         AUTOMATION_ID,
         HELP_TEXT,
         IS_PASSWORD,
+        IS_OFFSCREEN,
     ];
 
     /// Cached too, each only when the system accepts it: they tell a dialog
@@ -123,6 +127,102 @@ pub struct Patterns {
     /// LegacyIAccessiblePattern: classic Win32 controls that offer none of
     /// the patterns above still have a default action (from public #75).
     pub default_action: bool,
+}
+
+/// Bounds of one bounded UIA walk. `budget` is checked *between* provider
+/// calls (before fetching the next window, child, or sibling); it cannot
+/// preempt a single hung COM call (#1782 covers hung apps). Offscreen siblings
+/// do not count toward `max_visible_siblings`, so a visible control scrolled
+/// past 60 offscreen rows remains reachable up to `max_scanned_siblings` or
+/// `budget`.
+#[derive(Debug, Clone, Copy)]
+pub struct WalkLimits {
+    pub max_nodes: usize,
+    pub max_depth: usize,
+    pub max_visible_siblings: usize,
+    pub max_scanned_siblings: usize,
+    pub budget: Duration,
+}
+
+pub const DEFAULT_WALK_LIMITS: WalkLimits = WalkLimits {
+    max_nodes: 3000,
+    max_depth: 40,
+    max_visible_siblings: 60,
+    max_scanned_siblings: 500,
+    budget: Duration::from_millis(250),
+};
+
+/// Minimal walker interface so the bounded traversal can be tested offline on
+/// any OS with a fake walker and fake clock.
+pub trait TreeWalker {
+    type Node;
+    fn is_offscreen(&mut self, node: &Self::Node) -> bool;
+    fn read_node(&mut self, node: &Self::Node, under_password: bool) -> Result<UiaElement, String>;
+    fn first_child(&mut self, node: &Self::Node) -> Option<Self::Node>;
+    fn next_sibling(&mut self, node: &Self::Node) -> Option<Self::Node>;
+}
+
+/// Walk `roots` under one shared node count and wall-clock budget. Checks the
+/// budget before pulling each root and between every child/sibling step.
+pub fn walk_windows<W: TreeWalker>(
+    roots: impl IntoIterator<Item = W::Node>,
+    walker: &mut W,
+    now: &mut impl FnMut() -> Duration,
+    limits: WalkLimits,
+) -> Result<Vec<UiaElement>, String> {
+    let mut out = Vec::new();
+    let mut nodes = 0usize;
+    let mut roots = roots.into_iter();
+    while nodes < limits.max_nodes && now() < limits.budget {
+        let Some(root) = roots.next() else {
+            break;
+        };
+        if now() >= limits.budget {
+            break;
+        }
+        out.push(walk_node(&root, false, 0, &mut nodes, walker, now, limits)?);
+    }
+    Ok(out)
+}
+
+fn walk_node<W: TreeWalker>(
+    node: &W::Node,
+    under_password: bool,
+    depth: usize,
+    nodes: &mut usize,
+    walker: &mut W,
+    now: &mut impl FnMut() -> Duration,
+    limits: WalkLimits,
+) -> Result<UiaElement, String> {
+    let mut out = walker.read_node(node, under_password)?;
+    *nodes += 1;
+    if depth >= limits.max_depth || *nodes >= limits.max_nodes || now() >= limits.budget {
+        return Ok(out);
+    }
+    let mut next = walker.first_child(node);
+    let mut visible = 0usize;
+    let mut scanned = 0usize;
+    let child_under_password = under_password || out.is_password;
+    while let Some(child) = next {
+        if *nodes >= limits.max_nodes || now() >= limits.budget {
+            break;
+        }
+        scanned += 1;
+        if !walker.is_offscreen(&child) {
+            visible += 1;
+            let el = walk_node(&child, child_under_password, depth + 1, nodes, walker, now, limits)?;
+            out.children.push(el);
+        }
+        if visible >= limits.max_visible_siblings
+            || scanned >= limits.max_scanned_siblings
+            || *nodes >= limits.max_nodes
+            || now() >= limits.budget
+        {
+            break;
+        }
+        next = walker.next_sibling(&child);
+    }
+    Ok(out)
 }
 
 /// The UIA properties the backend caches for each element.
@@ -619,5 +719,202 @@ mod tests {
         ));
         // Drive mode (background=false) keeps Focus.
         assert_eq!(plan_act(&button, &AxAction::Focus, None, false).unwrap(), UiaAct::Focus);
+    }
+
+    #[derive(Clone)]
+    struct FakeNode {
+        id: usize,
+        name: String,
+        control_type: i32,
+        offscreen: bool,
+        read_cost: Duration,
+        step_cost: Duration,
+        children: Vec<usize>,
+    }
+
+    struct FakeWalker {
+        nodes: Vec<FakeNode>,
+        clock: std::rc::Rc<std::cell::Cell<Duration>>,
+        read_calls: usize,
+        child_calls: usize,
+        sibling_calls: usize,
+    }
+
+    impl FakeWalker {
+        fn new(nodes: Vec<FakeNode>, clock: std::rc::Rc<std::cell::Cell<Duration>>) -> Self {
+            Self {
+                nodes,
+                clock,
+                read_calls: 0,
+                child_calls: 0,
+                sibling_calls: 0,
+            }
+        }
+
+        fn tick(&self, d: Duration) {
+            self.clock.set(self.clock.get() + d);
+        }
+
+        fn parent_and_pos(&self, id: usize) -> Option<(usize, usize)> {
+            for (pid, n) in self.nodes.iter().enumerate() {
+                if let Some(pos) = n.children.iter().position(|&c| c == id) {
+                    return Some((pid, pos));
+                }
+            }
+            None
+        }
+    }
+
+    impl TreeWalker for FakeWalker {
+        type Node = usize;
+
+        fn is_offscreen(&mut self, node: &usize) -> bool {
+            self.nodes[*node].offscreen
+        }
+
+        fn read_node(&mut self, node: &usize, _under_password: bool) -> Result<UiaElement, String> {
+            self.read_calls += 1;
+            let n = &self.nodes[*node];
+            self.tick(n.read_cost);
+            Ok(UiaElement {
+                handle: n.id,
+                control_type: n.control_type,
+                name: n.name.clone(),
+                is_enabled: true,
+                process_id: 7,
+                rect: [10, 10, 80, 24],
+                ..Default::default()
+            })
+        }
+
+        fn first_child(&mut self, node: &usize) -> Option<usize> {
+            self.child_calls += 1;
+            let n = &self.nodes[*node];
+            self.tick(n.step_cost);
+            n.children.first().copied()
+        }
+
+        fn next_sibling(&mut self, node: &usize) -> Option<usize> {
+            self.sibling_calls += 1;
+            let (pid, pos) = self.parent_and_pos(*node)?;
+            let next_id = self.nodes[pid].children.get(pos + 1).copied()?;
+            self.tick(self.nodes[next_id].step_cost);
+            Some(next_id)
+        }
+    }
+
+    fn fake_node(id: usize, name: &str, control_type: i32, offscreen: bool, children: Vec<usize>) -> FakeNode {
+        FakeNode {
+            id,
+            name: name.into(),
+            control_type,
+            offscreen,
+            read_cost: Duration::ZERO,
+            step_cost: Duration::ZERO,
+            children,
+        }
+    }
+
+    #[test]
+    fn walk_stops_between_calls_when_budget_expires() {
+        let clock = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let mut nodes = vec![fake_node(0, "Win", control::WINDOW, false, vec![1, 2, 3, 4])];
+        for id in 1..=4 {
+            let mut n = fake_node(id, &format!("Btn{id}"), control::BUTTON, false, vec![]);
+            n.read_cost = Duration::from_millis(60);
+            nodes.push(n);
+        }
+        let mut w = FakeWalker::new(nodes, std::rc::Rc::clone(&clock));
+        let c = std::rc::Rc::clone(&clock);
+        let out = walk_windows(
+            [0],
+            &mut w,
+            &mut || c.get(),
+            WalkLimits {
+                budget: Duration::from_millis(120),
+                ..DEFAULT_WALK_LIMITS
+            },
+        )
+        .unwrap();
+        let names: Vec<&str> = out[0].children.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["Btn1", "Btn2"]);
+        assert_eq!(w.sibling_calls, 1, "no next_sibling call once budget expired");
+    }
+
+    #[test]
+    fn walk_stops_after_a_slow_provider_call() {
+        let clock = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let mut win = fake_node(0, "SlowWin", control::WINDOW, false, vec![1]);
+        win.read_cost = Duration::from_millis(300);
+        let child = fake_node(1, "Never", control::BUTTON, false, vec![]);
+        let win2 = fake_node(2, "SecondWin", control::WINDOW, false, vec![]);
+        let mut w = FakeWalker::new(vec![win, child, win2], std::rc::Rc::clone(&clock));
+        let c = std::rc::Rc::clone(&clock);
+        let out = walk_windows([0, 2], &mut w, &mut || c.get(), DEFAULT_WALK_LIMITS).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(out[0].children.is_empty());
+        assert_eq!(w.child_calls, 0);
+        assert_eq!(w.sibling_calls, 0);
+        assert_eq!(w.read_calls, 1);
+    }
+
+    #[test]
+    fn walk_shares_one_budget_across_two_windows() {
+        let clock = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let mut w1 = fake_node(0, "Win1", control::WINDOW, false, vec![1]);
+        w1.read_cost = Duration::from_millis(100);
+        let mut b1 = fake_node(1, "One", control::BUTTON, false, vec![]);
+        b1.read_cost = Duration::from_millis(50);
+        let mut w2 = fake_node(2, "Win2", control::WINDOW, false, vec![3, 4]);
+        w2.read_cost = Duration::from_millis(50);
+        let mut b2 = fake_node(3, "TwoA", control::BUTTON, false, vec![]);
+        b2.read_cost = Duration::from_millis(60);
+        let b3 = fake_node(4, "TwoB", control::BUTTON, false, vec![]);
+        let mut w = FakeWalker::new(vec![w1, b1, w2, b2, b3], std::rc::Rc::clone(&clock));
+        let c = std::rc::Rc::clone(&clock);
+        let out = walk_windows([0, 2], &mut w, &mut || c.get(), DEFAULT_WALK_LIMITS).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1].children.len(), 1);
+        assert_eq!(out[1].children[0].name, "TwoA");
+
+        // When window 1 exhausts the budget, window 2's lazy root producer is never polled.
+        let clock2 = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let mut slow_w1 = fake_node(0, "Slow1", control::WINDOW, false, vec![]);
+        slow_w1.read_cost = Duration::from_millis(250);
+        let second_w = fake_node(1, "Skipped2", control::WINDOW, false, vec![]);
+        let mut w = FakeWalker::new(vec![slow_w1, second_w], std::rc::Rc::clone(&clock2));
+        let c2 = std::rc::Rc::clone(&clock2);
+        let mut fetched = Vec::new();
+        let lazy_roots = [0usize, 1usize].into_iter().inspect(|&id| fetched.push(id));
+        let out = walk_windows(lazy_roots, &mut w, &mut || c2.get(), DEFAULT_WALK_LIMITS).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(fetched, vec![0]);
+    }
+
+    #[test]
+    fn visible_control_after_sixty_offscreen_siblings_remains_reachable() {
+        let clock = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let mut nodes = vec![fake_node(0, "ListWin", control::WINDOW, false, (1..=130).collect())];
+        for id in 1..=60 {
+            nodes.push(fake_node(id, &format!("Off{id}"), control::LIST_ITEM, true, vec![]));
+        }
+        nodes.push(fake_node(61, "Save", control::BUTTON, false, vec![]));
+        for id in 62..=130 {
+            nodes.push(fake_node(id, &format!("Vis{id}"), control::LIST_ITEM, false, vec![]));
+        }
+        let mut w = FakeWalker::new(nodes, std::rc::Rc::clone(&clock));
+        let c = std::rc::Rc::clone(&clock);
+        let out = walk_windows([0], &mut w, &mut || c.get(), DEFAULT_WALK_LIMITS).unwrap();
+        assert_eq!(out[0].children.len(), DEFAULT_WALK_LIMITS.max_visible_siblings);
+        assert_eq!(out[0].children[0].name, "Save");
+        assert!(out[0].children.iter().all(|e| !e.name.starts_with("Off")));
+
+        let start = |pid: u32| (pid == 7).then_some(1);
+        let ax = to_ax(&out[0], &start);
+        let (els, _) = element_table(&[ax], TargetBinding { pid: 7, start_time: 1 }, [1000, 1000]);
+        assert!(
+            els.iter()
+                .any(|e| e.role == "button" && e.title.as_deref() == Some("Save"))
+        );
     }
 }
