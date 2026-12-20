@@ -110,6 +110,16 @@ BACKGROUND_OPENED = (
     "again to bring it forward; carry on with the task, or write done if opening it was the task."
 )
 
+# Drive counterpart: the app should now be in front. Without this note a
+# planner that is told only to "open Safari" can keep writing the same
+# open line turn after turn (its screenshot already shows Safari), and
+# every re-activation blinking a caret or clock resets the repeat guard.
+DRIVE_OPENED = (
+    "{line} ran and {app} should now be in front. Do not open it again: "
+    "if opening it was the whole task, write done now. Otherwise carry on "
+    "with the next step of the task from the screenshot."
+)
+
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
 # "field" and "combobox": the roles the Rust clients (Windows, Linux) report.
@@ -1513,6 +1523,10 @@ class Brain:
                 # model opened the app again and again ("switch to safari"
                 # repeated for 23 s, public benchmark).
                 self.feedback.append(BACKGROUND_OPENED.format(line=cmd.as_written))
+            elif not self.cfg.background and res.opened_kind in (None, "app"):
+                self.feedback.append(
+                    DRIVE_OPENED.format(line=cmd.as_written, app=self._opened or cmd.args["text"])
+                )
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
@@ -2043,6 +2057,16 @@ class Brain:
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
+        # Re-opening the app that is already open is not progress, even when
+        # the re-activation moves a caret or a clock and the ring counts a
+        # changed frame: a turn that only repeats the same open line must
+        # still trip the guard instead of looping until the user stops it.
+        if (
+            acts == self._prev_actions
+            and self._opened is not None
+            and all(a.strip().lower().startswith("open ") for a in acts)
+        ):
+            moved = False
         if acts == self._prev_actions and not moved:
             self._repeat_streak += 1
         else:
