@@ -327,12 +327,19 @@ class LiveAgent:
         if others:
             # Bounded: a send that never comes back must not hold the stop.
             await asyncio.wait(others, timeout=PUMP_CLOSE_WAIT_S)
-        try:
-            # The provider's own close is bounded too: cleanup that stalls (a
-            # socket retrying, a library that will not let go) must not hold
-            # the stop either.
-            await asyncio.wait_for(self.backend.close(), PUMP_CLOSE_WAIT_S)
-        except TimeoutError:
+        # The provider's own close gets the same bounded wait as the pumps, and
+        # for the same reason: it runs as its own task, and the stop waits on it
+        # for PUMP_CLOSE_WAIT_S rather than waiting for its cancellation to
+        # finish. `wait_for` would not bound a cleanup that swallows the
+        # cancellation (a socket retrying, a library that will not let go): it
+        # waits for that cancellation to complete, which is the hang itself.
+        closing = asyncio.create_task(self.backend.close())
+        done, _ = await asyncio.wait({closing}, timeout=PUMP_CLOSE_WAIT_S)
+        if closing in done:
+            closing.result()  # a provider close that failed still surfaces here
+        else:
+            closing.cancel()
+            closing.add_done_callback(_consume_result)
             self.metrics.errors.append(f"close: the provider did not close in {PUMP_CLOSE_WAIT_S:g} s")
 
     def cancel_tools(self) -> list[asyncio.Task]:

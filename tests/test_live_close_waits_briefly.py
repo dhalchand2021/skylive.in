@@ -12,7 +12,9 @@ tools.
 """
 
 import asyncio
+import time
 
+from freefall.live.agent import PUMP_CLOSE_WAIT_S
 from test_live import local_session, tone
 
 
@@ -135,5 +137,42 @@ def test_a_backend_that_never_closes_does_not_hold_the_stop():
             await asyncio.sleep(0)
         assert s.live is None
         assert any(e.startswith("close: the provider did not close") for e in agent.metrics.errors)
+
+    asyncio.run(asyncio.wait_for(run(), 12))
+
+
+def test_a_backend_close_that_swallows_the_cancellation_does_not_hold_the_stop():
+    """The provider close is bounded the way the pumps are, so a cleanup that
+    ignores its cancellation cannot hold the stop: the close is left behind and
+    named, and it still finishes on its own once it lets go."""
+
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        agent = s.live
+        released = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def deaf():
+            try:
+                await released.wait()
+            except asyncio.CancelledError:
+                # Swallows the cancellation, the way a library that will not
+                # let go does, and keeps waiting.
+                await released.wait()
+            finished.set()
+
+        agent.backend.close = deaf
+        started = time.monotonic()
+        try:
+            await asyncio.wait_for(s.live_stop(), 6)
+        finally:
+            took = time.monotonic() - started
+            released.set()
+            await asyncio.sleep(0.05)
+        assert s.live is None
+        assert took < PUMP_CLOSE_WAIT_S + 3, f"the stop waited {took:.2f} s for the close"
+        assert any(e.startswith("close: the provider did not close") for e in agent.metrics.errors)
+        assert finished.is_set(), "the close left behind never ran to its end"
 
     asyncio.run(asyncio.wait_for(run(), 12))
