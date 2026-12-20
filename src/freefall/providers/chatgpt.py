@@ -124,6 +124,41 @@ INSTALL_HINT = (
     "Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
 )
+MODEL_NOT_ON_PLAN = re.compile(r"model_not_found|model is not supported|model[^.]{0,80}does not exist", re.I)
+
+
+def codex_error(prefix: str, err: Any, model: str | None) -> str:
+    """Codex's error in plain words. Codex often passes the API's JSON body
+    on as its message; the readable part is the inner message, which a
+    200-character cut of the raw JSON can lose. A model the ChatGPT plan does
+    not offer gets a next step: `model` is the name Freefall asked for, "" when
+    it asked for none (Codex then uses the model from its own settings), and
+    None when the caller does not know."""
+    raw = str((err.get("message") if isinstance(err, dict) else None) or "unknown")
+    text, code = raw, ""
+    start = raw.find("{")
+    if start >= 0:
+        try:
+            body, _ = json.JSONDecoder().raw_decode(raw[start:])
+        except ValueError:
+            body = None
+        inner = body.get("error") if isinstance(body, dict) else None
+        inner = inner if isinstance(inner, dict) else body if isinstance(body, dict) else {}
+        if isinstance(inner.get("message"), str) and inner["message"].strip():
+            text = (raw[:start].strip(" :") + ": " if raw[:start].strip(" :") else "") + inner["message"].strip()
+            code = str(inner.get("code") or "")
+    out = f"{prefix}: {text[:300]}"
+    if code == "model_not_found" or MODEL_NOT_ON_PLAN.search(raw):
+        if model:
+            out += f' Freefall asked Codex for "{model[:80]}". Set the model to "default" so Codex picks one your ChatGPT plan includes.'
+        elif model == "":
+            out += (
+                ' Freefall asked for no model, so Codex used the model in its own settings (the "model" line in'
+                " ~/.codex/config.toml). Remove that line or set a model your ChatGPT plan includes."
+            )
+        else:
+            out += ' Set the model to "default", and check the "model" line in ~/.codex/config.toml.'
+    return out
 
 
 # ------------------------------------------------------------------ finding the CLI
@@ -349,9 +384,7 @@ def launch_argv(codex: str, run: Callable[..., Any] = _run) -> list[str]:
     if missing:
         raise ProviderError(
             f"this Codex CLI cannot turn off {', '.join(missing)}, so Freefall will not run it. "
-            "Update Codex (`codex --version`) and try again.",
-            provider="chatgpt",
-        )
+            "Update Codex (`codex --version`) and try again.", provider="chatgpt")
     flags = [x for f in DISABLE_FEATURES if f in features for x in ("--disable", f)]
     names = mcp_server_names(codex, run, flags)
     if names is None:
@@ -361,9 +394,7 @@ def launch_argv(codex: str, run: Callable[..., Any] = _run) -> list[str]:
         if not _BARE_KEY.match(name):
             raise ProviderError(
                 f"cannot turn off the Codex MCP server {name!r} for Freefall; rename or disable "
-                "it in ~/.codex/config.toml",
-                provider="chatgpt",
-            )
+                "it in ~/.codex/config.toml", provider="chatgpt")
         argv += ["-c", f"mcp_servers.{name}.enabled=false"]
     return argv
 
@@ -390,23 +421,16 @@ async def verify_no_mcp(client: "CodexClient", disabled: set[str]) -> None:
             page = await client.request("mcpServerStatus/list", params, timeout=30)
         except ProviderError as exc:
             raise ProviderError(
-                f"could not confirm that Codex MCP servers are off ({exc}), so Freefall will not use this Codex",
-                provider="chatgpt",
-            ) from exc
+                f"could not confirm that Codex MCP servers are off ({exc}), so Freefall will not use this Codex", provider="chatgpt") from exc
         data = page.get("data") if isinstance(page, dict) else None
         if not isinstance(data, list):
-            raise ProviderError(
-                "could not confirm that Codex MCP servers are off (unexpected answer)",
-                provider="chatgpt",
-            )
+            raise ProviderError("could not confirm that Codex MCP servers are off (unexpected answer)", provider="chatgpt")
         for server in data:
             name = server.get("name") if isinstance(server, dict) else None
             if name not in disabled or server.get("tools"):
                 raise ProviderError(
                     f"the Codex MCP server {name!r} is still on, so Freefall will not use this Codex. "
-                    "Disable it in ~/.codex/config.toml",
-                    provider="chatgpt",
-                )
+                    "Disable it in ~/.codex/config.toml", provider="chatgpt")
         cursor = page.get("nextCursor")
         if not cursor:
             return
@@ -571,8 +595,7 @@ class CodexClient:
         finally:
             self.closed = True
             gone = ProviderError(
-                "the Codex CLI stopped" + (f": {self.t.stderr_tail()}" if self.t.stderr_tail() else ""),
-                provider="chatgpt",
+                "the Codex CLI stopped" + (f": {self.t.stderr_tail()}" if self.t.stderr_tail() else "")
             )
             for fut in self._pending.values():
                 if not fut.done():
@@ -599,16 +622,10 @@ class CodexClient:
                 msg = await fut
         except TimeoutError as exc:
             self._pending.pop(rid, None)
-            raise ProviderError(
-                f"the Codex CLI did not answer {method} in {timeout:.0f} s",
-                provider="chatgpt",
-            ) from exc
+            raise ProviderError(f"the Codex CLI did not answer {method} in {timeout:.0f} s", provider="chatgpt") from exc
         if "error" in msg:
             err = msg["error"] if isinstance(msg["error"], dict) else {}
-            raise ProviderError(
-                f"Codex {method} failed: {str(err.get('message') or 'error')[:200]}",
-                provider="chatgpt",
-            )
+            raise ProviderError(codex_error(f"Codex {method} failed", err, None), provider="chatgpt")
         return msg.get("result")
 
     async def reply(self, request: dict, result: Any = None, error: dict | None = None) -> None:
@@ -665,6 +682,12 @@ async def shared_client(
         except BaseException:
             await client.close()
             raise
+        if not client.account:
+            # A signed-out app-server is never kept: it read the login once at
+            # start, so after `codex login` the next request must start a new
+            # one to see it (public #1533).
+            await client.close()
+            raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}", provider="chatgpt")
         _CLIENTS[key] = client
         return client
 
@@ -742,7 +765,7 @@ class ChatGPTProvider:
     def _launch(self) -> list[str]:
         if self._argv is None:
             if not self.codex_bin:
-                raise ProviderError(ownership_issue() or INSTALL_HINT, provider=self.name)
+                raise ProviderError(ownership_issue() or INSTALL_HINT, provider="chatgpt")
             self._argv = launch_argv(self.codex_bin)
         return self._argv
 
@@ -752,7 +775,7 @@ class ChatGPTProvider:
             Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
         client = await shared_client(argv, self.workdir, self._factory)
         if not client.account:
-            raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}", provider=self.name)
+            raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}", provider="chatgpt")
         return client
 
     async def warm(self) -> None:
@@ -791,7 +814,7 @@ class ChatGPTProvider:
         started = await client.request("thread/start", self._thread_params(instructions))
         thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not thread_id:
-            raise ProviderError("Codex thread/start returned no thread id", provider=self.name)
+            raise ProviderError("Codex thread/start returned no thread id", provider="chatgpt")
         queue = client.subscribe(thread_id)
         turn_id = ""
         finished = False
@@ -826,9 +849,7 @@ class ChatGPTProvider:
                 if msg is None:
                     raise ProviderError(
                         "the Codex CLI stopped mid-turn"
-                        + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else ""),
-                        provider=self.name,
-                    )
+                        + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else ""), provider="chatgpt")
                 method = msg.get("method")
                 params = msg.get("params") or {}
                 if "id" in msg:  # a request from Codex
@@ -860,17 +881,13 @@ class ChatGPTProvider:
                         continue
                     await self._deny(client, msg)
                     raise ProviderError(
-                        f"Codex asked for {method or 'a tool'}, which Freefall does not allow; the step was stopped",
-                        provider=self.name,
-                    )
+                        f"Codex asked for {method or 'a tool'}, which Freefall does not allow; the step was stopped", provider="chatgpt")
                 if method == "item/started":
                     kind = (params.get("item") or {}).get("type")
                     tool = (params.get("item") or {}).get("tool")
                     if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and tool != TOOL_NAME):
                         raise ProviderError(
-                            f"Codex started a {kind} step, which Freefall does not allow; the step was stopped",
-                            provider=self.name,
-                        )
+                            f"Codex started a {kind} step, which Freefall does not allow; the step was stopped", provider="chatgpt")
                 elif method == "item/agentMessage/delta":
                     text.append(str(params.get("delta") or ""))
                 elif method == "thread/tokenUsage/updated":
@@ -879,10 +896,7 @@ class ChatGPTProvider:
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
-                    raise ProviderError(
-                        f"Codex error: {str(err.get('message') or 'unknown')[:200]}",
-                        provider=self.name,
-                    )
+                    raise ProviderError(codex_error("Codex error", err, self.model), provider="chatgpt")
                 elif method == "error":
                     # Codex retries the request but continues the reply: a
                     # tool call it finished was saved before it ran, so the
@@ -897,10 +911,7 @@ class ChatGPTProvider:
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
                         err = t.get("error") or {}
-                        raise ProviderError(
-                            f"Codex turn failed: {str(err.get('message') or 'unknown')[:200]}",
-                            provider=self.name,
-                        )
+                        raise ProviderError(codex_error("Codex turn failed", err, self.model), provider="chatgpt")
                     break
             if not sent_lines and "".join(text).strip():
                 # The model wrote its lines as chat text: the parser and the
@@ -908,10 +919,7 @@ class ChatGPTProvider:
                 self.timing.mark_token()
                 yield "".join(text).strip() + "\n"
         except TimeoutError as exc:
-            raise ProviderError(
-                f"the Codex turn took longer than {self.turn_timeout_s:.0f} s",
-                provider=self.name,
-            ) from exc
+            raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s", provider="chatgpt") from exc
         finally:
             client.unsubscribe(thread_id)
             if turn_id and not finished and not client.closed:

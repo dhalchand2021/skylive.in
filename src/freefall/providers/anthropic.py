@@ -61,6 +61,7 @@ class AnthropicProvider:
             payload=payload,
             timing=self.timing,
             base_url=self.base_url,
+            model_spec=self.name,
             provider=self.name,
         ):
             kind = ev.get("type")
@@ -81,6 +82,8 @@ class AnthropicProvider:
                 self.timing.input_tokens = usage.get("input_tokens")
             elif kind == "message_delta":
                 self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
+                if (ev.get("delta") or {}).get("stop_reason") == "max_tokens":
+                    self.timing.truncated = True
             elif kind == "error":
                 raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
             elif kind == "message_stop":
