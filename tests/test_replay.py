@@ -50,10 +50,7 @@ def test_replay_error_falls_back_to_run_done_error(tmp_path, capsys):
     assert "error: HTTP 503 from example.org" in capsys.readouterr().out
 
     path.write_text(
-        json.dumps(
-            {"type": "run_done", "t": 2.0, "status": "stopped", "summary": "", "error": None}
-        )
-        + "\n",
+        json.dumps({"type": "run_done", "t": 2.0, "status": "stopped", "summary": "", "error": None}) + "\n",
         encoding="utf-8",
     )
     assert main(["replay", str(path)]) == 0
