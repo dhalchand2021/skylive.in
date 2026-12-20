@@ -64,8 +64,26 @@ BARGED_IN = "stopped: the user started talking over you"
 HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
 
 _WIKI_FILLER = {
-    "go", "to", "on", "the", "die", "der", "das", "ein", "eine", "einen", "zur",
-    "zu", "auf", "aufmachen", "oeffne", "öffne", "geh", "gehe", "open", "please",
+    "go",
+    "to",
+    "on",
+    "the",
+    "die",
+    "der",
+    "das",
+    "ein",
+    "eine",
+    "einen",
+    "zur",
+    "zu",
+    "auf",
+    "aufmachen",
+    "oeffne",
+    "öffne",
+    "geh",
+    "gehe",
+    "open",
+    "please",
 }
 
 
@@ -126,7 +144,7 @@ def full_delegate_text(delegated: str, heard: str) -> str:
     if heard and len(heard) > len(text):
         low_text, low_heard = text.lower(), heard.lower()
         for drop in range(0, 4):
-            core = low_text[drop:].rstrip('.!?')
+            core = low_text[drop:].rstrip(".!?")
             if core and core in low_heard:
                 return heard
     return text
