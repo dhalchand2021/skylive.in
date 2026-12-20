@@ -8,7 +8,10 @@ in the same commit as the write: the table stops growing, rows below the cap
 are untouched, and the tasks and notes tables are not touched at all.
 """
 
+import sqlite3
 from contextlib import closing
+
+import pytest
 
 from freefall.tasks import HISTORY_ROWS, TaskStore
 
@@ -102,3 +105,23 @@ def test_a_row_with_no_task_still_counts(tmp_path):
     with closing(TaskStore(tmp_path / "tasks.sqlite")) as store:
         store.log("session", "started")
         assert count(store) == 1
+
+
+def test_a_prune_that_fails_takes_its_row_with_it(tmp_path, monkeypatch):
+    """The insert and the prune are one transaction, so a store that cannot
+    prune keeps neither the row it was pruning for nor an open transaction the
+    next write would commit."""
+    monkeypatch.setattr("freefall.tasks.HISTORY_ROWS", 1)
+    path = tmp_path / "tasks.sqlite"
+    with closing(TaskStore(path)) as store:
+        store.log("task_done", "old")
+        store.db.execute(
+            "CREATE TEMP TRIGGER fail_prune BEFORE DELETE ON history BEGIN SELECT RAISE(ABORT, 'prune failed'); END"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="prune failed"):
+            store.log("task_done", "failed")
+        assert store.db.in_transaction is False
+        store.note_for(None, "independent")
+        assert texts(store) == ["old"]
+    with closing(TaskStore(path)) as store:
+        assert texts(store) == ["old"]

@@ -156,18 +156,22 @@ class TaskStore:
         return [r[0] for r in rows][::-1]
 
     def log(self, kind: str, text: str, task_id: int | None = None) -> None:
-        self.db.execute(
-            "INSERT INTO history (task_id, session, kind, text, created) VALUES (?,?,?,?,?)",
-            (task_id, self.session, kind, text, time.time()),
-        )
-        # Keep the newest HISTORY_ROWS in the same transaction: every task
-        # writes three rows here and nothing reads the table, so an install
-        # would otherwise grow it for as long as the file lives.
-        self.db.execute(
-            "DELETE FROM history WHERE id <= (SELECT id FROM history ORDER BY id DESC LIMIT 1 OFFSET ?)",
-            (HISTORY_ROWS,),
-        )
-        self.db.commit()
+        # One transaction, so a prune that fails takes the insert with it. The
+        # statements used to sit on the connection with a commit after them: a
+        # DELETE that raised left the INSERT pending, and the next write in
+        # this store (a note, a task) committed it (review on #1397).
+        with self.db:
+            self.db.execute(
+                "INSERT INTO history (task_id, session, kind, text, created) VALUES (?,?,?,?,?)",
+                (task_id, self.session, kind, text, time.time()),
+            )
+            # Keep the newest HISTORY_ROWS in the same transaction: every task
+            # writes three rows here and nothing reads the table, so an install
+            # would otherwise grow it for as long as the file lives.
+            self.db.execute(
+                "DELETE FROM history WHERE id <= (SELECT id FROM history ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                (HISTORY_ROWS,),
+            )
 
     def summary(self) -> str:
         rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status!='done' ORDER BY id")
