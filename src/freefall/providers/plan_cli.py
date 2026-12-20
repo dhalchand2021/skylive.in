@@ -1,8 +1,7 @@
 """Shared ground for the providers that plan through a CLI the user signed in to.
 
-`chatgpt:` (Codex CLI), `claude-code:` (Claude Code CLI) and `gemini-cli:`
-(Gemini CLI) all do the same few things, and this module is where they live
-once:
+`chatgpt:` (Codex CLI) and `gemini-cli:` (Gemini CLI) do the same few things,
+and this module is where they live once:
 
 - find the CLI the user installed, in the usual install folders and then the
   absolute PATH folders, and trust it only when nobody but root, admins or
@@ -314,10 +313,10 @@ def checked_model(model: str, tool: str) -> str:
 class CLISpec:
     """What differs between the signed-in CLIs Freefall can plan with."""
 
-    tool: str  # "Claude Code"
-    binary: str  # "claude"
-    plan: str  # "your Claude plan"
-    bin_setting: str  # config attribute with an explicit path, "claude_code_bin"
+    tool: str  # "Gemini CLI"
+    binary: str  # "gemini"
+    plan: str  # "your Google account"
+    bin_setting: str  # config attribute with an explicit path, "gemini_cli_bin"
     bin_env: str  # environment variable with an explicit path
     sign_in: str  # how to sign in, one sentence
     install: str  # where to get it, one sentence
