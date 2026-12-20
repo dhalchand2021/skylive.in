@@ -23,6 +23,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..config import _is_loopback
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
@@ -285,7 +286,18 @@ def ws_logger() -> logging.Logger:
     return log
 
 
+def check_serve_host(host: str) -> None:
+    """Refuse non-loopback binds for the unauthenticated WebSocket server
+    unless FREEFALL_ALLOW_REMOTE_WS=1 is explicitly set."""
+    if not _is_loopback(host) and os.environ.get("FREEFALL_ALLOW_REMOTE_WS") != "1":
+        raise ValueError(
+            f"refusing to bind unauthenticated WebSocket server to non-loopback host {host!r}; "
+            "use 127.0.0.1/localhost, an SSH tunnel, or set FREEFALL_ALLOW_REMOTE_WS=1"
+        )
+
+
 async def serve(host, port, cfg):
+    check_serve_host(host)
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):

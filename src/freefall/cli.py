@@ -1804,7 +1804,13 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
-    from .server import serve
+    from .server import check_serve_host, serve
+
+    try:
+        check_serve_host(args.host)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
