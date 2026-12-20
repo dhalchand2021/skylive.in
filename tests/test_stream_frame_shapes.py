@@ -56,14 +56,44 @@ def _responses(monkeypatch, *events, body=None):
 
 
 # ------------------------------------------------------------------ anthropic
-def test_anthropic_message_start_that_is_a_string_is_a_provider_error(monkeypatch):
-    with pytest.raises(ProviderError):
-        _anthropic(monkeypatch, {"type": "message_start", "message": "hello"})
+def test_anthropic_message_start_that_is_a_string_does_not_stop_the_stream(monkeypatch):
+    """A proxy can put a string where the message object belongs, and the stream
+    used to die on it with a raw AttributeError. The fixture is a complete stream
+    on purpose: a single event ended on "stream ended before message_stop", so the
+    earlier version of this test passed without the tolerance being exercised."""
+    provider = AnthropicProvider("claude-x", "k", "https://api.example.invalid/v1")
+
+    async def go():
+        body = _data(
+            {"type": "message_start", "message": "hello"},
+            {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "ready"}},
+            {"type": "message_delta", "usage": {"output_tokens": 3}},
+            {"type": "message_stop"},
+        )
+        return await _sse(body, monkeypatch)(provider)
+
+    assert asyncio.run(go()) == ["ready"]
+    assert provider.timing.input_tokens is None  # the string carried no usage
+    assert provider.timing.output_tokens == 3
 
 
-def test_anthropic_usage_that_is_a_list_is_a_provider_error(monkeypatch):
-    with pytest.raises(ProviderError):
-        _anthropic(monkeypatch, {"type": "message_delta", "usage": [1, 2]})
+def test_anthropic_usage_that_is_a_list_does_not_stop_the_stream(monkeypatch):
+    """The same for a list where the usage object belongs: the count is dropped
+    and the text still arrives, rather than the stream dying mid-reply."""
+    provider = AnthropicProvider("claude-x", "k", "https://api.example.invalid/v1")
+
+    async def go():
+        body = _data(
+            {"type": "message_start", "message": {"usage": {"input_tokens": 11}}},
+            {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "ready"}},
+            {"type": "message_delta", "usage": [1, 2]},
+            {"type": "message_stop"},
+        )
+        return await _sse(body, monkeypatch)(provider)
+
+    assert asyncio.run(go()) == ["ready"]
+    assert provider.timing.input_tokens == 11
+    assert provider.timing.output_tokens is None
 
 
 def test_anthropic_error_that_is_a_string_is_a_provider_error(monkeypatch):
