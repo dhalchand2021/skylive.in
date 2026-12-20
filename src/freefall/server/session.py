@@ -263,6 +263,7 @@ class Session:
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
+        self._early_cleanup = set()
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
@@ -522,11 +523,19 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
+    def _cancel_early(self, early):
+        task = early.cancel()
+        if task is not None and not task.done():
+            # A discarded recording can still be closing when Stop arrives.
+            cleanup = asyncio.gather(task, return_exceptions=True)
+            self._early_cleanup.add(cleanup)
+            cleanup.add_done_callback(self._early_cleanup.discard)
+
     def drop_audio(self):
         """Discard the push to talk recording so far, and its early transcription."""
         self.audio.clear()
         if self.early is not None:
-            self.early.cancel()
+            self._cancel_early(self.early)
             self.early = None
 
     def feed_early(self, payload):
@@ -660,7 +669,7 @@ class Session:
                 # Stop can cancel listen() before it starts and takes ownership
                 # of the early run. After take(), cancel() is a no-op.
                 if early is not None:
-                    self.transcription.add_done_callback(lambda _: early.cancel())
+                    self.transcription.add_done_callback(lambda _: self._cancel_early(early))
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
@@ -1377,6 +1386,9 @@ class Session:
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
             await asyncio.gather(*cancelled, return_exceptions=True)
+            # listen's done callback can start cleanup for an unclaimed run.
+            if self._early_cleanup:
+                await asyncio.gather(*self._early_cleanup, return_exceptions=True)
             if self.current:
                 self.stopped.add(self.current)
                 self.tasks.done(self.current)
