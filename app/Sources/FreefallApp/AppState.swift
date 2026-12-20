@@ -1177,6 +1177,7 @@ final class AppState: ObservableObject {
     /// with the chosen model and its keys (BrainProcess.ensure restarts on a
     /// new model spec or new keys).
     func endFirstLook() {
+        stopFloatingMic()
         firstLook = false
         forcedMode = nil
         pendingText.removeAll()

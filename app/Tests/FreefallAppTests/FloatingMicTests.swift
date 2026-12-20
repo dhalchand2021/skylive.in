@@ -33,6 +33,34 @@ import Testing
     #expect(!state.listening && state.floatingMicLabel == "Mic off")
 }
 
+@MainActor @Test(arguments: [false, true])
+func finishingFirstLookCancelsPendingOrActiveFloatingMic(_ started: Bool) async throws {
+    let state = onboardingState()
+    state.firstLook = true
+    state.supportsHandsFree = true
+    state.session = ClientSession(config: SessionConfig())
+    state.status = .connected
+    var permission: ((Bool) -> Void)?
+    var starts = 0
+    state.requestFloatingMicAccess = { permission = $0 }
+    state.startFloatingMicInput = { starts += 1 }
+    state.toggleFloatingMic()
+    let grant = try #require(permission)
+    if started {
+        grant(true)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    }
+    #expect(state.floatingRequested && state.listening == started)
+    state.demoProgress(TaskUpdated(taskID: "1", state: "done", title: "scroll down"))
+    if !started {
+        grant(true)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    }
+    #expect(state.session == nil && !state.floatingRequested && !state.listening)
+    #expect(state.floatingMicLabel == "Mic off")
+    #expect(starts == (started ? 1 : 0))
+}
+
 @MainActor @Test func changingModeWhileHandsFreeIsArmedClosesTheMicAndReconnects() async {
     let state = onboardingState()
     state.mode = .dryRun
