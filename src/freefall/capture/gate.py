@@ -12,11 +12,16 @@ THUMB = (96, 60)
 def fit_size(width: int, height: int, max_edge: int) -> tuple[int, int]:
     """Size with the long edge capped at max_edge, aspect kept, never upscaled.
 
-    Never returns a zero or negative edge. Both callers need a positive one:
-    PIL refuses a 0-size image, and a grab region with a zero edge fails. A
-    display that reports no area (headless, mirrored away) or a max_edge of 0
-    becomes a 1x1 frame, which the change gate and the planner can carry,
-    instead of an exception inside the capture loop."""
+    Each edge is clamped to at least 1 on its own, so one missing edge does not
+    cost the other: (0, 900) comes back as (1, 900), and only a size with no
+    edge at all comes back as 1x1. A max_edge below 1 is treated as 1.
+
+    Both callers need a size they can use, not an exception: downscale hands it
+    to PIL, which refuses a 0-size image, and the ScreenCaptureKit grab sets it
+    on the stream configuration, where a zero edge fails. Both run inside the
+    capture loop, which has no handler for a failure here, so a display that
+    reports no area (headless, mirrored away, a stale geometry) produces a
+    minimal frame that the change gate and the planner can carry."""
     width, height = max(1, width), max(1, height)
     max_edge = max(1, max_edge)
     long_edge = max(width, height)
