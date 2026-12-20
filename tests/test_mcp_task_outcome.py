@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from freefall.brain import RunResult
+from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.server import Hub
 from freefall.server.session import Session
@@ -128,6 +129,31 @@ def test_app_can_distinguish_a_question_and_its_resolution(opt_in, event):
             assert last["outcome"] == ("completed" if event == "task.finish" else "stopped")
         else:
             assert "outcome" not in last
+
+    with_session(body)
+
+
+def test_planner_finishing_a_question_publishes_the_outcome_even_without_a_new_note():
+    async def body(session):
+        session.ws = object()
+        session.capabilities.add("task.outcome")
+        task = session.tasks.add("Prepare a draft", activate=True)
+        session.current = task.id
+        await finish(session, task, "asked", "Which folder?")
+        session.emit.reset_mock()
+
+        brain = session.brain(provider="fake", decider="fake", planning=True)
+        brain._task_cmd(parse_line(f"task done {task.id + 1}"))  # unknown id
+        await session.publish_tasks()
+        session.emit.assert_not_awaited()
+        assert (await session.call("task_status", id=task.id))["outcome"] == "needs_input"
+
+        brain._task_cmd(parse_line(f"task done {task.id}"))
+        await session.publish_tasks()
+        await session.publish_tasks()
+        status = await session.call("task_status", id=task.id)
+        assert status["outcome"] == "completed" and status["notes"] == ["Which folder?"]
+        session.emit.assert_awaited_once_with("task.updated", **status)
 
     with_session(body)
 

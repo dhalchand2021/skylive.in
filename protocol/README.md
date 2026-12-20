@@ -66,9 +66,11 @@ on one side and not here fails the tests.
 Clients can advertise `task.outcome` to receive the same terminal outcome
 as MCP on `task.updated`. A task in state `done` may be `completed` or
 `needs_input`. For the latter, show the last note as the question. The run
-has ended and the user can include the answer in a new request. A stopped
-task reports `stopped`. Active and queued tasks, older brains and clients
-without the capability omit the field.
+has ended and the user can include the answer in a new request. An
+explicit planner `task done ID` settles that question just like the app's
+`task.finish`. A new note alone does not. A stopped task reports `stopped`.
+Active and queued tasks, older brains and clients without the capability
+omit the field.
 
 ## Saved routines
 

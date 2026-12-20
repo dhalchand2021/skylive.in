@@ -422,6 +422,13 @@ class SessionBrain(Brain):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
 
+    def _task_cmd(self, cmd: Command) -> None:
+        super()._task_cmd(cmd)
+        if cmd.args["op"] == "done":
+            # A question already has state "done". Settle that ID before
+            # the next await so the app and MCP see the same outcome.
+            self.executor.s.asked.discard(cmd.args["id"])
+
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
         another app is in front, or before the first report."""
