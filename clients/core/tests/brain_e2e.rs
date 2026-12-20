@@ -147,7 +147,7 @@ fn runner_distinguishes_a_connection_check_from_an_unfinished_request() {
     // A typed click has no pointer. The brain stops this instant task before it can act.
     args.text = Some("click".into());
     args.seconds = 5;
-    assert_eq!(request(&args).unwrap_err(), "task stopped");
+    assert!(request(&args).unwrap_err().starts_with("Point at what to click"));
 }
 
 #[test]

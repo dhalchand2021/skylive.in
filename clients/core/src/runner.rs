@@ -93,6 +93,20 @@ const TASK_TIMEOUT: &str = "timed out before the task ended";
 /// Brain errors that refuse the request itself: the model has no key, or a
 /// scripted demo model was asked to act outside dry-run.
 const REFUSED_REQUEST: [&str; 2] = ["missing_key", "dry_run_only"];
+/// Brain error codes emitted when the running task itself fails and stops.
+/// Unrelated session errors (e.g. `audio`, `audio_busy`, `audio_empty`,
+/// `insert`) are excluded so a later normal stop keeps its generic fallback.
+const TASK_FAILURE: [&str; 9] = [
+    "error",
+    "task",
+    "timeout",
+    "instant",
+    "max_turns",
+    "stuck",
+    "unverified",
+    "agent_acting",
+    "acting_lock",
+];
 /// What a run without `--text` prints: it captured nothing.
 pub const NO_SCREEN_SENT: &str = "connected, no screen sent (no --text: connection check only)";
 /// Printed for a brain this launch did not start: it holds no token we
@@ -332,6 +346,7 @@ fn wait_for_task<T: Transport>(
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    let mut last_error: Option<String> = None;
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -348,13 +363,20 @@ fn wait_for_task<T: Transport>(
         match event {
             Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
                 "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
+                "active" => last_error = None,
+                "stopped" => return Err(last_error.unwrap_or_else(|| "task stopped".into())),
                 _ => {}
             },
             // The brain refused the request before any task existed: no task
             // will ever end, so stop now with its words instead of waiting
             // out --seconds and saying "timed out".
             Some(BrainEvent::Error(e)) if REFUSED_REQUEST.contains(&e.code.as_str()) => return Err(e.message),
+            // Keep task-stopping error text so a subsequent task.updated("stopped")
+            // reports why the task failed instead of a bare "task stopped" (#1654),
+            // without letting unrelated session errors hijack a normal stop.
+            Some(BrainEvent::Error(e)) if TASK_FAILURE.contains(&e.code.as_str()) && !e.message.trim().is_empty() => {
+                last_error = Some(e.message);
+            }
             _ => {}
         }
         // A read can cross both the refresh interval and the task timeout.
@@ -748,6 +770,71 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn stopped_task_reports_the_brains_preceding_error_message() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, _h) = fakes::backends(Some(FAKE_TARGET));
+        let mut cfg = ClientConfig::new("test");
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: FAKE_TARGET,
+            name: "Fixture".into(),
+        };
+        let mut c = Client::new(cfg, transport, backends);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+
+        let msg = "Model call failed (openrouter:google/gemini-3.1-flash-lite): no OpenRouter API key";
+        let err = json!({"code": "error", "message": msg});
+        let stopped = json!({"task_id": 1, "state": "stopped", "title": "test"});
+        brain.send_text(encode(ev::ERROR, Some("s_1"), 1.0, 2, &err)).unwrap();
+        brain
+            .send_text(encode(ev::TASK_UPDATED, Some("s_1"), 1.1, 3, &stopped))
+            .unwrap();
+
+        let outcome = wait_for_task(&mut c, Duration::from_secs(5), || Duration::ZERO);
+        assert_eq!(outcome, Err(msg.into()));
+    }
+
+    #[test]
+    fn unrelated_error_before_stop_keeps_generic_fallback() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, _h) = fakes::backends(Some(FAKE_TARGET));
+        let mut cfg = ClientConfig::new("test");
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: FAKE_TARGET,
+            name: "Fixture".into(),
+        };
+        let mut c = Client::new(cfg, transport, backends);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+
+        let err = json!({"code": "audio", "message": "No speech heard"});
+        let stopped = json!({"task_id": 1, "state": "stopped", "title": "test"});
+        brain.send_text(encode(ev::ERROR, Some("s_1"), 1.0, 2, &err)).unwrap();
+        brain
+            .send_text(encode(ev::TASK_UPDATED, Some("s_1"), 1.1, 3, &stopped))
+            .unwrap();
+
+        let outcome = wait_for_task(&mut c, Duration::from_secs(5), || Duration::ZERO);
+        assert_eq!(outcome, Err("task stopped".into()));
     }
 
     #[test]
