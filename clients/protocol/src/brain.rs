@@ -141,6 +141,12 @@ pub struct ConfirmReply {
     pub approved: bool,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PairingRevoke {
+    pub device_id: String,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Point {
@@ -385,6 +391,9 @@ pub enum ClientEvent {
     RoutinesSet(RoutinesSet),
     AnswerInsert(AnswerInsert),
     DrawEvent(DrawEvent),
+    PairingStart,
+    PairingStop,
+    PairingRevoke(PairingRevoke),
 }
 
 /// One received text frame: the envelope's fields and the decoded event.
@@ -423,6 +432,9 @@ impl ClientEvent {
             ev::ROUTINES_SET => ClientEvent::RoutinesSet(d(kind, data)?),
             ev::ANSWER_INSERT => ClientEvent::AnswerInsert(d(kind, data)?),
             ev::DRAW_EVENT => ClientEvent::DrawEvent(d(kind, data)?),
+            ev::PAIRING_START => d::<Empty>(kind, data).map(|_| ClientEvent::PairingStart)?,
+            ev::PAIRING_STOP => d::<Empty>(kind, data).map(|_| ClientEvent::PairingStop)?,
+            ev::PAIRING_REVOKE => ClientEvent::PairingRevoke(d(kind, data)?),
             other if BRAIN_TO_CLIENT.contains(&other) => return Err(format!("{other} goes brain to client")),
             other => return Err(format!("unknown event {other}")),
         })
@@ -450,6 +462,9 @@ impl ClientEvent {
             ClientEvent::RoutinesSet(_) => ev::ROUTINES_SET,
             ClientEvent::AnswerInsert(_) => ev::ANSWER_INSERT,
             ClientEvent::DrawEvent(_) => ev::DRAW_EVENT,
+            ClientEvent::PairingStart => ev::PAIRING_START,
+            ClientEvent::PairingStop => ev::PAIRING_STOP,
+            ClientEvent::PairingRevoke(_) => ev::PAIRING_REVOKE,
         }
     }
 }

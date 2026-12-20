@@ -23,6 +23,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..pairing import PairingService
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
@@ -42,6 +43,28 @@ def socket_path(port):
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise PermissionError("~/.freefall must be private (0700)")
     return directory / f"control-{port}.sock"
+
+
+class _HubLink:
+    """What a paired phone can reach on the active brain session."""
+
+    def __init__(self, hub):
+        self.hub = hub
+
+    def _session(self):
+        return next(iter(self.hub.sessions), None)
+
+    def snapshot(self):
+        s = self._session()
+        if s is None:
+            return {"label": "Not connected", "tasks": [], "confirmations": []}
+        return s.pairing_snapshot()
+
+    async def submit(self, text):
+        s = self._session()
+        if s is None:
+            raise ValueError("offline")
+        await s.start(text, user=True)
 
 
 # The app that starts this brain puts a fresh random token here (public
@@ -87,7 +110,7 @@ def _task_id_start() -> int:
 
 
 class Hub:
-    def __init__(self, cfg, owner_token=None):
+    def __init__(self, cfg, owner_token=None, pairing_host: str | None = None):
         self.cfg = cfg
         self.sessions = set()
         # A session that proves this token in session.create is the app that
@@ -103,6 +126,9 @@ class Hub:
         # restart cannot name a task of the new process either (public #1159).
         self.task_ids = functools.partial(next, itertools.count(_task_id_start()))
         self._nonces = set()  # owner nonces already used: a proof is good once
+        self.pairing: PairingService | None = None
+        self.pairing_owner = None
+        self._pairing_host = pairing_host or os.environ.get("FREEFALL_PAIRING_HOST") or None
         self._control_tasks: set[asyncio.Task] = set()  # control requests in flight
 
     @property
@@ -126,11 +152,60 @@ class Hub:
     def is_owner(self, data) -> bool:
         return self.owner_proof(data) is not None
 
+    def pairing_state(self, for_session=None):
+        p = self.pairing
+        if p is None or not p.running or p.info is None:
+            return {"on": False, "address": None, "pair_url": None, "expires_in": None, "devices": []}
+        info = p.info
+        state = {
+            "on": True,
+            "address": info.get("address"),
+            "pair_url": info.get("pair_url"),
+            "expires_in": info.get("expires_in"),
+            "devices": p.devices(),
+        }
+        # The one-time pair URL carries the live token: only the session that
+        # turned Phone access on gets it. Other sessions see on/off + devices.
+        if for_session is not None and for_session is not self.pairing_owner:
+            state.update(address=None, pair_url=None, expires_in=None)
+        return state
+
+    async def start_pairing(self, owner=None):
+        if self.pairing_owner is not None and owner is not None and owner is not self.pairing_owner:
+            raise ValueError("pairing is controlled by another session")
+        if owner is not None:
+            self.pairing_owner = owner
+        if self.pairing is None:
+            self.pairing = PairingService(_HubLink(self), host=self._pairing_host, on_change=self.broadcast_pairing)
+        try:
+            await self.pairing.start()  # fresh one-time token; keeps already paired devices
+        except (OSError, RuntimeError) as exc:
+            pairing, self.pairing = self.pairing, None
+            self.pairing_owner = None
+            if pairing is not None:
+                await pairing.stop()
+            raise ValueError(str(exc)) from exc
+        return self.pairing_state(for_session=owner)
+
+    async def stop_pairing(self):
+        pairing, self.pairing = self.pairing, None
+        self.pairing_owner = None
+        if pairing is not None:
+            await pairing.stop()
+
+    def revoke_pairing(self, device_id):
+        if self.pairing is not None:
+            self.pairing.revoke(device_id)
+
+    async def broadcast_pairing(self):
+        for s in list(self.sessions):
+            await s.emit_pairing(self.pairing_state(for_session=s))
+
     async def websocket(self, ws):
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
-        s = Session(self.cfg, ws, task_ids=self.task_ids)
+        s = Session(self.cfg, ws, pairing=self, task_ids=self.task_ids)
         try:
             async with asyncio.timeout(10):
                 raw = await ws.recv()
@@ -151,6 +226,7 @@ class Hub:
             s.owner_proof = proof
             await s.create(first["data"])
             self.sessions.add(s)
+            await s.emit_pairing(self.pairing_state(for_session=s))
             async for msg in ws:
                 try:
                     await s.receive(msg)
@@ -181,6 +257,13 @@ class Hub:
         finally:
             self.sessions.discard(s)
             await s.close()
+            # Mac-controlled: phone access ends when its owner disconnects (or
+            # the last session does), so a closed app never leaves a phone paired.
+            if s is self.pairing_owner:
+                await self.stop_pairing()
+                await self.broadcast_pairing()
+            elif not self.sessions:
+                await self.stop_pairing()
 
     async def control(self, reader, writer, *, token=None):
         # Tracked so a brain shutdown can cancel it (cancel_control).
