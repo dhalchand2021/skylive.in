@@ -105,7 +105,10 @@ class LocalSession:
 
     made = []
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, task_ids=None):
+        # task_ids: a shared id counter, as #1993 passes it. Ignored on purpose:
+        # both sessions still answer with task 1, so the replacement test keeps
+        # its meaning (a new session reusing an id).
         self.closed = False
         self.number = len(LocalSession.made) + 1
         LocalSession.made.append(self)
