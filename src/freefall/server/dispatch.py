@@ -309,10 +309,10 @@ class WireSink(Executor):
         if self.stopping():
             # A stop or interrupt landed while the label went out: post nothing.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
+        s.sent_cmd_id = s.cmd_id
         # The app a scroll goes to is taken when the line is sent, not when the
         # reply arrives: the user can switch apps during the round trip.
         sent_app = s.input_app() if cmd.verb == "scroll" else None
-        s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
