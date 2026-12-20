@@ -123,6 +123,24 @@ fn client_payloads_fit_the_spec() {
             captured: Some(0.5),
         },
     );
+    keys_fit(
+        &s,
+        "PairingRevoke",
+        &PairingRevoke {
+            device_id: "a1b2c3d4".into(),
+        },
+    );
+    keys_fit(
+        &s,
+        "PairingUpdated",
+        &PairingUpdated {
+            on: false,
+            address: None,
+            pair_url: None,
+            expires_in: None,
+            devices: vec![],
+        },
+    );
     keys_fit(&s, "CommandResults", &CommandResults { results: vec![] });
     keys_fit(
         &s,

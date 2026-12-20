@@ -25,11 +25,16 @@ public enum EventType {
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
     public static let drawEvent = "draw.event"
+    /// LAN-only phone pairing controlled by the Mac app.
+    public static let pairingStart = "pairing.start"
+    public static let pairingStop = "pairing.stop"
+    public static let pairingRevoke = "pairing.revoke"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
     public static let axQuery = "ax.query"
+    public static let pairingUpdated = "pairing.updated"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"
     public static let commands = "computer.commands"
@@ -75,6 +80,36 @@ public struct Envelope: Codable, Equatable, Sendable {
 
     /// Decode `data` into a typed payload.
     public func payload<T: Decodable>(_ type: T.Type) throws -> T { try data.decode(type) }
+}
+
+public struct PairingRevoke: Codable, Equatable, Sendable {
+    public var device_id: String
+    public init(deviceID: String) { device_id = deviceID }
+}
+
+public struct PairingDevice: Codable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+/// Brain -> Mac app: current private-LAN pairing state. Never carries frames.
+public struct PairingUpdated: Codable, Equatable, Sendable {
+    public var on: Bool
+    public var address: String?
+    public var pair_url: String?
+    public var expires_in: Int?
+    public var devices: [PairingDevice]
+    public init(on: Bool, address: String? = nil, pair_url: String? = nil, expires_in: Int? = nil, devices: [PairingDevice] = []) {
+        self.on = on
+        self.address = address
+        self.pair_url = pair_url
+        self.expires_in = expires_in
+        self.devices = devices
+    }
 }
 
 // MARK: - Typed payloads (client -> brain)
