@@ -4,7 +4,18 @@ The Windows client: the shared Rust core (`../core`) plus real Windows
 backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.
 
-## Installing the v0.2.0 release
+## Installing v0.3.0
+
+1. Download `Freefall-windows-x64.msi` from the
+   [v0.3.0 release page](https://github.com/walidboulanouar/freefall/releases/tag/v0.3.0).
+2. Open the MSI and follow the setup pages. The final page shows where
+   Freefall was installed. Installing v0.3.0 over v0.2.0 upgrades it in place.
+3. Open **Freefall** from the Start menu. The shortcut starts the bundled
+   brain and opens a prompt for dry-run tasks, which show the planned actions
+   without clicking or typing. If the brain fails to start, open the
+   **Freefall brain** window from the taskbar to see the error.
+
+## Older installers (v0.2.0)
 
 The `Freefall-windows-x64.msi` on the
 [v0.2.0 release page](https://github.com/walidboulanouar/freefall/releases/tag/v0.2.0)
@@ -15,10 +26,6 @@ reconfigure an existing installation and close just as quickly. See
 [#920](https://github.com/walidboulanouar/freefall/issues/920) and
 [#925](https://github.com/walidboulanouar/freefall/issues/925).
 
-The setup pages, Start menu launcher and packaging changes described under
-[Packaging](#packaging) below are newer than that release. Building `main`
-includes them; downloading the v0.2.0 MSI again does not.
-
 To check the installed release without a model key, start its bundled brain
 in PowerShell:
 
@@ -26,7 +33,16 @@ in PowerShell:
 & "C:\Program Files\Freefall\freefall-brain.cmd" --provider fake:demo --decider local
 ```
 
-Leave that terminal open. In a second PowerShell terminal, run:
+Leave that terminal open. In a second PowerShell terminal, you can check that
+the client connects to the brain without capturing your desktop:
+
+```powershell
+& "C:\Program Files\Freefall\bin\freefall-windows.exe" --fake
+$LASTEXITCODE
+```
+
+Exit code 0 confirms that the client established a session and sent a
+fixture frame. Then, to check real display capture, run:
 
 ```powershell
 & "C:\Program Files\Freefall\bin\freefall-windows.exe" --mode dry-run --text "Run the offline demo"
@@ -41,9 +57,10 @@ task and captured screen. The full launcher path matters: v0.2.0 puts only
 `bin` on PATH, while `freefall-brain.cmd` lives one directory above it.
 
 If port 8765 is already in use, choose an unused port with `--port 8799` on
-the brain and `--brain ws://127.0.0.1:8799/v1/session` on the client. Another
-program listening on the default port can produce a misleading HTTP 404;
-see [#1048](https://github.com/walidboulanouar/freefall/issues/1048).
+the brain and `--brain ws://127.0.0.1:8799/v1/session` on either client
+command. Another program listening on the default port can produce a
+misleading HTTP 404. See
+[#1048](https://github.com/walidboulanouar/freefall/issues/1048).
 
 If installation did fail, collect a verbose log from the folder containing
 the MSI (this runs the installer again):
@@ -60,7 +77,7 @@ security protections enabled and include the exact startup error when
 reporting a failure. The newer packaging still has unsigned components,
 as explained below.
 
-### ChatGPT plans on Windows
+## ChatGPT plans on Windows
 
 Codex CLI supports signing in with a ChatGPT plan, but Freefall's `chatgpt:`
 provider currently refuses Windows because its executable ownership check
@@ -265,8 +282,8 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   the MSI's own database and fails unless it ships `freefall.cmd`, both
   `freefall-brain.cmd` copies, the client, the brain's `python.exe` and
   `LICENSE.txt`, the Start menu entry running `freefall.cmd`, the PATH entry,
-  the setup pages and the upgrade code. The v0.2.0 MSI had no launchers, no
-  Start menu entry and no setup pages (public #1440, #1462). The same script
+  the setup pages and the upgrade code. The v0.2.0 MSI had no Start menu
+  entry or setup pages (public #1440, #1462). The same script
   runs locally with msitools: `python3 scripts/ci/check_msi.py tables <msi>`.
 - **No Visual C++ runtime needed.** The client links the C runtime in
   (`+crt-static`): a clean Windows has no Visual C++ runtime, and the
