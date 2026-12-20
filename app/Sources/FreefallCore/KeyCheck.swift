@@ -21,9 +21,14 @@ public enum KeyCheck {
         /// Saved without a check: a custom base URL that was not checked, or
         /// a gateway that gave no usable answer.
         case notVerified
+        /// Saved without a check: this provider has no free request that
+        /// confirms a key (Kilo Code lists its models without one, so a 200
+        /// proves nothing and only a billed chat request would say). Nothing
+        /// was sent.
+        case noFreeCheck
 
         /// Whether to save without asking again.
-        public var saves: Bool { self == .valid || self == .limited || self == .notVerified }
+        public var saves: Bool { self == .valid || self == .limited || self == .notVerified || self == .noFreeCheck }
 
         public var message: String {
             switch self {
@@ -32,6 +37,8 @@ public enum KeyCheck {
             case .refused: return "The company refused this key. Check it and paste it again."
             case .unreachable: return "Could not check the key (no connection?). Save it anyway, or try again."
             case .notVerified: return "Saved in the Keychain, not verified: your custom base URL could not confirm the key."
+            case .noFreeCheck:
+                return "Saved in the Keychain, not verified: this provider has no free way to confirm a key, so Freefall sent nothing. The first request will tell."
             }
         }
     }
@@ -43,6 +50,9 @@ public enum KeyCheck {
         let base: String
         let path: String
         let headers: (String) -> [String: String]
+        /// False when a 200 from `path` would not prove the key: the list is
+        /// public and the key is only read by a billed request (Kilo Code).
+        var checksKey: Bool = true
     }
 
     static func route(_ provider: String) -> Route? {
@@ -57,9 +67,18 @@ public enum KeyCheck {
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)
         case "DeepSeek": return Route(vendor: "deepseek", base: "https://api.deepseek.com", path: "/models", headers: bearer)
+        case "Kilo":
+            // The gateway lists its models with no key at all, so GET /models
+            // cannot tell a good key from a bad one; only a chat request can,
+            // and that is billed. The key is saved unverified instead.
+            return Route(vendor: "kilo", base: "https://api.kilo.ai/api/gateway", path: "/models",
+                         headers: bearer, checksKey: false)
         default: return nil
         }
     }
+
+    /// Whether this provider has a free request that proves its key.
+    public static func hasFreeCheck(provider: String) -> Bool { route(provider)?.checksKey ?? false }
 
     /// The brain's vendor name for a provider (`openai`, `anthropic` ...), nil without a key check.
     public static func vendor(provider: String) -> String? { route(provider)?.vendor }
@@ -85,6 +104,8 @@ public enum KeyCheck {
         case send(URLRequest, custom: Bool)
         /// Save without sending the key anywhere: a custom base URL the brain would refuse.
         case saveUnchecked
+        /// Save without sending the key anywhere: no free request proves it.
+        case noFreeCheck
         /// Nothing to check (no key, or a provider without a key).
         case none
     }
@@ -95,6 +116,7 @@ public enum KeyCheck {
                             allowCleartext: Bool = false) -> Plan {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty, let r = route(provider) else { return .none }
+        guard r.checksKey else { return .noFreeCheck }
         let custom = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
         let isCustom = !custom.isEmpty && custom != r.base
@@ -134,6 +156,7 @@ public enum KeyCheck {
         switch plan(provider: provider, key: key, baseURL: baseURL, allowCleartext: allowCleartext) {
         case .none: return .unreachable
         case .saveUnchecked: return .notVerified
+        case .noFreeCheck: return .noFreeCheck
         case .send(let r, let custom): return verdict(status: await send(r), custom: custom)
         }
     }

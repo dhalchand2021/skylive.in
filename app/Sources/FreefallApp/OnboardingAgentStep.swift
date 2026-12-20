@@ -14,7 +14,7 @@ enum KeyCheckPhase: Equatable {
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Kilo", "Kilo"), ("Local", "Ollama"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -249,7 +249,8 @@ extension OnboardingView {
         if let account = chosen.keyAccount {
             HStack(spacing: 10) {
                 if hasKey && !keyDraft.replacing {
-                    OBStatusTag(on: true, onText: keyCheck == .done(.notVerified) ? "Key saved, not verified" : "Key saved in Keychain")
+                    OBStatusTag(on: true, onText: keyCheck == .done(.notVerified) || keyCheck == .done(.noFreeCheck)
+                                ? "Key saved, not verified" : "Key saved in Keychain")
                     Button("Replace") { keyDraft.beginReplacement(); keyCheck = .idle }.buttonStyle(OBTextButton(accent: true))
                         .obControl("Replace key", hint: "Paste a new \(chosen.name) key")
                 } else {
@@ -262,11 +263,16 @@ extension OnboardingView {
                                 .onSubmit(checkAndSaveKey)
                         }
                     }
-                    .obControl("\(chosen.name) API key", hint: "Checked with \(chosen.name), then saved to the login Keychain, never to a file. Return does this.")
-                    Button(keyCheck == .checking ? "Checking" : "Check and save", action: checkAndSaveKey)
+                    .obControl("\(chosen.name) API key", hint: KeyCheck.hasFreeCheck(provider: chosen.name)
+                               ? "Checked with \(chosen.name), then saved to the login Keychain, never to a file. Return does this."
+                               : "Saved to the login Keychain, never to a file. Return does this.")
+                    Button(keyCheck == .checking ? "Checking" : keyButtonTitle, action: checkAndSaveKey)
                         .buttonStyle(OBSecondaryButton())
                         .disabled(!keyDraft.canSave || keyCheck == .checking)
-                        .obControl("Check and save key", hint: "Asks \(chosen.name) whether the key works (a free request, no screenshot), then saves it to the login Keychain")
+                        .obControl(KeyCheck.hasFreeCheck(provider: chosen.name) ? "Check and save key" : "Save key",
+                                   hint: KeyCheck.hasFreeCheck(provider: chosen.name)
+                                   ? "Asks \(chosen.name) whether the key works (a free request, no screenshot), then saves it to the login Keychain"
+                                   : "Saves the key to the login Keychain. \(chosen.name) has no free way to confirm a key, so Freefall sends nothing")
                 }
             }
             if case .done(let verdict) = keyCheck {
@@ -312,7 +318,10 @@ extension OnboardingView {
 
     /// Asks the provider whether the key works (one free request, no
     /// screenshot), then saves it. A refused key is not saved; with no answer
-    /// the user may save it anyway.
+    /// the user may save it anyway. A provider with no free check (Kilo Code)
+    /// only saves: its key is not verified until the first request.
+    var keyButtonTitle: String { KeyCheck.hasFreeCheck(provider: chosen.name) ? "Check and save" : "Save key" }
+
     func checkAndSaveKey() {
         guard chosen.keyAccount != nil, keyDraft.canSave, keyCheck != .checking else { return }
         let provider = chosen.name, key = keyDraft.value
