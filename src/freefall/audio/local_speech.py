@@ -82,19 +82,19 @@ MODELS = {
     "parakeet:v3": LocalModel(
         "parakeet-tdt-0.6b-v3-int8",
         "istupakov/parakeet-tdt-0.6b-v3-onnx",
-        "2b137ccbd5ba5421c1e1391a227af0ab94a9beb5",
+        "676e7dfc730a954fba4463b3c03611ab513fa273",
         {
-            "config.json": ("config.json", 221, "eaab520009b972fb278a2ecdadb80661031aac7d14cda8b23b6a89eefe1ddd1c"),
+            "config.json": ("config.json", 131, "7bca5613d27a6afbd685bc7fed04a216e75370c5e62db1d14dbd97bbdc8b29cd"),
             "vocab.txt": ("vocab.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
             "decoder_joint-model.int8.onnx": (
                 "decoder_joint-model.int8.onnx",
-                23543873,
-                "d72f8bc415771d70a03ce0bc5cb4d585ea1affb38d6c8177b44552915e5863b6",
+                18202004,
+                "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
             ),
             "encoder-model.int8.onnx": (
                 "encoder-model.int8.onnx",
-                636386400,
-                "e8d4ad9e39f32d3fa75d7b688bd125fb9e4e471f84ef633254d8407982c80642",
+                652183999,
+                "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
             ),
         },
         "nemo-conformer-tdt",
