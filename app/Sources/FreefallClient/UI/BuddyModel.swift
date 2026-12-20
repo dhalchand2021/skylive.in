@@ -58,6 +58,16 @@ public final class BuddyModel: ObservableObject {
         public var start: Double
         public var pausedFor: Double = 0
         public var hoverStart: Double?
+
+        // The visible countdown ends in cancellation, never automatic approval.
+        static func voiceOverPrompt(_ summary: String, remaining: Double, paused: Bool = false) -> String {
+            let seconds = Int(remaining.rounded(.up))
+            let time = seconds == 1 ? "1 second" : "\(seconds) seconds"
+            let timer = paused ? "Freefall's timer is paused. \(time) until cancellation." : "Freefall cancels in \(time)."
+            let question = summary.hasSuffix("?") || summary.hasSuffix("？") ? summary : summary + "?"
+            return "\(question) \(timer)"
+        }
+
         public func remaining(at time: Double) -> Double {
             let paused = pausedFor + (hoverStart.map { time - $0 } ?? 0)
             return max(0, total - (time - start - paused))
@@ -190,9 +200,10 @@ public final class BuddyModel: ObservableObject {
     }
 
     public func requestConfirm(id: String, summary: String, countdown: Double) {
-        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
+        let total = max(1, countdown)
+        confirm = Confirm(id: id, summary: summary, total: total, start: clock())
         set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        Announcer.shared.announce(Confirm.voiceOverPrompt(summary, remaining: total), high: true)
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the

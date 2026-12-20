@@ -29,6 +29,13 @@ import FreefallCore
         return (m, b)
     }
 
+    @Test func voiceOverNamesTheActionAndSaysTheTimeoutCancels() {
+        let prompt = BuddyModel.Confirm.voiceOverPrompt
+        #expect(prompt("Press Send", 2.1, false) == "Press Send? Freefall cancels in 3 seconds.")
+        #expect(prompt("Delete Mix A?", 0.4, false) == "Delete Mix A? Freefall cancels in 1 second.")
+        #expect(prompt("保存 MIDI？", 1.2, true) == "保存 MIDI？ Freefall's timer is paused. 2 seconds until cancellation.")
+    }
+
     @Test func nowIgnoresTheFirstHalfSecond() {
         let (m, b) = model()
         b.t = 100.4
