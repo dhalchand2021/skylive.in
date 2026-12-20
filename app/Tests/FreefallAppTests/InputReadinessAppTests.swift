@@ -1,6 +1,6 @@
 import Foundation
 import FreefallClient
-import FreefallCore
+@testable import FreefallCore
 import Testing
 @testable import FreefallApp
 
@@ -106,4 +106,56 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     s.quietSessions = true
     #expect(s.checkReadiness(for: .typed) == nil)
     #expect(recorded().count == 1)
+}
+
+@MainActor @Test func theChatGPTPlanAndCloudTranscriptionHaveSeparateRequirements() throws {
+    let (s, recorded) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .allowed))
+    s.session = nil
+    s.status = .off
+    s.provider = ChatGPTPlan.providerName
+    s.speechModel = ""
+    s.voiceLocal = false
+    s.autoStartBrain = true
+    #expect(s.cloudTranscriptionHint?.contains("OpenAI API") == true)
+    s.keyIsSaved = { $0 == "OPENAI_API_KEY" }
+    #expect(s.cloudTranscriptionHint == nil)
+    s.keyIsSaved = { _ in false }
+    s.voiceLocal = true
+    #expect(s.cloudTranscriptionHint == nil)
+    s.voiceLocal = false
+    s.speechModel = LocalSpeechModel.defaultID
+    #expect(s.cloudTranscriptionHint == nil)
+    s.speechModel = ""
+    s.provider = "DeepSeek"
+    #expect(s.cloudTranscriptionHint == nil)
+    s.provider = ChatGPTPlan.providerName
+    s.firstLook = true
+    #expect(s.cloudTranscriptionHint == nil)
+    s.firstLook = false
+    s.autoStartBrain = false
+    #expect(s.cloudTranscriptionHint == nil)
+
+    let client = ClientSession(config: SessionConfig())
+    s.session = client
+    s.brainIsRunning = { false }
+    s.consent = Disclosure.Consent(accepted: Set(s.recipients(includeLive: false)))
+    s.wire(client)
+    client.events.connected(SessionCreated(session: "a", stt: "off", voice_local: false))
+    #expect(s.cloudTranscriptionHint != nil)
+    #expect(s.cloudTranscriptionHint?.contains("OpenAI API") == false)
+    let status = try #require(recorded().last)
+    #expect(status.problems == ["cloud-speech-off"])
+    #expect(status.modelKey == "not-needed")
+    #expect(s.checkReadiness(for: .typed) == nil)
+
+    s.brainIsRunning = { true }
+    #expect(s.cloudTranscriptionHint?.contains("OpenAI API") == true)
+    s.keyIsSaved = { _ in true }
+    #expect(s.cloudTranscriptionHint?.contains("OpenAI API") == false)
+    s.keyIsSaved = { _ in false }
+    client.events.connected(SessionCreated(session: "b", stt: "whisper-local", voice_local: true))
+    #expect(s.cloudTranscriptionHint == nil)
+    #expect(recorded().last?.problems.isEmpty == true)
+    client.events.connected(SessionCreated(session: "c", stt: "openai:gpt-4o-mini-transcribe", voice_local: false))
+    #expect(s.cloudTranscriptionHint == nil)
 }
