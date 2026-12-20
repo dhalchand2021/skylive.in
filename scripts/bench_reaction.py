@@ -249,21 +249,23 @@ def demo(seed):
                     attempts = []
                     slot = pos
                     outcome = "hit"
-                    identity = {}
-                    if variant == "replaced":
-                        identity["targetId"] = "old"
-                        changes.append(dict(atNs=t + 100_000_000, slot=pos, targetId="new"))
-                        attempts.append(dict(atNs=t + 200_000_000, slot=pos, targetId="old"))
-                    elif variant != "stationary":
-                        slot = None if variant == "vanished" else (pos + 1) % 6
-                        changes.append(dict(atNs=t + 100_000_000, slot=slot))
-                    if variant == "moved":
-                        attempts.append(dict(atNs=t + 200_000_000, slot=pos))
+                    initial = {}
+                    current = {}
+                    if variant in ("moved", "replaced"):
+                        initial = {"targetId": "old"}
+                        if variant == "moved":
+                            slot = (pos + 1) % 6
+                            current = initial
+                        else:
+                            current = {"targetId": "new"}
+                        changes.append(dict(atNs=t + 100_000_000, slot=slot, **current))
+                        attempts.append(dict(atNs=t + 200_000_000, slot=pos, **initial))
                     if variant == "vanished":
+                        changes.append(dict(atNs=t + 100_000_000, slot=None))
                         hit = None
                         outcome = "withheld"
                     else:
-                        attempts.append(dict(atNs=hit, slot=slot, **({"targetId": "new"} if identity else {})))
+                        attempts.append(dict(atNs=hit, slot=slot, **current))
                     yield dict(
                         event="trial",
                         trial=i,
@@ -275,7 +277,7 @@ def demo(seed):
                         hitAtNs=hit,
                         outcome=outcome,
                         misses=int(variant in ("moved", "replaced")),
-                        **identity,
+                        **initial,
                         changes=changes,
                         attempts=attempts,
                     )

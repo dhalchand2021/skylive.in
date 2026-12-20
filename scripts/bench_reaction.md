@@ -51,6 +51,10 @@ to exist in the native logs.
   instance. A new control in the same slot needs a new ID. Clicking the
   old instance counts as a stale attempt. Without these IDs such a change
   cannot be scored. An original stationary trial needs only the slot.
+- In the demo a moved control keeps its ID and changes slots. A replacement
+  keeps the slot and changes IDs. The first attempt uses the old position
+  and ID in both groups. Slot-only movement logs can still be scored, but
+  cannot be paired with runs that include different identity evidence.
 - `withheld` is only valid after disappearance with no attempted click.
   A clean hit and a recovery after a miss are always counted separately.
   An ambiguous event order, contradictory result or privacy stop invalidates

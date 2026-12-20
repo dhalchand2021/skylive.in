@@ -54,6 +54,23 @@ def test_moving_controls_and_vanished_targets():
     assert report["by_condition"]["pixel/vanished"]["first_hits"] == 0
 
 
+def test_movement_changes_the_slot_but_keeps_the_target():
+    moved = [r for r in bench.demo(11) if r.get("variant") == "moved"]
+    assert len(moved) == 24
+    for row in moved:
+        (change,) = row["changes"]
+        miss, hit = row["attempts"]
+        assert row["slot"] == miss["slot"] != change["slot"] == hit["slot"]
+        assert row["targetId"] == miss["targetId"] == change["targetId"] == hit["targetId"]
+        result = bench.score(row)
+        assert result["recovered"] and not result["first_hit"] and result["stale_attempts"] == 1
+
+        # A fixture that records only positions can still report this move.
+        for event in (row, change, miss, hit):
+            del event["targetId"]
+        assert bench.score(row) == result
+
+
 def test_retired_target_is_not_a_valid_hit():
     moved = next(e for e in bench.demo(11) if e.get("variant") == "moved")
     moved["attempts"][-1]["slot"] = moved["slot"]
@@ -132,7 +149,9 @@ def replacement():
 
 def test_same_position_does_not_prove_same_control():
     row = replacement()
-    assert row["slot"] == row["changes"][0]["slot"] == row["attempts"][0]["slot"]
+    miss, hit = row["attempts"]
+    assert row["slot"] == row["changes"][0]["slot"] == miss["slot"] == hit["slot"]
+    assert row["targetId"] == miss["targetId"] != row["changes"][0]["targetId"] == hit["targetId"]
     result = bench.score(row)
     assert not result["first_hit"] and result["recovered"] and result["stale_attempts"] == 1
     row["attempts"].pop(0)
