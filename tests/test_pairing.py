@@ -332,6 +332,37 @@ def test_pairing_info_expiry_counts_down_and_resets_on_new_pairing():
     asyncio.run(run())
 
 
+def test_on_change_failure_does_not_fail_pairing():
+    async def run():
+        for label in ("sync", "async"):
+            calls: list[str] = []
+
+            def boom_sync():
+                calls.append("sync")
+                raise RuntimeError("callback failed")
+
+            async def boom_async():
+                calls.append("async")
+                raise RuntimeError("async callback failed")
+
+            svc = await service(on_change=boom_sync if label == "sync" else boom_async)
+            info = svc.new_pairing()
+            token = info["pair_url"].split("#", 1)[1]
+            status, _, dev = await http(svc.port, "POST", "/api/pair", {"token": token, "name": "Phone"})
+            assert status == 200, dev
+            assert dev["key"] and dev["name"] == "Phone"
+            assert svc.devices() == [{"id": dev["id"], "name": "Phone"}]
+            status, _, _ = await http(
+                svc.port, "GET", "/api/state", headers={"Authorization": f"Bearer {dev['key']}"}
+            )
+            assert status == 200
+            assert (await http(svc.port, "POST", "/api/pair", {"token": token, "name": "Other"}))[0] == 403
+            assert calls == [label]
+            await svc.stop()
+
+    asyncio.run(run())
+
+
 def test_malformed_and_oversized_requests_are_rejected():
     async def run():
         clock = [100.0]
