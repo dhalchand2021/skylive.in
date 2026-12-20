@@ -5,6 +5,7 @@
 # app started its bundled brain, picked the Demo model and finished a dry run.
 #
 #   scripts/check_dmg.sh [path/to/Freefall.dmg]      default: dist/Freefall.dmg
+#   FREEFALL_CHECK_SPEECH=parakeet:v3 scripts/check_dmg.sh  # optional, model already installed
 #
 # Uses only tools every Mac has (hdiutil, codesign, plutil, grep). Writes the
 # self-test output (result.json, brain.log, three onboarding PNGs) to
@@ -114,4 +115,9 @@ case "$LINE" in
 esac
 [ "$(resolve "$LOGGED")" = "$PY_R" ] || fail "the brain's startup log names another interpreter: $LOGGED"
 [ "$OK" = "true" ] && [ "$DEMO" = "done" ] || fail "the dry run did not finish: $DEMO"
+if [ -n "${FREEFALL_CHECK_SPEECH:-}" ]; then
+  echo "== bundled speech helper, connection during preload and shutdown"
+  env -i HOME="$HOME" PATH="$CLEAN_PATH" FREEFALL_MODELS_DIR="${FREEFALL_MODELS_DIR:-}" \
+    "$PY" -I "$ROOT/scripts/check_dmg_speech.py" "$FREEFALL_CHECK_SPEECH"
+fi
 echo "PASS ($OUT)"
