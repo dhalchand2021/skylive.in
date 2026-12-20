@@ -502,7 +502,7 @@ public final class ClientSession {
         connection.send(Envelope(type: type, session: sessionID, ts: clock.now(), data: data))
     }
 
-    /// Loopback-only phone pairing, controlled by the Mac app.
+    /// LAN phone pairing, controlled by the Mac app.
     public func startPairing() { send(EventType.pairingStart, [String: String]()) }
     public func stopPairing() { send(EventType.pairingStop, [String: String]()) }
     public func revokePairing(deviceID: String) { send(EventType.pairingRevoke, PairingRevoke(deviceID: deviceID)) }

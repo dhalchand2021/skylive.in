@@ -294,6 +294,28 @@ def test_failed_pairing_attempts_back_off_per_ip():
     asyncio.run(run())
 
 
+def test_pairing_info_reports_remaining_seconds_and_zero_after_use_or_expiry():
+    async def run():
+        clock = [100.0]
+        svc = await service(now=lambda: clock[0])
+        assert svc.new_pairing()["expires_in"] == 600
+        assert svc.info["expires_in"] == 600
+        clock[0] += 120
+        assert svc.info["expires_in"] == 480
+        clock[0] += 480
+        assert svc.info["expires_in"] == 0
+        token = svc.info["pair_url"].split("#", 1)[1]
+        clock[0] += 1
+        assert (await http(svc.port, "POST", "/api/pair", {"token": token, "name": "Phone"}))[0] == 403
+        assert svc.new_pairing()["expires_in"] == 600
+        await pair(svc.port, svc.new_pairing(), "Phone")
+        assert svc.info["expires_in"] == 0
+        await svc.stop()
+        assert svc.info is None
+
+    asyncio.run(run())
+
+
 def test_pairing_token_expires_and_limits_are_enforced():
     async def run():
         clock = [100.0]

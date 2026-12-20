@@ -63,3 +63,25 @@ private final class MemoryDefaults: UserDefaults {
     #expect(!StatusIcon.image(running: false, phone: true).isTemplate)
     #expect(!StatusIcon.image(running: true, phone: true).isTemplate)
 }
+
+@MainActor
+@Test func pairingCodeStaysHiddenAfterUseBetweenTimelineTicks() {
+    let state = AppState(store: MemoryDefaults())
+    let phone = PairingDevice(id: "d1", name: "Alice's phone")
+    state.applyPairing(PairingUpdated(on: true, address: "http://192.168.1.20:51234",
+                                      pair_url: "http://192.168.1.20:51234/pair#used", expires_in: 600,
+                                      devices: []))
+    let previousTick = Date().addingTimeInterval(-0.5)
+    // The device update reports the code used up: a Timeline date from before it still must not reveal it.
+    state.applyPairing(PairingUpdated(on: true, address: "http://192.168.1.20:51234",
+                                      pair_url: "http://192.168.1.20:51234/pair#used", expires_in: 0,
+                                      devices: [phone]))
+    #expect(state.pairingExpiresIn == 0 && state.pairingDevices == [phone])
+    #expect(!state.pairingCodeValid(at: previousTick) && !state.pairingCodeValid(at: Date()))
+    // Rotating the code gives a fresh 600 s code without dropping the paired phone.
+    state.applyPairing(PairingUpdated(on: true, address: "http://192.168.1.20:51234",
+                                      pair_url: "http://192.168.1.20:51234/pair#fresh", expires_in: 600,
+                                      devices: state.pairingDevices))
+    #expect(state.pairingExpiresIn == 600 && state.pairingDevices == [phone])
+    #expect(state.pairingCodeValid(at: Date()))
+}

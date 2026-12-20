@@ -353,7 +353,7 @@ struct SettingsView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Pairing code expired").font(T.callout)
+                Text("Pairing code used or expired").font(T.callout)
                 Text("Generate a new code to pair another phone; paired devices stay paired.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }

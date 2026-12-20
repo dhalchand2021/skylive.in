@@ -331,7 +331,7 @@ final class AppState: ObservableObject {
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
     @Published var status: ConnectionStatus = .off
-    /// Loopback phone pairing state from the brain (off by default; not persisted).
+    /// LAN phone pairing state from the brain (off by default; not persisted).
     @Published var pairingOn = false
     @Published var pairingAddress: String?
     @Published var pairingURL: String?
@@ -687,7 +687,8 @@ final class AppState: ObservableObject {
 
     /// Whether the one-time QR/link is still valid at `now`.
     func pairingCodeValid(at now: Date = Date()) -> Bool {
-        pairingOn && pairingURL != nil && (pairingExpiresAt.map { $0 > now } ?? false)
+        pairingOn && pairingURL != nil && (pairingExpiresIn.map { $0 > 0 } ?? false)
+            && (pairingExpiresAt.map { $0 > now } ?? false)
     }
 
     /// Rotate the one-time code without turning phone access off or losing paired devices.
@@ -706,7 +707,7 @@ final class AppState: ObservableObject {
         return pairingDevices.isEmpty ? "Phone access on" : "Phone access on, \(pairingDevices.count) paired"
     }
 
-    /// Turn loopback phone pairing on or off; turning it on connects the brain first.
+    /// Turn LAN phone pairing on or off; turning it on connects the brain first.
     func setPairing(_ on: Bool) {
         wantsPairing = on
         if on {

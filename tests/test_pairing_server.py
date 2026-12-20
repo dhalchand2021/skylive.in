@@ -67,6 +67,7 @@ def test_pairing_protocol_state_phone_request_mac_confirm_revoke_and_stop(monkey
             phone = await pair(port, upd, "Alice's phone")
             device_upd = await recv_until(ws, "pairing.updated", lambda d: len(d["devices"]) == 1)
             assert device_upd["devices"] == [{"id": phone["id"], "name": "Alice's phone"}]
+            assert device_upd["expires_in"] == 0
             assert phone["key"] not in json.dumps(device_upd)
             h = {"Authorization": f"Bearer {phone['key']}"}
             status, _, state = await http(port, "GET", "/api/state", headers=h)

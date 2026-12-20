@@ -1,7 +1,7 @@
 import AppKit
 import CoreImage
 
-/// QR code image for the one-time loopback pairing URL.
+/// QR code image for the one-time LAN pairing URL.
 enum PairingQR {
     static func image(_ text: String, scale: CGFloat = 8) -> NSImage? {
         guard let data = text.data(using: .utf8), let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
