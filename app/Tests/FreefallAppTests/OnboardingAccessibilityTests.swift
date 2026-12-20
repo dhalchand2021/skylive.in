@@ -42,7 +42,9 @@ func onboardingState() -> AppState {
     let suite = "ai.freefall.app.onboarding-tests"
     let store = UserDefaults(suiteName: suite)!  // never the real settings
     store.removePersistentDomain(forName: suite)
-    let s = AppState(store: store)
+    // Never the user's history: init and a connecting session may write it.
+    let history = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-test-history-\(UUID().uuidString).json")
+    let s = AppState(store: store, history: history)
     s.keyIsSaved = { _ in false }
     s.chatgptSignIn = .chatgpt  // no `codex` process in tests
     s.agentAccounts = [.codex: .signedIn, .claude: .missing, .antigravity: .missing]  // no CLI runs in tests
