@@ -1524,9 +1524,7 @@ class Brain:
                 # repeated for 23 s, public benchmark).
                 self.feedback.append(BACKGROUND_OPENED.format(line=cmd.as_written))
             elif not self.cfg.background and res.opened_kind in (None, "app"):
-                self.feedback.append(
-                    DRIVE_OPENED.format(line=cmd.as_written, app=self._opened or cmd.args["text"])
-                )
+                self.feedback.append(DRIVE_OPENED.format(line=cmd.as_written, app=self._opened or cmd.args["text"]))
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
