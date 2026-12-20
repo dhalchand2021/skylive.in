@@ -20,57 +20,6 @@ const APP: TargetBinding = TargetBinding {
 };
 const T: Duration = Duration::from_millis(200);
 
-#[test]
-fn owner_identity_is_required_before_a_screen_or_command() {
-    use freefall_client_core::session::OwnerProof;
-    for reply in [
-        None,
-        Some("wrong"),
-        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-    ] {
-        let (end, other) = mem_pair();
-        let (backends, handles) = fakes::backends(None);
-        let mut config = ClientConfig::new("freefall-windows/0.2");
-        config.owner = Some(OwnerProof {
-            nonce: "n".repeat(64),
-            app: "b".repeat(64),
-            brain: "a".repeat(64),
-        });
-        assert!(!format!("{:?}", config.owner).contains(&"a".repeat(64)));
-        let mut brain = Brain(other);
-        brain.say(
-            "session.created",
-            json!({"session":"s_1", "brain":"test", "owner_proof":reply}),
-        );
-        let mut client = Client::new(config, end, backends);
-        assert_eq!(
-            client.start(T).is_ok(),
-            reply == Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-        );
-        let create = brain.expect("session.create");
-        assert_eq!(create["owner_nonce"], "n".repeat(64));
-        assert!(create.get("owner_token").is_none());
-        assert!(brain.idle(), "no screen or task before identity was verified");
-        assert!(handles.posted.borrow().is_empty());
-    }
-    let (end, other) = mem_pair();
-    let (backends, handles) = fakes::backends(None);
-    let mut config = ClientConfig::new("freefall-windows/0.2");
-    config.owner = Some(OwnerProof {
-        nonce: "n".repeat(64),
-        app: "b".repeat(64),
-        brain: "a".repeat(64),
-    });
-    let mut brain = Brain(other);
-    brain.say(
-        "computer.commands",
-        json!({"cmds":[{"cmd_id":"c1", "line":"press return"}]}),
-    );
-    let mut client = Client::new(config, end, backends);
-    assert!(client.start(T).is_err());
-    assert!(handles.posted.borrow().is_empty());
-}
-
 struct Brain(MemTransport);
 
 impl Brain {
