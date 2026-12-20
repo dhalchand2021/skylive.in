@@ -205,6 +205,49 @@ def test_linear_subtick_calls_are_not_flagged_at_different_clock_offsets():
         assert _grows(linear, "x" * 100, "x" * 200, coarse) is None, f"clock offset {offset_us} us"
 
 
+def test_a_subtick_sample_stops_growing_the_batch_at_a_bounded_cost():
+    """A clock that never moves is the worst case for the batch: every try reads
+    0, so the batch grows to its limit before the sample is given up on. The
+    growth is bounded, and a tree with thousands of cases multiplies whatever it
+    costs by every case, so the ceiling is asserted here rather than assumed."""
+    calls = 0
+    runs = 5
+
+    def frozen() -> float:
+        return 0.0
+
+    def work(_text: str) -> None:
+        nonlocal calls
+        calls += 1
+
+    assert _ms(work, "x", runs, frozen) == 0.0
+    # The single samples, then one batch per try: runs, then runs * 4 each time.
+    ceiling = runs + runs * (4**6 - 1) // 3
+    assert calls <= ceiling, f"the batch grew to {calls} calls, past the {ceiling} ceiling"
+
+
+def test_the_batch_stops_growing_once_the_clock_moves():
+    """The growth is proportional, not the ceiling: a coarse clock that moves
+    during the second batch ends the sample there instead of running out the
+    rest of the tries."""
+    tick = 1e-3
+    now = [0.0]
+    calls = 0
+
+    def coarse() -> float:
+        return now[0]
+
+    def work(_text: str) -> None:
+        nonlocal calls
+        calls += 1
+        if calls % 30 == 0:  # the clock moves once every 30 calls
+            now[0] += tick
+
+    got = _ms(work, "x", 5, coarse)
+    assert got > 0
+    assert calls <= 45, f"the batch ran {calls} calls after the clock had already moved"
+
+
 def test_every_deny_pattern_stays_linear_on_adversarial_repeats():
     child = subprocess.Popen(
         [sys.executable, __file__],
