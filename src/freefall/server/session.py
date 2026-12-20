@@ -790,6 +790,7 @@ class Session:
                     # the state carries it: a run outcome from before it (a
                     # question the planner asked) must not outlive the answer.
                     self.outcomes.pop(key, None)
+                    self.asked.discard(key)
                     self.tasks.done(key)
                     if event["type"] == "task.dismiss":
                         self.stopped.add(key)
@@ -845,7 +846,7 @@ class Session:
         if d["state"] == "stopped":
             d["outcome"] = "stopped"
         elif d["state"] == "done":
-            d["outcome"] = "needs_input" if self.outcomes.get(t.id) == "asked" else "completed"
+            d["outcome"] = "needs_input" if t.id in self.asked else "completed"
         else:
             d["outcome"] = None
         if d["outcome"] is not None and (reason := self.outcomes.get(t.id)) is not None:
@@ -1114,6 +1115,8 @@ class Session:
             # the turn with a question and is not a failure, "unverified" is a
             # model claim the check disagreed with, and so on.
             self.outcomes[t.id] = result.status
+            if result.status == "asked":
+                self.asked.add(t.id)
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
