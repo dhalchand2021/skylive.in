@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import Foundation
 import FreefallCore
 import Testing
@@ -26,6 +28,54 @@ import Testing
 
     func wait(_ m: SpeechModels, until done: @escaping () -> Bool) async {
         for _ in 0..<500 where !done() { try? await Task.sleep(nanoseconds: 20_000_000) }
+    }
+
+    @Test func revisitingVoiceKeepsOneCancellableDownload() async throws {
+        var flow = SpeechInstall()
+        flow.status(line: "whisper:small ready")
+        flow.status(line: "whisper:turbo missing")
+        let installer = SpeechModels(preview: flow)
+        let tool = try models(#"echo "progress 0.25"; exec sleep 30"#).tool
+        var calls: [[String]] = []
+        installer.tool = { args in
+            calls.append(args)
+            return try tool(args)
+        }
+        let suite = "ai.freefall.voice-progress.\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        store.set("Demo", forKey: "provider")
+        let state = AppState(store: store)
+        let id = LocalSpeechModel.defaultID
+        var picked = false
+        installer.install(id) { picked = true }
+        await wait(installer) { installer.state(id) == .downloading(0.25) }
+        defer { installer.cancel() }
+
+        // Recreate the section as the sidebar does. Only Cancel is enabled.
+        func visit() -> [String] {
+            let host = NSHostingView(rootView: Form {
+                SpeechRecognitionSection(state: state, models: installer)
+            }.environment(\.accessibilityEnabled, true))
+            host.frame = CGRect(x: 0, y: 0, width: 560, height: 640)
+            host.layoutSubtreeIfNeeded()
+            #expect(host.window == nil)
+            func enabled(_ node: AnyObject) -> [String] {
+                if node.accessibilityRole?() == .button, node.isAccessibilityEnabled?() == true {
+                    return [node.accessibilityLabel?() ?? ""]
+                }
+                return (node.accessibilityChildren?() ?? []).flatMap { enabled($0 as AnyObject) }
+            }
+            return enabled(host)
+        }
+
+        #expect(visit() == ["Cancel"])
+        #expect(visit() == ["Cancel"])
+        #expect(calls == [["speech-model", "install", id]])
+        #expect(installer.state(id) == .downloading(0.25))
+        installer.cancel()
+        #expect(installer.working == nil && installer.state(id) == .missing)
+        #expect(!picked)
     }
 
     @Test func installReportsProgressAndHandsBackTheReadyModel() async throws {
