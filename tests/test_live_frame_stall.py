@@ -111,16 +111,18 @@ def test_a_client_that_stops_sending_frames_ends_live():
         await agent.start()
         try:
             ended = await wait_until(lambda: s.live is None)
-            return ended, states(s), backend, agent
+            closed = await wait_until(lambda: backend.closed == 1)
+            stopped = await wait_until(lambda: all(task.done() for task in agent.loops))
+            return ended, closed, stopped, states(s), backend, agent
         finally:
             await s.live_stop()
 
-    ended, emitted, backend, agent = asyncio.run(run())
+    ended, closed, stopped, emitted, backend, agent = asyncio.run(run())
     assert ended, "Live stayed on after the client stopped sending frames"
     assert len(emitted) == 1 and emitted[0]["on"] is False
     assert emitted[0]["error"].startswith("Live screen stopped: no screen frame for")
-    assert backend.closed == 1
-    assert all(task.done() for task in agent.loops)
+    assert closed, "the provider was not closed"
+    assert stopped, "a pump is still running"
 
 
 def test_the_last_frame_is_never_resent_to_keep_the_provider_awake():
@@ -142,22 +144,78 @@ def test_the_last_frame_is_never_resent_to_keep_the_provider_awake():
     assert ended, "Live stayed on with a stale screen"
 
 
-def test_frames_that_keep_arriving_leave_live_on():
+def test_frames_that_keep_arriving_past_the_deadline_keep_live_on_then_end_once():
+    """A short gap between frames is not a stall, however long it goes on; the
+    shutdown comes when the frames stop, and comes once."""
+
     async def run():
-        s, agent, backend = live(stall_s=0.5)
+        s, agent, backend = live(stall_s=0.3)
         await agent.start()
         try:
-            for step in range(20):  # 0.4 s of frames, under the 0.5 s stall
+            for step in range(10):  # 1 s of frames every 0.1 s: three times the deadline
                 s.ring.push(Frame(picture(step), 64, 48, s.clock.now()))
-                await asyncio.sleep(0.02)
-            await asyncio.sleep(0.6)  # longer than the stall, with nothing new
-            return s.live is agent, states(s), backend.frames
+                await asyncio.sleep(0.1)
+            while_on = (s.live is agent, [st for st in states(s) if st["on"] is False])
+            ended = await wait_until(lambda: s.live is None)
+            await asyncio.sleep(0.2)  # room for a second shutdown to show up
+            closed = await wait_until(lambda: backend.closed == 1)
+            return while_on, ended, states(s), closed
         finally:
             await s.live_stop()
 
-    still_on, emitted, frames = asyncio.run(run())
-    assert frames  # the frames reached the model
-    assert still_on and [st for st in emitted if st["on"] is False] == []
+    while_on, ended, emitted, closed = asyncio.run(run())
+    assert while_on == (True, []), "Live ended while frames were still arriving"
+    assert ended, "Live stayed on after the frames stopped"
+    off = [st for st in emitted if st["on"] is False]
+    assert len(off) == 1, f"{len(off)} shutdowns for one stall"
+    assert closed, "the provider was not closed"
+
+
+def test_a_long_hold_followed_by_a_fresh_frame_keeps_live_on():
+    """The client holds frames on purpose for longer than the deadline, then
+    sends a fresh one: the hold is not a stall, and the fresh frame starts the
+    wait over instead of ending Live."""
+
+    async def run():
+        s, agent, backend = live(stall_s=0.2)
+        s.ring.push(Frame(picture(0), 64, 48, s.clock.now()))
+        s.frames_held = lambda: ("draw", 0.0)
+        await agent.start()
+        try:
+            await asyncio.sleep(0.6)  # three deadlines, all held
+            held_ok = (s.live is agent, [st for st in states(s) if st["on"] is False])
+            s.frames_held = None
+            s.ring.push(Frame(picture(1), 64, 48, s.clock.now()))
+            await asyncio.sleep(0.1)  # the fresh frame lands before the deadline
+            fresh_ok = (s.live is agent, [st for st in states(s) if st["on"] is False])
+            ended = await wait_until(lambda: s.live is None)
+            closed = await wait_until(lambda: backend.closed == 1)
+            return held_ok, fresh_ok, ended, closed
+        finally:
+            await s.live_stop()
+
+    held_ok, fresh_ok, ended, closed = asyncio.run(run())
+    assert held_ok == (True, []), "a hold ended Live"
+    assert fresh_ok == (True, []), "the fresh frame after the hold did not restart the wait"
+    assert ended, "Live stayed on after the frames stopped"
+    assert closed, "the provider was not closed"
+
+
+def test_an_old_session_ending_does_not_stop_a_replacement():
+    """The agent that noticed the stall may already have been replaced: it must
+    not stop the new session or report it closed."""
+
+    async def run():
+        s, old, old_backend = live()
+        _s, new, new_backend = live()
+        s.live = new
+        await old._screen_stalled()
+        return s.live is new, states(s), old_backend.closed, new_backend.closed
+
+    kept, emitted, old_closed, new_closed = asyncio.run(run())
+    assert kept, "the old session stopped its replacement"
+    assert [st for st in emitted if st["on"] is False] == [], "the old session reported a close"
+    assert old_closed == 0 and new_closed == 0
 
 
 def test_held_frames_are_not_a_stall():
