@@ -107,6 +107,10 @@ def test_a_second_command_on_the_same_line_is_rejected():
     assert cmd("press command shift t").args == {"keys": ["cmd"]}
     # Balanced bracket/parenthesis notes the brain appends are not commands.
     assert cmd("move 10 72 [release where pressed]").args == {"x": 10, "y": 72}
+    # The app emits notes after two spaces; an unclosed note at the end is
+    # not a trailing command either.
+    assert cmd("move 10 74  [release where pressed]").args == {"x": 10, "y": 74}
+    assert cmd("move 10 74  [release where pressed").args == {"x": 10, "y": 74}
     assert cmd('drag 10 16 70 74 (button "Delete selected")').args["y2"] == 74
     assert cmd('drag 10 16 70 74 (button "Open (PDF)" in dialog "Save")').args["y2"] == 74
     assert cmd("move 10 72 [release where pressed, click is noted]").args["x"] == 10
