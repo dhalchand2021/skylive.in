@@ -379,7 +379,12 @@ Tools:
 | `freefall_stop` | Stop the planner and cancel pending commands |
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
 
-Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
+Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. By default, with no app connected, it can capture the screen itself and runs in dry-run only.
+
+Use `freefall mcp --require-app` to disable that local fallback, including with `--http`.
+The server can start before the app connects. While disconnected, tool calls return an error
+without starting local capture. Once the app connects, the next call uses its session.
+To limit capture to one application, also select it in Private mode in the app.
 
 ## Use any model
 
