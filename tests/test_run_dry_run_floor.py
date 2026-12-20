@@ -12,6 +12,7 @@ import pytest
 
 from freefall import config
 from freefall.cli import main
+from freefall import cli
 
 
 def run_live(capsys, *extra):
@@ -67,3 +68,15 @@ def test_no_config_and_no_environment_means_no_floor(tmp_path, capsys, monkeypat
     code, out = run_live(capsys)
     assert code == 2
     assert "dry_run is on" not in out
+
+
+def test_a_plain_run_still_starts_in_dry_run(tmp_path, monkeypatch):
+    """No `--live`, no floor: the brain is built for a dry run, offline."""
+    monkeypatch.delenv("FREEFALL_DRY_RUN", raising=False)
+    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:demo"])
+    cfg = cli._config_from_args(args)
+    assert cli._brain_config(cfg, args, live=False).dry_run is True
+    # The flag is the only thing that clears it, and only with no floor set.
+    assert cli._brain_config(cfg, args, live=True).dry_run is False

@@ -714,10 +714,31 @@ def watch_user_input(brain, executor, loop):
     return on_user_input
 
 
+def _brain_config(cfg: Config, args, live: bool):
+    """The brain's settings for this invocation.
+
+    `dry_run` follows the flag alone, so a run without `--live` is a dry run
+    whatever the config says: the config can only refuse `--live` earlier, and
+    only `--live` clears the floor."""
+    from .brain import BrainConfig
+
+    return BrainConfig(
+        max_turns=cfg.turns_for("drive" if live else "dry-run"),
+        max_seconds=cfg.max_seconds,
+        max_tokens=cfg.max_tokens,
+        frames_per_turn=cfg.frames_per_turn,
+        app_response_timeout_s=cfg.app_response_timeout_s,
+        coordinate_space=cfg.coordinate_space,
+        language=cfg.stt_language,
+        dry_run=not live,
+        show_events=not args.quiet,
+    )
+
+
 async def _run_async(args, cfg: Config) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
-    from .brain import Brain, BrainConfig, Printer, timing_table
+    from .brain import Brain, Printer, timing_table
     from .capture.backends import make_backend
     from .capture.capturer import Capturer
     from .capture.displays import cursor_position, pick_display
@@ -821,17 +842,7 @@ async def _run_async(args, cfg: Config) -> int:
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
-        config=BrainConfig(
-            max_turns=cfg.turns_for("drive" if live else "dry-run"),
-            max_seconds=cfg.max_seconds,
-            max_tokens=cfg.max_tokens,
-            frames_per_turn=cfg.frames_per_turn,
-            app_response_timeout_s=cfg.app_response_timeout_s,
-            coordinate_space=cfg.coordinate_space,
-            language=cfg.stt_language,
-            dry_run=not live,
-            show_events=not args.quiet,
-        ),
+        config=_brain_config(cfg, args, live),
     )
 
     monitor = None
@@ -1056,7 +1067,7 @@ def cmd_run(args) -> int:
         # first, whatever model was picked.
         if cfg.dry_run:
             print(
-                "refusing --live: dry_run is on in the config, so this computer never injects input. "
+                "refusing --live: dry_run is on in the config, so `freefall run` never injects input. "
                 "Set dry_run = false in the config (or unset FREEFALL_DRY_RUN) to run live."
             )
             return 2
