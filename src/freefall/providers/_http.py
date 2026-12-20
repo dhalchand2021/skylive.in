@@ -114,6 +114,23 @@ async def sse_json(
             raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
         pending: list[str] = []
         pending_bytes = 0
+
+        def buffer(fragment: str) -> None:
+            """Hold one more line of an event that has not ended yet.
+
+            The count is UTF-8 bytes, not characters: one character can be four
+            bytes, and the cap exists to bound what this process holds, so the
+            first fragment counts too (a single line can be the whole event).
+            """
+            nonlocal pending_bytes
+            pending.append(fragment)
+            pending_bytes += len(fragment.encode("utf-8", "surrogatepass")) + 1  # + its newline
+            if pending_bytes > MAX_EVENT_BYTES:
+                raise ProviderError(
+                    f"{httpx.URL(url).host}: one streamed event passed "
+                    f"{MAX_EVENT_BYTES // 2**20} MB without ending, so the stream was refused"
+                )
+
         async for data in _sse_data(resp):
             if data is None:
                 if not pending:
@@ -122,13 +139,7 @@ async def sse_json(
                 pending.clear()
                 pending_bytes = 0
             elif pending:
-                pending.append(data)
-                pending_bytes += len(data) + 1
-                if pending_bytes > MAX_EVENT_BYTES:
-                    raise ProviderError(
-                        f"{httpx.URL(url).host}: one streamed event passed "
-                        f"{MAX_EVENT_BYTES // 2**20} MB without ending, so the stream was refused"
-                    )
+                buffer(data)
                 continue
             else:
                 # Some compatible servers omit separators between complete objects.
@@ -138,8 +149,7 @@ async def sse_json(
             except json.JSONDecodeError as exc:
                 # Only an incomplete first line can continue after a newline.
                 if data is not None and exc.pos == len(raw):
-                    pending.append(data)
-                    pending_bytes = len(data) + 1
+                    buffer(data)
                 continue
             if isinstance(event, dict):
                 yield event

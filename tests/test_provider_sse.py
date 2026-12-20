@@ -76,3 +76,50 @@ def test_large_event_that_does_end_still_arrives(monkeypatch):
     text = "x" * (512 * 1024)
     body = 'data: {"choices": [{"delta": {"content": "' + text + '"}}]}\n\n'
     assert collect(monkeypatch, body) == [text]
+
+
+
+def _event_at(cap: int, extra: int = 0) -> tuple[str, str]:
+    """A two-line event whose buffered size is `cap + extra` UTF-8 bytes: each
+    line plus the newline that ended it. The padding sits inside the JSON
+    string, because `_sse_data` strips a line's outer whitespace."""
+    head = '{"choices": [{"delta":'
+    prefix, suffix = '{"content": "', 'hi"}}]}'
+    pad = cap + extra - (len(head) + 1) - (len(prefix) + len(suffix) + 1)
+    assert pad >= 0, "the cap is too small for this event"
+    tail = prefix + "x" * pad + suffix
+    return f"data: {head}\ndata: {tail}\n\n", "x" * pad + "hi"
+
+
+AFTER = 'data: {"choices": [{"delta": {"content": "after"}}]}\n\n'
+
+
+def test_an_event_exactly_at_the_cap_is_kept_and_the_stream_goes_on(monkeypatch):
+    monkeypatch.setattr(_http, "MAX_EVENT_BYTES", 64)
+    body, content = _event_at(64)
+    assert collect(monkeypatch, body + AFTER) == [content, "after"]
+
+
+def test_an_event_one_byte_over_the_cap_is_refused(monkeypatch):
+    monkeypatch.setattr(_http, "MAX_EVENT_BYTES", 64)
+    body, _ = _event_at(64, extra=1)
+    with pytest.raises(ProviderError, match="one streamed event"):
+        collect(monkeypatch, body + AFTER)
+
+
+def test_the_first_line_of_an_event_counts_toward_the_cap(monkeypatch):
+    """A single line can be the whole event: a first fragment over the cap is
+    refused there and then, not when a second line happens to arrive."""
+    monkeypatch.setattr(_http, "MAX_EVENT_BYTES", 64)
+    body = 'data: {"a": ' + "1" * 200 + "\n"
+    with pytest.raises(ProviderError, match="one streamed event"):
+        collect(monkeypatch, body)
+
+
+def test_the_cap_counts_utf8_bytes_not_characters(monkeypatch):
+    """16 four-byte characters are 64 bytes on their own, over a 64-byte cap
+    even though the line is only 16 characters long."""
+    monkeypatch.setattr(_http, "MAX_EVENT_BYTES", 64)
+    body = 'data: {"a": "' + "\U0001f600" * 16 + '", ' + "\n"
+    with pytest.raises(ProviderError, match="one streamed event"):
+        collect(monkeypatch, body)
