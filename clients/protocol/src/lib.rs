@@ -383,6 +383,9 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    /// On a numbered type line, set the value instead of inserting at the caret.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

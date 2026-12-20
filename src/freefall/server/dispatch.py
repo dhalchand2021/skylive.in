@@ -12,6 +12,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.notepad_save import NotepadSave
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -313,6 +314,8 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="no element table")
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
+            if cmd.args.get("replace"):
+                item["replace"] = True
             if cmd.args.get("ax_only"):
                 # The line took the gate's fast path: no click or keys at the
                 # element's centre if AX focus fails (ax_focus_failed).
@@ -502,6 +505,13 @@ class SessionBrain(Brain):
         return el
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
+        if self.file_save is not None and cmd.verb in ("task", "note"):
+            # This run has one owner-specified result. A planner may not mark
+            # it done through the task list or publish its own save receipt.
+            if assessment is not None:
+                assessment.cancel()
+            timing.extra["skipped"] = True
+            return
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
@@ -574,6 +584,8 @@ class SessionBrain(Brain):
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
+            if self.notepad_save and s.sent_cmd_id == cmd_id and timing.extra.get("verdict") in ("allow", "confirm"):
+                self.notepad_save.acknowledge(cmd)
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:
@@ -649,6 +661,14 @@ class SessionBrain(Brain):
         return result
 
     async def run(self, task):
+        s = self.executor.s
+        if (
+            self.file_save is not None
+            and s.platform == "windows"
+            and s.target_app.lower() in ("notepad", "notepad.exe")
+            and "ax.replace" in s.capabilities
+        ):
+            self.notepad_save = NotepadSave(self.file_save)
         result = await super().run(task)
         await self.report_updates()
         return result

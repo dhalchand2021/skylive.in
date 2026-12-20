@@ -43,6 +43,24 @@ session:
 $env:CARGO_TARGET_DIR = "C:\ft"
 ```
 
+## Verified text save in Notepad
+
+Build the client from this checkout, install the Python package for development,
+and start local Ollama with a vision model. Open Windows 11 Notepad with one
+blank tab. From the repository root, run the opt-in example with a new path.
+
+```powershell
+cargo build --release --locked --manifest-path clients/Cargo.toml -p freefall-windows
+$notePath = Join-Path $env:TEMP ("freefall-" + [guid]::NewGuid() + ".txt")
+.\.venv\Scripts\python.exe scripts/windows_notepad_save.py $notePath --text "Hello from Freefall" --run
+```
+
+The example defaults to `qwen3-vl:8b-instruct` and uses Private Background
+mode. The planner selects one control per observation. The Windows client
+commits the file name through the dialog's native Edit control. The brain
+checks the exact path and text before completing the task. The guided
+controls are named for Portuguese and English Notepad.
+
 ## What each part does
 
 | Part | Windows API | Decisions (tested on any OS) |

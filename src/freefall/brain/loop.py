@@ -60,6 +60,8 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
+from .file_save import FileSaveCheck
+from .notepad_save import NotepadSave
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
@@ -436,6 +438,9 @@ class Brain:
         # None = no tables here, coordinates only.
         self.elements = elements
         self.table = None  # the table shown to the model this turn
+        self.file_save: FileSaveCheck | None = None
+        self.notepad_save: NotepadSave | None = None
+        self._file_before: tuple[int, int, int, int] | None = None
         # Where the pointer and keyboard focus will be once the lines assessed
         # so far have run (safety gate targets, `_plan`), and where the
         # held mouse button went down.
@@ -1737,6 +1742,12 @@ class Brain:
         self._plan_app = await self.front_bundle()
         table = self.table
         request_t = self.clock.now()
+        if self.notepad_save is not None:
+            current = table if table is not None and table.frame_seq >= frame.seq else None
+            hint = self.notepad_save.prompt(current)
+            if self.notepad_save.start_error is not None:
+                return 0, False
+            self.feedback.append(hint)
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
         for t in self.timings:
@@ -1824,6 +1835,12 @@ class Brain:
                 cmd, timing, assessment, plan = item
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
+                if cmd.verb in MUTATING and self._save_observed():
+                    # A queued click can reopen a save dialog or edit the file
+                    # again after a write to the requested destination.
+                    assessment.cancel()
+                    self._not_run(cmd)
+                    continue
                 await self._dispatch(cmd, timing, frame, assessment, plan)
                 if self.killswitch.stopped or timing.extra.get("skipped"):
                     continue  # the lines left in the queue are skipped as interrupted
@@ -1875,6 +1892,15 @@ class Brain:
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     rejected = True
                     continue
+                if self.notepad_save is not None:
+                    if n_cmds:
+                        continue
+                    bound = self.notepad_save.bind(p, table)
+                    if bound is None:
+                        if p.verb != "wait":
+                            continue
+                    else:
+                        p = bound
                 n_cmds += 1
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
                 t = ActionTiming(
@@ -1923,6 +1949,8 @@ class Brain:
                 if "\n" in chunk:
                     parsed = parser.feed(chunk)
                     handle(parsed, now, line_start)
+                    if self.notepad_save is not None and n_cmds:
+                        break  # only one action can use this observation
                     line_start = now if parser.buffer.strip() else None
                 else:
                     parser.feed(chunk)
@@ -2347,8 +2375,15 @@ class Brain:
         Guide); AgentActing when another run holds it."""
         return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
 
+    def _save_observed(self) -> bool:
+        if self.file_save is None:
+            return False
+        current = self.file_save.fingerprint()
+        return current is not None and (current != self._file_before or self.file_save.failure() is None)
+
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._file_before = self.file_save.fingerprint() if self.file_save else None
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -2372,6 +2407,9 @@ class Brain:
             if self.killswitch.stopped:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
+                break
+            if self.file_save and self.file_save.failure() is None:
+                result.status, result.summary = "done", "The requested file and text were verified on disk."
                 break
             if self.clock.now() - start > self.cfg.max_seconds:
                 result.status = "timeout"
@@ -2399,6 +2437,7 @@ class Brain:
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
                 and not self.cfg.dry_run
+                and self.file_save is None
             ):
                 # Overlap: the planner starts on the same frame while step_done
                 # judges it; the planner's commands wait for the answer.
@@ -2491,6 +2530,27 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self.file_save:
+                if self.notepad_save is not None and self.notepad_save.start_error is not None:
+                    result.status, result.error = "unverified", self.notepad_save.start_error
+                    break
+                failure = self.file_save.failure()
+                finished = (
+                    self._done_summary is not None
+                    or self._asked()
+                    or turn == self.cfg.max_turns
+                    or self._save_observed()
+                    or (self.notepad_save is not None and self.notepad_save.finished)
+                )
+                if failure is not None and finished:
+                    await self._settle()  # a posted save can still be in flight
+                    failure = self.file_save.failure()
+                if failure is None:
+                    result.status, result.summary = "done", "The requested file and text were verified on disk."
+                    break
+                if finished:
+                    result.status, result.error = "unverified", failure
+                    break
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.

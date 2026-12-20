@@ -38,6 +38,7 @@ pub enum AxAction {
     Press,
     Focus,
     Insert(String),
+    Replace(String),
 }
 
 pub trait Accessibility {

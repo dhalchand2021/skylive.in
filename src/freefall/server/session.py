@@ -23,6 +23,7 @@ from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
+from ..brain.file_save import FileSaveCheck
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
@@ -262,6 +263,7 @@ class Session:
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
+        self.file_save: tuple[str, FileSaveCheck] | None = None
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
@@ -1101,8 +1103,15 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        file_save = None
+        if self.file_save is not None:
+            request, check = self.file_save
+            if user and text.strip() == request:
+                if not self.private_capture or (mode or self.mode) != "background":
+                    raise ValueError("file save verification requires Private Background mode")
+                file_save = check
         routine = None
-        if user and key is None and provider is None:
+        if file_save is None and user and key is None and provider is None:
             routine = routines.match(self.routines, text)
             if routine and (
                 not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
@@ -1111,7 +1120,7 @@ class Session:
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
-        if routine is None and key is None and provider is None:
+        if file_save is None and routine is None and key is None and provider is None:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -1133,6 +1142,7 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        b.file_save = file_save
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -1247,6 +1257,12 @@ class Session:
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
+            if (
+                b.file_save is not None
+                and (result.status != "unverified" or not result.error)
+                and (failure := b.file_save.failure()) is not None
+            ):
+                result.status, result.summary, result.error = "unverified", "", failure
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))

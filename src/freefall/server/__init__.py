@@ -23,6 +23,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..brain.file_save import FileSaveCheck
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
@@ -87,8 +88,11 @@ def _task_id_start() -> int:
 
 
 class Hub:
-    def __init__(self, cfg, owner_token=None):
+    def __init__(self, cfg, owner_token=None, *, file_save: tuple[str, FileSaveCheck] | None = None):
+        if file_save is not None and not owner_token:
+            raise ValueError("file save verification requires an owner")
         self.cfg = cfg
+        self.file_save = file_save
         self.sessions = set()
         # A session that proves this token in session.create is the app that
         # started the brain: it may set the user's settings (Drive,
@@ -149,6 +153,8 @@ class Hub:
                 return
             s.owner = proof is not None
             s.owner_proof = proof
+            if s.owner:
+                s.file_save = self.file_save
             await s.create(first["data"])
             self.sessions.add(s)
             async for msg in ws:

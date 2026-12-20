@@ -214,6 +214,9 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+            if self.cfg.platform.as_deref() == Some("windows") {
+                capabilities.push("ax.replace".to_string());
+            }
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -683,6 +686,7 @@ impl<T: Transport> Client<T> {
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
+            Line::TypeElement { text, .. } if c.replace => AxAction::Replace(text.clone()),
             Line::TypeElement { text, .. } => AxAction::Insert(text.clone()),
             _ => unreachable!(),
         };
@@ -709,6 +713,7 @@ impl<T: Transport> Client<T> {
                 AxAction::Press => "press",
                 AxAction::Focus => "focus",
                 AxAction::Insert(_) => "insert",
+                AxAction::Replace(_) => "replace",
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }

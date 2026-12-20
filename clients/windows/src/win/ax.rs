@@ -16,6 +16,7 @@
 use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
@@ -26,6 +27,11 @@ use windows::Win32::UI::Accessibility::{
     UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
     UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows::Win32::UI::WindowsAndMessaging::{
+    ES_PASSWORD, ES_READONLY, GA_ROOT, GW_OWNER, GWL_STYLE, GetAncestor, GetDlgCtrlID, GetWindow, GetWindowLongPtrW,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_GETTEXT,
 };
 use windows::core::BSTR;
 
@@ -194,6 +200,68 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
     }
 }
 
+/// The common dialog uses edit notifications to commit the file name.
+/// Setting its UIA value alone can leave the old name selected for Save.
+fn replace_notepad_filename(
+    target: TargetBinding,
+    live: &IUIAutomationElement,
+    value: &str,
+) -> Result<&'static str, String> {
+    const EM_SETSEL: u32 = 0x00B1;
+    const EM_REPLACESEL: u32 = 0x00C2;
+    // SAFETY: this is the current control, re-found in the private target's tree.
+    let edit = probe::hwnd(
+        unsafe { live.CurrentNativeWindowHandle() }
+            .map_err(err("file name handle"))?
+            .0 as isize,
+    );
+    // SAFETY: these calls only read window identity and state.
+    let dialog = unsafe { GetAncestor(edit, GA_ROOT) };
+    let owner = unsafe { GetWindow(dialog, GW_OWNER) }.map_err(err("save dialog owner"))?;
+    let title = probe::title(dialog.0 as isize).to_lowercase();
+    if probe::owner_of(edit).0 != target.pid
+        || probe::owner_of(dialog).0 != target.pid
+        || probe::owner_of(owner).0 != target.pid
+        || probe::class_name(owner) != "Notepad"
+        || probe::class_name(dialog) != "#32770"
+        || !matches!(title.as_str(), "salvar como" | "save as")
+        || probe::class_name(edit) != "Edit"
+        || unsafe { GetDlgCtrlID(edit) } != 1001
+        || unsafe { GetWindowLongPtrW(edit, GWL_STYLE) } as u32 & (ES_PASSWORD as u32 | ES_READONLY as u32) != 0
+        || !unsafe { IsWindowEnabled(edit) }.as_bool()
+    {
+        return Err("stale_target".into());
+    }
+    fn edit_message(edit: HWND, msg: u32, w: usize, l: isize) -> Result<(), String> {
+        // SAFETY: synchronously sends one standard edit message; buffers
+        // supplied by the caller stay live until the call returns.
+        let delivered = unsafe {
+            SendMessageTimeoutW(
+                edit,
+                msg,
+                WPARAM(w),
+                LPARAM(l),
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                500,
+                None,
+            )
+        };
+        if delivered.0 == 0 {
+            return Err("uia: the Notepad file name control did not respond".into());
+        }
+        Ok(())
+    }
+    let text: Vec<u16> = value.encode_utf16().chain([0]).collect();
+    edit_message(edit, EM_SETSEL, 0, -1)?;
+    edit_message(edit, EM_REPLACESEL, 1, text.as_ptr() as isize)?;
+    let mut read_back = vec![0_u16; text.len() + 1];
+    edit_message(edit, WM_GETTEXT, read_back.len(), read_back.as_mut_ptr() as isize)?;
+    if read_back[..text.len()] != text {
+        return Err("uia: the Notepad file name did not match the requested path".into());
+    }
+    Ok("ax-value")
+}
+
 impl Accessibility for WinAx {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
@@ -240,7 +308,7 @@ impl Accessibility for WinAx {
         e.patterns = Self::patterns(&live);
         // The current text, to append to (never read for a password field:
         // plan_act refuses those before anything is read or written).
-        let current = if matches!(action, AxAction::Insert(_)) && !e.is_password {
+        let current = if matches!(action, AxAction::Insert(_) | AxAction::Replace(_)) && !e.is_password {
             // SAFETY: ValuePattern on a live, non-password element of the target.
             unsafe {
                 let p = live
@@ -257,6 +325,17 @@ impl Accessibility for WinAx {
             None
         };
         let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        if let AxAction::Replace(value) = action
+            && e.automation_id == "1001"
+            && e.class_name == "Edit"
+            && probe::image_path(target.pid).is_some_and(|path| {
+                path.rsplit(['\\', '/'])
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("Notepad.exe"))
+            })
+        {
+            return replace_notepad_filename(target, &live, value);
+        }
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {
             match &act {
