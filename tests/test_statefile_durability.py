@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 
 import httpx
@@ -19,6 +20,12 @@ import pytest
 
 from freefall import catalog, server, statefile
 from freefall.config import Config
+
+# POSIX permission bits: Windows reports every file as 0o666 or 0o777.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+# A folder cannot be opened for fsync on Windows, so statefile.fsync_dir returns
+# before it does anything there.
+posix_dir_flush = pytest.mark.skipif(sys.platform == "win32", reason="a folder cannot be fsynced on Windows")
 
 
 def record(monkeypatch, calls: list[tuple[str, bool]]) -> None:
@@ -46,8 +53,13 @@ def test_the_bytes_and_then_the_name_reach_the_disk(tmp_path, monkeypatch):
     assert calls.count(("replace", False)) == 1
     renamed = calls.index(("replace", False))
     assert ("fsync", False) in calls[:renamed], "the temp file must be flushed before the rename"
-    assert ("fsync", True) in calls[renamed:], "the folder must be flushed after the rename"
     assert json.loads(target.read_text()) == {"a": 1}
+    if sys.platform != "win32":
+        assert ("fsync", True) in calls[renamed:], "the folder must be flushed after the rename"
+    else:
+        # Documented: Windows cannot open a folder, so the rename is as durable
+        # as the file flush before it and no folder flush is attempted.
+        assert ("fsync", True) not in calls, "no folder flush is attempted on Windows"
 
 
 def test_a_write_that_cannot_be_published_leaves_the_old_file(tmp_path, monkeypatch):
@@ -115,6 +127,7 @@ def test_a_folder_that_cannot_be_flushed_does_not_fail_the_write(tmp_path, monke
     assert target.read_bytes() == b"new"
 
 
+@posix_only
 def test_a_new_state_file_is_owner_only(tmp_path):
     target = tmp_path / "state.json"
     statefile.write_atomic(target, b"new")
@@ -145,8 +158,17 @@ def test_the_model_cache_is_flushed_before_it_is_published(tmp_path, monkeypatch
     path = catalog.cache_path(cfg, "openrouter")
     assert json.loads(path.read_text())["models"][0]["id"] == "m1"
     renamed = calls.index(("replace", False))
-    assert ("fsync", False) in calls[:renamed] and ("fsync", True) in calls[renamed:]
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert ("fsync", False) in calls[:renamed], "the cache bytes are flushed before the rename"
+    if sys.platform != "win32":
+        assert ("fsync", True) in calls[renamed:], "the cache rename is made durable"
+
+
+@posix_only
+def test_the_model_cache_is_owner_only(tmp_path):
+    cfg = Config(data_dir=str(tmp_path))
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"data": [{"id": "m1"}]}))
+    catalog.load("openrouter", cfg, refresh=True, transport=transport)
+    assert stat.S_IMODE(catalog.cache_path(cfg, "openrouter").stat().st_mode) == 0o600
 
 
 def test_the_control_endpoint_file_is_written_whole(tmp_path):
@@ -156,6 +178,38 @@ def test_the_control_endpoint_file_is_written_whole(tmp_path):
         async with control:
             endpoint = json.loads(Path(path).read_text(encoding="utf-8"))
             assert set(endpoint) == {"port", "token"} and len(endpoint["token"]) == 64
+
+    asyncio.run(run())
+
+
+@posix_only
+def test_the_control_endpoint_file_is_owner_only(tmp_path):
+    async def run():
+        path = tmp_path / "control-1.json"
+        control = await server._start_windows_control(server.Hub(Config()), path)
+        async with control:
             assert stat.S_IMODE(Path(path).stat().st_mode) == 0o600
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("where", ["flush", "chmod"])
+def test_a_write_that_fails_before_the_rename_leaves_no_temp_file(tmp_path, monkeypatch, where):
+    """Setup that fails early (the bytes cannot be flushed, or the mode cannot be
+    set) must leave the old file and no half-written temp file: the stores that
+    share this helper rely on it for every file they replace."""
+    if where == "chmod" and not hasattr(os, "fchmod"):
+        pytest.skip("no fchmod on this platform")
+    target = tmp_path / "state.json"
+    target.write_text("old")
+
+    def refuse(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(statefile.os, "fchmod" if where == "chmod" else "fsync", refuse)
+
+    with pytest.raises(OSError):
+        statefile.write_atomic(target, b"new")
+
+    assert target.read_text() == "old", "the old file is untouched"
+    assert list(tmp_path.iterdir()) == [target], "the temp file is cleaned up"
