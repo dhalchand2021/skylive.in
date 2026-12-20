@@ -23,6 +23,7 @@ import hmac
 import inspect
 import ipaddress
 import json
+import logging
 import math
 import secrets
 import socket
@@ -119,6 +120,8 @@ $('send').onclick=async()=>{
 show(true);load();timer=setInterval(load,2000);
 </script></body></html>"""
 
+
+_log = logging.getLogger(__name__)
 
 _LAN_V4 = tuple(
     ipaddress.ip_network(net)
@@ -285,10 +288,16 @@ class PairingService:
         return {**self._info, "expires_in": remaining}
 
     async def _changed(self) -> None:
-        if self.on_change is not None:
+        if self.on_change is None:
+            return
+        try:
             result = self.on_change()
             if inspect.isawaitable(result):
                 await result
+        except Exception:
+            # The device is already paired and the token consumed; a UI refresh
+            # callback must not turn a successful pairing into an HTTP error.
+            _log.warning("pairing change callback failed")
 
     async def start(self) -> dict[str, Any]:
         """Listen on the Mac's private LAN IPv4 address and return a fresh pairing URL."""
