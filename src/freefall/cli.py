@@ -1778,6 +1778,15 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
         origin = f"venv {prefix}"
     elif p.name == "python" and (p.parent / "AppRun").is_file() and (p.parent / "usr/bin/freefall-linux").is_file():
         origin = "bundled in Freefall AppImage"
+    elif (
+        p.name == "python"
+        and p.parent.name == "brain"
+        and (p.parent.parent / "bin" / "freefall-windows.exe").is_file()
+        and (p.parent.parent / "freefall-brain.cmd").is_file()
+    ):
+        # The Windows MSI layout: INSTALLDIR\brain\python next to
+        # INSTALLDIR\bin\freefall-windows.exe and INSTALLDIR\freefall-brain.cmd.
+        origin = "bundled in the Freefall Windows install"
     else:
         origin = "not bundled"
     return f"brain python: {exe} (Python {platform.python_version()}, {origin})"
