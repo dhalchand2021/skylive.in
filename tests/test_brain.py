@@ -619,6 +619,44 @@ def test_scroll_and_done_with_no_screen_change_does_not_finish_the_run():
     assert result.status == "done" and result.summary == "already at the bottom"
 
 
+def test_scroll_that_moves_the_screen_can_finish_on_the_same_turn():
+    brain, provider, _, _ = _live(
+        ['scroll 640 400 0 500\ndone "scrolled"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        early_done_threshold=None,
+    )
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("scroll to the pricing table"))
+    assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+    assert result.summary == "scrolled"
+    assert not any("No visible screen change" in f for f in brain.feedback)
+
+
+def test_paging_then_a_screen_moving_action_has_no_paging_note():
+    """#1663: only the last action of the turn is judged; a paging key before
+    another action that moves the screen is not reported as a no-op."""
+    brain, provider, _, _ = _live(
+        ['press pageup\nclick 100 200\ndone "opened"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        early_done_threshold=None,
+    )
+    run = brain.executor.execute
+
+    async def execute(cmd, frame):
+        res = await run(cmd, frame)
+        if cmd.verb == "click":
+            brain.ring.push(
+                Frame(b"\xff\xd8moved" + bytes([brain.ring.seq]), 1280, 831, brain.ring.newest().t, display=DISPLAY)
+            )
+        return res
+
+    brain.executor.execute = execute
+    result = asyncio.run(brain.run("page up then open the result"))
+    assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+    assert result.summary == "opened"
+    assert not any("No visible screen change" in f for f in brain.feedback)
+
+
 def test_modified_paging_chords_are_not_treated_as_bare_paging_keys():
     for chord in ("ctrl+pageup", "cmd+home"):
         brain, provider, backend, _ = _live(
@@ -636,7 +674,7 @@ def test_modified_paging_chords_are_not_treated_as_bare_paging_keys():
 def test_paging_key_under_held_modifier_is_not_treated_as_bare_paging_key():
     """Holding a modifier turns a bare `press pageup` into a chord, even if
     the modifier is released on the same turn before `_settle` runs."""
-    brain, provider, _, _ = _live(
+    brain, provider, backend, _ = _live(
         ["hold cmd\npress pageup\nrelease cmd\n", 'done "switched"\n'],
         decider=FakeDecider({"risk": 0, "step_done": 0.9}),
         early_done_threshold=None,
@@ -644,3 +682,9 @@ def test_paging_key_under_held_modifier_is_not_treated_as_bare_paging_key():
     result = asyncio.run(brain.run("run the held shortcut"))
     assert result.status == "done" and len(provider.calls) == 2
     assert "No visible screen change" not in provider.calls[1]["messages"][1].content
+    assert [(e.kind, e.key) for e in backend.posted if e.kind in ("key_down", "key_up")] == [
+        ("key_down", "cmd"),
+        ("key_down", "pageup"),
+        ("key_up", "pageup"),
+        ("key_up", "cmd"),
+    ]
