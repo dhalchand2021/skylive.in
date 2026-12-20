@@ -70,6 +70,25 @@ def test_legacy_click_duration_cannot_be_negative_but_a_paired_delta_can():
         paired(left, right)
 
 
+def test_opposite_latency_changes_keep_a_finite_midpoint():
+    left, right = clicks(2), clicks(2)
+    for row, ms in zip(left["trials"], [1e308, 0], strict=True):
+        row["first_hit_ms"] = ms
+    right["trials"][0]["first_hit_ms"] = 0
+    right["trials"][1]["first_hit_ms"] = 1e308
+    report = paired(left, right)
+    assert report["paired_times"] == 2 and report["median_delta_ms"] == 0
+    json.dumps(report, allow_nan=False)
+
+
+def test_unrepresentable_paired_difference_is_rejected():
+    def speed(ms):
+        return dict(args={"runs": 1}, results={"search": [dict(run=1, ok=True, action_ms=ms)]})
+
+    with pytest.raises(ValueError, match="paired latency"):
+        paired(speed(-1e308), speed(1e308))
+
+
 def test_missing_failure_is_not_an_improvement():
     a, b = clicks(), clicks()
     b["trials"].pop()

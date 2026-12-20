@@ -33,7 +33,11 @@ def percentile(values, q):
     xs = sorted(values)
     i = (len(xs) - 1) * q
     f = math.floor(i)
-    return round(xs[f] + (xs[math.ceil(i)] - xs[f]) * (i - f), 3)
+    low, high, weight = xs[f], xs[math.ceil(i)], i - f
+    # Opposite changes can both be finite while their span overflows.
+    if low < 0 < high:
+        return round(low * (1 - weight) + high * weight, 3)
+    return round(low + (high - low) * weight, 3)
 
 
 def normalize(data, select=None, metric=None):
@@ -228,7 +232,10 @@ def compare(left, right, seed=1):
             ("both_pass" if x.success else "both_fail") if not change else "improved" if change > 0 else "regressed"
         ] += 1
         if x.success and y.success and x.ms is not None and y.ms is not None:
-            times.append(y.ms - x.ms)
+            delta = y.ms - x.ms
+            if not math.isfinite(delta):
+                raise ValueError("paired latency difference out of range")
+            times.append(delta)
     result.update(
         transitions=transitions,
         regressions=regressions,
