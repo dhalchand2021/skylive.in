@@ -2225,6 +2225,14 @@ class Brain:
         if not answers or answers[0].probability is None:
             return None
         p = answers[0].probability
+        if (held := self.frames_held() if self.frames_held else None) is not None:
+            # The app began holding the screen after the model sent done and
+            # while step_done was answering: the frame it judged may be from
+            # before the hold, so this verdict is not the run's to keep.
+            self.print(f"done not judged: the app began holding screen frames ({held[0]})")
+            self._verify_held = held[0]
+            self._log("done_check", ok=False, reason=f"held: {held[0]}")
+            return None
         self.print(f"step_done p={p:.2f} ({answers[0].backend}, {answers[0].latency_ms:.0f} ms)")
         return p
 
@@ -2479,11 +2487,23 @@ class Brain:
                     break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
+                if self.killswitch.stopped or self.interrupted.is_set():
+                    # A Stop, or a takeover, that landed while the done was being
+                    # checked ends the run as stopped. Neither verdict belongs to
+                    # a run the user had already stopped: not the check's, and not
+                    # the model's summary either.
+                    if self.killswitch.stopped:
+                        result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                        self._log("stopped", during="done_check")
+                    else:
+                        result.status, result.summary = "stopped", "the user took over"
+                        self._log("takeover", during="done_check")
+                    break
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
                     result.status, result.summary = "unverified", summary
                     result.error = (
-                        f"model said done but the app held the screen until the deadline ({self._verify_held}), "
+                        f"model said done but the app held the screen during the check ({self._verify_held}), "
                         "so it was not checked"
                         if self._verify_held
                         else "model said done but step_done returned no verdict"

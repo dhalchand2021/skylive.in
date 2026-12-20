@@ -100,3 +100,89 @@ def test_a_stop_at_the_final_frame_check_is_reported_as_stopped():
     result = asyncio.run(run())
     assert (result.status, result.summary) == ("stopped", "Esc pressed twice")
     assert result.error is None
+
+
+class DecidesWith:
+    """A decider that does something to the run while it answers step_done:
+    the app starts holding the screen, or the user stops the run."""
+
+    def __init__(self, answers, act):
+        from freefall.decide.fake import FakeDecider
+
+        self.inner = FakeDecider(answers)
+        self.act = act
+        self.calls = self.inner.calls
+
+    async def decide(self, questions, **kw):
+        out = await self.inner.decide(questions, **kw)
+        if any(q.name == "step_done" for q in questions):
+            self.act()
+        return out
+
+
+def test_a_hold_that_begins_during_the_done_check_is_not_judged():
+    from test_brain import make
+
+    hold = Hold(since=0.0)
+    hold.on = False  # frames flow while the turn plans
+    brain, provider, backend, _ = make(
+        'done "saved"\n',
+        decider=DecidesWith({"risk": 0, "step_done": 0.95}, lambda: setattr(hold, "on", True)),
+        max_turns=1,
+        frames_held_max_s=0.2,
+        verify_done=True,
+        dry_run=False,
+    )
+    brain.frames_held = hold
+
+    result = asyncio.run(brain.run("save the note"))
+    # The verdict was about a frame from before the hold, so it is not kept.
+    assert result.status == "unverified" and result.verified_p is None
+    assert HELD in result.error and "not checked" in result.error
+
+
+def test_a_stop_during_the_done_check_ends_the_run_as_stopped():
+    from test_brain import make
+
+    hold = Hold(since=0.0)
+    hold.on = False
+    box = {}
+    brain, provider, backend, _ = make(
+        'done "saved"\n',
+        decider=DecidesWith(
+            {"risk": 0, "step_done": 0.95}, lambda: box["brain"].killswitch.trigger("Esc pressed twice")
+        ),
+        max_turns=1,
+        verify_done=True,
+        dry_run=False,
+    )
+    brain.frames_held = hold
+    box["brain"] = brain
+
+    result = asyncio.run(brain.run("save the note"))
+    # The verifier said done, but the user had stopped the run: the run says so.
+    assert (result.status, result.summary) == ("stopped", "Esc pressed twice")
+    assert result.error is None
+
+
+def test_a_stop_while_the_done_check_waits_for_the_screen_ends_as_stopped():
+    from test_brain import make
+
+    hold = Hold()  # the app holds the screen from the moment the done is checked
+    brain, provider, backend, _ = make(
+        'done "saved"\n', max_turns=1, frames_held_max_s=5.0, verify_done=True, dry_run=False
+    )
+    brain.frames_held = hold
+
+    async def run():
+        job = asyncio.create_task(brain.run("save the note"))
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if hold.reads:
+                break
+        brain.killswitch.trigger("Esc pressed twice")
+        return await asyncio.wait_for(job, 3)
+
+    result = asyncio.run(run())
+    assert (result.status, result.summary) == ("stopped", "Esc pressed twice")
+    assert result.error is None  # not "the app held the screen during the check"
