@@ -212,6 +212,23 @@ def test_cards_reject_contradictory_position_evidence(tmp_path, patch):
         cards.build(manifest(tmp_path, doc), tmp_path, TODAY)
 
 
+def test_legacy_negative_first_hit_is_rejected(tmp_path):
+    doc = click(1)
+    doc["trials"][0]["first_hit_ms"] = -1
+    with pytest.raises(ValueError, match="invalid first-hit latency"):
+        cards.build(manifest(tmp_path, doc), tmp_path, TODAY)
+
+
+def test_legacy_zero_hit_and_untimed_miss(tmp_path):
+    doc = click()
+    hit, miss = doc["trials"]
+    hit.update(intent="click", first_correct=True, first_hit_ms=0)
+    miss.update(intent="click", first_correct=False, status="miss", first_hit_ms=None)
+    result = cards.build(manifest(tmp_path, doc), tmp_path, TODAY)["measured"]
+    assert result["passed"] == 1 and result["failures"] == {"miss": 1}
+    assert result["timed_successes"] == 1 and result["median_ms"] == 0
+
+
 @pytest.mark.parametrize("clock", [None, False, -1, float("nan")])
 def test_a_withheld_hit_still_requires_an_intact_clock(tmp_path, clock):
     doc = checked("no_passed_position_check")

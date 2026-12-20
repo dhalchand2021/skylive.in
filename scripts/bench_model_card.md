@@ -54,7 +54,10 @@ Missing evidence, expiration, failures and scripted responses are visible.
 The nominal 95% Wilson interval is shown only for at least 20 complete
 observations, one per distinct family. Distinct names alone cannot prove
 independence. Only independently sampled families justify interpretation.
-Median latency uses successful timed rows. For click-v1, the selected
+Median latency uses successful timed rows. A recorded first-hit time
+must be finite and nonnegative, including in a legacy report. A zero
+millisecond hit contributes a sample. An untimed miss does not.
+For click-v1, the selected
 provider must have passed a position check. A provider with no check or
 no passed check keeps its success counts and gets a flag explaining the
 missing median. Other providers cannot supply that evidence. Inconsistent
