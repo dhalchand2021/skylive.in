@@ -6,6 +6,11 @@ A model is fetched once with `freefall speech-model install <spec>`, pinned to
 one revision and checked against the hashes below. After that nothing leaves
 the machine to transcribe.
 
+The files come from byte-for-byte copies under huggingface.co/loootai, one per
+model, each crediting the original model and its ONNX conversion. Upstream
+repositories rewrite their history (the 0.3.0 pins returned 404, issue #1720);
+copies we control keep every pinned revision downloadable.
+
 Needs the `local-stt` extra (onnx-asr, onnxruntime, numpy). Freefall.dmg's
 brain ships with it (hashed in scripts/brain-lock.txt) and install.sh adds it
 on Python 3.12 or 3.13. Nothing installs Python packages at runtime: only
@@ -71,8 +76,8 @@ class LocalModel:
 MODELS = {
     "parakeet:v3": LocalModel(
         "parakeet-tdt-0.6b-v3-int8",
-        "istupakov/parakeet-tdt-0.6b-v3-onnx",
-        "36f28a2de19134f6ff12d6fe9da639041b92ae7f",
+        "loootai/parakeet-tdt-0.6b-v3-onnx",
+        "2575c7ab2a648f48deabb288bf71ff9ee868d59e",
         {
             "config.json": ("config.json", 131, "7bca5613d27a6afbd685bc7fed04a216e75370c5e62db1d14dbd97bbdc8b29cd"),
             "vocab.txt": ("vocab.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
@@ -94,20 +99,20 @@ MODELS = {
     # pairs the full-precision encoder with the int8 decoder.
     "canary:180m-flash": LocalModel(
         "canary-180m-flash-mix",
-        "istupakov/canary-180m-flash-onnx",
-        "a9b578f6113a23995e1e75224ead44db1582e74b",
+        "loootai/canary-180m-flash-onnx",
+        "4ccf31564e4756ef3878c11a3914c6a3961e323c",
         {
             "config.json": ("config.json", 193, "9aaa81c1b2c812b338e9ad4fbe008ce5e8f0dea54adcf7730b5409af0e494734"),
             "vocab.txt": ("vocab.txt", 53555, "2dae6fc7815f9640645e0c765522b278ee0cef49b482d91f6913e334628d3e77"),
             "decoder-model.mix.onnx": (
                 "decoder-model.int8.onnx",
-                85218444,
-                "e606b2a5560c1d6f2438c81bca47788ba2a23fa084d2175bb3671d164dc80a2a",
+                85230868,
+                "ee46ef52e0c998483814808e6fac5e7bb004e1356aadd478b237fb15798fc5bd",
             ),
             "encoder-model.mix.onnx": (
                 "encoder-model.onnx",
-                497039619,
-                "412ba7a5e2c8c4b925ac3a3d7c2447e631c4d19c7908311a0709c3db36eb051f",
+                497185209,
+                "26bb3b5d51019dc52ab2896204e39544b1df38612c36a9f653db44380fa37bff",
             ),
         },
         "nemo-conformer-aed",
@@ -116,8 +121,8 @@ MODELS = {
     ),
     "whisper:small": LocalModel(
         "whisper-small-quantized",
-        "onnx-community/whisper-small",
-        "36050c46d777d46dc4b5f43f6d90574fc38f8732",
+        "loootai/whisper-small",
+        "f1ba71868e721ea970dc81ca2032ed5a232d1933",
         {
             "config.json": ("config.json", 2227, "457854d452f17661e197d74aee12b8e74fb75ba30ebfaa7426d0d61ea1e08a18"),
             "vocab.json": ("vocab.json", 1036584, "50d6a919f0a0601d56a04eb583c780d18553aa388254ba3158eb6a00f13e2c1a"),
@@ -142,8 +147,8 @@ MODELS = {
     ),
     "whisper:turbo": LocalModel(
         "whisper-large-v3-turbo-quantized",
-        "onnx-community/whisper-large-v3-turbo",
-        "360ebcde2559d60bb474678be3c1de9ef347d01a",
+        "loootai/whisper-large-v3-turbo",
+        "14792859d91ad8288b1ed932676ed1a48decbc04",
         {
             "config.json": ("config.json", 1332, "35cd83669f75bc2867f3b3a4461850392d5e308cd6ea951c3700539883c28df1"),
             "vocab.json": ("vocab.json", 1036558, "e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387"),
