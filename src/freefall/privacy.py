@@ -6,6 +6,15 @@ frame is lit outside a box around the app, so a run can refuse to continue
 when capture is not limited to the target. This is a heuristic check on one
 observed frame (a padded box, 2% tolerance), not proof that every frame is
 isolated; the enforcement is the client's per-frame window mask.
+
+Two shapes cross this module's edge. A **rect** is a window's `[x, y, w, h]` in
+frame pixels, a `list` of four numbers as the client's JSON AX answer gives it,
+with `w` and `h` positive. A **box** is a caller's `(x0, y0, x1, y1)` corners, a
+`tuple` or `list` of four numbers with `x0 <= x1` and `y0 <= y1`. A number is an
+`int` or a `float` (truncated toward zero); a `bool` is not one, since `True`
+would pass for a 1 px width. A rect that is not that shape is dropped, so the
+guard holds frames as it does with no rects at all; a box that is not that shape
+is refused by name, because there is nothing to measure.
 """
 
 from __future__ import annotations
@@ -26,6 +35,10 @@ def _box(box) -> tuple[int, int, int, int]:
     guard) and handed it straight to Pillow, so an inverted or non-numeric box
     came back as `ValueError: x1 must be greater than or equal to x0` or a
     TypeError from the subtraction below, neither of which names the box.
+
+    A box is four numbers, the corners `(x0, y0, x1, y1)`, in a `tuple` or a
+    `list`; `int` and `float` are both accepted and truncate toward zero, a
+    `bool` is not a number here, and `x0 <= x1` and `y0 <= y1` are required.
     """
     values = list(box) if isinstance(box, (tuple, list)) else None
     if (
@@ -94,6 +107,12 @@ def _rects(rects) -> list[list[int]]:
     out of the guard, which turned a malformed mask into a crash instead of a
     frame that cannot pass; a rect is dropped here, and the guard then holds
     frames the way it does when it has no rects at all.
+
+    A rect is a `list` of four numbers, `[x, y, w, h]`, with `w` and `h`
+    positive: that is what the AX answer's JSON decodes to, so a tuple is not a
+    rect. `int` and `float` are both accepted and truncate toward zero; a
+    `bool` is not, since `True` would be a 1 px width. Coordinates are not
+    bounded here: a rect off the frame is clipped when it is drawn.
     """
     out = []
     for r in rects if isinstance(rects, list) else []:
