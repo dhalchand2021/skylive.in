@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 from freefall.act.ax import AXElement
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
@@ -80,6 +82,37 @@ def test_target_decider_sees_the_newest_frame():
     decide.assert_awaited_once()
     assert decider.calls[0]["questions"] == ["target"]
     assert decide.await_args.kwargs["images"] == [newest]
+
+
+@pytest.mark.parametrize(
+    "utterance",
+    ["Clica nisso", "O que isso faz?", "Fecha essa janela", "Apaga aquilo", "Digita aqui", "Abre esse arquivo"],
+)
+def test_portuguese_pointing_words_ask_the_target_question(utterance):
+    brain, _, _, decider = make('done "ok"\n', verify_done=False)
+    brain.cursor = lambda: (50, 30)
+    brain.ax_chain = lambda x, y: [AXElement("AXButton", "Save"), AXElement("AXWindow", "Editor")]
+    brain.transcript.append(utterance)
+
+    asyncio.run(brain.run("Explain the control"))
+
+    assert [c["questions"] for c in decider.calls] == [["target"]]
+
+
+@pytest.mark.parametrize(
+    "utterance",
+    # "aí" is filler in Brazilian Portuguese ("abre o Figma aí"), not a pointer.
+    ["Abre o Figma aí pra mim", "Role a página para baixo", "A página está aberta?"],
+)
+def test_portuguese_requests_without_a_pointing_word_skip_the_target_question(utterance):
+    brain, _, _, decider = make('done "ok"\n', verify_done=False)
+    brain.cursor = lambda: (50, 30)
+    brain.ax_chain = lambda x, y: [AXElement("AXButton", "Save"), AXElement("AXWindow", "Editor")]
+    brain.transcript.append(utterance)
+
+    asyncio.run(brain.run("Explain the control"))
+
+    assert decider.calls == []
 
 
 def test_commands_dispatch_while_model_is_still_streaming():

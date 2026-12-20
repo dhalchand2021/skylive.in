@@ -63,7 +63,11 @@ from ..platforms import resolve_platform
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
-DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
+_POINTING_EN = r"this|that|these|those|here|there|it"
+# Portuguese, with the contractions people say ("clica nisso", "daqui"). Not
+# "aí" or "lá": in Brazilian speech they are mostly filler ("abre o Figma aí").
+_POINTING_PT = r"[nd]?(?:isso|isto|aquilo)|[nd]?(?:ess|est|aquel)[ea]s?|d?(?:aqui|ali)"
+DEICTIC = re.compile(rf"\b(?:{_POINTING_EN}|{_POINTING_PT})\b", re.I)
 # How long a run or batch that ends on an error, a cancel or a closed
 # connection waits for the move back and release that let go of the mouse.
 LET_GO_TIMEOUT_S = 3.0
