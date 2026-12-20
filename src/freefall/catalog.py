@@ -165,9 +165,13 @@ def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
             # app hold any amount of it before the check runs.
             body = bytearray()
             for chunk in resp.iter_bytes():
-                body += chunk
-                if len(body) > MAX_BYTES:
+                # The room is checked before the chunk is taken, not after: the
+                # buffer then never holds more than the cap, where extending
+                # first would hold one whole chunk past it, and a single chunk
+                # is as large as the endpoint cares to send.
+                if len(body) + len(chunk) > MAX_BYTES:
                     raise CatalogError(f"catalog from {httpx.URL(url).host} is larger than {MAX_BYTES // 2**20} MB")
+                body += chunk
             try:
                 return json.loads(body)
             except ValueError:

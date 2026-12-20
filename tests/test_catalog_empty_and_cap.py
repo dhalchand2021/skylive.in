@@ -8,6 +8,7 @@ cap has to hold while the body arrives, not after it is all in memory.
 from __future__ import annotations
 
 import json
+import tracemalloc
 
 import httpx
 import pytest
@@ -86,6 +87,29 @@ def test_a_body_over_the_cap_is_refused_while_it_arrives(tmp_path, monkeypatch):
     with pytest.raises(catalog.CatalogError, match="larger than"):
         catalog.load("openrouter", cfg_for(tmp_path), now=lambda: 100, transport=transport)
     assert len(sent) == 2, f"read {len(sent)} chunks: the second one already passed the cap"
+
+
+def test_a_chunk_larger_than_the_cap_is_never_buffered(tmp_path, monkeypatch):
+    """The cap bounds the buffer, not just the answer: a chunk that would take
+    the buffer past it is refused before it is copied in. The chunk object is
+    built before the measurement, so what the peak counts is the buffer."""
+    monkeypatch.setattr(catalog, "MAX_BYTES", 64)
+    chunk = b"x" * (1 << 20)
+
+    class OneBigChunk(httpx.SyncByteStream):
+        def __iter__(self):
+            yield chunk
+            yield chunk
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=OneBigChunk()))
+    tracemalloc.start()
+    try:
+        with pytest.raises(catalog.CatalogError, match="larger than"):
+            catalog.load("openrouter", cfg_for(tmp_path), now=lambda: 100, transport=transport)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 256 * 1024, f"peak was {peak} bytes: the over-cap chunk was copied into the buffer"
 
 
 def test_a_declared_length_over_the_cap_is_refused_before_the_body(tmp_path, monkeypatch):
