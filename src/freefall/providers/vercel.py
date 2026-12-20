@@ -91,6 +91,32 @@ def _slot(tc: dict, default: int) -> int:
     return index
 
 
+def _check_tool_calls(tool_calls: Any) -> None:
+    """Refuse a tool call list the stream cannot read before it is merged into
+    one command line: entries are objects, the function is an object, and the
+    name and arguments are text. Two calls merged into one slot build one
+    command out of both, so a null index is dropped to take the next slot."""
+    if tool_calls is None:
+        return
+    if not isinstance(tool_calls, list):
+        raise ProviderError("vercel sent a tool call list that is not a list")
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            raise ProviderError("vercel sent a tool call that is not an object")
+        _slot(tc, 0)
+        if tc.get("index") is None and "index" in tc:
+            del tc["index"]
+        fn = tc.get("function")
+        if fn is not None and not isinstance(fn, dict):
+            raise ProviderError("vercel sent a tool call function that is not an object")
+        fn = fn or {}
+        name, arguments = fn.get("name"), fn.get("arguments")
+        if name is not None and not isinstance(name, str):
+            raise ProviderError("vercel sent a tool call name that is not text")
+        if arguments is not None and not isinstance(arguments, str):
+            raise ProviderError("vercel sent tool call arguments that are not text")
+
+
 class VercelProvider(OpenAICompatibleProvider):
     vendor = "vercel"
 
@@ -155,24 +181,14 @@ class VercelProvider(OpenAICompatibleProvider):
                 if text:
                     self.timing.mark_token()
                     yield text
-                tool_calls = delta.get("tool_calls")
-                if tool_calls is not None and not isinstance(tool_calls, list):
-                    raise ProviderError("vercel sent a tool call list that is not a list")
-                for tc in tool_calls or []:
-                    if not isinstance(tc, dict):
-                        raise ProviderError("vercel sent a tool call that is not an object")
-                    slot = calls.setdefault(_slot(tc, len(calls)), {"name": "", "arguments": ""})
-                    fn = tc.get("function")
-                    if fn is not None and not isinstance(fn, dict):
-                        raise ProviderError("vercel sent a tool call function that is not an object")
-                    fn = fn or {}
-                    name, arguments = fn.get("name"), fn.get("arguments")
-                    if name is not None and not isinstance(name, str):
-                        raise ProviderError("vercel sent a tool call name that is not text")
-                    if arguments is not None and not isinstance(arguments, str):
-                        raise ProviderError("vercel sent tool call arguments that are not text")
-                    slot["name"] += name or ""
-                    slot["arguments"] += arguments or ""
+                _check_tool_calls(delta.get("tool_calls"))
+                for tc in delta.get("tool_calls") or []:
+                    slot = calls.setdefault(int(tc.get("index", len(calls))), {"name": "", "arguments": ""})
+                    fn = tc.get("function") or {}
+                    slot["name"] += fn.get("name") or ""
+                    slot["arguments"] += fn.get("arguments") or ""
+                if choice.get("finish_reason") == "length":
+                    self.timing.truncated = True
             usage = ev.get("usage")
             if isinstance(usage, dict):
                 self.timing.input_tokens = _count(usage.get("prompt_tokens"))
