@@ -19,11 +19,11 @@ import json
 import re
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from typing import Any
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 
 from .. import draw
 from ..audio.utterance import is_stop
@@ -43,6 +43,7 @@ Tools:
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
+- For a click that changes the screen, pass expected (a distinct visible result) with one click @"target". If it ran but was not verified, use check; do not repeat the click.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
@@ -74,7 +75,8 @@ TOOLS = [
                     "type": "array",
                     "items": {"type": "string"},
                     "description": f"One command per item, at most {ACT_LINE_LIMIT} per call.",
-                }
+                },
+                "expected": {"type": "string", "description": "Optional visible outcome for one named click"},
             },
             "required": ["lines"],
         },
@@ -251,6 +253,8 @@ def act_failed(status: str) -> bool:
 
 
 class LiveAgent:
+    _pending_click: tuple[str, float] | None = None
+
     def __init__(
         self,
         session,
@@ -668,7 +672,79 @@ class LiveAgent:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
         return resolved, None
 
-    async def tool_act(self, lines: list[str] | str = ()) -> dict:
+    async def _predicate(self, frame: Frame, instructions: str) -> float | None:
+        try:
+            async with asyncio.timeout(8):
+                answers = await self.decider.decide(
+                    [Question(name="verified_click", kind="predicate", instructions=instructions)], images=[frame]
+                )
+        except Exception:
+            return None
+        self.metrics.decisions += 1
+        return answers[0].probability if answers else None
+
+    async def _check_click_result(self) -> dict:
+        assert self._pending_click is not None
+        expected, after = self._pending_click
+        frame = await self.s.ring.wait_for(lambda f: f.t > after + 0.15 and self.s.frame_hold(f) is None, timeout=4)
+        p = await self._predicate(frame, "Is this visibly true now? " + expected) if frame is not None else None
+        if frame is None or p is None or not p >= 0.85 or self.s.frame_hold(frame) is not None:
+            return {
+                "ok": False,
+                "ran": True,
+                "verified": False,
+                "error": "Click outcome unverified; recheck, do not retry.",
+            }
+        self._pending_click = None
+        return {"ok": True, "ran": True, "verified": True}
+
+    async def _checked_click(self, target: str, expected: str) -> dict:
+        if self.s.mode in {"dry-run", "guide"}:
+            return {"ok": False, "ran": False, "error": "Verified clicking requires an acting mode"}
+        before = await self.s.ring.wait_for(
+            lambda f: f.t > self.s.clock.now() - 1.5 and self.s.frame_hold(f) is None, timeout=3
+        )
+        if before is None:
+            return {"ok": False, "ran": False, "error": "No fresh screen"}
+        found = await self.resolver.find(target)
+        if found is None:
+            return {"ok": False, "ran": False, "error": "Target not found; look again before acting"}
+        frame = self.s.ring.newest()
+        if frame is None or self.s.frame_hold(frame) is not None:
+            return {"ok": False, "ran": False, "error": "Screen unavailable"}
+        x, y = round(found.x), round(found.y)
+        if not (0 <= x < frame.width and 0 <= y < frame.height):
+            return {"ok": False, "ran": False, "error": "Target outside captured screen"}
+        with Image.open(BytesIO(frame.jpeg)) as img:
+            marked = img.convert("RGB")
+        ImageDraw.Draw(marked).ellipse((x - 9, y - 9, x + 9, y + 9), outline="#ff00ff", width=3)
+        buf = BytesIO()
+        marked.save(buf, format="JPEG", quality=90)
+        p = await self._predicate(
+            replace(frame, jpeg=buf.getvalue()),
+            f"Is the center of the magenta ring on the clearly visible control named {target!r}?",
+        )
+        if p is None or not p >= 0.85:
+            return {"ok": False, "ran": False, "error": "Cannot verify target; nothing clicked"}
+        prior = await self._predicate(frame, "Is this already visibly true? " + expected)
+        if prior is None or not prior <= 0.15:
+            return {"ok": False, "ran": False, "error": "Expected result already present or unclear; nothing clicked"}
+        if self.s.frame_hold() is not None or self.s.ring.changed_after(frame.t) is not None:
+            return {"ok": False, "ran": False, "error": "Screen moved during verification; look again"}
+        self._pending_click = (expected, self.s.clock.now())
+        out = await self.s.live_act([f"click {x} {y}"])
+        status = out[-1] if out else "no result"
+        self.last_act_t = self.s.clock.now()
+        self._pending_click = (expected, self.last_act_t)
+        if act_denied(status):
+            self.denials += 1
+            self._pending_click = None
+            return {"ok": False, "ran": False, "error": status}
+        if act_failed(status):
+            return {"ok": False, "verified": False, "error": "Click not acknowledged; do not retry blindly"}
+        return await self._check_click_result()
+
+    async def tool_act(self, lines: list[str] | str = (), expected: str = "") -> dict:
         if isinstance(lines, str):
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
@@ -678,12 +754,22 @@ class LiveAgent:
         # model retry the whole batch and repeat the part that already ran.
         if len(lines) > ACT_LINE_LIMIT:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
+        expected = expected.strip()
+        target = re.fullmatch(r'click\s+@"([^"\n]{1,160})"', lines[0].strip()) if expected and len(lines) == 1 else None
+        if expected and (target is None or len(expected) > 350):
+            return {
+                "ok": False,
+                "ran": False,
+                "error": "Verification needs one named click and a short expected result",
+            }
         batch = tuple(lines)  # the checked batch, unchanged across awaits
         done: list[str] = []
         denials = self.denials
         async with self.act_lock:
             if self.denials != denials:
                 return {"ok": False, "done": done, "error": QUEUED_AFTER_DENY}
+            if self._pending_click is not None:
+                return {"ok": False, "ran": False, "error": "Previous click awaits a check; do not click again"}
             # One turn for the whole batch: a typed request, an instant
             # command or a delegated task cannot start between two lines
             # (while the next target is looked up) and act in the middle.
@@ -694,6 +780,8 @@ class LiveAgent:
                         "done": done,
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
+                if target is not None:
+                    return await self._checked_click(target[1], expected)
                 for line in batch:
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
@@ -743,6 +831,9 @@ class LiveAgent:
         return {"ok": not failed, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
+        async with self.act_lock:
+            if self._pending_click is not None:
+                return await self._check_click_result()
         if self.last_act_t is not None:
             # look at a frame taken after the last action
             await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
