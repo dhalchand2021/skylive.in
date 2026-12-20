@@ -203,9 +203,11 @@ def test_the_website_is_scanned_like_every_other_file(gate, tmp_path, monkeypatc
     page = "docs/index.html"
     home = "/" + "Users/" + "someone/project"
     repo = tracked_repo(tmp_path, monkeypatch, gate, {page: f"<p>open {home}</p>\n".encode()})
-    assert page in [str(p.relative_to(repo)) for p in gate.tracked_text_files()]
+    # Both sides as posix paths: a Windows Path str() uses a backslash, and the
+    # diagnostic in the problem is built from a Path too.
+    assert page in [p.relative_to(repo).as_posix() for p in gate.tracked_text_files()]
     problems = gate.leaks()
-    assert [p.split(": ", 1)[0] for p in problems] == [f"{page}:1"]
+    assert [Path(p.split(": ", 1)[0]).as_posix() for p in problems] == [f"{page}:1"]
 
 
 @needs_git
