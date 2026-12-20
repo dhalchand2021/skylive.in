@@ -180,10 +180,24 @@ pub trait Source {
 pub const MAX_NODES: usize = 3000;
 pub const MAX_DEPTH: usize = 48;
 pub const MAX_TEXT: i32 = 500;
-/// Actions tried in order for `press #N`, lowercase. Chromium and Electron
-/// apps (Chrome, Brave, VS Code, Slack) name their click "doDefault" and
-/// expose no other press-like action.
-pub const PRESS_ACTIONS: [&str; 7] = ["click", "press", "activate", "toggle", "jump", "open", "dodefault"];
+/// Actions tried in order for `press #N`, lowercase.
+pub const PRESS_ACTIONS: [&str; 6] = ["click", "press", "activate", "toggle", "jump", "open"];
+/// [`PRESS_ACTIONS`], then Chromium's canonical action. Chromium and
+/// Electron apps (Chrome, Brave, VS Code, Slack) name their click
+/// "doDefault" and expose no other press-like action, but they put it on
+/// every element (a paragraph, an image, a container), so it is only a
+/// press on a control.
+pub const CONTROL_PRESS_ACTIONS: [&str; 7] = ["click", "press", "activate", "toggle", "jump", "open", "dodefault"];
+
+/// The actions `press #N` may use on an element of normalized `role`
+/// (from [`role`]): doDefault only on a button, link, tab, menu item, check
+/// box or radio button.
+pub fn press_actions(role: &str) -> &'static [&'static str] {
+    match role {
+        "button" | "link" | "tab" | "menuitem" | "checkbox" | "radio" => &CONTROL_PRESS_ACTIONS,
+        _ => &PRESS_ACTIONS,
+    }
+}
 
 /// Index of the first `preferred` action of an element with `count`
 /// actions, matched on each action's untranslated name (Action.GetName).
@@ -403,15 +417,71 @@ pub mod tests {
     }
 
     #[test]
-    fn a_chromium_element_is_pressed_by_its_default_action() {
+    fn a_chromium_control_is_pressed_by_its_default_action() {
         // Chromium lists "doDefault" then "showContextMenu" on buttons,
         // links and tabs; the context menu is never chosen.
         let localized = vec![String::new(), String::new()];
         let names = ["doDefault", "showContextMenu"];
-        let untranslated = |i: i32| names.get(i as usize).map(|n| n.to_string());
-        assert_eq!(press_action_index(2, &localized, untranslated, &PRESS_ACTIONS), Some(0));
+        for r in [
+            "push button",
+            "toggle button",
+            "link",
+            "page tab",
+            "menu item",
+            "check box",
+            "radio button",
+        ] {
+            let untranslated = |i: i32| names.get(i as usize).map(|n| n.to_string());
+            let preferred = press_actions(role(r).0);
+            assert_eq!(
+                press_action_index(2, &localized, untranslated, preferred),
+                Some(0),
+                "{r}"
+            );
+        }
         let menu_only = |_: i32| Some("showContextMenu".to_string());
-        assert_eq!(press_action_index(1, &[String::new()], menu_only, &PRESS_ACTIONS), None);
+        let button = press_actions("button");
+        assert_eq!(press_action_index(1, &[String::new()], menu_only, button), None);
+    }
+
+    #[test]
+    fn an_ordinary_click_comes_before_the_default_action() {
+        // A control that has both is pressed by its click, whatever the order.
+        let localized = vec![String::new(), String::new()];
+        let names = ["doDefault", "click"];
+        let untranslated = |i: i32| names.get(i as usize).map(|n| n.to_string());
+        assert_eq!(
+            press_action_index(2, &localized, untranslated, press_actions("button")),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_default_action_off_a_control_is_refused() {
+        // Chromium puts doDefault on text, images, rows and containers too;
+        // there it is not a press.
+        let localized = vec![String::new(), String::new()];
+        let names = ["doDefault", "showContextMenu"];
+        for r in [
+            "paragraph",
+            "image",
+            "list item",
+            "table cell",
+            "section",
+            "document web",
+            "entry",
+            "combo box",
+        ] {
+            let untranslated = |i: i32| names.get(i as usize).map(|n| n.to_string());
+            let preferred = press_actions(role(r).0);
+            assert_eq!(press_action_index(2, &localized, untranslated, preferred), None, "{r}");
+        }
+        // Their ordinary press actions still work.
+        let untranslated = |_: i32| Some("click".to_string());
+        assert_eq!(
+            press_action_index(1, &[String::new()], untranslated, press_actions("row")),
+            Some(0)
+        );
     }
 
     #[test]
