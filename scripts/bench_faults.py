@@ -106,7 +106,9 @@ def replay(trace):
             text, offset = item["text"], item["offset"]
             if not isinstance(text, str) or type(offset) is not int or offset < 0:
                 raise ValueError("invalid positioned chunk")
-            extent = max(extent, offset + len(text))
+            # An empty delta can start a retry without confirming any text.
+            if text:
+                extent = max(extent, offset + len(text))
             ready = guard.feed(Delta(text, offset, count - 1))
             if guard.diverged:
                 errors.append("diverged")

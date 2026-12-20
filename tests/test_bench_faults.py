@@ -45,6 +45,18 @@ def test_no_flush_from_failed_tail_on_short_restart():
     assert r["effects"] == 0 and "incomplete_restart" in r["errors"]
 
 
+@pytest.mark.parametrize("prefix", ["", "click 24"])
+def test_empty_delta_does_not_confirm_an_unfinished_line(prefix):
+    trace = trial()
+    first, retry = trace["attempts"]
+    end = len(first["chunks"][0]["text"])
+    retry["chunks"] = [{"offset": 0, "text": prefix}] if prefix else []
+    retry["chunks"].append({"offset": end, "text": ""})
+    row = bench.replay(trace)
+    assert row["restarts"] == 1 and row["effects"] == 0
+    assert row["outcome"] == "invalid" and row["finishing_provider"] is None
+
+
 @pytest.mark.parametrize(
     "chunk,error",
     [

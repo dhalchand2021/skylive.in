@@ -45,6 +45,9 @@ trials. A retry after cancellation or completion flags
 `retry_after_terminal`. The attempt count, elapsed time and deadline check
 stop at the terminal event.
 
+The guard still sees a new attempt that starts with an empty chunk.
+Its offset alone cannot confirm an unfinished line from an earlier attempt.
+
 Switching providers after output, restarting with conflicting text, ending
 with a gap or repeating the action also violates the fixture. A repeated
 chunk at the same offset is not another action. An exhausted stream never
