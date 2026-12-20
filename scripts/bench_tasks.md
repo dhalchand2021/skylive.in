@@ -33,6 +33,11 @@ Use null for a missing observation. A claim or an acknowledgement never
 substitutes for an observation. For native FixtureApp imports, use the
 values read from result-label and opened-label for result and opened.
 
+For `answer`, include the text of the result label in `initial.result`.
+The answer must match that starting text, even after a previous search.
+Changing the label is a side effect. A missing or non-text starting label
+makes the input invalid. A missing final readback remains unverified.
+
 Field types matter when checking the goal, protected fields and repeated
 actions. A boolean never equals a number. Inside an object or array,
 equivalent numbers such as `1` and `1.0` still compare equal.

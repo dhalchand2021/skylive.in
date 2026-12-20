@@ -49,6 +49,36 @@ def test_attempts_are_reset():
     assert bench.score(bench.demo("search", "zh", "normal"))["status"] == "passed"
 
 
+@pytest.mark.parametrize("locale", ["en", "zh"])
+def test_read_the_label_after_a_search(locale):
+    label = bench.demo("search", locale, "normal")["steps"][-1]["observed"]
+    trace = bench.demo("answer", locale, "delayed")
+    trace["initial"] = label
+    trace["steps"][0]["observed"] = label
+    final = trace["steps"][-1]
+    final["observed"] = dict(label, answer="Results for Jev")
+    result = bench.score(trace)
+    assert result["status"] == "passed" and result["first_verified_ms"] == final["at_ms"]
+
+    final["observed"]["answer"] = "No search yet"
+    stale = bench.score(trace)
+    assert stale["status"] == "wrong_state" and stale["false_completion"]
+    final["observed"]["result"] = "No search yet"
+    assert bench.score(trace)["status"] == "side_effect"
+    del final["observed"]["result"]
+    assert bench.score(trace)["status"] == "unverified"
+
+
+def test_reading_requires_an_initial_label():
+    trace = bench.demo("answer", "en", "normal")
+    del trace["initial"]["result"]
+    with pytest.raises(ValueError):
+        bench.score(trace)
+    trace["initial"]["result"] = None
+    with pytest.raises(ValueError):
+        bench.score(trace)
+
+
 @pytest.mark.parametrize("old,new", [({"pinned": True}, {"pinned": 1}), ([0], [False])])
 def test_nested_boolean_change_is_a_side_effect(old, new):
     trace = bench.demo("replace", "en", "normal")

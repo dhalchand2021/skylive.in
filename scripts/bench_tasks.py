@@ -22,7 +22,7 @@ GOALS = {
     "scroll": {"scrolled": 1},
     "find": {"find_open": True},
     "undo": {"query": "Original"},
-    "answer": {"answer": "No search yet"},
+    "answer": None,  # Read the label present at the start of this attempt.
 }
 INSTRUCTIONS = {
     "search": ("Search for Jev.", "搜索 Jev。"),
@@ -60,6 +60,10 @@ def score(trace):
     steps = trace["steps"]
     if not isinstance(initial, dict) or not isinstance(steps, list) or type(trace["claimed"]) is not bool:
         raise ValueError("expected initial state, ordered steps and a completion flag")
+    if goal is None:
+        if not isinstance(initial.get("result"), str):
+            raise ValueError("expected the initial result label")
+        goal = {"answer": initial["result"]}
     if not goal.keys() <= initial.keys() or all(same(initial[k], v) for k, v in goal.items()):
         raise ValueError("incomplete or already satisfied initial state")
     protected = initial.keys() - goal.keys()
