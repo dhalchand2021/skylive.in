@@ -37,6 +37,12 @@ pub enum ToUi {
         seconds: f64,
         reply: Sender<bool>,
     },
+    /// Ask before the session shares anything.
+    Consent { text: String, reply: Sender<bool> },
+    /// The authorized voice session can start recording.
+    TalkReady { id: u64, ready: bool },
+    /// The typed request was sent, or the field should be left intact.
+    TaskSent { text: String, sent: bool },
     /// The task ended: hide the companion.
     Idle,
     /// Guide mode ink to draw (global physical pixels), or `Ink::Clear`.
@@ -49,10 +55,12 @@ pub enum ToWorker {
     Task(String),
     Stop,
     Mode(Mode),
+    TalkStart(u64),
     /// PCM16, 24 kHz, mono, while the talk keys are held.
-    Audio(Vec<u8>),
+    Audio(u64, Vec<u8>),
     /// The talk keys were let go, with the pointer then.
-    AudioEnd(Option<[f64; 2]>),
+    AudioEnd(u64, Option<[f64; 2]>),
+    AudioCancel(u64),
     /// Saved settings changed: a new session (and brain) on the next ask.
     Reconfigure(Settings),
     /// The window that was in front when the person asked (not Freefall's):
@@ -73,8 +81,6 @@ pub struct Settings {
     /// Private mode: share and read only this app (an executable name, as
     /// `--private`); empty shares the full screen.
     pub private: String,
-    /// The person accepted what is sent and to whom (asked once, before any frame).
-    pub disclosed_to: Option<String>,
 }
 
 impl Default for Settings {
@@ -85,7 +91,6 @@ impl Default for Settings {
             drive_allowed: false,
             speak: false,
             private: String::new(),
-            disclosed_to: None,
         }
     }
 }
@@ -101,7 +106,6 @@ impl Settings {
                 "drive_allowed" => s.drive_allowed = v == "true",
                 "private" => s.private = v.into(),
                 "speak" => s.speak = v == "true",
-                "disclosed_to" if !v.is_empty() => s.disclosed_to = Some(v.into()),
                 _ => {}
             }
         }
@@ -113,24 +117,13 @@ impl Settings {
 
     pub fn format(&self) -> String {
         format!(
-            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\n",
+            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\n",
             self.model,
             self.mode.as_str(),
             self.drive_allowed,
             self.speak,
             self.private,
-            self.disclosed_to.as_deref().unwrap_or_default()
         )
-    }
-
-    /// Who gets the screen, voice and app text for this model.
-    pub fn provider(&self) -> String {
-        provider_name(&self.model)
-    }
-
-    /// The one-time disclosure must be accepted (again when the provider changes).
-    pub fn needs_disclosure(&self) -> bool {
-        self.disclosed_to.as_deref() != Some(self.provider().as_str())
     }
 }
 
@@ -236,24 +229,12 @@ pub fn ink(line: &str, m: &Mapping) -> Option<Ink> {
     }
 }
 
-pub fn provider_name(model: &str) -> String {
-    match model.split(':').next().unwrap_or_default() {
-        "openai" | "openai-realtime" => "OpenAI".into(),
-        "anthropic" => "Anthropic".into(),
-        "gemini" | "gemini-live" | "gemini-computer-use" => "Google".into(),
-        "openrouter" => "OpenRouter".into(),
-        "deepseek" => "DeepSeek".into(),
-        "fake" => "no one (the offline demo)".into(),
-        "ollama" | "lmstudio" | "vllm" => "a model on this computer".into(),
-        other => other.into(),
-    }
-}
-
-/// The disclosure, as the macOS app words it.
-pub fn disclosure(provider: &str) -> String {
+/// Explain the data the app shares and name the jobs reported by the brain.
+pub fn disclosure(recipients: &str) -> String {
     format!(
-        "Freefall sends your screen, your voice and the text of the app you are using to {provider}, \
-         while it is running. Press Esc twice to stop everything."
+        "Freefall shares your screen, what you type, and the text of the app you use with the brain. \
+         It shares microphone audio when you use push to talk.\n\n{recipients}\n\n\
+         Press Esc twice to stop the current request."
     )
 }
 
@@ -370,6 +351,7 @@ mod tests {
         let err = BrainEvent::Error(ErrorEvent {
             code: "audio".into(),
             message: "No speech heard".into(),
+            speech_fallback: None,
         });
         assert!(matches!(describe(&err), Some(ToUi::Line(s)) if s == "Error: No speech heard"));
         let task = |state: &str| {
@@ -446,19 +428,20 @@ mod tests {
             drive_allowed: true,
             speak: true,
             private: "notepad".into(),
-            disclosed_to: Some("OpenRouter".into()),
         };
         assert_eq!(Settings::parse(&s.format()), s);
         assert_eq!(Settings::parse(""), Settings::default());
         let sneaky = Settings::parse("mode=drive\ndrive_allowed=false\n");
         assert_eq!(sneaky.mode, Mode::Background, "Drive needs its own consent");
-        assert!(!s.needs_disclosure());
-        let other = Settings {
-            model: "openai:gpt-6".into(),
-            ..s
-        };
-        assert!(other.needs_disclosure(), "a new provider is asked again");
-        assert!(disclosure("OpenAI").contains("your screen, your voice"));
+    }
+
+    #[test]
+    fn disclosure_names_the_reported_jobs_and_microphone() {
+        let jobs = "OpenAI (planner); Anthropic (safety check)";
+        let text = disclosure(jobs);
+        assert!(text.contains(jobs));
+        assert!(text.contains("microphone audio"));
+        assert!(text.contains("Esc twice"));
     }
 
     #[test]

@@ -139,6 +139,12 @@ impl Monitor {
         Ok(Monitor { rx, thread })
     }
 
+    /// Drop events from before the request. Keep a lost-hook notification for
+    /// the next session poll so it can still stop safely.
+    pub fn discard_pending(&self) {
+        self.rx.try_iter().for_each(drop);
+    }
+
     /// Everything the user did since the last call. If the hook thread died,
     /// Esc twice can no longer be seen: report it as pressed (fail-safe).
     pub fn drain(&self) -> Vec<UserEvent> {

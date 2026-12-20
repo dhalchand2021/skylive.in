@@ -8,15 +8,15 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use freefall_client_core::owner;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::safety::ConfirmPolicy;
-use freefall_client_core::owner;
 use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::WsTransport;
+use freefall_client_core::{consent, disclosure};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Gdi::{
@@ -88,7 +88,9 @@ struct Ui {
     worker: Sender<ToWorker>,
     from_worker: Receiver<ToUi>,
     settings: Settings,
-    talking: Option<Arc<AtomicBool>>,
+    talking: Option<Talk>,
+    talk_id: u64,
+    task_pending: bool,
     /// The last window in front that was not Freefall's.
     front: Option<isize>,
     /// Text to speak, or None to stop speaking.
@@ -96,6 +98,11 @@ struct Ui {
     post: Arc<dyn Fn(ToUi) + Send + Sync>,
     pending: Option<(Sender<bool>, Instant, String)>,
     point: Option<([f64; 2], String)>,
+}
+
+struct Talk {
+    id: u64,
+    finish: Option<Sender<Option<[f64; 2]>>>,
 }
 
 thread_local! {
@@ -234,7 +241,7 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>,
     let mut cmd = Command::new(&python);
     cmd.args(args);
     cmd.env(owner::TOKEN_ENV, &token);
-    cmd.env("FREEFALL_STT", "windows-speech:en-US");
+    cmd.env("FREEFALL_STT", "windows-speech:auto");
     if let Some(env) = app::key_env(&settings.model)
         && let Some(key) = read_key(env)
     {
@@ -252,11 +259,7 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>,
             return Err(format!("brain: {e}"));
         }
     };
-    let mut brain = Brain {
-        child,
-        job,
-        token,
-    };
+    let mut brain = Brain { child, job, token };
     use std::os::windows::io::AsRawHandle;
     // SAFETY: the child's process handle, alive while `brain.child` is. The
     // launcher's own children start after this and join the job too.
@@ -314,8 +317,9 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
     let mut brain: Option<Brain> = None;
     let mut client: Option<Client<WsTransport>> = None;
     let mut active = false;
-    // A push to talk that could not connect: its other chunks do not retry.
-    let mut talk_failed = false;
+    // Only the recording authorized for this session may send audio.
+    let mut talk = None;
+    let mut has_audio = false;
     // The window in front when the person last asked, and the app the session works in.
     let mut front: Option<isize> = None;
     let mut bound: Option<TargetBinding> = None;
@@ -370,18 +374,55 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             }
         }));
         let created = c.start(Duration::from_secs(5))?;
+        let recipients = disclosure::recipients(&created, &disclosure::env_base_url);
+        let text = app::disclosure(&disclosure::line(&created, &disclosure::env_base_url));
+        let ask = ui.clone();
+        let mut gate = consent::Gate::new(
+            consent::default_path(),
+            false,
+            Box::new(move |_| {
+                let (reply, answer) = mpsc::channel();
+                ask(ToUi::Consent {
+                    text: text.clone(),
+                    reply,
+                });
+                Some(
+                    if answer.recv_timeout(Duration::from_secs(300)).unwrap_or(false) {
+                        "yes"
+                    } else {
+                        "no"
+                    }
+                    .into(),
+                )
+            }),
+        );
+        gate.check(&recipients, &mut |_| {})?;
+        monitor.discard_pending();
+        c.poll_user()?;
+        if c.stopped() {
+            return Err("Stopped: Esc pressed twice or input hooks were lost".into());
+        }
         ui(ToUi::Status(match target {
-            Some((_, name)) => format!("Connected to {}; sharing and reading only {name}", created.brain),
-            None => format!("Connected to {}; sharing the full screen", created.brain),
+            Some((_, name)) => format!("Connected to {}. Current target: {name}", created.brain),
+            None => format!("Connected to {}. Capture scope: full screen", created.brain),
         }));
         Ok(c)
     };
     loop {
+        if client.is_none()
+            && let Some(id) = talk.take()
+        {
+            ui(ToUi::TalkReady { id, ready: false });
+        }
         let msg = match client {
             Some(_) => rx.try_recv().ok(),
-            None => match rx.recv() {
+            None => match rx.recv_timeout(Duration::from_secs(1)) {
                 Ok(m) => Some(m),
-                Err(_) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    monitor.discard_pending();
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             },
         };
         // (Re)connect when there is no session or it works in another app.
@@ -411,10 +452,44 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             Some(ToWorker::Quit) => break,
             Some(ToWorker::Target(h)) => front = h,
             Some(ToWorker::Task(text)) => {
+                if talk.take().is_some() {
+                    client = None;
+                    active = false;
+                }
                 start(&mut client, &mut brain, &mut bound);
+                let mut sent = false;
                 if let Some(c) = client.as_mut() {
                     match c.capture_once().and_then(|_| c.send_text(&text)) {
-                        Ok(()) => (active, last_frame) = (true, Instant::now()),
+                        Ok(()) => {
+                            (active, last_frame) = (true, Instant::now());
+                            sent = true;
+                        }
+                        Err(e) => {
+                            ui(ToUi::Line(e));
+                            client = None;
+                        }
+                    }
+                }
+                ui(ToUi::TaskSent { text, sent });
+            }
+            Some(ToWorker::TalkStart(id)) => {
+                // Drop an unfinished recording before accepting any audio for the next one.
+                if talk.is_some() {
+                    client = None;
+                    active = false;
+                }
+                start(&mut client, &mut brain, &mut bound);
+                talk = client.as_ref().map(|_| id);
+                has_audio = false;
+                ui(ToUi::TalkReady {
+                    id,
+                    ready: talk.is_some(),
+                });
+            }
+            Some(ToWorker::Audio(id, pcm)) if talk == Some(id) => {
+                if let Some(c) = client.as_mut() {
+                    match c.send_audio(&pcm) {
+                        Ok(()) => has_audio = true,
                         Err(e) => {
                             ui(ToUi::Line(e));
                             client = None;
@@ -422,26 +497,23 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                     }
                 }
             }
-            Some(ToWorker::Audio(pcm)) => {
-                if client.is_none() && !talk_failed {
-                    start(&mut client, &mut brain, &mut bound);
-                    talk_failed = client.is_none();
-                }
-                if let Some(c) = client.as_mut()
-                    && let Err(e) = c.send_audio(&pcm)
-                {
-                    ui(ToUi::Line(e));
-                }
-            }
-            Some(ToWorker::AudioEnd(pointer)) => {
-                talk_failed = false;
-                if let Some(c) = client.as_mut() {
+            Some(ToWorker::AudioEnd(id, pointer)) if talk == Some(id) => {
+                talk = None;
+                if has_audio && let Some(c) = client.as_mut() {
                     match c.capture_once().and_then(|_| c.end_audio(pointer)) {
                         Ok(()) => (active, last_frame) = (true, Instant::now()),
-                        Err(e) => ui(ToUi::Line(e)),
+                        Err(e) => {
+                            ui(ToUi::Line(e));
+                            client = None;
+                        }
                     }
                 }
+                has_audio = false;
             }
+            Some(ToWorker::AudioCancel(id)) if talk == Some(id) => {
+                client = None;
+            }
+            Some(ToWorker::Audio(..) | ToWorker::AudioEnd(..) | ToWorker::AudioCancel(..)) => {}
             Some(ToWorker::Stop) => {
                 // A new session: what was queued never runs, held keys are let go.
                 if let Some(mut c) = client.take() {
@@ -465,7 +537,11 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             }
             None => {}
         }
-        let Some(c) = client.as_mut() else { continue };
+        let Some(c) = client.as_mut() else {
+            monitor.discard_pending();
+            active = false;
+            continue;
+        };
         let step = c.poll_user().and_then(|_| c.pump(Duration::from_millis(50)));
         if c.stopped() {
             ui(ToUi::Line("Stopped: Esc pressed twice".into()));
@@ -528,8 +604,8 @@ fn speaker(rx: Receiver<Option<String>>) {
 // --------------------------------------------------------------- push to talk
 
 /// Record the default microphone as PCM16 24 kHz mono (Windows converts)
-/// until `stop`, handing each chunk to `sink`.
-fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>) -> Result<(), String> {
+/// until release, handing each chunk to the worker before the end message.
+fn record(id: u64, finish: Receiver<Option<[f64; 2]>>, sink: &Sender<ToWorker>) -> Result<(), String> {
     let e = |what: &'static str| move |err: windows::core::Error| format!("microphone: {what}: {err}");
     // SAFETY: COM calls on this thread's apartment; buffers are read only
     // between GetBuffer and ReleaseBuffer.
@@ -562,8 +638,12 @@ fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>) -> Result<(), String> {
             .map_err(e("format"))?;
         let capture: IAudioCaptureClient = client.GetService().map_err(e("capture"))?;
         client.Start().map_err(e("start"))?;
-        while !stop.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(20));
+        let released = loop {
+            let released = match finish.recv_timeout(Duration::from_millis(20)) {
+                Ok(pointer) => Some(pointer),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+            };
             while capture.GetNextPacketSize().map_err(e("read"))? > 0 {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
                 capture
@@ -576,12 +656,18 @@ fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>) -> Result<(), String> {
                     std::slice::from_raw_parts(data, bytes).to_vec()
                 };
                 capture.ReleaseBuffer(frames).map_err(e("read"))?;
-                if !chunk.is_empty() {
-                    let _ = sink.send(ToWorker::Audio(chunk));
+                if !chunk.is_empty() && sink.send(ToWorker::Audio(id, chunk)).is_err() {
+                    return Ok(());
                 }
             }
-        }
+            if released.is_some() {
+                break released;
+            }
+        };
         let _ = client.Stop();
+        if let Some(pointer) = released {
+            let _ = sink.send(ToWorker::AudioEnd(id, pointer));
+        }
     }
     Ok(())
 }
@@ -603,15 +689,41 @@ fn talk_start(ui: &mut Ui) {
     note_front(ui);
     let _ = ui.voice.send(None); // the talk keys stop a spoken reply, as on macOS
     let _ = ui.worker.send(ToWorker::Target(ui.front));
-    let stop = Arc::new(AtomicBool::new(false));
-    let (flag, sink) = (stop.clone(), ui.worker.clone());
+    ui.talk_id += 1;
+    let id = ui.talk_id;
+    ui.talking = Some(Talk { id, finish: None });
+    let _ = ui.worker.send(ToWorker::TalkStart(id));
+    set_text(ui.main, ID_STATUS, "Preparing push to talk");
+}
+
+fn talk_keys_held() -> bool {
+    // SAFETY: plain key state reads.
+    unsafe { GetAsyncKeyState(VK_SPACE.0 as i32) < 0 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 }
+}
+
+fn talk_ready(ui: &mut Ui, id: u64, ready: bool) {
+    let Some(talk) = &mut ui.talking else { return };
+    if talk.id != id {
+        return;
+    }
+    if !ready || !talk_keys_held() {
+        cancel_talk(ui);
+        set_text(ui.main, ID_STATUS, "Hold the talk keys to start a voice request");
+        if ready {
+            let _ = ui.worker.send(ToWorker::AudioEnd(id, None));
+        }
+        return;
+    }
+    let (finish, release) = mpsc::channel();
+    let sink = ui.worker.clone();
     let report = ui.post.clone();
     std::thread::spawn(move || {
-        if let Err(e) = record(flag, sink) {
+        if let Err(e) = record(id, release, &sink) {
+            let _ = sink.send(ToWorker::AudioCancel(id));
             report(ToUi::Line(format!("{e}. Check Settings > Privacy > Microphone.")));
         }
     });
-    ui.talking = Some(stop);
+    talk.finish = Some(finish);
     set_text(
         ui.main,
         ID_STATUS,
@@ -622,27 +734,32 @@ fn talk_start(ui: &mut Ui) {
 }
 
 fn talk_poll(ui: &mut Ui) {
-    // SAFETY: plain key state reads.
-    let held = unsafe { GetAsyncKeyState(VK_SPACE.0 as i32) < 0 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 };
-    if held {
+    if talk_keys_held() {
         return;
     }
     // SAFETY: our own timer and a plain cursor read.
     unsafe {
         let _ = KillTimer(Some(ui.main), TIMER_TALK);
     }
-    if let Some(stop) = ui.talking.take() {
-        stop.store(true, Ordering::Relaxed);
+    if let Some(Talk {
+        finish: Some(finish), ..
+    }) = ui.talking.take()
+    {
         let mut p = POINT::default();
         // SAFETY: valid out pointer.
         let pointer = unsafe { GetCursorPos(&mut p) }.ok().map(|_| [p.x as f64, p.y as f64]);
-        // Let the recorder hand over its last chunk first.
-        let worker = ui.worker.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(60));
-            let _ = worker.send(ToWorker::AudioEnd(pointer));
-        });
-        set_text(ui.main, ID_STATUS, "Transcribing");
+        if finish.send(pointer).is_ok() {
+            set_text(ui.main, ID_STATUS, "Transcribing");
+        }
+    }
+}
+
+fn cancel_talk(ui: &mut Ui) {
+    if ui.talking.take().is_some() {
+        // SAFETY: a timer on our own window.
+        unsafe {
+            let _ = KillTimer(Some(ui.main), TIMER_TALK);
+        }
     }
 }
 
@@ -777,7 +894,7 @@ fn build_main(h: HWND, s: &Settings, talk_keys: &str) {
     control(
         h,
         w!("STATIC"),
-        &format!("Idle. Screen goes to {} only while a task runs.", s.provider()),
+        "Ready",
         0,
         Default::default(),
         [12, 94, 452, 18],
@@ -930,6 +1047,7 @@ fn save_from_window(ui: &mut Ui) {
     }
     save_settings(&s);
     ui.settings = s.clone();
+    cancel_talk(ui);
     let _ = ui.worker.send(ToWorker::Reconfigure(s));
     append_history(ui.main, "Saved. The next ask uses these settings.");
 }
@@ -943,24 +1061,16 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
     match id {
         ID_SEND => {
             let text = get_text(ui.main, ID_ASK).trim().to_string();
-            if text.is_empty() {
+            if text.is_empty() || ui.task_pending {
                 return;
             }
-            if ui.settings.needs_disclosure() {
-                let provider = ui.settings.provider();
-                if message_box(ui.main, &app::disclosure(&provider), MB_OKCANCEL | MB_ICONINFORMATION) != IDOK {
-                    return;
-                }
-                ui.settings.disclosed_to = Some(provider);
-                save_settings(&ui.settings);
-            }
-            set_text(ui.main, ID_ASK, "");
-            append_history(ui.main, &format!("> {text}"));
+            cancel_talk(ui);
             draw_ink(ui, app::Ink::Clear);
             let _ = ui.worker.send(ToWorker::Target(ui.front));
-            let _ = ui.worker.send(ToWorker::Task(text));
+            ui.task_pending = ui.worker.send(ToWorker::Task(text)).is_ok();
         }
         ID_STOP => {
+            cancel_talk(ui);
             draw_ink(ui, app::Ink::Clear);
             let _ = ui.voice.send(None);
             let _ = ui.worker.send(ToWorker::Stop);
@@ -971,6 +1081,7 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
             if let Some(m) = app::modes(ui.settings.drive_allowed).get(i as usize).copied() {
                 ui.settings.mode = m;
                 save_settings(&ui.settings);
+                cancel_talk(ui);
                 let _ = ui.worker.send(ToWorker::Mode(m));
             }
         }
@@ -1059,6 +1170,20 @@ fn drain_worker(ui: &mut Ui) {
             }
             ToUi::Line(_) => {}
             ToUi::Point(at, line) => show_point(ui, at, line),
+            ToUi::Consent { text, reply } => {
+                let accepted = message_box(ui.main, &text, MB_OKCANCEL | MB_ICONINFORMATION | MB_DEFBUTTON2) == IDOK;
+                let _ = reply.send(accepted);
+            }
+            ToUi::TalkReady { id, ready } => talk_ready(ui, id, ready),
+            ToUi::TaskSent { text, sent } => {
+                ui.task_pending = false;
+                if sent {
+                    if get_text(ui.main, ID_ASK).trim() == text {
+                        set_text(ui.main, ID_ASK, "");
+                    }
+                    append_history(ui.main, &format!("> {text}"));
+                }
+            }
             ToUi::Confirm {
                 summary,
                 seconds,
@@ -1170,6 +1295,7 @@ extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_DESTROY => {
             with_ui(|ui| {
+                cancel_talk(ui);
                 let _ = ui.worker.send(ToWorker::Quit);
                 answer_confirm(ui, false);
             });
@@ -1569,6 +1695,8 @@ fn run_inner() -> Result<(), String> {
             from_worker: ui_rx,
             settings,
             talking: None,
+            talk_id: 0,
+            task_pending: false,
             front: None,
             voice: voice_tx,
             post: poster,
