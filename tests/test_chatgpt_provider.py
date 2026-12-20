@@ -133,14 +133,46 @@ def make_exe(path: Path, mode=0o755) -> Path:
 def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
     home = tmp_path / "home"
     exe = make_exe(home / ".local/bin" / EXE_NAME)
-    empty_path = os.pathsep.join(chatgpt._system_path())
-    # The GUI app's bare PATH has no codex; ~/.local/bin is searched too.
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    _lock_win_dir(empty_dir)
+    empty_path = str(empty_dir)
+    # A bare fixture PATH has no codex; ~/.local/bin is searched too without relying on host folders.
     assert chatgpt.find_codex(None, env={"PATH": empty_path}, home=home) == str(exe)
-    assert chatgpt.find_codex(None, env={"PATH": chatgpt._system_path()[0]}, home=tmp_path / "nobody") is None
+    assert chatgpt.find_codex(None, env={"PATH": empty_path}, home=tmp_path / "nobody") is None
     # An explicit absolute path wins and must be a trusted executable file.
     assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(exe)), env={}, home=home) == str(exe)
     assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(tmp_path / "missing")), env={}, home=home) is None
+
     assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": str(exe)}, home=tmp_path / "x") == str(exe)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows .exe discovery case")
+def test_windows_find_codex_discovers_exe_in_isolated_fixture_folders(tmp_path):
+    """Isolated Windows .exe discovery alongside the .cmd round trip, independent of host PATH."""
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    _lock_win_dir(empty_dir)
+    nobody = tmp_path / "nobody"
+
+    # Candidate folder (AppData/Roaming/npm) discovers codex.exe and prefers .exe over .cmd.
+    home = tmp_path / "home"
+    npm_dir = home / "AppData" / "Roaming" / "npm"
+    cmd_bin = make_exe(npm_dir / "codex.cmd")
+    exe_bin = make_exe(npm_dir / "codex.exe")
+    assert cmd_bin.exists()
+    assert chatgpt.find_codex(None, env={"PATH": str(empty_dir)}, home=home) == str(exe_bin)
+
+    # PATH fixture folder discovers codex.exe and ignores non-executable files like bare `codex`.
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    _lock_win_dir(tools)
+    (tools / "codex").write_text("not an exe", encoding="utf-8")
+    assert chatgpt.find_codex(None, env={"PATH": str(tools)}, home=nobody) is None
+    path_exe = make_exe(tools / "codex.exe")
+    assert chatgpt.find_codex(None, env={"PATH": str(tools)}, home=nobody) == str(path_exe)
+    assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(path_exe)), env={}, home=nobody) == str(path_exe)
+    assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": str(path_exe)}, home=nobody) == str(path_exe)
 
 
 def unexpected_status(_):
