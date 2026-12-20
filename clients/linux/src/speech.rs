@@ -304,6 +304,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A stub whose first line finishes at once and later lines sleep,
+    /// so a test can queue a line at the moment the first one ends.
+    #[cfg(unix)]
+    fn stub_first_line_finishes(dir: &Path, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let log = dir.join(format!("{name}.log"));
+        let script = dir.join(name);
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in *\"first line\"*) exit 0 ;; *) exec sleep 30 ;; esac\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        log
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_after_a_line_queued_as_the_first_finishes() {
+        let dir = std::env::temp_dir().join(format!("freefall-speech-stop-at-finish-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = stub_first_line_finishes(&dir, "spd-say");
+
+        let mut speech = SystemSpeech::detect_in(dir.as_os_str()).unwrap();
+        speech.speak("first line").unwrap();
+        assert_eq!(wait_for_log(&log, 1), "--wait -- first line\n");
+
+        // Wait until the first child has finished but nothing has noticed
+        // yet: no speaking()/advance() poll in between, so the finished
+        // child is still the recorded one when the next line arrives.
+        for _ in 0..200 {
+            let finished = speech
+                .state
+                .borrow_mut()
+                .child
+                .as_mut()
+                .is_some_and(|child| child.try_wait().is_ok_and(|status| status.is_some()));
+            if finished {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // Queue the second line just as the first finishes: it starts
+        // (the finished child is reaped, not mistaken for still playing).
+        speech.speak("second line").unwrap();
+        assert_eq!(wait_for_log(&log, 2), "--wait -- first line\n--wait -- second line\n");
+        assert!(speech.speaking());
+        let pid = speech.state.borrow().child.as_ref().unwrap().id();
+
+        // Stop kills that second line and leaves nothing queued or playing;
+        // it does not restart either line.
+        speech.stop();
+        assert!(!speech.speaking());
+        speech.stop(); // idempotent
+        assert!(!Path::new(&format!("/proc/{pid}")).exists(), "child reaped");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap().lines().count(),
+            2,
+            "stop started no further line"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn espeak_ng_is_the_fallback_when_spd_say_is_absent() {
