@@ -255,13 +255,12 @@ class Session:
         self.current = None
         self.stopping = False
         self.stopped = set()
-        # How each finished task ended: the run's status ("done", "asked",
-        # "unverified", "max_turns", "timeout", "stopped", "stuck" or
-        # "error"). A task's state cannot tell a question the model asked the
-        # user ("asked", which ends the turn and is not a failure) from a
-        # finished task: both read "done", so an MCP client had to guess from
-        # the wording of the notes (public #1164). In memory on purpose: a
-        # session's task ids do not outlive it.
+        # Tasks whose last run ended on a question to the user (public #1164):
+        # MCP reports them as needing input, not completed.
+        self.asked = set()
+        # How each finished task's run ended ("asked", "done", "timeout",
+        # "max_turns", "error", ...), reported as `outcome_reason`. In memory on
+        # purpose: a session's task ids do not outlive it.
         self.outcomes: dict[int, str] = {}
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
@@ -831,17 +830,27 @@ class Session:
             origin="user" if t.id in self.user_tasks else "model",
         )
 
-    def describe_for_mcp(self, t):
-        """describe() plus how the run ended (public #1164). A state cannot
-        tell a question the model asked the user ("asked": the turn ended on
-        a say line and is not a failure) from a finished task, so an MCP
-        client had to guess from the wording of the notes. The app's own
-        task.updated frame is unchanged: its state and notes are what it
-        shows, and this field is not in the wire protocol."""
-        out = self.describe(t)
-        if (outcome := self.outcomes.get(t.id)) is not None:
-            out["outcome"] = outcome
-        return out
+    def describe_mcp(self, t):
+        """`describe` plus `outcome`, for MCP clients only (the app's
+        task.updated schema stays as it is): how a finished task ended.
+        "needs_input" when its last run ended on a question to the user (a
+        say line, public #1164): the caller should bring the question back,
+        not read the task as done. "completed", "stopped", and None while it
+        is active or queued. state, notes and task_id are unchanged.
+
+        The run's own status is the separate `outcome_reason` ("asked", "done",
+        "timeout", "max_turns", "error", ...), so a finer reason never changes
+        what a caller already reads from `outcome`."""
+        d = self.describe(t)
+        if d["state"] == "stopped":
+            d["outcome"] = "stopped"
+        elif d["state"] == "done":
+            d["outcome"] = "needs_input" if self.outcomes.get(t.id) == "asked" else "completed"
+        else:
+            d["outcome"] = None
+        if d["outcome"] is not None and (reason := self.outcomes.get(t.id)) is not None:
+            d["outcome_reason"] = reason
+        return d
 
     async def publish_tasks(self, completed=None, candidate=None):
         if self.ws is None:
@@ -1560,14 +1569,14 @@ class Session:
                     tasks=await self.call("tasks"),
                 )
             case "tasks":
-                return [self.describe_for_mcp(t) for t in self.tasks.list()]
+                return [self.describe_mcp(t) for t in self.tasks.list()]
             case "task_status":
                 t = self.tasks.get(args["id"])
                 if t is None:
                     # Ids are unique per brain, so this is an id from an
                     # earlier app session (or none at all): never another task.
                     raise ValueError("unknown task: not started in this app session")
-                return self.describe_for_mcp(t)
+                return self.describe_mcp(t)
             case "set_mode":
                 self.idle()
                 self.validate_mode(args["mode"])

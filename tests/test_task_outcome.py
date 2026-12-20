@@ -72,10 +72,11 @@ def test_asked_and_done_read_the_same_state_and_differ_in_outcome():
             # in the notes for either kind of client.
             assert asked_row["state"] == done_row["state"] == "done"
             assert asked_row["notes"] == ["Which folder?"] and done_row["notes"] == ["Drafted"]
-            assert asked_row["outcome"] == "asked" and done_row["outcome"] == "done"
+            assert asked_row["outcome"] == "needs_input" and asked_row["outcome_reason"] == "asked"
+            assert done_row["outcome"] == "completed" and done_row["outcome_reason"] == "done"
             # Nothing else was added or dropped.
             assert set(asked_row) - set(done_row) == set()
-            assert set(asked_row) == {"task_id", "title", "state", "notes", "origin", "outcome"}
+            assert set(asked_row) == {"task_id", "title", "state", "notes", "origin", "outcome", "outcome_reason"}
             # The app's frame stays as it was: state, notes, origin, no outcome.
             assert updates(s) and all("outcome" not in row for row in updates(s))
         finally:
@@ -91,7 +92,7 @@ def test_every_failed_status_keeps_its_name(status):
         try:
             t = await run_task(s, status=status, summary="the model said done", error="RuntimeError: 401")
             row = await s.call("task_status", id=t.id)
-            assert row["outcome"] == status
+            assert row["outcome"] == "stopped" and row["outcome_reason"] == status
             # Unchanged: a failed run still ends the task, marked stopped.
             assert row["state"] == "stopped"
         finally:
@@ -108,7 +109,8 @@ def test_a_run_that_times_out_says_so():
             s.cfg.max_seconds = 0.05
             await s.plan(brain(sleep=0.5), t)
             row = await s.call("task_status", id=t.id)
-            assert row["outcome"] == "timeout" and row["state"] == "stopped"
+            assert row["outcome"] == "stopped" and row["outcome_reason"] == "timeout"
+            assert row["state"] == "stopped"
         finally:
             await s.close()
 
@@ -124,7 +126,8 @@ def test_a_stopped_run_says_so():
             s.job = asyncio.current_task()
             await s.stop(notify=False)
             row = await s.call("task_status", id=t.id)
-            assert row["outcome"] == "stopped" and row["state"] == "stopped"
+            assert row["outcome"] == "stopped" and row["outcome_reason"] == "stopped"
+            assert row["state"] == "stopped"
         finally:
             await s.close()
 
@@ -136,8 +139,9 @@ def test_a_running_task_has_no_outcome_yet():
         s = session()
         try:
             t = s.tasks.add("running")
-            assert "outcome" not in await s.call("task_status", id=t.id)
-            assert all("outcome" not in row for row in await s.call("tasks"))
+            row = await s.call("task_status", id=t.id)
+            assert row["outcome"] is None and "outcome_reason" not in row
+            assert all(r["outcome"] is None for r in await s.call("tasks"))
         finally:
             await s.close()
 
@@ -151,11 +155,13 @@ def test_a_task_finished_by_hand_keeps_no_run_outcome():
             t = s.tasks.add("first")
             await s.receive('{"type": "task.finish", "data": {"task_id": %d}}' % t.id)
             row = await s.call("task_status", id=t.id)
-            assert row["state"] == "done" and "outcome" not in row
+            assert row["state"] == "done" and row["outcome"] == "completed"
+            assert "outcome_reason" not in row
             dismissed = s.tasks.add("second")
             await s.receive('{"type": "task.dismiss", "data": {"task_id": %d}}' % dismissed.id)
             row = await s.call("task_status", id=dismissed.id)
-            assert row["state"] == "stopped" and "outcome" not in row
+            assert row["state"] == "stopped" and row["outcome"] == "stopped"
+            assert "outcome_reason" not in row
         finally:
             await s.close()
 
@@ -169,16 +175,20 @@ def test_the_users_own_finish_clears_the_question_it_answers():
         s = session()
         try:
             finished = await run_task(s, status="asked", summary="Which folder?")
-            assert (await s.call("task_status", id=finished.id))["outcome"] == "asked"
+            row = await s.call("task_status", id=finished.id)
+            assert row["outcome"] == "needs_input" and row["outcome_reason"] == "asked"
             await s.receive('{"type": "task.finish", "data": {"task_id": %d}}' % finished.id)
             row = await s.call("task_status", id=finished.id)
-            assert row["state"] == "done" and "outcome" not in row
+            assert row["state"] == "done" and row["outcome"] == "completed"
+            assert "outcome_reason" not in row  # the user's answer is how it ended
 
             dismissed = await run_task(s, status="asked", summary="Which folder?")
-            assert (await s.call("task_status", id=dismissed.id))["outcome"] == "asked"
+            row = await s.call("task_status", id=dismissed.id)
+            assert row["outcome"] == "needs_input" and row["outcome_reason"] == "asked"
             await s.receive('{"type": "task.dismiss", "data": {"task_id": %d}}' % dismissed.id)
             row = await s.call("task_status", id=dismissed.id)
-            assert row["state"] == "stopped" and "outcome" not in row
+            assert row["state"] == "stopped" and row["outcome"] == "stopped"
+            assert "outcome_reason" not in row
         finally:
             await s.close()
 
@@ -190,14 +200,16 @@ def test_reactivating_a_task_drops_the_last_outcome(monkeypatch):
         s = session()
         try:
             t = await run_task(s, status="asked", summary="Which folder?")
-            assert (await s.call("task_status", id=t.id))["outcome"] == "asked"
+            row = await s.call("task_status", id=t.id)
+            assert row["outcome"] == "needs_input" and row["outcome_reason"] == "asked"
 
             async def planned(b, task, routine=None):
                 await asyncio.sleep(0.01)  # what plan() does, without a model or a screen
 
             monkeypatch.setattr(s, "plan", planned)
             await s.start("prepare a draft", key=t.id, user=True)
-            assert "outcome" not in await s.call("task_status", id=t.id)
+            row = await s.call("task_status", id=t.id)
+            assert row["outcome"] is None and "outcome_reason" not in row
             await s.stop(notify=False)
         finally:
             await s.close()
@@ -211,11 +223,13 @@ def test_the_list_and_observe_carry_the_outcome_too():
         try:
             t = await run_task(s, status="asked", summary="Which folder?")
             rows = await s.call("tasks")
-            assert [row["outcome"] for row in rows if row["task_id"] == t.id] == ["asked"]
+            assert [row["outcome"] for row in rows if row["task_id"] == t.id] == ["needs_input"]
+            assert [row["outcome_reason"] for row in rows if row["task_id"] == t.id] == ["asked"]
             # observe() lists the same records for MCP clients.
             s.ring.push(_frame(s))
             seen = await s.call("observe")
-            assert [row["outcome"] for row in seen["tasks"] if row["task_id"] == t.id] == ["asked"]
+            assert [row["outcome"] for row in seen["tasks"] if row["task_id"] == t.id] == ["needs_input"]
+            assert [row["outcome_reason"] for row in seen["tasks"] if row["task_id"] == t.id] == ["asked"]
         finally:
             await s.close()
 
