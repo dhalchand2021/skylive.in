@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from freefall import catalog
+from freefall import catalog, statefile
 from freefall.cli import main
 from freefall.config import Config
 
@@ -32,7 +32,7 @@ def test_overlapping_refreshes_publish_only_complete_files(tmp_path, monkeypatch
             assert json.loads(target.read_text())["models"][0]["id"] == "second"
         replace(src, dst)
 
-    monkeypatch.setattr(catalog.os, "replace", overlap)
+    monkeypatch.setattr(statefile.os, "replace", overlap)
     first = refresh(cfg, "first")
     assert first.models[0].id == "first" and first.source == "network"
     assert len(set(staged)) == 2
@@ -55,7 +55,7 @@ def test_transient_windows_lock_retries_publication_without_refetching(tmp_path,
             raise exc
         replace(src, dst)
 
-    monkeypatch.setattr(catalog.os, "replace", busy_once)
+    monkeypatch.setattr(statefile.os, "replace", busy_once)
     assert refresh(cfg, "new").source == "network"
     assert len(attempts) == 2 and attempts[0] == attempts[1]
     assert json.loads(target.read_text())["models"][0]["id"] == "new"
@@ -72,7 +72,7 @@ def test_blocked_replace_preserves_the_last_copy_and_cleans_up(tmp_path, monkeyp
         exc.winerror = 5
         raise exc
 
-    monkeypatch.setattr(catalog.os, "replace", locked)
+    monkeypatch.setattr(statefile.os, "replace", locked)
     fresh = refresh(cfg, "new")
     assert fresh.models[0].id == "new"
     assert fresh.source == "network (cache write failed)"

@@ -17,8 +17,6 @@ Freefall".
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -28,6 +26,7 @@ from typing import Any, Callable
 import httpx
 
 from .config import Config
+from .statefile import write_atomic
 
 CATALOG_VENDORS = ("openrouter", "vercel")
 TTL_S = 24 * 3600
@@ -191,32 +190,13 @@ def _read_cache(path: Path) -> tuple[float, list[Model]] | None:
         return None
 
 
-def _replace_cache(src: str, path: Path) -> None:
-    # On Windows another refresh can briefly hold the destination open.
-    # Retry only the rename, never the download.
-    for delay in (0.001, 0.004, 0.016, 0.032):
-        try:
-            os.replace(src, path)
-            return
-        except PermissionError as exc:
-            if getattr(exc, "winerror", None) not in (5, 32):
-                raise
-            time.sleep(delay)
-    os.replace(src, path)
-
-
 def _write_cache(path: Path, fetched_at: float, models: list[Model]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = [{k: v for k, v in asdict(m).items() if k != "tested"} for m in models]
-    # Concurrent refreshes need separate files. Close before replacing on Windows.
-    tmp = tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False)
-    try:
-        with tmp:
-            json.dump({"fetched_at": fetched_at, "models": rows}, tmp)
-        _replace_cache(tmp.name, path)
-    except OSError:
-        Path(tmp.name).unlink(missing_ok=True)
-        raise
+    body = json.dumps({"fetched_at": fetched_at, "models": rows}).encode("utf-8")
+    # Concurrent refreshes each write their own temp file, and the rename is
+    # retried on Windows, so the cache is never half a file or an empty one.
+    write_atomic(path, body)
 
 
 def load(

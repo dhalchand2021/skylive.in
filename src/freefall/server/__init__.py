@@ -17,12 +17,12 @@ import os
 import secrets
 import struct
 import sys
-import tempfile
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..statefile import write_atomic
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
@@ -246,16 +246,11 @@ async def _start_windows_control(hub, path):
     token = secrets.token_hex(32)
     server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
     path = Path(path)
-    tmp = None
     try:
-        fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
-        tmp = Path(name)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"port": server.sockets[0].getsockname()[1], "token": token}))
-        os.replace(tmp, path)
+        # Flushed and renamed in one step: a power cut here must not leave the
+        # endpoint file empty, or the app cannot find or authenticate this brain.
+        write_atomic(path, json.dumps({"port": server.sockets[0].getsockname()[1], "token": token}).encode())
     except BaseException:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
         server.close()
         await server.wait_closed()
         raise
