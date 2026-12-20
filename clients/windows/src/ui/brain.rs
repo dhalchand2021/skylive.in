@@ -30,6 +30,18 @@ impl Provider {
 /// The provider name for the user's ChatGPT subscription via Codex CLI.
 pub const CHATGPT_PROVIDER: &str = "ChatGPT plan";
 
+/// The provider name for a user-configured private or self-hosted OpenAI-compatible model.
+pub const CUSTOM_PROVIDER: &str = "Custom";
+
+/// Credential Manager entry (and brain environment variable) for the Custom provider API key.
+pub const CUSTOM_MODEL_KEY_ACCOUNT: &str = "OPENAI_COMPATIBLE_API_KEY";
+
+/// What Setup / Settings > Models says about a custom model API URL it refuses.
+pub const CUSTOM_URL_RULE: &str = "Enter an http:// or https:// URL without a username, password, query or fragment.";
+
+/// What Setup / Settings > Models says when a remote custom model URL uses cleartext http://.
+pub const CUSTOM_URL_TLS_RULE: &str = "Use https:// for a remote API, or turn on Allow HTTP for private networks.";
+
 /// The explainer shown next to the ChatGPT plan option.
 pub const CHATGPT_EXPLAINER: &str = "Plans with your ChatGPT plan through the Codex CLI you signed in with. No API key; Freefall only runs the CLI and never reads your Codex sign-in.";
 
@@ -151,8 +163,8 @@ pub fn classify_codex_login(exit_code: i32, output: &str) -> ChatGptSignIn {
     ChatGptSignIn::Unknown
 }
 
-/// Every provider the macOS app offers, including the ChatGPT plan (via Codex CLI).
-pub const PROVIDERS: [Provider; 8] = [
+/// Every provider the Windows app offers, including ChatGPT plan and Custom private models.
+pub const PROVIDERS: [Provider; 9] = [
     Provider {
         name: "OpenRouter",
         vendor: "openrouter",
@@ -189,6 +201,13 @@ pub const PROVIDERS: [Provider; 8] = [
         key_hint: "platform.deepseek.com/api_keys",
     },
     Provider {
+        name: CUSTOM_PROVIDER,
+        vendor: "openai-compatible",
+        key_account: Some(CUSTOM_MODEL_KEY_ACCOUNT),
+        default_model: "",
+        key_hint: "Your private or self-hosted OpenAI-compatible server",
+    },
+    Provider {
         name: "Local",
         vendor: "ollama",
         key_account: None,
@@ -210,6 +229,22 @@ pub const PROVIDERS: [Provider; 8] = [
         key_hint: "A scripted model for a first look: no key, no network",
     },
 ];
+
+/// True when `name` refers to the user-configured Custom private model provider.
+pub fn is_custom_provider(name: &str) -> bool {
+    name.eq_ignore_ascii_case(CUSTOM_PROVIDER)
+}
+
+/// Human-friendly display name for the active provider (custom alias when set).
+pub fn provider_display_name<'a>(provider_name: &'a str, custom_alias: &'a str) -> &'a str {
+    if is_custom_provider(provider_name) {
+        let alias = custom_alias.trim();
+        if !alias.is_empty() {
+            return alias;
+        }
+    }
+    provider(provider_name).name
+}
 
 /// The provider called `name` (any case), else the first one.
 pub fn provider(name: &str) -> Provider {
@@ -302,30 +337,33 @@ pub fn brain_key_accounts_with_voice(
     out
 }
 
-/// Validate a custom Cloud Speech API base URL (`https://...`, or `http://` on
-/// loopback only unless `allow_cleartext` is set). Empty returns `Ok("")`.
-pub fn validate_stt_url(value: &str, allow_cleartext: bool) -> Result<String, &'static str> {
+fn validate_http_url(
+    value: &str,
+    allow_cleartext: bool,
+    syntax_err: &'static str,
+    tls_err: &'static str,
+) -> Result<String, &'static str> {
     let v = value.trim();
     if v.is_empty() {
         return Ok(String::new());
     }
     if !v.chars().all(|c| c.is_ascii_graphic()) || v.contains('#') || v.contains('?') || v.contains('\\') {
-        return Err(STT_URL_RULE);
+        return Err(syntax_err);
     }
     let Some((scheme, rest)) = v.split_once("://") else {
-        return Err(STT_URL_RULE);
+        return Err(syntax_err);
     };
     let is_http = scheme.eq_ignore_ascii_case("http");
     let is_https = scheme.eq_ignore_ascii_case("https");
     if !is_http && !is_https {
-        return Err(STT_URL_RULE);
+        return Err(syntax_err);
     }
     let authority = rest.split('/').next().unwrap_or("");
     if authority.is_empty() || authority.contains('@') {
-        return Err(STT_URL_RULE);
+        return Err(syntax_err);
     }
     let Some((host, port)) = split_host_port(authority) else {
-        return Err(STT_URL_RULE);
+        return Err(syntax_err);
     };
     let host_ok = if authority.starts_with('[') {
         host.parse::<std::net::Ipv6Addr>().is_ok()
@@ -339,16 +377,64 @@ pub fn validate_stt_url(value: &str, allow_cleartext: bool) -> Result<String, &'
             && !host.ends_with('-')
     };
     if !host_ok || port.is_some_and(|p| !p.parse::<u16>().is_ok_and(|n| n > 0)) {
-        return Err(STT_URL_RULE);
+        return Err(syntax_err);
     }
     if is_http && !super::disclosure::is_loopback(host) && !allow_cleartext {
-        return Err(STT_URL_TLS_RULE);
+        return Err(tls_err);
     }
     Ok(v.trim_end_matches('/').to_string())
 }
 
-/// Sanitize a custom Cloud Speech model id (trimmed, no control or invisible format chars).
-pub fn sanitize_stt_model(value: &str) -> String {
+/// Validate a custom Cloud Speech API base URL (`https://...`, or `http://` on
+/// loopback only unless `allow_cleartext` is set). Empty returns `Ok("")`.
+pub fn validate_stt_url(value: &str, allow_cleartext: bool) -> Result<String, &'static str> {
+    validate_http_url(value, allow_cleartext, STT_URL_RULE, STT_URL_TLS_RULE)
+}
+
+/// Validate a Custom private model API base URL (`https://...`, or `http://`
+/// on loopback or when `allow_http` is enabled). Empty returns `Ok("")`.
+pub fn validate_custom_model_url(value: &str, allow_http: bool) -> Result<String, &'static str> {
+    validate_http_url(value, allow_http, CUSTOM_URL_RULE, CUSTOM_URL_TLS_RULE)
+}
+
+/// True when `value` is a valid non-loopback `http://` URL.
+pub fn is_remote_http_url(value: &str) -> bool {
+    let Ok(clean) = validate_custom_model_url(value, true) else {
+        return false;
+    };
+    let Some((scheme, _)) = clean.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") {
+        return false;
+    }
+    super::disclosure::url_host(&clean).is_some_and(|h| !super::disclosure::is_loopback(h))
+}
+
+/// Normalize a Custom OpenAI-compatible base URL for brain requests and key checks:
+/// strips trailing slashes and accidental `/chat/completions`, and appends `/v1`
+/// when only `scheme://host[:port]` was entered without an explicit path.
+pub fn normalize_custom_model_url(value: &str) -> String {
+    let mut s = value.trim().trim_end_matches('/').to_string();
+    if s.is_empty() {
+        return s;
+    }
+    const SUFFIX: &str = "/chat/completions";
+    if s.len() > SUFFIX.len() && s[s.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX) {
+        s.truncate(s.len() - SUFFIX.len());
+        while s.ends_with('/') {
+            s.pop();
+        }
+    }
+    if let Some((_, rest)) = s.split_once("://")
+        && !rest.contains('/')
+    {
+        s.push_str("/v1");
+    }
+    s
+}
+
+fn sanitize_line_text(value: &str, max_chars: usize) -> String {
     value
         .trim()
         .chars()
@@ -359,10 +445,25 @@ pub fn sanitize_stt_model(value: &str) -> String {
                     '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}'
                 )
         })
-        .take(200)
+        .take(max_chars)
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+/// Sanitize a custom Cloud Speech model id (trimmed, no control or invisible format chars).
+pub fn sanitize_stt_model(value: &str) -> String {
+    sanitize_line_text(value, 200)
+}
+
+/// Sanitize a Custom model display alias (trimmed, no control or invisible format chars).
+pub fn sanitize_custom_alias(value: &str) -> String {
+    sanitize_line_text(value, 80)
+}
+
+/// Sanitize a Custom model id (trimmed, no control or invisible format chars).
+pub fn sanitize_custom_model_name(value: &str) -> String {
+    sanitize_line_text(value, 200)
 }
 
 /// Environment added for the brain the app starts: the saved keys (that
@@ -648,8 +749,14 @@ mod tests {
         assert_eq!(spec("OpenRouter", ""), "openrouter:google/gemini-3.1-flash-lite");
         assert_eq!(spec("Local", " llava "), "ollama:llava");
         assert_eq!(spec("Demo", "demo"), "fake:demo");
-        assert_eq!(key_accounts().len(), 5);
+        assert_eq!(
+            spec(CUSTOM_PROVIDER, "my-private-model"),
+            "openai-compatible:my-private-model"
+        );
+        assert_eq!(key_accounts().len(), 6);
+        assert!(key_accounts().contains(&CUSTOM_MODEL_KEY_ACCOUNT));
         assert!(PROVIDERS.iter().any(|p| p.vendor == "chatgpt"));
+        assert!(PROVIDERS.iter().any(|p| p.vendor == "openai-compatible"));
         assert_eq!(
             classify_codex_login(0, "Logged in using ChatGPT"),
             ChatGptSignIn::ChatGpt
@@ -880,6 +987,65 @@ mod tests {
                 false
             )
             .contains(&"DEEPSEEK_API_KEY")
+        );
+    }
+
+    #[test]
+    fn validates_and_normalizes_custom_model_urls() {
+        assert_eq!(validate_custom_model_url("", false), Ok(String::new()));
+        assert_eq!(
+            validate_custom_model_url("https://api.example.com/v1/", false),
+            Ok("https://api.example.com/v1".into())
+        );
+        assert_eq!(
+            validate_custom_model_url("http://127.0.0.1:8000/", false),
+            Ok("http://127.0.0.1:8000".into())
+        );
+        assert_eq!(
+            validate_custom_model_url("http://10.0.0.5:8080", false),
+            Err(CUSTOM_URL_TLS_RULE)
+        );
+        assert_eq!(
+            validate_custom_model_url("http://10.0.0.5:8080/", true),
+            Ok("http://10.0.0.5:8080".into())
+        );
+        assert_eq!(
+            validate_custom_model_url("http://user:pass@10.0.0.5:8080", true),
+            Err(CUSTOM_URL_RULE)
+        );
+        assert!(is_remote_http_url("http://10.0.0.5:8080"));
+        assert!(!is_remote_http_url("http://127.0.0.1:8080"));
+        assert!(!is_remote_http_url("https://10.0.0.5:8080"));
+        assert_eq!(
+            normalize_custom_model_url("http://10.0.0.5:8080"),
+            "http://10.0.0.5:8080/v1"
+        );
+        assert_eq!(
+            normalize_custom_model_url("http://10.0.0.5:8080/"),
+            "http://10.0.0.5:8080/v1"
+        );
+        assert_eq!(
+            normalize_custom_model_url("https://gw.example.com/api/v1/"),
+            "https://gw.example.com/api/v1"
+        );
+        assert_eq!(
+            normalize_custom_model_url("https://gw.example.com/v1/chat/completions"),
+            "https://gw.example.com/v1"
+        );
+        assert_eq!(
+            normalize_custom_model_url("http://10.0.0.5:8080/chat/completions"),
+            "http://10.0.0.5:8080/v1"
+        );
+        assert_eq!(sanitize_custom_alias("  \u{FEFF}My Private LLM\r\n "), "My Private LLM");
+        assert_eq!(
+            provider_display_name(CUSTOM_PROVIDER, "My Private LLM"),
+            "My Private LLM"
+        );
+        assert_eq!(provider_display_name(CUSTOM_PROVIDER, "  "), CUSTOM_PROVIDER);
+        assert_eq!(provider_display_name("OpenAI", "Ignored"), "OpenAI");
+        assert_eq!(
+            brain_key_accounts(CUSTOM_PROVIDER, ""),
+            [CUSTOM_MODEL_KEY_ACCOUNT, "OPENAI_API_KEY"]
         );
     }
 }

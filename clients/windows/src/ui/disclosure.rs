@@ -90,6 +90,23 @@ pub fn local_server(base_url: Option<&str>) -> Option<String> {
     }
 }
 
+/// The Custom private model's server when it is not on this PC.
+pub fn custom_server(base_url: Option<&str>, alias: Option<&str>) -> Option<String> {
+    let raw = base_url?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let alias = alias.map(str::trim).filter(|a| !a.is_empty());
+    match url_host(raw) {
+        None => Some(format!("the custom server at {raw}")),
+        Some(h) if is_loopback(h) => None,
+        Some(h) => Some(match alias {
+            Some(a) => format!("{a} ({h})"),
+            None => format!("the custom server at {h}"),
+        }),
+    }
+}
+
 /// Hint under "Share" when whole screen is selected.
 pub const PRIVATE_MODE_HINT: &str = "Want to share one app only? Private mode blacks out everything else.";
 
@@ -153,7 +170,46 @@ pub fn recipients_with_stt(
     voice_local: bool,
     cloud_stt: Option<String>,
 ) -> Vec<String> {
-    let mut out = recipients(provider, model, live_provider, openai_key, local_base_url, voice_local);
+    recipients_with_custom(
+        provider,
+        model,
+        live_provider,
+        openai_key,
+        local_base_url,
+        None,
+        None,
+        voice_local,
+        cloud_stt,
+    )
+}
+
+/// Full recipients list including any remote Custom private server and Cloud Speech API.
+#[allow(clippy::too_many_arguments)]
+pub fn recipients_with_custom(
+    provider: &str,
+    model: &str,
+    live_provider: Option<&str>,
+    openai_key: bool,
+    local_base_url: Option<&str>,
+    custom_base_url: Option<&str>,
+    custom_alias: Option<&str>,
+    voice_local: bool,
+    cloud_stt: Option<String>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |n: Option<String>| {
+        if let Some(n) = n
+            && !out.contains(&n)
+        {
+            out.push(n);
+        }
+    };
+    if brain::provider(provider).vendor == "openai-compatible" {
+        add(custom_server(custom_base_url, custom_alias));
+    }
+    for r in recipients(provider, model, live_provider, openai_key, local_base_url, voice_local) {
+        add(Some(r));
+    }
     if !voice_local
         && let Some(r) = cloud_stt
         && !out.contains(&r)
@@ -454,5 +510,43 @@ mod tests {
             Some("the speech server at api.siliconflow.cn".into()),
         );
         assert_eq!(r_local, s(&["Anthropic"]));
+    }
+
+    #[test]
+    fn custom_server_disclosure_respects_loopback_and_alias() {
+        assert_eq!(custom_server(None, None), None);
+        assert_eq!(custom_server(Some("http://127.0.0.1:8000/v1"), Some("Local")), None);
+        assert_eq!(
+            custom_server(Some("http://10.0.0.5:8080"), None),
+            Some("the custom server at 10.0.0.5".into())
+        );
+        assert_eq!(
+            custom_server(Some("https://llm.corp.internal/v1"), Some("Corp Qwen")),
+            Some("Corp Qwen (llm.corp.internal)".into())
+        );
+        let r = recipients_with_custom(
+            brain::CUSTOM_PROVIDER,
+            "qwen-private",
+            None,
+            false,
+            None,
+            Some("http://10.0.0.5:8080"),
+            Some("Lab Qwen"),
+            true,
+            None,
+        );
+        assert_eq!(r, s(&["Lab Qwen (10.0.0.5)"]));
+        let r_local = recipients_with_custom(
+            brain::CUSTOM_PROVIDER,
+            "qwen-private",
+            None,
+            false,
+            None,
+            Some("http://localhost:8000/v1"),
+            Some("Local Qwen"),
+            true,
+            None,
+        );
+        assert!(r_local.is_empty());
     }
 }

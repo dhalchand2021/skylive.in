@@ -249,6 +249,14 @@ pub struct Settings {
     /// The planner, as `brain::PROVIDERS` names it, and its model id.
     pub provider: String,
     pub model: String,
+    /// Custom / private OpenAI-compatible API base URL (e.g. `https://api.example.com/v1`).
+    pub custom_model_url: String,
+    /// User-friendly display alias for the custom private model.
+    pub custom_model_alias: String,
+    /// Remembered model id for the Custom provider, preserved across provider switches.
+    pub custom_model_name: String,
+    /// Explicitly allow unencrypted `http://` for a remote Custom model URL on private networks.
+    pub custom_allow_http: bool,
     pub mode: Mode,
     /// Drive mode uses your real mouse and keyboard; opt-in via Settings > Safety.
     pub drive_consent: bool,
@@ -324,6 +332,10 @@ impl Default for Settings {
             onboarding_step: None,
             provider: "OpenAI".into(),
             model: "gpt-6-luna".into(),
+            custom_model_url: String::new(),
+            custom_model_alias: String::new(),
+            custom_model_name: String::new(),
+            custom_allow_http: false,
             mode: Mode::Background,
             drive_consent: false,
             confirm_risky: true,
@@ -392,7 +404,45 @@ impl Settings {
         let allow_cleartext = std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
         self.voice_stt_url = super::brain::validate_stt_url(&self.voice_stt_url, allow_cleartext).unwrap_or_default();
         self.voice_stt_model = super::brain::sanitize_stt_model(&self.voice_stt_model);
+        self.custom_model_url =
+            super::brain::validate_custom_model_url(&self.custom_model_url, self.custom_allow_http || allow_cleartext)
+                .unwrap_or_default();
+        self.custom_model_alias = super::brain::sanitize_custom_alias(&self.custom_model_alias);
+        self.custom_model_name = super::brain::sanitize_custom_model_name(&self.custom_model_name);
+        if super::brain::is_custom_provider(&self.provider) {
+            let clean_model = super::brain::sanitize_custom_model_name(&self.model);
+            if self.custom_model_name.is_empty() && !clean_model.is_empty() {
+                self.custom_model_name = clean_model.clone();
+                self.model = clean_model;
+            } else if clean_model.is_empty() && !self.custom_model_name.is_empty() {
+                self.model = self.custom_model_name.clone();
+            } else {
+                self.model = clean_model;
+            }
+        }
         self
+    }
+
+    /// Active model id for the Custom provider.
+    pub fn effective_custom_model(&self) -> &str {
+        let name = self.custom_model_name.trim();
+        if !name.is_empty() {
+            name
+        } else if super::brain::is_custom_provider(&self.provider) {
+            self.model.trim()
+        } else {
+            ""
+        }
+    }
+
+    /// Normalized Custom API base URL ready for the brain and key checks (empty if unset).
+    pub fn effective_custom_url(&self) -> String {
+        super::brain::normalize_custom_model_url(&self.custom_model_url)
+    }
+
+    /// True when the Custom provider has both a valid base URL and a model name.
+    pub fn custom_model_ready(&self) -> bool {
+        !self.custom_model_url.trim().is_empty() && !self.effective_custom_model().is_empty()
     }
 
     /// True if any on-device speech mode is enabled (local Whisper server or installed model).
@@ -717,5 +767,40 @@ mod tests {
         .sanitized();
         assert_eq!(bad_url.voice_stt_url, "");
         assert_eq!(bad_url.voice_stt_model, "whisper-1");
+    }
+
+    #[test]
+    fn custom_model_settings_sanitize_and_sync() {
+        // Remote HTTP is cleared when custom_allow_http is false.
+        let blocked = Settings {
+            provider: super::super::brain::CUSTOM_PROVIDER.into(),
+            model: "  private-qwen\n".into(),
+            custom_model_url: "http://10.0.0.5:8080/".into(),
+            custom_model_alias: "  Lab Qwen\t ".into(),
+            custom_allow_http: false,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(blocked.custom_model_url, "");
+        assert_eq!(blocked.custom_model_alias, "Lab Qwen");
+        assert_eq!(blocked.custom_model_name, "private-qwen");
+        assert_eq!(blocked.model, "private-qwen");
+        assert!(!blocked.custom_model_ready());
+
+        // Remote HTTP is preserved when custom_allow_http is true.
+        let allowed = Settings {
+            provider: super::super::brain::CUSTOM_PROVIDER.into(),
+            model: String::new(),
+            custom_model_url: "http://10.0.0.5:8080/".into(),
+            custom_model_alias: "Lab Qwen".into(),
+            custom_model_name: "private-qwen".into(),
+            custom_allow_http: true,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(allowed.custom_model_url, "http://10.0.0.5:8080");
+        assert_eq!(allowed.effective_custom_url(), "http://10.0.0.5:8080/v1");
+        assert_eq!(allowed.model, "private-qwen");
+        assert!(allowed.custom_model_ready());
     }
 }

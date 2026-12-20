@@ -331,6 +331,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("{0} ({1} model)", "{0}（{1} 模型）"),
     ("the Ollama server at {0}", "位于 {0} 的 Ollama 服务器"),
     ("the speech server at {q}", "位于 {0} 的语音服务器"),
+    ("the custom server at {q}", "位于 {0} 的自定义服务器"),
     ("Transcription failed ({q}).", "语音转写失败（{0}）。"),
     (
         "No key for {0}. Set {q}, then restart the brain.",
@@ -1003,6 +1004,10 @@ const ZH: &[(&str, &str)] = &[
         "使用你自己的密钥接入 OpenRouter、Anthropic、Gemini 或 DeepSeek。",
     ),
     (
+        "OpenRouter, Anthropic, Gemini, DeepSeek or a custom private model.",
+        "接入 OpenRouter、Anthropic、Gemini、DeepSeek 或自定义私有模型。",
+    ),
+    (
         "Ollama on this PC. No key, no cloud.",
         "在这台电脑上运行 Ollama。无需密钥，不上云。",
     ),
@@ -1445,6 +1450,71 @@ const ZH: &[(&str, &str)] = &[
         "On-device speech failed. Try typing.",
         "本机语音转写失败，请尝试打字输入。",
     ),
+    // Custom private model (Onboarding + Settings > Models)
+    ("Custom", "自定义模型"),
+    ("Custom private model", "自定义私有模型"),
+    ("Model alias", "模型别名"),
+    ("Model name", "模型名称"),
+    ("Password / API key", "密钥 / 密码"),
+    ("Allow HTTP (unencrypted)", "允许 HTTP（未加密）"),
+    ("Not configured", "未配置"),
+    ("Display name (optional)", "显示别名（可选）"),
+    ("Model ID (required)", "模型 ID（必填）"),
+    ("My private model", "我的私有模型"),
+    ("Paste API key or password", "粘贴密钥或密码"),
+    ("Paste API key or password (optional)", "粘贴密钥或密码（可选）"),
+    (
+        "Your private or self-hosted OpenAI-compatible server",
+        "你自建或私有的 OpenAI 兼容模型服务",
+    ),
+    (
+        "Enter an http:// or https:// URL without a username, password, query or fragment.",
+        "请输入 http:// 或 https:// 地址，且不能包含用户名、密码、查询参数或锚点。",
+    ),
+    (
+        "Use https:// for a remote API, or turn on Allow HTTP for private networks.",
+        "远程接口请使用 https://，或为内网/私有服务开启“允许 HTTP”。",
+    ),
+    (
+        "OpenAI-compatible base URL (/v1 is added automatically when omitted).",
+        "OpenAI 兼容接口地址（未填写路径时自动补全 /v1）。",
+    ),
+    (
+        "Display name shown in Freefall (optional).",
+        "在 Freefall 中显示的自定义名称（可选）。",
+    ),
+    (
+        "Exact model ID sent to the API.",
+        "请求接口时发送的实际模型名称（model ID）。",
+    ),
+    (
+        "For private or LAN servers without HTTPS.",
+        "适用于无 HTTPS 证书的内网或私有服务器。",
+    ),
+    (
+        "Allow http:// for private or LAN servers. Leave off to require https://.",
+        "允许私有或局域网服务使用 http://；关闭时仅允许 https://。",
+    ),
+    (
+        "Optional for keyless servers. Saved in Windows Credential Manager.",
+        "无鉴权服务可留空；填写后保存在 Windows 凭据管理器中。",
+    ),
+    (
+        "Optional for keyless servers. Kept as OPENAI_COMPATIBLE_API_KEY in Windows Credential Manager.",
+        "无鉴权服务可留空；填写后以 OPENAI_COMPATIBLE_API_KEY 保存在 Windows 凭据管理器中。",
+    ),
+    (
+        "Custom model needs an API URL and model name before it can work.",
+        "自定义私有模型需要先填写接口地址和模型名称才能工作。",
+    ),
+    (
+        "Your custom private model is configured.",
+        "你的自定义私有模型已配置完成。",
+    ),
+    (
+        "Configure it in Settings > Models, or pick another model.",
+        "请在“设置 > 模型”中完成配置，或选择其他模型。",
+    ),
 ];
 
 #[cfg(test)]
@@ -1593,5 +1663,18 @@ mod tests {
         );
         assert!(hint.contains("conhost.exe cmd"), "{hint}");
         assert!(hint.contains("隐私模式无法共享它"), "{hint}");
+    }
+
+    #[test]
+    fn custom_private_model_strings_translate_to_chinese() {
+        assert_eq!(z("Custom"), "自定义模型");
+        assert_eq!(z("Custom private model"), "自定义私有模型");
+        assert_eq!(z("Model alias"), "模型别名");
+        assert_eq!(z("Model name"), "模型名称");
+        assert_eq!(z("Password / API key"), "密钥 / 密码");
+        assert_eq!(
+            z("Data goes to the custom server at 10.0.0.5"),
+            "数据发送给位于 10.0.0.5 的自定义服务器"
+        );
     }
 }

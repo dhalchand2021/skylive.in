@@ -1109,7 +1109,13 @@ impl App {
                     }
                 }
                 if self.pages[i].settings.tab == 2 && t != 2 {
+                    let changed =
+                        brain::is_custom_provider(&self.settings.provider) && self.flush_custom_model_fields(i);
                     self.pages[i].settings.draft.clear();
+                    self.pages[i].settings.custom_key_draft.clear();
+                    if changed {
+                        self.brain_settings_changed();
+                    }
                 }
                 self.pages[i].settings.tab = t;
                 self.pages[i].settings.scroll = 0.0;

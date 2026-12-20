@@ -87,6 +87,12 @@ fn route(provider: &str) -> Option<Route> {
             path: "/models",
             headers: bearer,
         },
+        "Custom" => Route {
+            vendor: "openai-compatible",
+            base: "",
+            path: "/models",
+            headers: bearer,
+        },
         _ => return None,
     })
 }
@@ -143,7 +149,19 @@ pub fn plan(provider: &str, key: &str, base_url: Option<&str>, allow_cleartext: 
     if k.chars().any(|c| c.is_control()) {
         return Plan::Invalid;
     }
-    let custom = base_url.map(|b| b.trim().trim_matches('/')).unwrap_or("");
+    let custom = base_url.map(|b| b.trim().trim_end_matches('/')).unwrap_or("");
+    if r.base.is_empty() {
+        if custom.is_empty() || !brain_allows(custom, allow_cleartext) {
+            return Plan::SaveUnchecked;
+        }
+        return Plan::Send {
+            request: Request {
+                url: format!("{custom}{}", r.path),
+                headers: (r.headers)(k),
+            },
+            custom: true,
+        };
+    }
     let is_custom = !custom.is_empty() && custom != r.base;
     if is_custom && !brain_allows(custom, allow_cleartext) {
         return Plan::SaveUnchecked;
@@ -306,6 +324,26 @@ mod tests {
         assert!(matches!(
             plan("OpenAI", "k", Some("https://api.openai.com/v1"), false),
             Plan::Send { custom: false, .. }
+        ));
+        // Custom provider requires a configured base URL and honors allow_cleartext.
+        assert_eq!(plan("Custom", "k", None, false), Plan::SaveUnchecked);
+        assert_eq!(plan("Custom", "k", Some(""), false), Plan::SaveUnchecked);
+        assert_eq!(
+            plan("Custom", "k", Some("http://10.0.0.5:8080/v1"), false),
+            Plan::SaveUnchecked
+        );
+        let Plan::Send { request, custom } = plan("Custom", "k", Some("http://10.0.0.5:8080/v1/"), true) else {
+            panic!()
+        };
+        assert!(custom);
+        assert_eq!(request.url, "http://10.0.0.5:8080/v1/models");
+        assert_eq!(
+            request.headers,
+            vec![("Authorization".to_string(), "Bearer k".to_string())]
+        );
+        assert!(matches!(
+            plan("Custom", "k", Some("http://127.0.0.1:8000/v1"), false),
+            Plan::Send { custom: true, .. }
         ));
     }
 

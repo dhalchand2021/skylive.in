@@ -1619,9 +1619,15 @@ impl App {
                     self.set_language(lang);
                 }
             }
-            Hit::PickProvider | Hit::PickKeyAccount | Hit::SaveKey | Hit::ReplaceKey | Hit::Input(_) => {
-                self.models_click(i, hit)
-            }
+            Hit::PickProvider
+            | Hit::PickKeyAccount
+            | Hit::SaveKey
+            | Hit::ReplaceKey
+            | Hit::SaveCustomKey
+            | Hit::ReplaceCustomKey
+            | Hit::CancelCustomKeyReplace
+            | Hit::RemoveCustomKey
+            | Hit::Input(_) => self.models_click(i, hit),
             Hit::OpenData => system::open_folder(&system::data_dir()),
             Hit::ClearHistory => {
                 self.model.history.clear();
@@ -1681,12 +1687,17 @@ impl App {
         let voice_changed = self.pages[i].kind == PageKind::Settings
             && self.pages[i].settings.tab == 1
             && self.flush_voice_stt_fields(i);
+        let custom_changed = ((self.pages[i].kind == PageKind::Settings && self.pages[i].settings.tab == 2)
+            || self.pages[i].kind == PageKind::Onboarding)
+            && crate::ui::brain::is_custom_provider(&self.settings.provider)
+            && self.flush_custom_model_fields(i);
         self.pages[i].settings.voice_key_draft.clear();
+        self.pages[i].settings.custom_key_draft.clear();
         self.pages[i].settings.draft.clear();
         self.pages[i].setup.draft.clear();
         self.destroy_fields(i);
         self.pages.remove(i);
-        if voice_changed {
+        if voice_changed || custom_changed {
             self.brain_settings_changed();
         }
     }

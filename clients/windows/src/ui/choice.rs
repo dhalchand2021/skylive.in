@@ -20,8 +20,19 @@ pub struct Offer {
     pub note: String,
 }
 
-/// The Demo model, a ChatGPT plan that isn't signed in, or a provider whose key is not saved.
+/// The Demo model, a ChatGPT plan that isn't signed in, an incomplete Custom
+/// model, or a provider whose key is not saved.
 pub fn needs_real_model(provider: &str, chatgpt_usable: bool, key_saved: &dyn Fn(&str) -> bool) -> bool {
+    needs_real_model_with_custom(provider, chatgpt_usable, false, key_saved)
+}
+
+/// Same as [`needs_real_model`], taking whether the Custom private model has both URL and model set.
+pub fn needs_real_model_with_custom(
+    provider: &str,
+    chatgpt_usable: bool,
+    custom_ready: bool,
+    key_saved: &dyn Fn(&str) -> bool,
+) -> bool {
     let p = brain::provider(provider);
     if p.scripted() {
         return true;
@@ -29,13 +40,26 @@ pub fn needs_real_model(provider: &str, chatgpt_usable: bool, key_saved: &dyn Fn
     if p.vendor == "chatgpt" {
         return !chatgpt_usable;
     }
+    if p.vendor == "openai-compatible" {
+        return !custom_ready;
+    }
     p.key_account.is_some_and(|a| !key_saved(a))
 }
 
 /// The offer for the selected provider, None when it can already work: a
 /// signed-in ChatGPT plan first, then a provider whose key is saved, else Settings.
 pub fn offer(provider: &str, chatgpt_usable: bool, key_saved: &dyn Fn(&str) -> bool) -> Option<Offer> {
-    if !needs_real_model(provider, chatgpt_usable, key_saved) {
+    offer_with_custom(provider, chatgpt_usable, false, key_saved)
+}
+
+/// Same as [`offer`], aware of whether a Custom private model is configured (URL + model).
+pub fn offer_with_custom(
+    provider: &str,
+    chatgpt_usable: bool,
+    custom_ready: bool,
+    key_saved: &dyn Fn(&str) -> bool,
+) -> Option<Offer> {
+    if !needs_real_model_with_custom(provider, chatgpt_usable, custom_ready, key_saved) {
         return None;
     }
     let p = brain::provider(provider);
@@ -43,6 +67,8 @@ pub fn offer(provider: &str, chatgpt_usable: bool, key_saved: &dyn Fn(&str) -> b
         DEMO_NOTICE.to_string()
     } else if p.vendor == "chatgpt" {
         "ChatGPT plan needs Codex CLI signed in with ChatGPT.".to_string()
+    } else if p.vendor == "openai-compatible" {
+        "Custom model needs an API URL and model name before it can work.".to_string()
     } else {
         format!("{} needs a key before it can work.", p.name)
     };
@@ -53,11 +79,21 @@ pub fn offer(provider: &str, chatgpt_usable: bool, key_saved: &dyn Fn(&str) -> b
             note: format!("{why} Codex CLI is signed in with ChatGPT on this PC."),
         });
     }
-    if let Some(ready) = brain::PROVIDERS.iter().find(|q| q.key_account.is_some_and(key_saved)) {
+    if let Some(ready) = brain::PROVIDERS
+        .iter()
+        .find(|q| q.vendor != "openai-compatible" && q.key_account.is_some_and(key_saved))
+    {
         return Some(Offer {
             provider: Some(ready.name),
             title: format!("Use {}", ready.name),
             note: format!("{why} Your {} key is already saved.", ready.name),
+        });
+    }
+    if custom_ready && p.vendor != "openai-compatible" {
+        return Some(Offer {
+            provider: Some(brain::CUSTOM_PROVIDER),
+            title: format!("Use {}", brain::CUSTOM_PROVIDER),
+            note: format!("{why} Your custom private model is configured."),
         });
     }
     Some(Offer {
@@ -65,6 +101,8 @@ pub fn offer(provider: &str, chatgpt_usable: bool, key_saved: &dyn Fn(&str) -> b
         title: "Pick a real model".into(),
         note: if p.scripted() {
             why
+        } else if p.vendor == "openai-compatible" {
+            format!("{why} Configure it in Settings > Models, or pick another model.")
         } else {
             format!("{why} Paste it in Settings > Models, or pick another model.")
         },
@@ -86,6 +124,9 @@ pub fn provider_after_saving_key(current: &str, account: &str) -> Option<&'stati
 /// "OpenAI needs a key. Paste it in Settings > Models." when one is missing.
 pub fn missing_key(provider: &str, key_saved: &dyn Fn(&str) -> bool) -> Option<String> {
     let p = brain::provider(provider);
+    if p.vendor == "openai-compatible" {
+        return None;
+    }
     let a = p.key_account?;
     (!key_saved(a)).then(|| format!("{} needs a key. Paste it in Settings > Models.", p.name))
 }
@@ -127,5 +168,23 @@ mod tests {
             "DeepSeek needs a key. Paste it in Settings > Models."
         );
         assert_eq!(missing_key("Local", &|_| false), None);
+        assert_eq!(missing_key(brain::CUSTOM_PROVIDER, &|_| false), None);
+    }
+
+    #[test]
+    fn custom_provider_readiness() {
+        let none = |_: &str| false;
+        // Custom needs URL + model, not necessarily a key.
+        assert_eq!(offer_with_custom(brain::CUSTOM_PROVIDER, false, true, &none), None);
+        let o = offer_with_custom(brain::CUSTOM_PROVIDER, false, false, &none).unwrap();
+        assert_eq!(o.provider, None);
+        assert!(o.note.contains("API URL and model name"));
+        // Saving only OPENAI_COMPATIBLE_API_KEY without URL/model does not falsely offer Custom on Demo.
+        let custom_key = |a: &str| a == brain::CUSTOM_MODEL_KEY_ACCOUNT;
+        let o2 = offer_with_custom("Demo", false, false, &custom_key).unwrap();
+        assert_eq!(o2.provider, None);
+        // Once configured, Demo offers Custom.
+        let o3 = offer_with_custom("Demo", false, true, &none).unwrap();
+        assert_eq!(o3.provider, Some(brain::CUSTOM_PROVIDER));
     }
 }

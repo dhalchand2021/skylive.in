@@ -51,6 +51,10 @@ pub(super) struct SetupState {
     pub flow: Flow,
     pub draft: Draft,
     pub check: Phase,
+    pub custom_url_draft: Option<String>,
+    pub custom_alias_draft: Option<String>,
+    pub custom_model_draft: Option<String>,
+    pub custom_url_error: Option<String>,
     pub guide_start: Option<f64>,
     pub guide: Guide,
     pub scroll: f32,
@@ -79,7 +83,10 @@ fn field_id(n: usize) -> FieldId {
         4 => FieldId::HistorySearch,
         5 => FieldId::VoiceSttUrl,
         6 => FieldId::VoiceSttModel,
-        _ => FieldId::VoiceSttKey,
+        7 => FieldId::VoiceSttKey,
+        8 => FieldId::CustomModelUrl,
+        9 => FieldId::CustomModelAlias,
+        _ => FieldId::CustomModelKey,
     }
 }
 
@@ -93,6 +100,9 @@ fn field_index(id: FieldId) -> usize {
         FieldId::VoiceSttUrl => 5,
         FieldId::VoiceSttModel => 6,
         FieldId::VoiceSttKey => 7,
+        FieldId::CustomModelUrl => 8,
+        FieldId::CustomModelAlias => 9,
+        FieldId::CustomModelKey => 10,
     }
 }
 
@@ -125,12 +135,23 @@ impl App {
             self.key_saved(brain::VOICE_STT_KEY_ACCOUNT),
             !self.settings.voice_stt_model.trim().is_empty(),
         );
-        let recipients = disclosure::recipients_with_stt(
+        let custom_url_owned = if !self.settings.custom_model_url.trim().is_empty() {
+            Some(self.settings.custom_model_url.clone())
+        } else if brain::is_custom_provider(&self.settings.provider) {
+            disclosure::base_url("openai-compatible", &env, config.as_deref())
+        } else {
+            None
+        };
+        let custom_alias =
+            (!self.settings.custom_model_alias.trim().is_empty()).then_some(self.settings.custom_model_alias.as_str());
+        let recipients = disclosure::recipients_with_custom(
             &self.settings.provider,
             &self.settings.model,
             live_spec,
             self.key_saved("OPENAI_API_KEY"),
             ollama.as_deref(),
+            custom_url_owned.as_deref(),
+            custom_alias,
             voice_local,
             cloud_stt,
         );
@@ -145,9 +166,12 @@ impl App {
         self.model.recipients = recipients;
         self.model.provider_scripted = brain::provider(&self.settings.provider).scripted();
         let saved = self.saved_keys.clone();
-        self.model.offer = choice::offer(&self.settings.provider, self.chatgpt_sign_in.usable(), &|a| {
-            saved.contains(&a)
-        });
+        self.model.offer = choice::offer_with_custom(
+            &self.settings.provider,
+            self.chatgpt_sign_in.usable(),
+            self.settings.custom_model_ready(),
+            &|a| saved.contains(&a),
+        );
     }
 
     /// "I understand": the consent grows to name everyone who receives data now.
@@ -159,23 +183,36 @@ impl App {
     }
 
     /// A provider picked in Settings or on the first-run page: its default
-    /// model, and the brain the app started restarts with it.
+    /// model (or saved Custom model name), and the brain the app started restarts with it.
     pub(super) fn choose_provider(&mut self, name: &str) {
         let p = brain::provider(name);
         if p.name == self.settings.provider {
             return;
         }
         self.settings.provider = p.name.to_string();
-        self.settings.model = p.default_model.to_string();
+        self.settings.model = if brain::is_custom_provider(p.name) {
+            self.settings.custom_model_name.clone()
+        } else {
+            p.default_model.to_string()
+        };
         self.store.save_settings(&self.settings);
         for pg in self.pages.iter_mut() {
-            pg.setup.draft = Draft::default();
+            pg.setup.draft.clear();
             pg.setup.check = Phase::Idle;
+            pg.setup.custom_url_error = None;
+            pg.settings.custom_key_draft.clear();
+            pg.settings.custom_url_error = None;
         }
         self.brain_settings_changed();
     }
 
-    pub(super) fn commit_model(&mut self, text: &str) {
+    pub(super) fn commit_model(&mut self, i: usize, text: &str) {
+        if brain::is_custom_provider(&self.settings.provider) {
+            if self.apply_custom_model_name(i, text) {
+                self.brain_settings_changed();
+            }
+            return;
+        }
         let t = text.trim();
         let m = if t.is_empty() {
             brain::provider(&self.settings.provider).default_model.to_string()
@@ -209,7 +246,11 @@ impl App {
         self.refresh_keys();
         if let Some(name) = choice::provider_after_saving_key(&self.settings.provider, account) {
             self.settings.provider = name.to_string();
-            self.settings.model = brain::provider(name).default_model.to_string();
+            self.settings.model = if brain::is_custom_provider(name) {
+                self.settings.custom_model_name.clone()
+            } else {
+                brain::provider(name).default_model.to_string()
+            };
             self.store.save_settings(&self.settings);
         }
         self.brain_settings_changed();
@@ -268,6 +309,15 @@ impl App {
         }
         if !self.settings.voice_language.is_empty() {
             keys.push(("__lang".into(), self.settings.voice_language.clone()));
+        }
+        if brain::is_custom_provider(&self.settings.provider) {
+            let custom_url = self.settings.effective_custom_url();
+            if !custom_url.is_empty() {
+                keys.push(("__custom_url".into(), custom_url));
+            }
+            if self.settings.custom_allow_http {
+                keys.push(("__custom_http".into(), "1".into()));
+            }
         }
         brain::fingerprint(&brain::spec(&self.settings.provider, &self.settings.model), &keys)
     }
@@ -339,6 +389,20 @@ impl App {
             }
             if !has_voice_key {
                 cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT);
+            }
+        }
+        if brain::is_custom_provider(&self.settings.provider) {
+            let custom_url = self.settings.effective_custom_url();
+            if !custom_url.is_empty() {
+                cmd.env("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", &custom_url);
+            } else {
+                cmd.env_remove("FREEFALL_OPENAI_COMPATIBLE_BASE_URL");
+            }
+            if !self.key_saved(brain::CUSTOM_MODEL_KEY_ACCOUNT) {
+                cmd.env_remove(brain::CUSTOM_MODEL_KEY_ACCOUNT);
+            }
+            if self.settings.custom_allow_http && brain::is_remote_http_url(&custom_url) {
+                cmd.env("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "1");
             }
         }
         if let Some(dir) = python.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
@@ -489,19 +553,27 @@ impl App {
 
     pub(super) fn check_key(&mut self, i: usize, sender: Sender<KeyChecked>) {
         let provider = self.settings.provider.clone();
+        if brain::is_custom_provider(&provider) && self.flush_custom_model_fields(i) {
+            self.brain_settings_changed();
+        }
         let st = &mut self.pages[i].setup;
         if !st.draft.can_save() || st.check == Phase::Checking || brain::provider(&provider).key_account.is_none() {
             return;
         }
         st.check = Phase::Checking;
         let key = st.draft.value.trim().to_string();
+        let custom_base = (brain::is_custom_provider(&provider) && !self.settings.custom_model_url.trim().is_empty())
+            .then(|| self.settings.effective_custom_url());
+        let custom_allow_http = brain::is_custom_provider(&provider) && self.settings.custom_allow_http;
         let hwnd = self.popover.0 as isize;
         std::thread::spawn(move || {
             // Where the brain will send this key: a custom base URL (a gateway) when one is set.
             let config = system::brain_config_text();
             let env = |k: &str| std::env::var(k).ok();
-            let base = keycheck::vendor(&provider).and_then(|v| disclosure::base_url(v, &env, config.as_deref()));
-            let cleartext = std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
+            let base = custom_base
+                .or_else(|| keycheck::vendor(&provider).and_then(|v| disclosure::base_url(v, &env, config.as_deref())));
+            let cleartext =
+                custom_allow_http || std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
             let verdict = keycheck::check(&provider, &key, base.as_deref(), cleartext, net::status);
             let _ = sender.send((provider, key, verdict));
             // SAFETY: wakes the UI thread; the window outlives the check.
@@ -661,6 +733,171 @@ impl App {
         self.brain_settings_changed();
     }
 
+    // ---- Custom private model (Onboarding + Settings > Models) ----
+
+    fn apply_custom_model_url(&mut self, i: usize, text: &str) -> bool {
+        let allow_http = self.settings.custom_allow_http
+            || std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
+        match brain::validate_custom_model_url(text, allow_http) {
+            Ok(clean) => {
+                if let Some(pg) = self.pages.get_mut(i) {
+                    match pg.kind {
+                        PageKind::Onboarding => {
+                            pg.setup.custom_url_error = None;
+                            pg.setup.custom_url_draft = None;
+                        }
+                        _ => {
+                            pg.settings.custom_url_error = None;
+                            pg.settings.custom_url_draft = None;
+                        }
+                    }
+                }
+                if clean != self.settings.custom_model_url {
+                    self.settings.custom_model_url = clean;
+                    self.store.save_settings(&self.settings);
+                    return true;
+                }
+            }
+            Err(msg) => {
+                if let Some(pg) = self.pages.get_mut(i) {
+                    match pg.kind {
+                        PageKind::Onboarding => {
+                            pg.setup.custom_url_draft = Some(text.to_string());
+                            pg.setup.custom_url_error = Some(msg.to_string());
+                        }
+                        _ => {
+                            pg.settings.custom_url_draft = Some(text.to_string());
+                            pg.settings.custom_url_error = Some(msg.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn apply_custom_model_alias(&mut self, i: usize, text: &str) -> bool {
+        if let Some(pg) = self.pages.get_mut(i) {
+            match pg.kind {
+                PageKind::Onboarding => pg.setup.custom_alias_draft = None,
+                _ => pg.settings.custom_alias_draft = None,
+            }
+        }
+        let clean = brain::sanitize_custom_alias(text);
+        if clean != self.settings.custom_model_alias {
+            self.settings.custom_model_alias = clean;
+            self.store.save_settings(&self.settings);
+            return true;
+        }
+        false
+    }
+
+    fn apply_custom_model_name(&mut self, i: usize, text: &str) -> bool {
+        if let Some(pg) = self.pages.get_mut(i) {
+            match pg.kind {
+                PageKind::Onboarding => pg.setup.custom_model_draft = None,
+                _ => pg.settings.custom_model_draft = None,
+            }
+        }
+        let clean = brain::sanitize_custom_model_name(text);
+        let mut changed = false;
+        if clean != self.settings.custom_model_name {
+            self.settings.custom_model_name = clean.clone();
+            changed = true;
+        }
+        if brain::is_custom_provider(&self.settings.provider) && clean != self.settings.model {
+            self.settings.model = clean;
+            changed = true;
+        }
+        if changed {
+            self.store.save_settings(&self.settings);
+        }
+        changed
+    }
+
+    /// Commit any uncommitted Custom private model URL / Alias / Model fields from
+    /// Settings > Models or Onboarding Step 1 (including scroll drafts).
+    pub(super) fn flush_custom_model_fields(&mut self, i: usize) -> bool {
+        let Some(kind) = self.pages.get(i).map(|p| p.kind) else {
+            return false;
+        };
+        let mut changed = false;
+        let url = self.field_text(i, FieldId::CustomModelUrl).or_else(|| {
+            self.pages.get(i).and_then(|p| match kind {
+                PageKind::Onboarding => p.setup.custom_url_draft.clone(),
+                _ => p.settings.custom_url_draft.clone(),
+            })
+        });
+        if let Some(url) = url {
+            changed |= self.apply_custom_model_url(i, &url);
+        }
+        let alias = self.field_text(i, FieldId::CustomModelAlias).or_else(|| {
+            self.pages.get(i).and_then(|p| match kind {
+                PageKind::Onboarding => p.setup.custom_alias_draft.clone(),
+                _ => p.settings.custom_alias_draft.clone(),
+            })
+        });
+        if let Some(alias) = alias {
+            changed |= self.apply_custom_model_alias(i, &alias);
+        }
+        if brain::is_custom_provider(&self.settings.provider) {
+            let model = self.field_text(i, FieldId::Model).or_else(|| {
+                self.pages.get(i).and_then(|p| match kind {
+                    PageKind::Onboarding => p.setup.custom_model_draft.clone(),
+                    _ => p.settings.custom_model_draft.clone(),
+                })
+            });
+            if let Some(model) = model {
+                changed |= self.apply_custom_model_name(i, &model);
+            }
+        }
+        changed
+    }
+
+    pub(super) fn commit_custom_model_url(&mut self, i: usize, text: &str) {
+        if self.apply_custom_model_url(i, text) {
+            self.brain_settings_changed();
+        }
+    }
+
+    pub(super) fn commit_custom_model_alias(&mut self, i: usize, text: &str) {
+        if self.apply_custom_model_alias(i, text) {
+            self.refresh_disclosure();
+        }
+    }
+
+    pub(super) fn save_custom_model_key(&mut self, i: usize) {
+        if i >= self.pages.len() {
+            return;
+        }
+        let mut changed = self.flush_custom_model_fields(i);
+        if self.pages[i]
+            .settings
+            .custom_key_draft
+            .save(|v| keys::save(brain::CUSTOM_MODEL_KEY_ACCOUNT, v))
+        {
+            self.clear_field(i, FieldId::CustomModelKey);
+            self.refresh_keys();
+            changed = true;
+        }
+        if changed {
+            self.brain_settings_changed();
+        }
+    }
+
+    pub(super) fn remove_custom_model_key(&mut self, i: usize) {
+        let _ = keys::delete(brain::CUSTOM_MODEL_KEY_ACCOUNT);
+        if let Some(pg) = self.pages.get_mut(i) {
+            pg.settings.custom_key_draft.clear();
+            pg.setup.draft.clear();
+            pg.setup.check = Phase::Idle;
+        }
+        self.clear_field(i, FieldId::CustomModelKey);
+        self.clear_field(i, FieldId::Key);
+        self.refresh_keys();
+        self.brain_settings_changed();
+    }
+
     // ---- the first-run window ----
 
     pub(super) fn open_onboarding(&mut self, fresh: bool) {
@@ -729,10 +966,29 @@ impl App {
             Demo::Done { .. } if self.demo_instant => Some("instant"),
             _ => None,
         };
+        let custom_url = st
+            .custom_url_draft
+            .as_deref()
+            .unwrap_or(&self.settings.custom_model_url);
+        let custom_alias = st
+            .custom_alias_draft
+            .as_deref()
+            .unwrap_or(&self.settings.custom_model_alias);
+        let model_val = if brain::is_custom_provider(&self.settings.provider) {
+            st.custom_model_draft
+                .as_deref()
+                .unwrap_or(self.settings.effective_custom_model())
+        } else {
+            &self.settings.model
+        };
         let u = onboarding::Setup {
             flow: &st.flow,
             provider: &self.settings.provider,
-            model: &self.settings.model,
+            model: model_val,
+            custom_model_url: custom_url,
+            custom_model_alias: custom_alias,
+            custom_allow_http: self.settings.custom_allow_http,
+            custom_url_error: st.custom_url_error.as_deref(),
             key_saved: &key_saved,
             chatgpt_sign_in: self.chatgpt_sign_in,
             local_base_url: local_base.as_deref(),
@@ -800,6 +1056,21 @@ impl App {
     }
 
     pub(super) fn onboarding_click(&mut self, i: usize, hit: Hit) {
+        if brain::is_custom_provider(&self.settings.provider)
+            && matches!(
+                hit,
+                Hit::ModelCard(_)
+                    | Hit::Provider(_)
+                    | Hit::UseDemo
+                    | Hit::SaveUnchecked
+                    | Hit::Primary
+                    | Hit::Back
+                    | Hit::Skip
+            )
+            && self.flush_custom_model_fields(i)
+        {
+            self.brain_settings_changed();
+        }
         match hit {
             Hit::ModelCard(n) => match n {
                 0 => {
@@ -837,6 +1108,7 @@ impl App {
                 self.pages[i].setup.draft.begin_replacement();
                 self.pages[i].setup.check = Phase::Idle;
             }
+            Hit::RemoveCustomKey => self.remove_custom_model_key(i),
             Hit::CaptureScope(private) => {
                 self.settings.capture_mode = if private {
                     crate::ui::store::CaptureMode::App
@@ -949,7 +1221,11 @@ impl App {
             return;
         }
         let p = brain::provider(&self.settings.provider);
-        let has_key = p.key_account.is_none_or(|a| self.key_saved(a));
+        let has_key = if p.vendor == "openai-compatible" {
+            self.settings.custom_model_ready()
+        } else {
+            p.key_account.is_none_or(|a| self.key_saved(a))
+        };
         self.demo_instant = !has_key;
         self.demo = Demo::Running;
         let text = if has_key {
@@ -1023,12 +1299,19 @@ impl App {
     pub(super) fn models_click(&mut self, i: usize, hit: Hit) {
         match hit {
             Hit::PickProvider => {
+                let flushed = brain::is_custom_provider(&self.settings.provider) && self.flush_custom_model_fields(i);
                 let names: Vec<&str> = brain::PROVIDERS.iter().map(|p| p.name).collect();
                 let current = names.iter().position(|n| *n == self.settings.provider);
                 if let Some(n) = self.popup(i, hit, &names, current)
                     && let Some(&name) = names.get(n)
                 {
-                    self.choose_provider(name);
+                    if name != self.settings.provider {
+                        self.choose_provider(name);
+                    } else if flushed {
+                        self.brain_settings_changed();
+                    }
+                } else if flushed {
+                    self.brain_settings_changed();
                 }
             }
             Hit::PickKeyAccount => {
@@ -1038,11 +1321,26 @@ impl App {
                     && let Some(pg) = self.pages.get_mut(i)
                 {
                     pg.settings.key_account = n;
-                    pg.settings.draft = Draft::default();
+                    pg.settings.draft.clear();
                 }
             }
             Hit::SaveKey => self.save_settings_key(i),
             Hit::ReplaceKey => self.pages[i].settings.draft.begin_replacement(),
+            Hit::SaveCustomKey => self.save_custom_model_key(i),
+            Hit::ReplaceCustomKey => {
+                if let Some(pg) = self.pages.get_mut(i) {
+                    pg.settings.custom_key_draft.begin_replacement();
+                }
+                self.layout_page(i);
+                self.focus_field(i, FieldId::CustomModelKey);
+            }
+            Hit::CancelCustomKeyReplace => {
+                if let Some(pg) = self.pages.get_mut(i) {
+                    pg.settings.custom_key_draft.clear();
+                }
+                self.clear_field(i, FieldId::CustomModelKey);
+            }
+            Hit::RemoveCustomKey => self.remove_custom_model_key(i),
             Hit::Input(id) => self.focus_field(i, id),
             _ => {}
         }
@@ -1097,7 +1395,7 @@ impl App {
                 k += 1;
             } else {
                 let mut f = self.pages[i].fields.remove(k);
-                if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey) {
+                if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey | FieldId::CustomModelKey) {
                     zero_string(&mut f.pushed);
                 }
                 // SAFETY: our own child window and font.
@@ -1228,7 +1526,7 @@ impl App {
             unsafe {
                 let _ = SetWindowTextW(f.hwnd, w!(""));
             }
-            if matches!(id, FieldId::Key | FieldId::VoiceSttKey) {
+            if matches!(id, FieldId::Key | FieldId::VoiceSttKey | FieldId::CustomModelKey) {
                 zero_string(&mut f.pushed);
             } else {
                 f.pushed.clear();
@@ -1250,9 +1548,14 @@ impl App {
         let text = self.field_text(i, id).unwrap_or_default();
         match id {
             FieldId::Key => {
+                if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::Key) {
+                    zero_string(&mut f.pushed);
+                    f.pushed = text.clone();
+                }
                 let pg = &mut self.pages[i];
                 match pg.kind {
                     PageKind::Onboarding => {
+                        zero_string(&mut pg.setup.draft.value);
                         pg.setup.draft.value = text;
                         pg.setup.draft.save_failed = false;
                         if pg.setup.check != Phase::Checking {
@@ -1260,6 +1563,7 @@ impl App {
                         }
                     }
                     _ => {
+                        zero_string(&mut pg.settings.draft.value);
                         pg.settings.draft.value = text;
                         pg.settings.draft.save_failed = false;
                     }
@@ -1306,6 +1610,74 @@ impl App {
                 let pg = &mut self.pages[i];
                 pg.settings.voice_stt_model_draft = (text != self.settings.voice_stt_model).then_some(text);
             }
+            FieldId::CustomModelUrl => {
+                if let Some(f) = self.pages[i]
+                    .fields
+                    .iter_mut()
+                    .find(|f| f.id == FieldId::CustomModelUrl)
+                {
+                    f.pushed = text.clone();
+                }
+                let pg = &mut self.pages[i];
+                let draft = (text != self.settings.custom_model_url).then_some(text);
+                let cleared_err = match pg.kind {
+                    PageKind::Onboarding => {
+                        pg.setup.custom_url_draft = draft;
+                        pg.setup.custom_url_error.take().is_some()
+                    }
+                    _ => {
+                        pg.settings.custom_url_draft = draft;
+                        pg.settings.custom_url_error.take().is_some()
+                    }
+                };
+                if cleared_err {
+                    self.layout_page(i);
+                }
+            }
+            FieldId::CustomModelAlias => {
+                if let Some(f) = self.pages[i]
+                    .fields
+                    .iter_mut()
+                    .find(|f| f.id == FieldId::CustomModelAlias)
+                {
+                    f.pushed = text.clone();
+                }
+                let pg = &mut self.pages[i];
+                let draft = (text != self.settings.custom_model_alias).then_some(text);
+                match pg.kind {
+                    PageKind::Onboarding => pg.setup.custom_alias_draft = draft,
+                    _ => pg.settings.custom_alias_draft = draft,
+                }
+            }
+            FieldId::Model if brain::is_custom_provider(&self.settings.provider) => {
+                if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::Model) {
+                    f.pushed = text.clone();
+                }
+                let pg = &mut self.pages[i];
+                let draft = (text != self.settings.effective_custom_model()).then_some(text);
+                match pg.kind {
+                    PageKind::Onboarding => pg.setup.custom_model_draft = draft,
+                    _ => pg.settings.custom_model_draft = draft,
+                }
+            }
+            FieldId::CustomModelKey => {
+                if let Some(f) = self.pages[i]
+                    .fields
+                    .iter_mut()
+                    .find(|f| f.id == FieldId::CustomModelKey)
+                {
+                    zero_string(&mut f.pushed);
+                    f.pushed = text.clone();
+                }
+                let was_ready = self.pages[i].settings.custom_key_draft.can_save();
+                let had_fail = self.pages[i].settings.custom_key_draft.save_failed;
+                zero_string(&mut self.pages[i].settings.custom_key_draft.value);
+                self.pages[i].settings.custom_key_draft.value = text;
+                self.pages[i].settings.custom_key_draft.save_failed = false;
+                if self.pages[i].settings.custom_key_draft.can_save() != was_ready || had_fail {
+                    self.layout_page(i);
+                }
+            }
             _ => {}
         }
     }
@@ -1314,11 +1686,14 @@ impl App {
     pub(super) fn field_done(&mut self, i: usize, id: FieldId, enter: bool) {
         let text = self.field_text(i, id).unwrap_or_default();
         match id {
-            FieldId::Model => self.commit_model(&text),
+            FieldId::Model => self.commit_model(i, &text),
             FieldId::BrainUrl => self.commit_brain_url(&text),
             FieldId::VoiceSttUrl => self.commit_voice_stt_url(i, &text),
             FieldId::VoiceSttModel => self.commit_voice_stt_model(i, &text),
             FieldId::VoiceSttKey if enter => self.save_voice_stt_key(i),
+            FieldId::CustomModelUrl => self.commit_custom_model_url(i, &text),
+            FieldId::CustomModelAlias => self.commit_custom_model_alias(i, &text),
+            FieldId::CustomModelKey if enter => self.save_custom_model_key(i),
             FieldId::Key if enter => match self.pages[i].kind {
                 PageKind::Onboarding => {
                     let tx = self.checks_tx.clone();
@@ -1327,7 +1702,11 @@ impl App {
                 _ => self.save_settings_key(i),
             },
             FieldId::AppNote if enter => self.add_app_note(i),
-            FieldId::Key | FieldId::AppNote | FieldId::HistorySearch | FieldId::VoiceSttKey => {}
+            FieldId::Key
+            | FieldId::AppNote
+            | FieldId::HistorySearch
+            | FieldId::VoiceSttKey
+            | FieldId::CustomModelKey => {}
         }
         self.relayout_pages();
         self.relayout();
@@ -1381,7 +1760,7 @@ impl App {
 
     pub(super) fn destroy_fields(&mut self, i: usize) {
         for mut f in self.pages[i].fields.drain(..) {
-            if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey) {
+            if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey | FieldId::CustomModelKey) {
                 zero_string(&mut f.pushed);
             }
             // SAFETY: remove our subclass before the parent destroys the child, then free our font.
@@ -1504,6 +1883,37 @@ impl App {
                 }
             }
             Setting::UpdateDaily => self.settings.update_daily = !self.settings.update_daily,
+            Setting::CustomAllowHttp => {
+                self.settings.custom_allow_http = !self.settings.custom_allow_http;
+                if self.settings.custom_allow_http {
+                    for idx in 0..self.pages.len() {
+                        if matches!(self.pages[idx].kind, PageKind::Settings | PageKind::Onboarding) {
+                            let _ = self.flush_custom_model_fields(idx);
+                        }
+                    }
+                } else {
+                    let env_cleartext = std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
+                    if !env_cleartext && brain::is_remote_http_url(&self.settings.custom_model_url) {
+                        let prev = std::mem::take(&mut self.settings.custom_model_url);
+                        for pg in self.pages.iter_mut() {
+                            match pg.kind {
+                                PageKind::Onboarding => {
+                                    pg.setup.custom_url_draft = Some(prev.clone());
+                                    pg.setup.custom_url_error = Some(brain::CUSTOM_URL_TLS_RULE.to_string());
+                                }
+                                PageKind::Settings => {
+                                    pg.settings.custom_url_draft = Some(prev.clone());
+                                    pg.settings.custom_url_error = Some(brain::CUSTOM_URL_TLS_RULE.to_string());
+                                }
+                                PageKind::History => {}
+                            }
+                        }
+                    }
+                }
+                self.store.save_settings(&self.settings);
+                self.brain_settings_changed();
+                return;
+            }
         }
         self.store.save_settings(&self.settings);
     }

@@ -52,6 +52,12 @@ pub struct View {
     pub voice_stt_model_draft: Option<String>,
     pub voice_key_draft: Draft,
     pub voice_stt_url_error: Option<String>,
+    /// Settings > Models > Custom private model: uncommitted drafts & inline URL note.
+    pub custom_url_draft: Option<String>,
+    pub custom_alias_draft: Option<String>,
+    pub custom_model_draft: Option<String>,
+    pub custom_key_draft: Draft,
+    pub custom_url_error: Option<String>,
 }
 
 fn tab_icon(p: &Palette, i: usize) -> (Glyph, Rgba) {
@@ -891,26 +897,63 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     Some("When nothing answers at a local brain URL, Freefall starts one with your model and keys."),
                     Trailing::Switch(settings.start_brain, Some(Setting::StartBrain)),
                 );
-                f.row(
-                    "Provider and model",
-                    None,
-                    Trailing::Controls(vec![
-                        Ctl::Popup {
-                            text: brain::provider(&settings.provider).name,
-                            w: 124.0,
-                            mono: false,
-                            hit: Hit::PickProvider,
-                        },
-                        Ctl::Field {
-                            id: FieldId::Model,
-                            w: 148.0,
-                            secret: false,
-                            mono: true,
-                            placeholder: brain::provider(&settings.provider).default_model,
-                            value: &settings.model,
-                        },
-                    ]),
-                );
+                let is_custom = brain::is_custom_provider(&settings.provider);
+                if is_custom {
+                    let raw_label = if !settings.custom_model_alias.trim().is_empty() {
+                        settings.custom_model_alias.trim()
+                    } else if !settings.effective_custom_model().is_empty() {
+                        settings.effective_custom_model()
+                    } else {
+                        "Not configured"
+                    };
+                    let short_label: String = if raw_label.chars().count() > 24 {
+                        format!("{}\u{2026}", raw_label.chars().take(23).collect::<String>())
+                    } else {
+                        raw_label.to_string()
+                    };
+                    let (st_text, st_dot) = if settings.custom_model_ready() {
+                        (short_label.as_str(), p.landed)
+                    } else {
+                        ("Not configured", p.hold)
+                    };
+                    f.row(
+                        "Provider and model",
+                        None,
+                        Trailing::Controls(vec![
+                            Ctl::Status {
+                                text: st_text,
+                                dot: st_dot,
+                            },
+                            Ctl::Popup {
+                                text: brain::provider(&settings.provider).name,
+                                w: 140.0,
+                                mono: false,
+                                hit: Hit::PickProvider,
+                            },
+                        ]),
+                    );
+                } else {
+                    f.row(
+                        "Provider and model",
+                        None,
+                        Trailing::Controls(vec![
+                            Ctl::Popup {
+                                text: brain::provider(&settings.provider).name,
+                                w: 124.0,
+                                mono: false,
+                                hit: Hit::PickProvider,
+                            },
+                            Ctl::Field {
+                                id: FieldId::Model,
+                                w: 148.0,
+                                secret: false,
+                                mono: true,
+                                placeholder: brain::provider(&settings.provider).default_model,
+                                value: &settings.model,
+                            },
+                        ]),
+                    );
+                }
                 if settings.provider == brain::CHATGPT_PROVIDER {
                     let chat_note = facts.chatgpt.summary();
                     f.row(
@@ -920,6 +963,112 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     );
                 }
             });
+            if brain::is_custom_provider(&settings.provider) {
+                let url_val = v.custom_url_draft.as_deref().unwrap_or(&settings.custom_model_url);
+                let alias_val = v.custom_alias_draft.as_deref().unwrap_or(&settings.custom_model_alias);
+                let model_val = v
+                    .custom_model_draft
+                    .as_deref()
+                    .unwrap_or(settings.effective_custom_model());
+                let custom_key_saved = (facts.key_saved)(brain::CUSTOM_MODEL_KEY_ACCOUNT);
+                section!("Custom private model", {
+                    f.row(
+                        "API URL",
+                        Some("OpenAI-compatible base URL (/v1 is added automatically when omitted)."),
+                        Trailing::Controls(vec![Ctl::Field {
+                            id: FieldId::CustomModelUrl,
+                            w: 270.0,
+                            secret: false,
+                            mono: true,
+                            placeholder: "https://api.example.com/v1",
+                            value: url_val,
+                        }]),
+                    );
+                    f.row(
+                        "Model alias",
+                        Some("Display name shown in Freefall (optional)."),
+                        Trailing::Controls(vec![Ctl::Field {
+                            id: FieldId::CustomModelAlias,
+                            w: 270.0,
+                            secret: false,
+                            mono: false,
+                            placeholder: "My private model",
+                            value: alias_val,
+                        }]),
+                    );
+                    f.row(
+                        "Model name",
+                        Some("Exact model ID sent to the API."),
+                        Trailing::Controls(vec![Ctl::Field {
+                            id: FieldId::Model,
+                            w: 270.0,
+                            secret: false,
+                            mono: true,
+                            placeholder: "Model ID (required)",
+                            value: model_val,
+                        }]),
+                    );
+                    f.row(
+                        "Allow HTTP (unencrypted)",
+                        Some("Allow http:// for private or LAN servers. Leave off to require https://."),
+                        Trailing::Switch(settings.custom_allow_http, Some(Setting::CustomAllowHttp)),
+                    );
+                    if custom_key_saved && !v.custom_key_draft.replacing {
+                        f.row(
+                            "Password / API key",
+                            Some("Saved in Credential Manager"),
+                            Trailing::Controls(vec![
+                                Ctl::Button {
+                                    text: "Replace",
+                                    hit: Hit::ReplaceCustomKey,
+                                    enabled: true,
+                                },
+                                Ctl::Button {
+                                    text: "Remove",
+                                    hit: Hit::RemoveCustomKey,
+                                    enabled: true,
+                                },
+                            ]),
+                        );
+                    } else {
+                        let mut key_ctls = vec![
+                            Ctl::Field {
+                                id: FieldId::CustomModelKey,
+                                w: if custom_key_saved { 142.0 } else { 204.0 },
+                                secret: true,
+                                mono: false,
+                                placeholder: "Paste API key or password",
+                                value: &v.custom_key_draft.value,
+                            },
+                            Ctl::Button {
+                                text: "Save",
+                                hit: Hit::SaveCustomKey,
+                                enabled: v.custom_key_draft.can_save(),
+                            },
+                        ];
+                        if custom_key_saved {
+                            key_ctls.push(Ctl::Button {
+                                text: "Cancel",
+                                hit: Hit::CancelCustomKeyReplace,
+                                enabled: true,
+                            });
+                        }
+                        f.row(
+                            "Password / API key",
+                            Some("Optional for keyless servers. Saved in Windows Credential Manager."),
+                            Trailing::Controls(key_ctls),
+                        );
+                    }
+                    if v.custom_key_draft.save_failed {
+                        f.row("Could not save to Credential Manager. Try again.", None, Trailing::None);
+                    }
+                });
+                if let Some(err) = v.custom_url_error.as_deref() {
+                    f.y -= 8.0;
+                    f.error_note(err);
+                    f.y += 12.0;
+                }
+            }
             if let Some(note) = facts.brain_note {
                 f.y -= 8.0;
                 f.note(note);
@@ -1489,5 +1638,73 @@ mod tests {
         };
         let s5 = layout(&Settings::default(), &m, &facts(), &v_err, &Palette::light(), &Estimate);
         assert!(s5.hits.iter().any(|(_, h)| *h == Hit::ResetVoiceStt));
+    }
+
+    #[test]
+    fn models_tab_exposes_custom_private_model_section() {
+        let m = Model::new("Ctrl+Space", true, Vec::new());
+        let v = View {
+            tab: 2,
+            scroll: 180.0,
+            ..View::default()
+        };
+        let settings = Settings {
+            provider: brain::CUSTOM_PROVIDER.into(),
+            model: "private-qwen-27b".into(),
+            custom_model_url: "http://10.0.0.5:8080".into(),
+            custom_model_alias: "Lab Qwen".into(),
+            custom_model_name: "private-qwen-27b".into(),
+            custom_allow_http: true,
+            ..Settings::default()
+        };
+        let s = layout(&settings, &m, &facts(), &v, &Palette::light(), &Estimate);
+        let t = s.texts();
+        assert!(t.contains(&"Custom private model"));
+        assert!(t.contains(&"API URL"));
+        assert!(t.contains(&"Model alias"));
+        assert!(t.contains(&"Model name"));
+        assert!(t.contains(&"Allow HTTP (unencrypted)"));
+        assert!(t.contains(&"Password / API key"));
+        assert!(
+            s.inputs
+                .iter()
+                .any(|i| i.id == FieldId::CustomModelUrl && i.value == "http://10.0.0.5:8080")
+        );
+        assert!(
+            s.inputs
+                .iter()
+                .any(|i| i.id == FieldId::CustomModelAlias && i.value == "Lab Qwen")
+        );
+        assert!(
+            s.inputs
+                .iter()
+                .any(|i| i.id == FieldId::Model && i.value == "private-qwen-27b")
+        );
+        assert!(s.inputs.iter().any(|i| i.id == FieldId::CustomModelKey && i.secret));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::CustomAllowHttp)));
+
+        // When key is saved, Replace and Remove buttons appear instead of CustomModelKey.
+        let mut f_saved = facts();
+        f_saved.key_saved = &|a| a == brain::CUSTOM_MODEL_KEY_ACCOUNT;
+        let s2 = layout(&settings, &m, &f_saved, &v, &Palette::light(), &Estimate);
+        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::ReplaceCustomKey));
+        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::RemoveCustomKey));
+        assert!(s2.inputs.iter().all(|i| i.id != FieldId::CustomModelKey));
+
+        // Replacing preserves drafts & shows Cancel + Save + inline error.
+        let mut v_rep = v.clone();
+        v_rep.custom_key_draft.begin_replacement();
+        v_rep.custom_key_draft.value = "sk-custom-test".into();
+        v_rep.custom_url_draft = Some("http://10.0.0.5:8080".into());
+        v_rep.custom_url_error = Some(brain::CUSTOM_URL_TLS_RULE.into());
+        let s3 = layout(&settings, &m, &f_saved, &v_rep, &Palette::light(), &Estimate);
+        assert!(s3.hits.iter().any(|(_, h)| *h == Hit::CancelCustomKeyReplace));
+        assert!(s3.hits.iter().any(|(_, h)| *h == Hit::SaveCustomKey));
+        assert!(
+            s3.inputs
+                .iter()
+                .any(|i| i.id == FieldId::CustomModelKey && i.secret && i.value == "sk-custom-test")
+        );
+        assert!(s3.texts().contains(&brain::CUSTOM_URL_TLS_RULE));
     }
 }

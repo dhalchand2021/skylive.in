@@ -240,7 +240,7 @@ pub enum ModelKind {
 }
 
 /// Providers under the "Other providers" card.
-pub const OTHER_PROVIDERS: [&str; 4] = ["OpenRouter", "Anthropic", "Gemini", "DeepSeek"];
+pub const OTHER_PROVIDERS: [&str; 5] = ["OpenRouter", "Anthropic", "Gemini", "DeepSeek", brain::CUSTOM_PROVIDER];
 
 pub fn model_kind(provider: &str) -> ModelKind {
     if provider.eq_ignore_ascii_case(brain::CHATGPT_PROVIDER) {
@@ -376,6 +376,10 @@ pub struct Setup<'a> {
     pub flow: &'a Flow,
     pub provider: &'a str,
     pub model: &'a str,
+    pub custom_model_url: &'a str,
+    pub custom_model_alias: &'a str,
+    pub custom_allow_http: bool,
+    pub custom_url_error: Option<&'a str>,
     pub key_saved: &'a dyn Fn(&str) -> bool,
     pub chatgpt_sign_in: ChatGptSignIn,
     pub local_base_url: Option<&'a str>,
@@ -421,6 +425,9 @@ impl Setup<'_> {
         if p.vendor == "chatgpt" {
             return self.chatgpt_sign_in.usable();
         }
+        if p.vendor == "openai-compatible" {
+            return !self.custom_model_url.trim().is_empty() && !self.model.trim().is_empty();
+        }
         p.key_account.is_none_or(|a| (self.key_saved)(a))
     }
 
@@ -430,13 +437,24 @@ impl Setup<'_> {
         } else {
             brain::provider(provider).default_model
         };
-        let r = disclosure::recipients(
+        let (custom_url, custom_alias) = if brain::is_custom_provider(provider) {
+            (
+                (!self.custom_model_url.trim().is_empty()).then_some(self.custom_model_url),
+                (!self.custom_model_alias.trim().is_empty()).then_some(self.custom_model_alias),
+            )
+        } else {
+            (None, None)
+        };
+        let r = disclosure::recipients_with_custom(
             provider,
             model,
             None,
             (self.key_saved)("OPENAI_API_KEY"),
             self.local_base_url,
+            custom_url,
+            custom_alias,
             self.voice_local,
+            None,
         );
         disclosure::data_line(&r)
     }
@@ -934,7 +952,7 @@ pub fn layout(u: &Setup, o: Ob, ms: &dyn Measure) -> (Scene, f32) {
     });
     pen.s.push(Op::Clip(Some(band)));
     match u.flow.step {
-        Step::Model => model_art(&mut pen, band, u.provider),
+        Step::Model => model_art(&mut pen, band, u.provider, u.custom_model_alias),
         Step::Share => {
             let private = (u.capture_mode == CaptureMode::App).then(|| {
                 if u.private_app.trim().is_empty() {
@@ -1179,18 +1197,15 @@ fn model_page(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
     );
 
     let y2 = y + r1_h + gap;
+    let other_desc = "OpenRouter, Anthropic, Gemini, DeepSeek or a custom private model.";
     let r2_h = pen
-        .choice_card_height(
-            cw,
-            "OpenRouter, Anthropic, Gemini or DeepSeek, with your key.",
-            Some(&other_foot),
-        )
+        .choice_card_height(cw, other_desc, Some(&other_foot))
         .max(pen.choice_card_height(cw, "Ollama on this PC. No key, no cloud.", Some(&local_foot)));
     pen.choice_card(
         Rect::new(x, y2, cw, r2_h),
         Glyph::Grid,
         "Other providers",
-        "OpenRouter, Anthropic, Gemini or DeepSeek, with your key.",
+        other_desc,
         Some(&other_foot),
         kind == ModelKind::Other,
         true,
@@ -1243,7 +1258,11 @@ fn model_page(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
                 .map(|(i, p)| (*p, p.eq_ignore_ascii_case(u.provider), Hit::Provider(i)))
                 .collect();
             cy = pen.segments(x, cy, &opts) + 10.0;
-            cy = key_row(pen, u, x, cy, w) + 10.0;
+            if brain::is_custom_provider(u.provider) {
+                cy = custom_model_block(pen, u, x, cy, w) + 10.0;
+            } else {
+                cy = key_row(pen, u, x, cy, w) + 10.0;
+            }
         }
         ModelKind::Local => {
             cy = pen.para(
@@ -1269,8 +1288,9 @@ fn model_page(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
         }
     }
 
-    // Bottom row: Model field on the left (for non-Demo, non-ChatGPT), Demo link on the right.
-    let show_model = matches!(kind, ModelKind::OpenAi | ModelKind::Other | ModelKind::Local);
+    // Bottom row: Model field on the left (for non-Demo, non-ChatGPT, non-Custom), Demo link on the right.
+    let show_model = matches!(kind, ModelKind::OpenAi | ModelKind::Local)
+        || (kind == ModelKind::Other && !brain::is_custom_provider(u.provider));
     if show_model {
         pen.s.text(
             Rect::new(x, cy, 60.0, 28.0),
@@ -1297,12 +1317,91 @@ fn model_page(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
     cy + 30.0
 }
 
+fn custom_model_block(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
+    let o = pen.o;
+    let mut y = y;
+    pen.s.text(
+        Rect::new(x, y, w, 16.0),
+        "API URL",
+        CALLOUT_SEMI,
+        o.ink2,
+        Align::Leading,
+    );
+    y += 18.0;
+    pen.field(
+        Rect::new(x, y, w, 28.0),
+        FieldId::CustomModelUrl,
+        false,
+        true,
+        "https://api.example.com/v1",
+        u.custom_model_url,
+    );
+    y += 34.0;
+    if let Some(err) = u.custom_url_error {
+        pen.s.glyph(Glyph::Warning, x + 6.5, y + 8.0, 12.0, o.accent_text);
+        y = pen.para(x + 20.0, y, w - 20.0, err, CALLOUT, o.accent_text) + 8.0;
+    }
+    let col_gap = 12.0;
+    let col_w = (w - col_gap) / 2.0;
+    pen.s.text(
+        Rect::new(x, y, col_w, 16.0),
+        "Model alias",
+        CALLOUT_SEMI,
+        o.ink2,
+        Align::Leading,
+    );
+    pen.s.text(
+        Rect::new(x + col_w + col_gap, y, col_w, 16.0),
+        "Model name",
+        CALLOUT_SEMI,
+        o.ink2,
+        Align::Leading,
+    );
+    y += 18.0;
+    pen.field(
+        Rect::new(x, y, col_w, 28.0),
+        FieldId::CustomModelAlias,
+        false,
+        false,
+        "Display name (optional)",
+        u.custom_model_alias,
+    );
+    pen.field(
+        Rect::new(x + col_w + col_gap, y, col_w, 28.0),
+        FieldId::Model,
+        false,
+        true,
+        "Model ID (required)",
+        u.model,
+    );
+    y += 38.0;
+    y = pen.switch(
+        x,
+        y,
+        w,
+        "Allow HTTP (unencrypted)",
+        Some("For private or LAN servers without HTTPS."),
+        u.custom_allow_http,
+        Setting::CustomAllowHttp,
+    ) + 12.0;
+    pen.s.text(
+        Rect::new(x, y, w, 16.0),
+        "Password / API key",
+        CALLOUT_SEMI,
+        o.ink2,
+        Align::Leading,
+    );
+    y += 18.0;
+    key_row(pen, u, x, y, w)
+}
+
 fn key_row(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
     let o = pen.o;
     let chosen = u.chosen();
     let Some(account) = chosen.key_account else {
         return y;
     };
+    let is_custom = chosen.vendor == "openai-compatible";
     let mut y = y;
     let has_key = (u.key_saved)(account);
     if has_key && !u.draft.replacing {
@@ -1312,20 +1411,21 @@ fn key_row(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
             "Key saved in Credential Manager"
         };
         let tag = pen.status_tag(x, y + 15.0, true, text);
-        pen.text_button(tag.right() + 6.0, y + 15.0, "Replace", true, Hit::ReplaceKey, true);
+        let rep = pen.text_button(tag.right() + 6.0, y + 15.0, "Replace", true, Hit::ReplaceKey, true);
+        if is_custom {
+            pen.text_button(rep.right() + 8.0, y + 15.0, "Remove", false, Hit::RemoveCustomKey, true);
+        }
     } else {
         let checking = u.check == Phase::Checking;
         let title = if checking { "Checking" } else { "Save key" };
         let bw = pen.width(title, BODY_SEMI) + 32.0;
         let field = Rect::new(x, y + 1.0, w - bw - 10.0, 28.0);
-        pen.field(
-            field,
-            FieldId::Key,
-            true,
-            false,
-            &format!("Paste your {} key", chosen.name),
-            "",
-        );
+        let placeholder = if is_custom {
+            "Paste API key or password (optional)".to_string()
+        } else {
+            format!("Paste your {} key", chosen.name)
+        };
+        pen.field(field, FieldId::Key, true, false, &placeholder, &u.draft.value);
         pen.secondary(
             field.right() + 10.0,
             y + 15.0,
@@ -1382,20 +1482,18 @@ fn key_row(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
         );
     }
     y += 6.0;
-    pen.para(
-        x,
-        y,
-        w,
-        &format!(
+    let hint = if is_custom {
+        "Optional for keyless servers. Kept as OPENAI_COMPATIBLE_API_KEY in Windows Credential Manager.".to_string()
+    } else {
+        format!(
             "Get one at {}. Kept as {account} in Windows Credential Manager.",
             chosen.key_hint
-        ),
-        CALLOUT,
-        o.ink2,
-    )
+        )
+    };
+    pen.para(x, y, w, &hint, CALLOUT, o.ink2)
 }
 
-fn model_art(pen: &mut Pen, band: Rect, selected: &str) {
+fn model_art(pen: &mut Pen, band: Rect, selected: &str, custom_alias: &str) {
     let cx = band.mid_x();
     let cy = band.mid_y();
     let is = |name: &str| selected.eq_ignore_ascii_case(name);
@@ -1418,7 +1516,13 @@ fn model_art(pen: &mut Pen, band: Rect, selected: &str) {
     sky_chip_centered(pen, cx - 95.0, cy + 22.0, "OpenAI", Some(Glyph::Key), is("OpenAI"));
     sky_chip_centered(pen, cx + 118.0, cy - 26.0, "OpenRouter", None, is("OpenRouter"));
     sky_chip_centered(pen, cx + 235.0, cy + 10.0, "Anthropic", None, is("Anthropic"));
-    sky_chip_centered(pen, cx + 112.0, cy + 30.0, "Gemini", None, is("Gemini"));
+    let custom_on = is(brain::CUSTOM_PROVIDER);
+    let last_label = if custom_on {
+        brain::provider_display_name(selected, custom_alias)
+    } else {
+        "Gemini"
+    };
+    sky_chip_centered(pen, cx + 112.0, cy + 30.0, last_label, None, is("Gemini") || custom_on);
     let size = 56.0;
     pen.s.push(Op::Drop {
         x: cx - size * (16.0 / 28.0),
@@ -2355,6 +2459,10 @@ mod tests {
             flow,
             provider,
             model: brain::provider(provider).default_model,
+            custom_model_url: "",
+            custom_model_alias: "",
+            custom_allow_http: false,
+            custom_url_error: None,
             key_saved: saved,
             chatgpt_sign_in: ChatGptSignIn::Missing,
             local_base_url: None,
@@ -2472,5 +2580,53 @@ mod tests {
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::ShowMe));
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::OpenAtSignIn)));
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::Memory)));
+    }
+
+    #[test]
+    fn custom_private_model_onboarding_fields_and_disclosure() {
+        let draft = Draft::default();
+        let demo = Demo::Idle;
+        let none = |_: &str| false;
+        let f1 = Flow::walked(Step::Model);
+        let mut u = setup(&f1, brain::CUSTOM_PROVIDER, &draft, &demo, &none);
+        u.model = "private-qwen-27b";
+        u.custom_model_url = "http://10.0.0.5:8080";
+        u.custom_model_alias = "Lab Qwen";
+        u.custom_allow_http = true;
+        u.height = 1000.0;
+        assert!(u.real_demo(), "URL + model ready without requiring a key");
+        let (s, _) = layout(&u, Ob::new(Appearance::Light), &Estimate);
+        let t = s.texts();
+        assert!(t.contains(&"Custom"));
+        assert!(t.contains(&"API URL"));
+        assert!(t.contains(&"Model alias"));
+        assert!(t.contains(&"Model name"));
+        assert!(t.contains(&"Allow HTTP (unencrypted)"));
+        assert!(t.contains(&"Password / API key"));
+        assert!(t.contains(&"Data goes to Lab Qwen (10.0.0.5)"));
+        assert!(
+            s.inputs
+                .iter()
+                .any(|i| i.id == FieldId::CustomModelUrl && i.value == "http://10.0.0.5:8080")
+        );
+        assert!(
+            s.inputs
+                .iter()
+                .any(|i| i.id == FieldId::CustomModelAlias && i.value == "Lab Qwen")
+        );
+        assert!(
+            s.inputs
+                .iter()
+                .any(|i| i.id == FieldId::Model && i.value == "private-qwen-27b")
+        );
+        assert!(s.inputs.iter().any(|i| i.id == FieldId::Key && i.secret));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::CustomAllowHttp)));
+
+        // When Custom key is saved, Remove button is offered alongside Replace.
+        let saved = |a: &str| a == brain::CUSTOM_MODEL_KEY_ACCOUNT;
+        u.key_saved = &saved;
+        let (s2, _) = layout(&u, Ob::new(Appearance::Light), &Estimate);
+        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::ReplaceKey));
+        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::RemoveCustomKey));
     }
 }
