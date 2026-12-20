@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -240,6 +240,9 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>,
     let token = owner::random_hex()?;
     let mut cmd = Command::new(&python);
     cmd.args(args);
+    // A Start menu launch has no console. Python still writes and flushes
+    // startup messages, so give the hidden brain valid standard handles.
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     cmd.env(owner::TOKEN_ENV, &token);
     cmd.env("FREEFALL_STT", "windows-speech:auto");
     if let Some(env) = app::key_env(&settings.model)
