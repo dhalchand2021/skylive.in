@@ -121,6 +121,42 @@ def test_headings_inside_code_blocks_are_text():
     assert pr_body.missing(body) == []
 
 
+WHAT = "## What and why\nA real reason for this change.\n"
+
+
+def test_a_shorter_fence_inside_a_longer_block_does_not_close_it():
+    body = WHAT + "Example:\n````md\n```\n## How it was tested\nRan the full suite on macOS.\n```\n````\n"
+    assert pr_body.missing(body) == [pr_body.TESTED]
+
+
+def test_the_longer_block_closes_and_the_next_heading_counts():
+    body = WHAT + "````md\n```\n## Not a heading\n```\n````\n## How it was tested\nRan the full suite on macOS.\n"
+    assert pr_body.missing(body) == []
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "~~~",  # the other character
+        "```sh",  # a closing fence has nothing after it
+        "  ```  x",
+    ],
+)
+def test_lines_that_dont_close_the_block(inner):
+    body = WHAT + f"```\n{inner}\n## How it was tested\nRan the full suite on macOS.\n```\n"
+    assert pr_body.missing(body) == [pr_body.TESTED]
+
+
+def test_a_backtick_line_with_backticks_after_it_is_not_a_fence():
+    body = WHAT + "```not` a fence\n## How it was tested\nRan the full suite on macOS.\n"
+    assert pr_body.missing(body) == []
+
+
+def test_a_tilde_fence_closes_with_a_longer_tilde_run():
+    body = WHAT + "~~~\n## Not a heading\n~~~~~\n## How it was tested\nRan the full suite on macOS.\n"
+    assert pr_body.missing(body) == []
+
+
 @pytest.mark.parametrize(
     ("draft", "login", "is_bot", "association", "exempt"),
     [

@@ -61,7 +61,10 @@ WHAT_WORDS = re.compile(
     re.I,
 )
 HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
-FENCE = re.compile(r"^ {0,3}(```|~~~)")
+# A code block opens with 3+ backticks or tildes and closes with a run of the same
+# character at least as long and nothing after it (CommonMark), so a ``` line
+# inside a ```` block is text.
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 COMMENT = re.compile(r"<!--.*?(-->|\Z)", re.S)
 
 
@@ -79,11 +82,15 @@ def parts(body: str | None) -> dict[str, str]:
     found: dict[str, list[str]] = {p: [] for p in PARTS}
     current: str | None = WHAT  # text before the first heading says what and why
     level = 6  # ... and any heading ends it
-    in_fence = False
+    fence = ""  # the run that opened the code block we are in
     for line in text.split("\n"):
-        if FENCE.match(line):
-            in_fence = not in_fence
-        heading = None if in_fence else HEADING.match(line)
+        f = FENCE.match(line)
+        if not fence:
+            if f and not (f.group(1)[0] == "`" and "`" in f.group(2)):  # a backtick fence's info has no backticks
+                fence = f.group(1)
+        elif f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) and not f.group(2).strip():
+            fence = ""
+        heading = None if fence or f else HEADING.match(line)
         if heading:
             depth = len(heading.group(1))
             part = part_of(heading.group(2))
