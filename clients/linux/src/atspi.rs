@@ -445,6 +445,15 @@ pub mod tests {
     }
 
     #[test]
+    fn a_control_keeps_every_ordinary_press_action() {
+        // The control list repeats PRESS_ACTIONS: an action added there
+        // must be added here too, or controls stop being pressed by it.
+        let (ordinary, last) = CONTROL_PRESS_ACTIONS.split_at(CONTROL_PRESS_ACTIONS.len() - 1);
+        assert_eq!(ordinary, PRESS_ACTIONS);
+        assert_eq!(last, ["dodefault"]);
+    }
+
+    #[test]
     fn an_ordinary_click_comes_before_the_default_action() {
         // A control that has both is pressed by its click, whatever the order.
         let localized = vec![String::new(), String::new()];
