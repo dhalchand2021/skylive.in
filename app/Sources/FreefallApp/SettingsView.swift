@@ -271,6 +271,7 @@ struct SettingsView: View {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
+            pairingSection
             memorySection
             appNotesSection
             Section(header: FormHeader("Permissions")) {
@@ -296,6 +297,65 @@ struct SettingsView: View {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     mic.refresh()
                 }
+            }
+        }
+    }
+
+    var pairingSection: some View {
+        Section(header: FormHeader("Phone access")) {
+            Toggle(isOn: Binding(get: { state.pairingOn || state.wantsPairing }, set: { state.setPairing($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Let my phone send requests to this Mac")
+                    Text("Off by default. LAN only: works while your phone is on the same Wi-Fi or local network as this Mac; public addresses are refused. Status text only; no screen images; modes cannot be changed from the phone, confirmations stay on your Mac, and Esc twice turns phone access off.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            .accessibilityHint("Shows a QR code and address for pairing a phone with this Mac")
+            if state.pairingOn, let url = state.pairingURL {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    pairingCode(url, now: context.date)
+                }
+                Button("New code") { state.refreshPairingCode() }
+                    .accessibilityHint("Rotates the one-time pairing code and keeps paired devices")
+                if state.pairingDevices.isEmpty {
+                    Text("No paired devices yet.").font(T.callout).foregroundStyle(P.ink2)
+                } else {
+                    ForEach(state.pairingDevices, id: \.id) { device in
+                        LabeledContent(device.name) {
+                            Button("Revoke") { state.revokePairingDevice(device.id) }
+                                .accessibilityLabel("Revoke \(device.name)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder func pairingCode(_ url: String, now: Date) -> some View {
+        if state.pairingCodeValid(at: now) {
+            HStack(alignment: .top, spacing: 16) {
+                if let image = PairingQR.image(url) {
+                    Image(nsImage: image)
+                        .interpolation(.none)
+                        .resizable()
+                        .frame(width: 132, height: 132)
+                        .accessibilityLabel("Pairing QR code")
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Scan to pair").font(T.callout)
+                    Text(url).font(T.mono).textSelection(.enabled).lineLimit(3)
+                    if let until = state.pairingExpiresAt {
+                        let left = max(0, Int(until.timeIntervalSince(now)))
+                        Text("One-time code, expires in \(left / 60) min \(left % 60) s. A new code keeps paired devices.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Pairing code used or expired").font(T.callout)
+                Text("Generate a new code to pair another phone; paired devices stay paired.")
+                    .font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }

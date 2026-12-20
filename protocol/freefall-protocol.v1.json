@@ -74,9 +74,10 @@
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
+          "pairing.start", "pairing.stop", "pairing.revoke",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "ax.query", "pairing.updated"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -101,6 +102,8 @@
         {"if": {"properties": {"type": {"const": "routines.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutinesSet"}}}},
         {"if": {"properties": {"type": {"const": "answer.insert"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AnswerInsert"}}}},
         {"if": {"properties": {"type": {"const": "draw.event"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/DrawEvent"}}}},
+        {"if": {"properties": {"type": {"enum": ["pairing.start", "pairing.stop"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "pairing.revoke"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/PairingRevoke"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
         {"if": {"properties": {"type": {"const": "computer.label.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LabelUpdated"}}}},
         {"if": {"properties": {"type": {"const": "computer.commands"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Commands"}}}},
@@ -114,6 +117,7 @@
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
+        {"if": {"properties": {"type": {"const": "pairing.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/PairingUpdated"}}}},
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
       ]
     },
@@ -122,7 +126,7 @@
       "required": ["type", "id", "session", "ts", "data"]
     },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop"], "x-direction": "client-to-brain",
+      "x-events": ["input.audio.end", "live.stop", "pairing.start", "pairing.stop"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
     },
@@ -369,6 +373,35 @@
         "unchanged": {"type": "boolean"}
       },
       "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
+    },
+
+    "PairingRevoke": {
+      "x-events": ["pairing.revoke"], "x-direction": "client-to-brain", "x-swift": "PairingRevoke",
+      "type": "object", "required": ["device_id"], "additionalProperties": false,
+      "properties": {"device_id": {"type": "string", "minLength": 1, "maxLength": 64}},
+      "examples": [{"device_id": "a1b2c3d4"}]
+    },
+    "PairingUpdated": {
+      "x-events": ["pairing.updated"], "x-direction": "brain-to-client", "x-swift": "PairingUpdated",
+      "description": "Phone pairing state on the Mac's private LAN: one-time pair URL (token in fragment, sent only to the session that turned Phone access on), expiry and paired device names. Never frames. Confirmations stay on the Mac.",
+      "type": "object", "required": ["on", "devices"], "additionalProperties": false,
+      "properties": {
+        "on": {"type": "boolean"},
+        "address": {"type": ["string", "null"]},
+        "pair_url": {"type": ["string", "null"]},
+        "expires_in": {"type": ["integer", "null"], "minimum": 0},
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["id", "name"], "additionalProperties": false,
+            "properties": {"id": {"type": "string"}, "name": {"type": "string"}}
+          }
+        }
+      },
+      "examples": [
+        {"on": false, "address": null, "pair_url": null, "expires_in": null, "devices": []},
+        {"on": true, "address": "http://192.168.1.20:51234", "pair_url": "http://192.168.1.20:51234/pair#token", "expires_in": 600, "devices": [{"id": "a1b2c3d4", "name": "Phone"}]}
+      ]
     },
 
     "SessionCreated": {

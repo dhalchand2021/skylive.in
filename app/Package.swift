@@ -70,7 +70,7 @@ let package = Package(
             name: "FreefallApp",
             dependencies: ["FreefallCore", "FreefallClient"],
             swiftSettings: v5,
-            linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security")]
+            linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("CoreImage"), .linkedFramework("Security")]
         ),
         .executableTarget(name: "freefall-client", dependencies: ["FreefallCore", "FreefallClient"], swiftSettings: v5),
         .executableTarget(name: "FixtureApp", swiftSettings: v5),

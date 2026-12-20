@@ -92,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening)
+            .combineLatest(state.$pairingOn, state.$pairingDevices)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
@@ -331,21 +332,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
         let activity = state.menuBarActivity
-        b.image = StatusIcon.image(running: activity.isActive)
+        let phone = state.pairingOn
+        b.image = StatusIcon.image(running: activity.isActive, phone: phone)
+        let phoneNote = state.pairingIndicatorNote.map { " \($0)." } ?? ""
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
         if state.status == .connected {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
-            b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
-            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
+            b.title = " " + state.menuBarTitle + (phone ? " · Phone" : "")
+            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk.\(phoneNote)"
+            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)\(phone ? ". Phone access on" : "")")
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
             b.imagePosition = .imageOnly
-            b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything."
-            b.setAccessibilityLabel("Freefall\(word)")
+            b.toolTip = "Freefall: hold \(state.companion.talk.display) to talk. Not sending anything.\(phoneNote)"
+            b.setAccessibilityLabel("Freefall\(word)\(phone ? ". Phone access on" : "")")
         }
     }
 
@@ -465,7 +468,7 @@ enum AppWindows {
 
 /// Menu-bar icon: template outline, with an orange dot during tasks or microphone capture.
 enum StatusIcon {
-    static func image(running: Bool) -> NSImage {
+    static func image(running: Bool, phone: Bool = false) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let img = NSImage(size: size, flipped: true) { _ in
             let k: CGFloat = 14 / 28
@@ -479,13 +482,18 @@ enum StatusIcon {
             p.lineWidth = 1.4
             NSColor.black.setStroke()
             p.stroke()
+            if phone {
+                // Persistent badge while phone access is on (including a paired/connected phone).
+                NSColor(srgbRed: 0.06, green: 0.48, blue: 0.42, alpha: 1).setFill()
+                NSBezierPath(roundedRect: NSRect(x: 1, y: 11, width: 5, height: 6), xRadius: 1.2, yRadius: 1.2).fill()
+            }
             if running {
                 NSColor(srgbRed: 1, green: 0.384, blue: 0.2, alpha: 1).setFill()
                 NSBezierPath(ovalIn: NSRect(x: 13, y: 13, width: 4, height: 4)).fill()
             }
             return true
         }
-        img.isTemplate = !running
+        img.isTemplate = !running && !phone
         return img
     }
 }
