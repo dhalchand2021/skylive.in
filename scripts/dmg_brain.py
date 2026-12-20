@@ -138,7 +138,7 @@ def _norm(name: str) -> str:
 BRAIN_EXTRAS = ("local-stt",)
 # What each shipped extra must import in the staged brain (smoke): a broken
 # speech engine then fails the build instead of the first on-device request.
-EXTRA_IMPORTS = {"local-stt": ("onnxruntime", "onnx_asr", "numpy")}
+EXTRA_IMPORTS = {"local-stt": ("onnxruntime", "onnx_asr", "onnxruntime_genai", "numpy")}
 
 
 _OPS = {
@@ -151,21 +151,28 @@ _OPS = {
 }
 
 
-def _for_platform(dep: str, platform: str, py_minor: str) -> bool:
-    """Whether a dependency applies on sys.platform `platform` with Python
-    `py_minor`. Understood: `sys_platform == / != '...'` and
-    `python_version <op> 'X.Y'` clauses joined by `and`; any other marker stops
-    the build rather than guess."""
+def _for_platform(dep: str, platform: str, py_minor: str, machine: str = "arm64") -> bool:
+    """Whether a dependency applies on this platform, Python and CPU.
+
+    Understood: `sys_platform == / != '...'`, `platform_machine == / != '...'`
+    and `python_version <op> 'X.Y'` clauses joined by `and`; any other marker
+    stops the build rather than guess.
+    """
     if ";" not in dep:
         return True
     ok = True
     for clause in re.split(r"\s+and\s+", dep.split(";", 1)[1].strip()):
-        m = re.fullmatch(r"(sys_platform|python_version)\s*(==|!=|>=|<=|>|<)\s*['\"]([A-Za-z0-9.]+)['\"]", clause)
-        if not m or (m.group(1) == "sys_platform" and m.group(2) not in ("==", "!=")):
+        m = re.fullmatch(
+            r"(sys_platform|python_version|platform_machine)\s*(==|!=|>=|<=|>|<)\s*['\"]([A-Za-z0-9.]+)['\"]",
+            clause,
+        )
+        if not m or (m.group(1) in {"sys_platform", "platform_machine"} and m.group(2) not in ("==", "!=")):
             raise SystemExit(f"error: unsupported marker in dependency {dep!r}")
         key, op, value = m.groups()
         if key == "sys_platform":
             ok &= _OPS[op](platform, value)
+        elif key == "platform_machine":
+            ok &= _OPS[op](machine, value)
         else:
             ok &= _OPS[op](tuple(map(int, py_minor.split("."))), tuple(map(int, value.split("."))))
     return ok
@@ -177,6 +184,7 @@ def pinned(
     platform: str = "darwin",
     extras: tuple[str, ...] = BRAIN_EXTRAS,
     py_minor: str = PY_MINOR,
+    machine: str = "arm64",
 ) -> dict[str, str]:
     """Exact pins of the brain's runtime dependencies and `extras` (name ->
     version) that apply on sys.platform `platform` with Python `py_minor` (the
@@ -192,7 +200,7 @@ def pinned(
         deps = data["project"]["dependencies"] + [d for name in extras for d in optional[name]]
     out = {}
     for d in deps:
-        if not _for_platform(d, platform, py_minor):
+        if not _for_platform(d, platform, py_minor, machine):
             continue
         spec = d.split(";")[0].strip()
         m = re.fullmatch(r"([A-Za-z0-9_.\-]+)==([A-Za-z0-9_.+\-]+)", spec)
@@ -250,10 +258,11 @@ TARGETS = {
 
 def target_pins(target: str, root: Path = ROOT) -> dict[str, str]:
     """Runtime and build-backend pins for one TARGETS entry."""
-    _, _, platform, extras, minor = TARGETS[target]
+    _, uv_platform, platform, extras, minor = TARGETS[target]
+    machine = "arm64" if "aarch64" in uv_platform else "x86_64"
     pyproject = root / "pyproject.toml"
-    return pinned(pyproject, platform=platform, extras=extras, py_minor=minor) | pinned(
-        pyproject, build=True, platform=platform, extras=extras, py_minor=minor
+    return pinned(pyproject, platform=platform, extras=extras, py_minor=minor, machine=machine) | pinned(
+        pyproject, build=True, platform=platform, extras=extras, py_minor=minor, machine=machine
     )
 
 
@@ -277,29 +286,60 @@ def write_lock(root: Path = ROOT, target: str = "macos") -> None:
     req = work / f"in-{target}.txt"
     req.write_text("".join(f"{n}=={v}\n" for n, v in sorted(pins.items())), encoding="utf-8")
     env = dict(os.environ, UV_CONFIG_FILE=os.devnull, UV_NO_CONFIG="1")
-    subprocess.run(
-        [
-            "uv",
-            "pip",
-            "compile",
-            str(req),
-            "--generate-hashes",
-            "--no-deps",
-            "--python-version",
-            minor,
-            "--python-platform",
-            uv_platform,
-            "--index-url",
-            "https://pypi.org/simple",
-            "--no-header",
-            "--no-annotate",
-            "--quiet",
-            "-o",
-            str(lock_file),
-        ],
-        check=True,
-        env=env,
-    )
+
+    def compile_req(requirement: Path, output: Path, platform: str) -> None:
+        subprocess.run(
+            [
+                "uv",
+                "pip",
+                "compile",
+                str(requirement),
+                "--generate-hashes",
+                "--no-deps",
+                "--python-version",
+                minor,
+                "--python-platform",
+                platform,
+                "--index-url",
+                "https://pypi.org/simple",
+                "--no-header",
+                "--no-annotate",
+                "--quiet",
+                "-o",
+                str(output),
+            ],
+            check=True,
+            env=env,
+        )
+
+    # uv's aarch64-apple-darwin target assumes macOS 13, while the current
+    # ONNX Runtime wheels need macOS 14. Compile just these packages for a
+    # platform with wheels; --generate-hashes still includes the macOS 14
+    # wheel, and Freefall.dmg supports macOS 14 or later.
+    fallback = {"onnxruntime", "onnxruntime-genai"} & pins.keys() if target == "macos" else set()
+    if not fallback:
+        compile_req(req, lock_file, uv_platform)
+    else:
+        main_req = work / f"in-{target}-main.txt"
+        fallback_req = work / f"in-{target}-runtime.txt"
+        main_lines = "".join(f"{n}=={v}\n" for n, v in sorted(pins.items()) if n not in fallback)
+        fallback_lines = "".join(f"{n}=={v}\n" for n, v in sorted(pins.items()) if n in fallback)
+        main_req.write_text(main_lines, encoding="utf-8")
+        fallback_req.write_text(fallback_lines, encoding="utf-8")
+        main_out = work / f"lock-{target}-main.txt"
+        fallback_out = work / f"lock-{target}-runtime.txt"
+        compile_req(main_req, main_out, uv_platform)
+        compile_req(fallback_req, fallback_out, "aarch64-unknown-linux-gnu")
+        entries = parse_lock(main_out.read_text(encoding="utf-8")) | parse_lock(
+            fallback_out.read_text(encoding="utf-8")
+        )
+        lines = []
+        for name in sorted(entries):
+            version, hashes = entries[name]
+            lines.append(f"{name}=={version} \\")
+            lines.extend(f"    --hash=sha256:{h} \\" for h in hashes[:-1])
+            lines.append(f"    --hash=sha256:{hashes[-1]}")
+        lock_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
     check_lock(parse_lock(lock_file.read_text(encoding="utf-8")), pins, lock_file.name)
     log(f"wrote {lock_file.relative_to(root)} ({len(pins)} packages with hashes)")
 

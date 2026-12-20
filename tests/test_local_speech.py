@@ -80,6 +80,12 @@ def test_a_wrong_or_failed_download_never_looks_installed(files):
     assert not local_speech.installed(SPEC) and not list(local_speech.model_dir(SPEC).glob("*.part"))
 
 
+def test_http_download_error_names_the_status(files):
+    with pytest.raises(local_speech.LocalSpeechError, match="HTTP 404"):
+        local_speech.install(SPEC, http=web({}))
+    assert not local_speech.installed(SPEC) and not list(local_speech.model_dir(SPEC).glob("*.part"))
+
+
 def test_install_reuses_a_verified_copy(files, tmp_path):
     other = tmp_path / "other"
     (other / "tiny/onnx").mkdir(parents=True)

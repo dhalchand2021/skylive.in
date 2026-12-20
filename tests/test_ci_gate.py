@@ -172,3 +172,16 @@ def test_a_job_key_written_plainly_still_needs_a_timeout(gate, tmp_path, key):
     text = GOOD.replace("  a:\n", key).replace("    timeout-minutes: 5\n", "")
     problems = problems_of(gate, tmp_path, text)
     assert any("job a has no timeout-minutes" in p for p in problems), problems
+
+
+def test_audit_pins_checks_each_duplicate_version(tmp_path, monkeypatch):
+    audit = load_script("audit_pins")
+    pins = tmp_path / "pins.txt"
+    pins.write_text("numpy==2.5.5\nonnxruntime==1.23.2\nonnxruntime==1.32.0\n", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(audit.subprocess, "run", lambda cmd, check: calls.append(cmd))
+    audit.audit(pins, tmp_path / "audit")
+    assert len(calls) == 3
+    labels = ("ordinary", "onnxruntime-1.23.2", "onnxruntime-1.32.0")
+    contents = [(tmp_path / "audit" / f"{label}.txt").read_text(encoding="utf-8") for label in labels]
+    assert contents == ["numpy==2.5.5\n", "onnxruntime==1.23.2\n", "onnxruntime==1.32.0\n"]

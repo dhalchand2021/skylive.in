@@ -34,7 +34,15 @@ final class SpeechModels: ObservableObject {
             if line == "unavailable" { self?.available = false }
             if line == "needs-runtime" { self?.needsRuntime = true }
             if LocalSpeechModel.status(line: line) != nil { self?.available = true; self?.flow.status(line: line) }
-        } end: { _ in }
+        } end: { [weak self] _ in
+            guard let self else { return }
+            // An older brain does not know a newly added catalog entry. Do
+            // not leave its row spinning forever; the user can use Cloud or
+            // another model until the brain is updated.
+            for model in LocalSpeechModel.all where self.flow.state(model.id) == .checking {
+                self.flow.status(line: "\(model.id) unavailable")
+            }
+        }
     }
 
     /// Downloads one model (only when the user picked it); `done` gets it once ready.
@@ -150,7 +158,9 @@ struct SpeechRecognitionSection: View {
                 Text(m.size).font(T.caption).foregroundStyle(P.ink3)
                 Spacer()
                 switch models.state(m.id) {
-                case .checking, .unavailable: ProgressView().controlSize(.small)
+                case .checking: ProgressView().controlSize(.small)
+                case .unavailable:
+                    Text("Not available on this Mac").font(T.caption).foregroundStyle(P.ink2)
                 case .missing, .failed:
                     Button("Download") { models.install(m.id) { state.speechModel = m.id } }
                         .disabled(models.working != nil || models.needsRuntime)

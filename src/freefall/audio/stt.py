@@ -8,7 +8,7 @@
   openai-compatible:<model> a local or self-hosted server; the key is optional
   deepseek:asr            DeepSeek /v1/tools/asr (one model, up to 120 s per request;
                           only when DeepSeek is the model, see cli.serve_notes)
-  parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
+  parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo, nemotron-asr:3.5
                           a speech model on this computer, no key (audio/local_speech.py)
   fake:<text>             returns fixed text (tests)
 
@@ -32,7 +32,7 @@ import httpx
 
 from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
-from .local_speech import LocalSpeechError, LocalTranscription, is_local
+from .local_speech import MODELS, LocalSpeechError, LocalTranscription, is_local
 
 LOCAL_VENDOR = "whisper-local"
 LOCAL_RATE = 16000  # what Whisper models take; resampling here keeps the server simple
@@ -430,7 +430,11 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == "deepseek":
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
     if is_local(spec):
-        return LocalTranscription(spec, normalize_language(language))
+        normalized = normalize_language(language)
+        # GenAI's Nemotron prompt distinguishes regional variants such as
+        # pt-BR; the other local recognizers take the bare ISO code.
+        hint = (language or "") if MODELS[spec].engine == "genai" else normalized
+        return LocalTranscription(spec, hint)
     if vendor == "gemini":
         return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"), language)
     raise ValueError(f"unknown STT {spec!r}")
