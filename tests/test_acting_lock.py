@@ -20,6 +20,11 @@ from test_brain import make
 
 real_lock_path = acting.lock_path  # before the per-test fixture swaps it
 
+# These two swap or call fcntl.flock itself, so they need the POSIX module: on
+# Windows acting.fcntl is None. The simulated Windows tests below stay unmarked,
+# so the two refusal messages are covered on every platform.
+posix_fcntl = pytest.mark.skipif(sys.platform == "win32", reason="swaps fcntl.flock")
+
 HOLDER = """
 import sys
 from pathlib import Path
@@ -165,6 +170,7 @@ def test_the_cli_says_why_it_refused(monkeypatch, capsys):
     assert "Another Freefall agent is acting" in capsys.readouterr().err
 
 
+@posix_fcntl
 def test_a_filesystem_that_cannot_lock_refuses_in_plain_words(monkeypatch, capsys):
     # A home folder on a network share with locking turned off raises ENOLCK,
     # which is not "another run holds it": the run has to refuse, and say why,
@@ -191,6 +197,7 @@ def test_a_filesystem_that_cannot_lock_refuses_in_plain_words(monkeypatch, capsy
     assert "can hold file locks" in err and "Traceback" not in err
 
 
+@posix_fcntl
 def test_an_interrupted_lock_call_is_tried_again(monkeypatch):
     # flock gives up with EINTR when a signal arrives; the lock is free, so a
     # second call takes it. Refusing there would blame the user's folder.
