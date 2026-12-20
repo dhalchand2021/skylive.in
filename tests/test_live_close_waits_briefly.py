@@ -176,3 +176,35 @@ def test_a_backend_close_that_swallows_the_cancellation_does_not_hold_the_stop()
         assert finished.is_set(), "the close left behind never ran to its end"
 
     asyncio.run(asyncio.wait_for(run(), 12))
+
+
+def test_a_cancelled_stop_still_reads_the_close_it_left_running():
+    """A stop whose caller is cancelled while the provider is closing leaves the
+    close running. Its failure is the run's, so it is collected: not a warning
+    about a task nobody read, and not silence."""
+
+    async def run():
+        seen = []
+        asyncio.get_running_loop().set_exception_handler(lambda _l, ctx: seen.append(ctx.get("message")))
+        s, _ = local_session()
+        await s.live_start()
+        agent = s.live
+        started = asyncio.Event()
+        released = asyncio.Event()
+
+        async def failing():
+            started.set()
+            await released.wait()
+            raise ConnectionError("provider socket closed")
+
+        agent.backend.close = failing
+        stopping = asyncio.create_task(agent.close())
+        await asyncio.wait_for(started.wait(), 2)
+        stopping.cancel()
+        await asyncio.gather(stopping, return_exceptions=True)
+        released.set()
+        await asyncio.sleep(0.1)
+        assert seen == [], seen
+        assert any(e.startswith("close: the provider close failed") for e in agent.metrics.errors), agent.metrics.errors
+
+    asyncio.run(asyncio.wait_for(run(), 12))

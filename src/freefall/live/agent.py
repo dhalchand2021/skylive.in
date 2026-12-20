@@ -334,13 +334,28 @@ class LiveAgent:
         # cancellation (a socket retrying, a library that will not let go): it
         # waits for that cancellation to complete, which is the hang itself.
         closing = asyncio.create_task(self.backend.close())
-        done, _ = await asyncio.wait({closing}, timeout=PUMP_CLOSE_WAIT_S)
+        try:
+            done, _ = await asyncio.wait({closing}, timeout=PUMP_CLOSE_WAIT_S)
+        except asyncio.CancelledError:
+            # The stop's caller was cancelled while the provider was closing:
+            # the close is not abandoned with its outcome unread.
+            closing.add_done_callback(self._note_close_failure)
+            raise
         if closing in done:
             closing.result()  # a provider close that failed still surfaces here
         else:
             closing.cancel()
             closing.add_done_callback(_consume_result)
             self.metrics.errors.append(f"close: the provider did not close in {PUMP_CLOSE_WAIT_S:g} s")
+
+    def _note_close_failure(self, task: asyncio.Task) -> None:
+        """A provider close left running by a cancelled stop: its failure is
+        still this run's, so it goes where the other close failures go."""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            self.metrics.errors.append(f"close: the provider close failed ({exc!r})")
 
     def cancel_tools(self) -> list[asyncio.Task]:
         """Cancel the running tool calls and return them, so a caller can wait
