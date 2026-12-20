@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -194,11 +195,14 @@ def test_mypy_that_could_not_run_fails_instead_of_reporting_zero(capsys):
     assert "error(s)" not in captured.out  # no clean-looking count for a run that never happened
 
 
-def test_a_mypy_killed_by_a_signal_fails(capsys):
-    """SIGTERM is reported as a negative status, which the old `> 1` check let through."""
+def test_a_mypy_killed_by_a_signal_fails(capsys, monkeypatch):
+    """A process killed by a signal is reported as a negative status, which the
+    old `> 1` check let through. The status is stubbed: only POSIX can raise a
+    real one, and the check has to hold on every platform."""
     counter = load_script("mypy_count")
-    code = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
-    assert counter.main(["--", sys.executable, "-c", code]) == 1
+    killed = subprocess.CompletedProcess(["mypy"], -15, "", "Terminated")
+    monkeypatch.setattr(counter.subprocess, "run", lambda *_args, **_kwargs: killed)
+    assert counter.main(["--", "mypy"]) == 1
     captured = capsys.readouterr()
     assert "did not run (exit -15)" in captured.err
     assert "error(s)" not in captured.out
