@@ -306,54 +306,13 @@ command = "freefall"
 args = ["mcp"]
 ```
 
-Cursor (`.cursor/mcp.json`), Claude Desktop (`claude_desktop_config.json`) and Windsurf (`~/.codeium/windsurf/mcp_config.json`) share the same shape:
+Cursor (`.cursor/mcp.json`):
 
 ```json
 { "mcpServers": { "freefall": { "command": "freefall", "args": ["mcp"] } } }
 ```
 
-VS Code (`.vscode/mcp.json`):
-
-```json
-{ "servers": { "freefall": { "type": "stdio", "command": "freefall", "args": ["mcp"] } } }
-```
-
-Zed (`~/.config/zed/settings.json`):
-
-```json
-{ "context_servers": { "freefall": { "command": { "path": "freefall", "args": ["mcp"] } } } }
-```
-
-Goose (`~/.config/goose/config.yaml`):
-
-```yaml
-extensions:
-  freefall:
-    type: stdio
-    cmd: freefall
-    args: ["mcp"]
-    enabled: true
-```
-
-Continue (`~/.continue/config.yaml`):
-
-```yaml
-mcpServers:
-  - name: freefall
-    command: freefall
-    args: ["mcp"]
-```
-
-A client that speaks streamable HTTP can use the HTTP server instead; set `FREEFALL_MCP_TOKEN`, run `freefall mcp --http 127.0.0.1:8766`, and send the token on every request. VS Code:
-
-```json
-{ "servers": { "freefall": { "type": "http", "url": "http://127.0.0.1:8766/mcp",
-    "headers": { "Authorization": "Bearer <FREEFALL_MCP_TOKEN>" } } } }
-```
-
-Every client gets the same tools through the same safety gate: dry-run only without a connected app, and sends, deletes, purchases and credentials still ask first.
-
-The `server.json` at the repo root is the manifest for the official MCP registry. To publish, a maintainer uploads a PyPI package (the identifier `freefall-agent`; `freefall` is taken by an unrelated project) whose install puts the `freefall` command on PATH, keeps `version` in `server.json` in step with it, then runs `mcp-publisher publish` from the repo root.
+Setups for more clients (Claude Desktop, Windsurf, VS Code, Zed, Goose and Continue) are in [MCP.md](MCP.md). Every client gets the same tools through the same safety gate: dry-run only without a connected app, and sends, deletes, purchases and credentials still ask first.
 
 Tools:
 
@@ -369,6 +328,10 @@ Tools:
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
+
+## MCP registry
+
+The `server.json` at the repo root is the manifest for the official MCP registry. The project build produces the Python package named in `pyproject.toml`, at the same version as that file and `freefall.__version__`. `packages[].identifier` and both `version` fields in `server.json` match that build. A maintainer keeps those fields in step with the build, then runs `mcp-publisher publish` from the repo root.
 
 ## Use any model
 
