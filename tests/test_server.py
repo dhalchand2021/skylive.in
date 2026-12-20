@@ -644,3 +644,29 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("spoken", "typed"), [(False, True), (True, False)])
+def test_the_text_box_marks_its_task_typed_and_speech_does_not(spoken, typed, monkeypatch):
+    # Grounding cuts off long typed tasks only (#1953): the brain must know
+    # whether the app's text came from the text box or from push to talk.
+    made = []
+    original = Session.brain
+
+    def record(self, *args, **kwargs):
+        b = original(self, *args, **kwargs)
+        made.append(b)
+        return b
+
+    monkeypatch.setattr(Session, "brain", record)
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "input.text.append", text="open this", spoken=spoken)
+            async with asyncio.timeout(3):
+                while s.job is None:
+                    await asyncio.sleep(0.01)
+            assert made and made[-1].typed_task is typed
+            await s.stop()
+
+    asyncio.run(run())

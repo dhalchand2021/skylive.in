@@ -1,10 +1,13 @@
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 from freefall.act.ax import AXElement
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
 from freefall.brain import Brain, BrainConfig, timing_table
+from freefall.brain.loop import GROUND_MAX_WORDS
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.decide.fake import FakeDecider
@@ -82,18 +85,51 @@ def test_target_decider_sees_the_newest_frame():
     assert decide.await_args.kwargs["images"] == [newest]
 
 
-def test_a_long_typed_task_is_not_grounded_to_the_element_under_the_pointer():
+def _grounding_run(task, typed, spoken=None):
+    """Run one task with a Continue button under the pointer; return whether
+    the target decider was asked and whether a pointer hint reached the model."""
     brain, provider, _, decider = make('done "ok"\n', verify_done=False)
     brain.cursor = lambda: (50, 30)
     brain.ax_chain = lambda x, y: [AXElement("AXButton", "Continue"), AXElement("AXWindow", "Apply")]
-    task = "Fill out this job application using my resume below. " + "Python SQL AWS " * 20
+    brain.typed_task = typed
+    if spoken is not None:
+        brain.transcript.append(spoken)
     brain.ring.push(Frame(b"form", 1280, 831, brain.clock.now(), display=DISPLAY))
-
     asyncio.run(brain.run(task))
-
-    assert decider.calls == []
     told = "\n".join(str(m.content) for m in provider.calls[0]["messages"])
-    assert "User most likely means" not in told and "Element under the cursor" not in told
+    return bool(decider.calls), "User most likely means" in told or "Element under the cursor" in told
+
+
+def _words(n):
+    """A request of exactly n words that says "this"."""
+    words = ("fill out this job application using my resume below " + "Python SQL AWS " * 10).split()
+    return " ".join(words[:n])
+
+
+def test_a_long_typed_task_is_not_grounded_to_the_element_under_the_pointer():
+    # A typed task with a pasted resume: "this" is the page, not Continue.
+    task = "Fill out this job application using my resume below.\n\nRESUME\n" + "Python SQL AWS " * 20
+    assert _grounding_run(task, typed=True) == (False, False)
+
+
+@pytest.mark.parametrize(("words", "grounded"), [(GROUND_MAX_WORDS, True), (GROUND_MAX_WORDS + 1, False)])
+def test_the_typed_cutoff_boundary(words, grounded):
+    asked, _ = _grounding_run(_words(words), typed=True)
+    assert asked is grounded
+
+
+def test_a_long_spoken_request_is_still_grounded():
+    # Speech is grounded at any length: here the pointer really is the target.
+    spoken = "okay so on this page I keep missing it can you please click this button right here under my mouse for me now thanks"
+    assert len(spoken.split()) > GROUND_MAX_WORDS
+    asked, _ = _grounding_run(spoken, typed=False, spoken=spoken)
+    assert asked
+
+
+def test_a_long_request_from_the_app_microphone_is_grounded():
+    # The app's push to talk starts the task from its text, with no transcript.
+    asked, _ = _grounding_run(_words(GROUND_MAX_WORDS + 5), typed=False)
+    assert asked
 
 
 def test_commands_dispatch_while_model_is_still_streaming():

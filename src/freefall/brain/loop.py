@@ -64,8 +64,9 @@ from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
-# A spoken "click this" is short; a typed or pasted task this long that says
-# "this form" means the page, not whatever happens to be under the pointer.
+# A typed task this long that says "this form" usually comes with pasted text
+# (a resume, a document) and means the page, not whatever is under the
+# pointer. Only typed tasks are cut off: speech is grounded at any length.
 GROUND_MAX_WORDS = 15
 # How long a run or batch that ends on an error, a cancel or a closed
 # connection waits for the move back and release that let go of the mouse.
@@ -472,6 +473,9 @@ class Brain:
         self.confirmed: list[str] = []
         self.feedback: list[str] = []
         self.transcript: list[str] = []
+        # True when the task text was typed (CLI --text, the app's text box),
+        # not spoken: a long typed task is not grounded to the pointer.
+        self.typed_task = False
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).
         self.private_hints: list[str] = []
@@ -616,10 +620,12 @@ class Brain:
     # --------------------------------------------------------------- grounding
     async def ground_target(self, utterance: str, frame: Frame) -> None:
         """Resolve 'this/that' to an AX element near the cursor via `target`.
-        Long tasks are not grounded: "fill this job application" with a resume
-        pasted after it was resolved to the Continue button under the pointer,
-        and the hint led the planner to press it before the page was filled."""
-        if len(utterance.split()) > GROUND_MAX_WORDS:
+        Long typed tasks are not grounded: "fill this job application" with a
+        resume pasted after it was resolved to the Continue button under the
+        pointer, and the hint led the planner to press it before the page was
+        filled. Spoken requests (and a final transcript) are grounded at any
+        length."""
+        if self.typed_task and not self.transcript and len(utterance.split()) > GROUND_MAX_WORDS:
             return
         if not DEICTIC.search(utterance) or not self.ax_chain or not self.cursor or frame.display is None:
             return
