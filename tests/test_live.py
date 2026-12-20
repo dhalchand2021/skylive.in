@@ -1008,6 +1008,69 @@ def test_delegate_while_a_planner_job_runs_is_queued_not_dropped():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("failure", ["busy", "reply", "disconnected"])
+def test_queued_delegate_reports_an_uncertain_start_without_replaying(failure):
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        agent.backend.send_text = AsyncMock(side_effect=OSError("fixture") if failure == "disconnected" else None)
+        try:
+            s.job = asyncio.get_running_loop().create_future()
+            reply = await agent.tool_task("delegate", "Read the second label")
+            assert reply["queued"]
+            s.job.set_result(None)
+            if failure == "reply":
+                # start() scheduled the job, but constructing its reply failed.
+                s.plan = AsyncMock()
+                s.describe = Mock(side_effect=ValueError("private fixture"))
+                await asyncio.gather(*agent.tasks)
+                await s.job
+                s.plan.assert_awaited_once()
+                assert len(s.tasks.recent(8)) == 1
+            else:
+                # Another Live action got the turn before the watcher woke.
+                with s.live_turn() as held:
+                    assert held
+                    async with asyncio.timeout(2):
+                        await asyncio.gather(*agent.tasks)
+                assert not s.tasks.recent(8)
+            note = "Could not confirm whether a queued task started. Do not repeat it automatically."
+            agent.backend.send_text.assert_awaited_once_with(f"[Freefall note] {note}")
+            assert agent.metrics.errors == (
+                [note, "Could not send the queued task notice."] if failure == "disconnected" else [note]
+            )
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_cancelling_a_queued_delegate_leaves_the_running_job_alone():
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        try:
+            waiting = asyncio.Event()
+
+            class Job(asyncio.Future):
+                def add_done_callback(self, fn, *, context=None):
+                    super().add_done_callback(fn, context=context)
+                    waiting.set()
+
+            s.job = Job()
+            reply = await agent.tool_task("delegate", "Read the second label")
+            assert reply["queued"]
+            async with asyncio.timeout(2):
+                await waiting.wait()  # the watcher subscribed to completion
+            await asyncio.gather(*agent.cancel_tools(), return_exceptions=True)
+            assert not s.job.done()
+            assert not s.tasks.recent(8)
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_delegate_fragment_uses_the_full_heard_sentence_and_url():
     from freefall.live.agent import full_delegate_text
 

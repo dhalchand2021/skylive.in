@@ -911,16 +911,31 @@ class LiveAgent:
         """Start a delegation that arrived while a planner job held the turn,
         then report its end like a delegate that started right away."""
         s = self.s
-        while not self.closed:
+
+        def stopped() -> bool:
+            return self.closed or self.heard_stop or getattr(s, "stopping", False)
+
+        while not stopped():
             job = getattr(s, "job", None)
             if job is None or job.done():
                 break
-            await asyncio.sleep(0.25)
-        if self.closed:
+            # Wake when this job ends. Cancelling the watcher must not cancel the job.
+            await asyncio.wait((job,))
+        else:
             return
         try:
             t = await s.start(text, user=False)
         except Exception:
+            # A Live action may have taken the turn. A start can also fail
+            # while describing a job it already created. Never replay it here.
+            if stopped():
+                return
+            note = "Could not confirm whether a queued task started. Do not repeat it automatically."
+            self.metrics.errors.append(note)
+            try:
+                await self.backend.send_text(f"[Freefall note] {note}")
+            except Exception:
+                self.metrics.errors.append("Could not send the queued task notice.")
             return
         await self._watch_delegate(t["task_id"], job=getattr(s, "job", None))
 
