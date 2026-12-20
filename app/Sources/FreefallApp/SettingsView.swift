@@ -251,10 +251,11 @@ struct SettingsView: View {
                         ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
                     if WindowPicker.isAvailable {
-                        LabeledContent("Or click its window") {
+                        LabeledContent("Or click one of its windows") {
                             PickWindowButton(state: state)
                                 .accessibilityLabel(PickWindowButton.label).accessibilityHint(PickWindowButton.hint)
                         }
+                        Text("Shares the whole app, not just that window.").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)

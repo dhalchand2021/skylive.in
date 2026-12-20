@@ -129,7 +129,7 @@ struct PickWindowButton: View {
 
     static let title = "Pick a window…"
     static let label = "Pick a window to share in Private mode"
-    static let hint = "Opens the system window picker. Click a window and Freefall shares only the app it belongs to."
+    static let hint = "Opens the system window picker. Click any window: Freefall shares the app it belongs to, with its other windows on that screen."
 
     var body: some View {
         Button(Self.title) {
