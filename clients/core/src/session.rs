@@ -284,14 +284,20 @@ impl<T: Transport> Client<T> {
         // and carries on, so the planner falls back to coordinates. Ending the
         // run here killed a task on any UIA or AT-SPI hiccup (a busy or hung
         // target app).
-        let tree = match self.b.ax.tree(target, region, size) {
-            Ok(tree) => tree,
+        //
+        // The frame that failed gets an empty table, not the previous one: the
+        // planner matches controls to the frame they were read from, so leaving
+        // the old table in place would let it act on controls that may not be
+        // there any more. The last table is forgotten as well, so the next good
+        // read is sent even when it matches what was sent before.
+        let (elements, truncated) = match self.b.ax.tree(target, region, size) {
+            Ok(tree) => privacy::element_table(&tree, target, size),
             Err(why) => {
                 self.log.push(format!("no table: {why}"));
-                return Ok(());
+                self.last_table = None;
+                (Vec::new(), false)
             }
         };
-        let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
         {

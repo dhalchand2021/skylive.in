@@ -1075,7 +1075,7 @@ fn a_failed_accessibility_read_keeps_the_frame_and_the_run() {
         }
     }
 
-    let fails = Rc::new(Cell::new(true));
+    let fails = Rc::new(Cell::new(false));
     let tree = Rc::new(std::cell::RefCell::new(vec![button("Send", [600, 300, 80, 30], true)]));
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
@@ -1099,10 +1099,24 @@ fn a_failed_accessibility_read_keeps_the_frame_and_the_run() {
     c.start(Duration::from_secs(1)).unwrap();
     brain.expect("session.create");
 
+    // A good read: the controls reach the planner with the frame they belong to.
     assert!(c.capture_once().unwrap(), "the frame still goes out");
     brain.expect("media");
     brain.expect("media.frame.meta");
-    assert!(brain.idle(), "no table when the read failed");
+    let table = brain.expect("ax.elements");
+    assert_eq!(table["elements"][0]["title"], json!("Send"), "{table}");
+    assert!(table["unchanged"].is_null(), "{table}");
+
+    // The next frame is the same size and its read fails. The frame still goes
+    // out, and the planner is told this frame has no controls rather than being
+    // left with the previous frame's table.
+    fails.set(true);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let table = brain.expect("ax.elements");
+    assert_eq!(table["elements"], json!([]), "{table}");
+    assert!(table["unchanged"].is_null(), "{table}");
     assert!(
         c.log
             .iter()
@@ -1111,11 +1125,13 @@ fn a_failed_accessibility_read_keeps_the_frame_and_the_run() {
         c.log
     );
 
-    // The app answers again: the next cycle sends its table.
+    // The app answers again with the same controls: they are sent again, not
+    // skipped as unchanged against the table from before the failure.
     fails.set(false);
     assert!(c.capture_once().unwrap());
     brain.expect("media");
     brain.expect("media.frame.meta");
     let table = brain.expect("ax.elements");
-    assert_eq!(table["elements"][0]["title"], json!("Send"));
+    assert_eq!(table["elements"][0]["title"], json!("Send"), "{table}");
+    assert!(table["unchanged"].is_null(), "{table}");
 }
