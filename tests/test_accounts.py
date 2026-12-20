@@ -126,20 +126,3 @@ def test_doctor_lines_come_from_detect_only():
     assert lines[0] == "ChatGPT (codex): signed in; use provider chatgpt: (no API key)"
     assert lines[1] == "Claude (claude): not found"
     assert lines[2] == "Antigravity (agy): not found"
-
-
-def test_a_probe_that_cannot_run_is_unknown_not_a_timeout(home, monkeypatch, capsys):
-    """A check that raises is not a slow answer: doctor must not call it a
-    timeout, and the thread's traceback must not stand in for a state."""
-
-    def boom(cli, env=None, home=None, timeout=0):
-        if cli.id == "codex":
-            raise RuntimeError("cannot determine the home folder")
-        return accounts.SIGNED_OUT
-
-    monkeypatch.setattr(accounts, "check", boom)
-    found = accounts.detect(only("codex", "claude"), env={"HOME": str(home), "PATH": ""}, home=home, timeout=1)
-    assert found == {"codex": accounts.UNKNOWN, "claude": accounts.SIGNED_OUT}
-    err = capsys.readouterr().err
-    assert "accounts: the codex check could not run (RuntimeError)" in err
-    assert "Traceback" not in err

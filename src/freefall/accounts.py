@@ -193,9 +193,18 @@ def detect(
         try:
             out[c.id] = check(c, env, home, timeout)
         except Exception as exc:  # a probe that cannot run is not a slow answer
-            # One line, no path and no output: the state says the rest.
-            print(f"accounts: the {c.binary} check could not run ({type(exc).__name__})", file=sys.stderr, flush=True)
+            # The state goes in first: an error stream that is closed or broken
+            # must not turn a probe that failed into one that never answered.
             out[c.id] = UNKNOWN
+            try:
+                # One line, no path and no output: the state says the rest.
+                print(
+                    f"accounts: the {c.binary} check could not run ({type(exc).__name__})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            except (OSError, ValueError):
+                pass
 
     threads = [threading.Thread(target=probe, args=(c,), daemon=True) for c in clis]
     for t in threads:
