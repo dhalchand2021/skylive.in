@@ -146,18 +146,23 @@ check-linux:
 # nothing checked it: the code used let-chains (1.88) while the manifest said
 # 1.85, so that toolchain could not compile what the file promised. The number
 # is read from the manifest, so this checks the promise itself, not a copy.
-# Both backends with real code are checked: the host's, and the Windows one
-# behind cfg(windows), which the host build never compiles.
+# Every backend with real code is checked, not only the host's: the Windows one
+# behind cfg(windows) and the Linux one behind cfg(target_os = "linux"), which a
+# host build never compiles when the host is macOS.
 MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' $(CLIENTS))
 check-msrv:
 	$(RUSTUP) toolchain install $(MSRV) --profile minimal --no-self-update
 	$(RUSTUP) target add $(WINDOWS_TARGET) --toolchain $(MSRV)
+	$(RUSTUP) target add $(LINUX_TARGET) --toolchain $(MSRV)
 	RUSTC="$$($(RUSTUP) which rustc --toolchain $(MSRV))" CARGO_TARGET_DIR=clients/target/msrv \
 		"$$($(RUSTUP) which cargo --toolchain $(MSRV))" check --locked --manifest-path $(CLIENTS) \
 		--workspace --all-targets
 	RUSTC="$$($(RUSTUP) which rustc --toolchain $(MSRV))" CARGO_TARGET_DIR=clients/target/msrv \
 		"$$($(RUSTUP) which cargo --toolchain $(MSRV))" check --locked --manifest-path $(CLIENTS) \
 		--workspace --all-targets --target $(WINDOWS_TARGET)
+	RUSTC="$$($(RUSTUP) which rustc --toolchain $(MSRV))" CARGO_TARGET_DIR=clients/target/msrv \
+		"$$($(RUSTUP) which cargo --toolchain $(MSRV))" check --locked --manifest-path $(CLIENTS) \
+		--workspace --all-targets --target $(LINUX_TARGET)
 
 # Linux only: Xvfb, at-spi2-core and the GTK fixture (clients/linux/scripts/e2e.sh).
 e2e-linux: venv
