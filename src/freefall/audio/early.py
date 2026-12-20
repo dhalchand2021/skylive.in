@@ -97,6 +97,7 @@ class EarlyTranscriber:
     _valid: bool = False  # only quiet audio arrived after the snapshot
     _task: asyncio.Task | None = None
     _rest: bytes = b""  # an incomplete window carried to the next chunk
+    _fed: int = 0  # bytes of the recording fed so far
 
     @property
     def _window_bytes(self) -> int:
@@ -118,6 +119,7 @@ class EarlyTranscriber:
     def feed(self, chunk: bytes, audio: bytes | bytearray | Callable[[], bytes]) -> None:
         """`audio` is the recording so far, or a function returning it: it is
         copied only when an early run starts."""
+        self._fed += len(chunk)
         data = self._rest + chunk
         step = self._window_bytes
         whole = len(data) - len(data) % step
@@ -159,8 +161,13 @@ class EarlyTranscriber:
         None also when the early run failed: the caller then transcribes the
         whole recording, which reports any error the usual way."""
         # feed() looks at whole windows only: what is left over in `_rest` was
-        # never examined, so sound in it is missing from the early transcript.
-        if self._rest and self._level(self._rest) != "quiet":
+        # never examined. Only the part of it that arrived after the snapshot is
+        # missing from the early transcript: the snapshot is the whole recording
+        # at the moment it started, so a sound already in it is covered.
+        tail = self._rest
+        if self._snap_len is not None and self._fed > len(tail):
+            tail = tail[max(0, self._snap_len - (self._fed - len(tail))) :]
+        if tail and self._level(tail) != "quiet":
             self._valid = False
         task, valid = self._task, self._valid
         self._task, self._valid, self._snap_len = None, False, None

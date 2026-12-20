@@ -56,5 +56,27 @@ def test_a_soft_sound_in_the_last_partial_window_drops_it_too():
     assert run(tone(10, -40)) is None
 
 
+def test_a_sound_in_the_chunk_that_triggered_the_snapshot_is_covered():
+    """The snapshot is the whole recording at that moment, so a partial sound in
+    the same chunk that finished the pause is already in the early transcript:
+    nothing arrived after it, so the early answer stands."""
+
+    async def go():
+        audio = bytearray()
+        early = EarlyTranscriber(CountingSTT(), RATE)
+        for chunk in [*pieces(voiced(600)), *pieces(quiet(240))]:
+            audio.extend(chunk)
+            early.feed(chunk, audio)
+        assert early.stats.started == 0, "the pause is not long enough yet"
+
+        last = quiet(240) + voiced(10)  # the pause finishes and the sound arrives together
+        audio.extend(last)
+        early.feed(last, audio)
+        assert early.stats.started == 1
+        return await early.take()
+
+    assert asyncio.run(go()) == "search for jev"
+
+
 def test_a_sound_that_fills_a_window_is_dropped_as_before():
     assert run(voiced(20)) is None
