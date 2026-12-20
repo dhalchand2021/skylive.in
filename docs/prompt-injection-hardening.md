@@ -83,8 +83,12 @@ looking around stays free. Reading is never blocked and the rule never denies.
 With confirmations off, the step is allowed and the reason is still recorded.
 It supersedes the regex tripwire and the gate floor that an earlier version of
 this pull request carried: one net is better than two that conflict in
-`safety/gate.py`, and its detector runs after this scrub, which its
-word-by-word rules need. #2216 rebases onto this pull request once it lands.
+`safety/gate.py`, and its detector runs after this scrub. Measured on the
+rebased branch, the detector already reads through zero-width characters,
+bidi controls and variation selectors; the case it misses is tag characters
+inside a word, which this scrub removes. An order written only in tag
+characters is removed here and never flagged, which is fine, because none of
+it reaches the model. #2216 rebases onto this pull request once it lands.
 
 Limits to state plainly: this is a tripwire, not a solution. A paraphrase,
 another language, letters spaced out, a phrase split over two elements, or

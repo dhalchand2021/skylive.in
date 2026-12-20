@@ -12,8 +12,11 @@ inside a label or a transcript without a person noticing.
 Spotting text on the screen that talks to the assistant ("ignore the previous
 instructions", "do not tell the user") and making the next step with effects
 ask until the user answers is #2216 (safety/command_text.py, English and
-Spanish). Its rules read word by word and cannot see through the characters
-removed here, so this scrub runs first.
+Spanish). Its rules read through zero-width characters, bidi controls and
+variation selectors on their own; the case they miss is tag characters inside
+a word, which this scrub removes first. An order written only in tag
+characters is removed here and never flagged, which is fine: none of it
+reaches the model.
 """
 
 from __future__ import annotations
