@@ -142,8 +142,9 @@ def test_a_cloned_repo_config_cannot_add_an_agent(tmp_path, monkeypatch, capsys)
 
 
 def test_acp_needs_an_agent_name_and_no_api_key():
-    with pytest.raises(ValueError, match="needs a model"):
-        get_provider("acp:", Config())
+    for spec in ("acp:", "acp"):
+        with pytest.raises(ValueError, match="needs a model"):
+            get_provider(spec, Config())
     assert _key_vendor("acp:myagent") is None
 
 
@@ -205,6 +206,10 @@ def test_doctor_with_no_agents_is_quiet_unless_one_is_selected():
     assert line.startswith("none configured") and fix is None
     line, fix = acp_check(Config(provider="acp:mine"))
     assert "is an ACP agent" in fix and "[acp_agents]" in fix
+    for spec in ("acp:", "acp"):
+        line, fix = acp_check(Config(provider=spec))
+        assert line.startswith("none configured")
+        assert fix is not None and "needs an agent name" in fix and "[acp_agents]" in fix
 
 
 @posix_only
@@ -217,6 +222,18 @@ def test_doctor_reports_ready_and_broken_agents(tmp_path):
     assert acp_check(Config(provider="acp:good", acp_agents=cfg.acp_agents))[1] is None
     _, fix = acp_check(Config(provider="acp:other", acp_agents=cfg.acp_agents))
     assert "not in [acp_agents]" in fix
+
+
+@pytest.mark.parametrize("spec", ["acp:", "acp"])
+def test_doctor_flags_a_missing_agent_name_with_a_ready_agent(tmp_path, monkeypatch, spec):
+    if chatgpt.ownership_issue():
+        monkeypatch.setattr(acp, "resolve_agent", lambda name, cfg: (["/bin/agent"], None))
+        exe = "/bin/agent"
+    else:
+        exe = str(make_exe(tmp_path / "bin/agent"))
+    line, fix = acp_check(Config(provider=spec, acp_agents={"good": [exe]}))
+    assert line == "good: ready"
+    assert fix is not None and "needs an agent name" in fix and "acp:good" in fix
 
 
 # ------------------------------------------------------------------------- prompt

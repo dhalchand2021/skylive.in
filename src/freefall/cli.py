@@ -752,18 +752,28 @@ def acp_check(cfg: Config) -> tuple[str, str | None]:
     from .providers import acp
 
     vendor, name = split_spec(cfg.provider)
-    selected = name if vendor == "acp" else None
+    is_acp = vendor == "acp"
+    selected = name if is_acp else None
     if not cfg.acp_agents:
         line = "none configured (optional: plan with an agent you signed in to, provider acp:<name>)"
-        return line, (f"The configured model {cfg.provider} is an ACP agent. {acp.CONFIG_HINT}" if selected else None)
-    parts, fix = [], None
+        if not is_acp:
+            return line, None
+        if not name:
+            return line, f"The configured model {cfg.provider!r} needs an agent name (acp:<name>). {acp.CONFIG_HINT}"
+        return line, f"The configured model {cfg.provider} is an ACP agent. {acp.CONFIG_HINT}"
+    parts, ready, fix = [], [], None
     for agent in sorted(cfg.acp_agents):
         argv, problem = acp.resolve_agent(agent, cfg)
+        if argv:
+            ready.append(agent)
         state = "ready" if argv else "not usable"
         parts.append(f"{agent}: {state}" + (" (selected)" if agent == selected else ""))
         if agent == selected and problem:
             fix = f"The configured model {cfg.provider} cannot start: {problem}."
-    if selected and selected not in cfg.acp_agents:
+    if is_acp and not name:
+        example = ready[0] if ready else sorted(cfg.acp_agents)[0]
+        fix = f"The configured model {cfg.provider!r} needs an agent name, for example acp:{example}."
+    elif selected and selected not in cfg.acp_agents:
         fix = f"The configured model {cfg.provider} is not in [acp_agents]. {acp.CONFIG_HINT}"
     return ", ".join(parts), fix
 
