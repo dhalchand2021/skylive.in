@@ -174,6 +174,53 @@ def test_cancelled_client_up_leaves_no_log_open(tmp_path, monkeypatch, cancels, 
             fh.close()
 
 
+@pytest.mark.parametrize("cancels", [1, 2])
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_late_log_is_closed_off_the_loop(tmp_path, monkeypatch, cancels, close_fails):
+    """client_up has already returned, so a failed close goes to the loop's handler."""
+    entered, release, closed = threading.Event(), threading.Event(), threading.Event()
+    closed_on, unhandled = [], []
+    real_open = Path.open
+
+    def blocked_open(self, *args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        fh = real_open(self, *args, **kwargs)
+        real_close = fh.close
+
+        def close():
+            closed_on.append(threading.get_ident())
+            real_close()
+            closed.set()
+            if close_fails:
+                raise OSError("disk full")
+
+        fh.close = close
+        return fh
+
+    monkeypatch.setattr(Path, "open", blocked_open)
+
+    async def scenario():
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unhandled.append(context["exception"]))
+        task = asyncio.create_task(_bench(tmp_path).client_up(tmp_path / "client.log"))
+        await _until(entered.is_set)
+        for _ in range(cancels):
+            task.cancel()
+            await asyncio.sleep(0)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        await _until(closed.is_set)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        release.set()
+    gc.collect()  # an exception nobody retrieved is reported when its future goes away
+    assert [str(error) for error in unhandled] == (["disk full"] if close_fails else [])
+    assert len(closed_on) == 1 and closed_on[0] != threading.get_ident()
+
+
 def test_cancelled_client_up_closes_the_log_when_every_thread_is_busy(tmp_path, monkeypatch):
     """A second cancel must not drop a close that is still waiting for a thread."""
     release = threading.Event()

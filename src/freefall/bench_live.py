@@ -170,7 +170,11 @@ async def _open_log(path: Path) -> TextIO:
 
 def _close_unclaimed_log(opening: asyncio.Future[TextIO]) -> None:
     if opening.exception() is None:
-        opening.result().close()
+        fh = opening.result()
+        try:
+            opening.get_loop().run_in_executor(None, fh.close)
+        except RuntimeError:  # asyncio.run is ending and takes no more thread work
+            fh.close()
 
 
 async def _close_log(fh: TextIO) -> None:
