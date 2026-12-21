@@ -9,11 +9,12 @@ it, and `notes(task_id)` scanned the whole table.
 
 from __future__ import annotations
 
+import sqlite3
 import time
 
 import pytest
 
-from freefall.tasks import TaskStore
+from freefall.tasks import SCHEMA, TaskStore
 
 READ = "SELECT text FROM notes WHERE task_id=? ORDER BY id DESC LIMIT ?"
 
@@ -67,3 +68,45 @@ def test_the_rows_are_the_same_ones_as_before(on_disk) -> None:
     assert on_disk.notes(quiet.id) == ["its only note"]
     assert on_disk.notes(busy.id) == [f"note {i}" for i in range(30, 40)]
     assert on_disk.notes()[-1] == "note 39"  # the unfiltered read is untouched
+
+
+def test_an_older_database_gains_the_index_on_the_first_open(tmp_path) -> None:
+    """The upgrade path: a file written before this change has notes and no
+    index, and opening it must add one without disturbing the notes.
+
+    Suggested on the PR, because `test_reopening_the_same_file_works` creates
+    the file through `TaskStore` and so starts from the new schema: it proves
+    `IF NOT EXISTS` does not raise, and never exercises an actual upgrade.
+    """
+    path = tmp_path / "tasks.sqlite"
+    old = sqlite3.connect(path)
+    old.executescript(SCHEMA.replace("CREATE INDEX IF NOT EXISTS notes_by_task ON notes(task_id);", ""))
+    assert not _indexes(old), "the fixture must start without the index"
+    now = time.time()
+    old.execute("INSERT INTO tasks (id, title, status, created, updated) VALUES (?,?,?,?,?)",
+                (1, "a task", "done", now, now))
+    for i, text in enumerate(("first", "second", "third")):
+        old.execute("INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (1, text, now + i))
+    old.commit()
+    old.close()
+
+    store = TaskStore(path)
+    try:
+        assert "notes_by_task" in _indexes(store.db), "the first open did not add the index"
+        # notes() reads newest first and reverses, so this is the order a
+        # caller sees: the rows are untouched.
+        assert store.notes(1) == ["first", "second", "third"]
+        assert "USING INDEX notes_by_task" in _plan(store, 1)
+        store.note("fourth", 1)
+    finally:
+        store.close()
+
+    again = TaskStore(path)
+    try:
+        assert again.notes(1) == ["first", "second", "third", "fourth"]
+    finally:
+        again.close()
+
+
+def _indexes(db) -> set[str]:
+    return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
