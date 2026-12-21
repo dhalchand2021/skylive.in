@@ -121,6 +121,7 @@ def _reported_name(name: str) -> str:
 # What the client may say about the window of an app `open` just ran on.
 OPENED_WINDOW_VIEWS = ("shown", "covered", "other_display", "off_screen")
 
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
