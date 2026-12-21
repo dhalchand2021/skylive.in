@@ -137,9 +137,9 @@ public final class MicrophonePermission: ObservableObject {
 /// The microphone stream `AppState` drives. `MicStreamer` is the real one;
 /// tests substitute a fake that records calls and feeds synthetic PCM.
 public protocol MicrophoneStreaming: AnyObject {
-    /// May fire on the audio thread; must not block on the main thread or call `stop()` synchronously.
+    /// Runs off the audio thread on an internal serial queue; must not block on the main thread or call `stop()` synchronously.
     var onChunk: ((Data) -> Void)? { get set }
-    /// May fire on the audio thread; must not block on the main thread or call `stop()` synchronously.
+    /// Runs off the audio thread on an internal serial queue; must not block on the main thread or call `stop()` synchronously.
     var onLevel: ((Double) -> Void)? { get set }
     var deviceID: UInt32? { get set }
     func start() throws
@@ -190,15 +190,23 @@ final class AVAudioEngineInputBackend: AudioInputBackend {
 public final class MicStreamer: MicrophoneStreaming {
     private let backend: any AudioInputBackend
     private let lock = NSLock()
+    private let outputQueue = DispatchQueue(label: "ai.freefall.mic-output")
     private var _running = false
     private var converter: PCMConverter?
     private var chunker = PCMChunker()
     private var activeGeneration: UInt64 = 0
-    // In-flight tap callbacks hold this group until they finish, so stop() can
-    // let them drain before flushing and returning.
-    private let tapGroup = DispatchGroup()
-    public var onChunk: ((Data) -> Void)?
-    public var onLevel: ((Double) -> Void)?
+    // Tap batches that arrive before backend.start() returns; published only on success.
+    private var startingBatches: [(level: Double, chunks: [Data])]?
+    private var _onChunk: ((Data) -> Void)?
+    private var _onLevel: ((Double) -> Void)?
+    public var onChunk: ((Data) -> Void)? {
+        get { lock.withLock { _onChunk } }
+        set { lock.withLock { _onChunk = newValue } }
+    }
+    public var onLevel: ((Double) -> Void)? {
+        get { lock.withLock { _onLevel } }
+        set { lock.withLock { _onLevel = newValue } }
+    }
     public var running: Bool { lock.withLock { _running } }
     /// Core Audio device to open; nil = the system default input.
     public var deviceID: UInt32?
@@ -217,6 +225,7 @@ public final class MicStreamer: MicrophoneStreaming {
             activeGeneration &+= 1
             chunker = PCMChunker()
             converter = PCMConverter(from: fmt)
+            startingBatches = []
             return activeGeneration
         }
         backend.installTap(format: fmt) { [weak self] buf in self?.handleTap(buf, generation: gen) }
@@ -227,13 +236,28 @@ public final class MicStreamer: MicrophoneStreaming {
                 activeGeneration &+= 1
                 converter = nil
                 chunker = PCMChunker()
+                startingBatches = nil
             }
             // Left in place, this tap makes the next start install a second
             // one on bus 0, and AVAudioEngine raises an uncaught exception.
             backend.removeTap()
             throw error
         }
-        lock.withLock { _running = true }
+        lock.withLock {
+            _running = true
+            let batches = startingBatches
+            startingBatches = nil
+            if let batches {
+                let onLevel = _onLevel
+                let onChunk = _onChunk
+                for batch in batches {
+                    outputQueue.async {
+                        onLevel?(batch.level)
+                        for c in batch.chunks { onChunk?(c) }
+                    }
+                }
+            }
+        }
     }
 
     /// The format the microphone tap is installed with: the input hardware's
@@ -256,43 +280,51 @@ public final class MicStreamer: MicrophoneStreaming {
         // Stop the audio engine before removing the tap so Core Audio is not rendering while the tap is detached (#2285).
         backend.stop()
         backend.removeTap()
-        lock.withLock { activeGeneration &+= 1 }
-        // Let callbacks that already popped chunks emit them before our tail.
-        tapGroup.wait()
-        let tail: Data? = lock.withLock {
+        let (tail, onChunk): (Data?, ((Data) -> Void)?) = lock.withLock {
+            activeGeneration &+= 1
             let tail = chunker.flush()
             converter = nil
-            return tail
+            startingBatches = nil
+            return (tail, _onChunk)
         }
+        // Let callbacks already queued emit in order before our tail and before stop() returns.
+        outputQueue.sync {}
         if let tail { onChunk?(tail) }
     }
 
+    func drainOutputForTesting() { outputQueue.sync {} }
+
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
-        let emission: (level: Double, chunks: [Data])? = lock.withLock {
+        let emission: (level: Double, chunks: [Data], onLevel: ((Double) -> Void)?, onChunk: ((Data) -> Void)?)? = lock.withLock {
             if converter == nil { converter = PCMConverter(from: buf.format) }
             guard let converter else { return nil }
             let samples = converter.convert(buf)
             guard !samples.isEmpty else { return nil }
-            return (AudioLevel.level(samples), chunker.push(samples))
+            return (AudioLevel.level(samples), chunker.push(samples), _onLevel, _onChunk)
         }
         guard let emission else { return }
-        onLevel?(emission.level)
-        for c in emission.chunks { onChunk?(c) }
+        emission.onLevel?(emission.level)
+        for c in emission.chunks { emission.onChunk?(c) }
     }
 
     func handleTap(_ buf: AVAudioPCMBuffer, generation: UInt64) {
-        let emission: (level: Double, chunks: [Data])? = lock.withLock {
-            guard generation == activeGeneration, let converter else { return nil }
+        lock.withLock {
+            guard generation == activeGeneration, let converter else { return }
             let samples = converter.convert(buf)
-            guard !samples.isEmpty else { return nil }
-            tapGroup.enter()
-            return (AudioLevel.level(samples), chunker.push(samples))
+            guard !samples.isEmpty else { return }
+            let batch = (level: AudioLevel.level(samples), chunks: chunker.push(samples))
+            if startingBatches != nil {
+                startingBatches?.append(batch)
+                return
+            }
+            let onLevel = _onLevel
+            let onChunk = _onChunk
+            outputQueue.async {
+                onLevel?(batch.level)
+                for c in batch.chunks { onChunk?(c) }
+            }
         }
-        guard let emission else { return }
-        defer { tapGroup.leave() }
-        onLevel?(emission.level)
-        for c in emission.chunks { onChunk?(c) }
     }
 }
 
