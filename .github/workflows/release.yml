@@ -5,6 +5,8 @@
 #   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
 #   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (bundles the
 #                                   pinned python.org embeddable Python, signed by the PSF)
+#   Freefall-Windows-x64.zip        scripts/build-windows.ps1 (Tk desktop workbench,
+#                                   worker, native dependencies and smoke-tested launcher)
 # The DMG is ad-hoc signed and not notarized until five secrets exist in the
 # `release` environment: MACOS_CERT_P12 (base64 of the Developer ID
 # Application .p12), MACOS_CERT_PASSWORD, NOTARY_KEY (the App Store Connect
@@ -244,9 +246,40 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  portable:
+    name: windows-desktop-portable
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Create the project virtual environment
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install --disable-pip-version-check -e ".[dev,voice]"
+      - name: Build and smoke-test the complete Windows desktop workbench
+        shell: pwsh
+        run: |
+          .\scripts\build-windows.ps1 -SkipTests
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item dist\Freefall-Windows-x64.zip out\Freefall-Windows-x64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-windows-desktop
+          path: out/Freefall-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: draft-release
-    needs: [version, dmg, appimage, msi]
+    needs: [version, dmg, appimage, msi, portable]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     timeout-minutes: 20

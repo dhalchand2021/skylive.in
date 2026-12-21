@@ -3,7 +3,7 @@
     python3 scripts/ci/release_files.py <dist-dir>
 
 A release carries only the files below. The check fails when the folder holds
-any other file or a subfolder, holds no installer, or SHA256SUMS does not
+any other file or a subfolder, holds no installable package, or SHA256SUMS does not
 list exactly the other files with their SHA-256, so nothing else (README
 images, logs, build leftovers) can reach a release.
 """
@@ -14,7 +14,12 @@ import hashlib
 import sys
 from pathlib import Path
 
-INSTALLERS = ("Freefall-macOS.dmg", "Freefall-linux-x86_64.AppImage", "Freefall-windows-x64.msi")
+INSTALLERS = (
+    "Freefall-macOS.dmg",
+    "Freefall-linux-x86_64.AppImage",
+    "Freefall-windows-x64.msi",
+    "Freefall-Windows-x64.zip",
+)
 ALLOWED = frozenset(INSTALLERS + ("freefall.rb", "freefall-sbom.spdx.json", "SHA256SUMS"))
 
 
@@ -33,7 +38,7 @@ def problems(dist: Path) -> list[str]:
     out = [f"not a release file: {p.name}" for p in found if p.name not in ALLOWED or not p.is_file()]
     names = {p.name for p in found if p.is_file()}
     if not names & set(INSTALLERS):
-        out.append("no installer in the release")
+        out.append("no installable package in the release")
     if "SHA256SUMS" not in names:
         return out + ["SHA256SUMS is missing"]
     listed: dict[str, str] = {}

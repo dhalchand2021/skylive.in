@@ -30,6 +30,7 @@ RELEASE = [
     "Freefall-macOS.dmg",
     "Freefall-linux-x86_64.AppImage",
     "Freefall-windows-x64.msi",
+    "Freefall-Windows-x64.zip",
     "freefall-sbom.spdx.json",
 ]
 
@@ -41,7 +42,7 @@ def test_the_expected_release_passes(tmp_path, capsys):
     assert "release files: ok" in capsys.readouterr().out
 
 
-def test_one_installer_is_enough(tmp_path):
+def test_one_installable_package_is_enough(tmp_path):
     assert release_files.problems(make(tmp_path / "dist", ["Freefall-macOS.dmg"])) == []
 
 
@@ -61,7 +62,9 @@ def test_a_subfolder_fails(tmp_path):
 
 
 def test_no_installer_fails(tmp_path):
-    assert "no installer in the release" in release_files.problems(make(tmp_path / "dist", ["freefall-sbom.spdx.json"]))
+    assert "no installable package in the release" in release_files.problems(
+        make(tmp_path / "dist", ["freefall-sbom.spdx.json"])
+    )
 
 
 def test_sha256sums_must_match_the_files_exactly(tmp_path):
@@ -100,3 +103,11 @@ def test_release_yml_releases_dist_only_after_the_check():
     for use in ("subject-path: dist/*", 'gh release upload "$TAG" dist/*', 'gh release create "$TAG" dist/*'):
         assert check < job.index(use), use
     assert "path: dist" in job
+
+
+def test_release_builds_and_uploads_the_windows_desktop_zip():
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text().replace("\\", "/")
+    assert "name: windows-desktop-portable" in workflow
+    assert "scripts/build-windows.ps1 -SkipTests" in workflow
+    assert "path: out/Freefall-Windows-x64.zip" in workflow
+    assert "needs: [version, dmg, appimage, msi, portable]" in workflow
