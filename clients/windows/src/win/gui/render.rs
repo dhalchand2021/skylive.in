@@ -12,9 +12,9 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
     D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Brush, ID2D1Factory, ID2D1Geometry, ID2D1PathGeometry,
-    ID2D1RenderTarget, ID2D1StrokeStyle,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Brush, ID2D1Factory,
+    ID2D1Geometry, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
@@ -26,9 +26,11 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::{HSTRING, Interface, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::ui::draw::{Align, Glyph, Measure, Op, Paint, Rect, Scene, drop_outline};
+use crate::ui::draw::{
+    Align, Glyph, Measure, Op, Paint, Rect, Scene, drop_body_stops, drop_outline, mix_rgba, shadow_layers,
+};
 use crate::ui::i18n::tr;
-use crate::ui::theme::{BuddyState, Font, Palette, Rgba};
+use crate::ui::theme::{BuddyState, Font, Palette, Rgba, hex};
 
 /// Size bits, weight, mono, alignment, wrapping.
 type FormatKey = (u32, u16, bool, u8, bool);
@@ -283,6 +285,39 @@ impl Renderer {
         }
     }
 
+    fn radial_gradient(
+        &self,
+        rt: &ID2D1RenderTarget,
+        stops: &[(f32, Rgba)],
+        center: Vector2,
+        origin_offset: Vector2,
+        rx: f32,
+        ry: f32,
+    ) -> windows::core::Result<ID2D1Brush> {
+        let stops: Vec<D2D1_GRADIENT_STOP> = stops
+            .iter()
+            .map(|(position, c)| D2D1_GRADIENT_STOP {
+                position: *position,
+                color: color(*c),
+            })
+            .collect();
+        // SAFETY: brush creation on a live target.
+        unsafe {
+            let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            rt.CreateRadialGradientBrush(
+                &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center,
+                    gradientOriginOffset: origin_offset,
+                    radiusX: rx.max(0.001),
+                    radiusY: ry.max(0.001),
+                },
+                None,
+                &coll,
+            )?
+            .cast()
+        }
+    }
+
     unsafe fn op(&self, rt: &ID2D1RenderTarget, op: &Op, p: &Palette) -> windows::core::Result<()> {
         // SAFETY (whole function): drawing on a live target with brushes made for it.
         unsafe {
@@ -383,6 +418,14 @@ impl Renderer {
                     state,
                     shimmer,
                 } => self.drop(rt, *x, *y, *size, *state, *shimmer, p)?,
+                Op::DropAura {
+                    x,
+                    y,
+                    size,
+                    color,
+                    blur,
+                    dy,
+                } => self.drop_aura(rt, *x, *y, *size, *color, *blur, *dy)?,
                 Op::Clip(Some(r)) => rt.PushAxisAlignedClip(&rectf(*r), D2D1_ANTIALIAS_MODE_ALIASED),
                 Op::Clip(None) => rt.PopAxisAlignedClip(),
                 Op::Shadow {
@@ -392,10 +435,11 @@ impl Renderer {
                     blur,
                     dy,
                 } => {
-                    // A soft edge from a few widening, fading copies.
-                    let steps = 4;
-                    for i in (1..=steps).rev() {
-                        let grow = blur * i as f32 / steps as f32;
+                    // Smooth quadratic-feathered layers: zero banding at the outer edge
+                    // while compositing to the requested core opacity.
+                    let opaque = Rgba { a: 1.0, ..*color };
+                    for layer in shadow_layers(*blur, color.a) {
+                        let grow = layer.grow;
                         let r = Rect::new(
                             rect.x - grow / 2.0,
                             rect.y + dy - grow / 2.0,
@@ -407,10 +451,82 @@ impl Renderer {
                             radiusX: radius + grow / 2.0,
                             radiusY: radius + grow / 2.0,
                         };
-                        rt.FillRoundedRectangle(&rr, &self.solid(rt, color.opacity(1.0 / steps as f32))?);
+                        rt.FillRoundedRectangle(&rr, &self.solid(rt, opaque.opacity(layer.alpha))?);
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn drop_aura(
+        &self,
+        rt: &ID2D1RenderTarget,
+        x: f32,
+        y: f32,
+        size: f32,
+        glow: Rgba,
+        blur: f32,
+        dy: f32,
+    ) -> windows::core::Result<()> {
+        let k = size / 28.0;
+        let g: ID2D1Geometry = self.drop_geometry(x, y, size)?.cast()?;
+        let base = Rgba { a: 1.0, ..glow };
+        let a = glow.a.clamp(0.0, 1.0);
+        let (gx, gy) = (x + 16.0 * k, y + 16.0 * k + dy);
+        let r = (9.0 * k + blur * 1.45).max(1.0);
+        let aura = self.radial_gradient(
+            rt,
+            &[
+                (0.00, base.opacity(a * 0.82)),
+                (0.32, base.opacity(a * 0.54)),
+                (0.62, base.opacity(a * 0.20)),
+                (0.84, base.opacity(a * 0.05)),
+                (1.00, base.opacity(0.0)),
+            ],
+            v(gx, gy),
+            v(0.0, 0.0),
+            r,
+            r,
+        )?;
+        // Pre-create 5 feathered teardrop contact-shadow passes (outermost -> innermost).
+        // Scaling & filling the exact Drop geometry avoids stroke-over-fill overlap seams
+        // and casts a genuine silhouette shadow from both the sharp tip and circular belly.
+        let shadow_passes: [(f32, f32, f32, f32); 5] = [
+            (1.20, 0.45 * k, 2.55 * k, 0.008),
+            (1.15, 0.36 * k, 2.05 * k, 0.022),
+            (1.10, 0.27 * k, 1.55 * k, 0.044),
+            (1.05, 0.18 * k, 1.10 * k, 0.075),
+            (1.01, 0.09 * k, 0.72 * k, 0.115),
+        ];
+        let mut shadow_brushes = Vec::with_capacity(shadow_passes.len());
+        for (_, _, _, alpha) in shadow_passes {
+            shadow_brushes.push(self.solid(rt, Rgba::BLACK.opacity(alpha))?);
+        }
+        let (pivot_x, pivot_y) = (x + 15.0 * k, y + 15.0 * k);
+        // SAFETY: drawing on a live target; transform is always reset to identity.
+        unsafe {
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: v(gx, gy),
+                    radiusX: r,
+                    radiusY: r,
+                },
+                &aura,
+            );
+            for ((sc, dx, sdy, _), brush) in shadow_passes.iter().zip(shadow_brushes.iter()) {
+                rt.SetTransform(&Matrix3x2 {
+                    M11: *sc,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: *sc,
+                    M31: pivot_x * (1.0 - *sc) + *dx,
+                    M32: pivot_y * (1.0 - *sc) + *sdy,
+                });
+                rt.FillGeometry(&g, brush, None);
+            }
+            rt.SetTransform(&Matrix3x2::identity());
         }
         Ok(())
     }
@@ -428,54 +544,138 @@ impl Renderer {
     ) -> windows::core::Result<()> {
         let k = size / 28.0;
         let g: ID2D1Geometry = self.drop_geometry(x, y, size)?.cast()?;
-        let body = p.body(state);
+        let body = drop_body_stops(state, p);
+        let bounce_col = mix_rgba(body[0], Rgba::WHITE, 0.35);
         // SAFETY: drawing on a live target.
         unsafe {
+            // 1. Subtle outer contrast contour behind the white rim so the Drop stays
+            //    razor-crisp over pure white windows as well as dark backgrounds.
+            if size >= 22.0 {
+                let outer_soft = self.solid(rt, Rgba::BLACK.opacity(0.09))?;
+                rt.DrawGeometry(&g, &outer_soft, 3.35 * k, &self.round);
+            }
+            let outer_crisp = self.solid(rt, Rgba::BLACK.opacity(if size < 20.0 { 0.24 } else { 0.30 }))?;
+            rt.DrawGeometry(&g, &outer_crisp, 2.55 * k, &self.round);
+
+            // 2. Rich diagonal base gradient spanning the actual Drop bounds (3..25).
             let fill = self.gradient(
                 rt,
-                &[(0.0, body[0]), (0.5, body[1]), (1.0, body[2])],
-                v(x, y),
-                v(x + size, y + size),
+                &[(0.0, body[0]), (0.48, body[1]), (1.0, body[2])],
+                v(x + 4.0 * k, y + 4.0 * k),
+                v(x + 24.5 * k, y + 24.5 * k),
             )?;
             rt.FillGeometry(&g, &fill, None);
+
+            // 3. Off-center 3D radial dome shading (upper-left key light -> deep bottom-right).
+            let dome = self.radial_gradient(
+                rt,
+                &[
+                    (0.00, Rgba::WHITE.opacity(0.24)),
+                    (0.40, Rgba::WHITE.opacity(0.05)),
+                    (0.70, Rgba::BLACK.opacity(0.0)),
+                    (1.00, Rgba::BLACK.opacity(0.22)),
+                ],
+                v(x + 14.2 * k, y + 14.2 * k),
+                v(-3.8 * k, -3.8 * k),
+                12.2 * k,
+                12.2 * k,
+            )?;
+            rt.FillGeometry(&g, &dome, None);
+
+            // 4. Warm subsurface bounce glow along the lower-right inner edge.
+            let bounce = self.radial_gradient(
+                rt,
+                &[
+                    (0.00, bounce_col.opacity(0.32)),
+                    (0.55, bounce_col.opacity(0.09)),
+                    (1.00, bounce_col.opacity(0.0)),
+                ],
+                v(x + 21.2 * k, y + 21.2 * k),
+                v(0.0, 0.0),
+                7.6 * k,
+                7.6 * k,
+            )?;
+            rt.FillGeometry(&g, &bounce, None);
+
+            // 5. Silky 5-stop iridescent sweep while Thinking, clipped cleanly inside `&g`.
             if let Some(phase) = shimmer {
-                // A light band sweeping across, inside the outline.
                 let bx = x + (-24.0 + 48.0 * phase + 14.0) * k;
                 let band = self.gradient(
                     rt,
                     &[
-                        (0.0, Rgba::WHITE.opacity(0.0)),
-                        (0.4, Rgba::WHITE.opacity(0.8)),
-                        (0.6, p.sky.opacity(0.5)),
-                        (1.0, p.sky.opacity(0.0)),
+                        (0.00, Rgba::WHITE.opacity(0.0)),
+                        (0.28, p.sky.opacity(0.24)),
+                        (0.50, Rgba::WHITE.opacity(0.84)),
+                        (0.72, p.sky.opacity(0.46)),
+                        (1.00, p.sky.opacity(0.0)),
                     ],
-                    v(bx - 7.0 * k, y + 4.0 * k),
-                    v(bx + 7.0 * k, y + 10.0 * k),
+                    v(bx - 8.5 * k, y + 2.5 * k),
+                    v(bx + 8.5 * k, y + 11.0 * k),
                 )?;
                 rt.FillGeometry(&g, &band, None);
             }
-            // Highlight: a small white ellipse tilted -45 degrees.
-            let (hx, hy) = (x + 12.5 * k, y + 12.5 * k);
-            let spec = self.solid(rt, Rgba::WHITE.opacity(0.35))?;
-            rt.SetTransform(&Matrix3x2::rotation_around(-45.0, v(hx, hy)));
-            rt.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: v(hx, hy),
-                    radiusX: 4.5 * k,
-                    radiusY: 3.0 * k,
-                },
-                &spec,
-            );
-            rt.SetTransform(&Matrix3x2::identity());
-            rt.DrawGeometry(&g, &self.solid(rt, Rgba::WHITE.opacity(0.95))?, 1.6 * k, &self.round);
+
+            // 6. Feathered curved specular glass sheen + upper-neck micro-glint,
+            //    clipped cleanly inside `&g` via brush transform (zero hard oval edge).
+            let (hx, hy) = (x + 12.1 * k, y + 12.1 * k);
+            let spec = self.radial_gradient(
+                rt,
+                &[
+                    (0.00, Rgba::WHITE.opacity(0.60)),
+                    (0.36, Rgba::WHITE.opacity(0.30)),
+                    (0.72, Rgba::WHITE.opacity(0.07)),
+                    (1.00, Rgba::WHITE.opacity(0.0)),
+                ],
+                v(hx, hy),
+                v(-0.8 * k, -0.4 * k),
+                5.4 * k,
+                3.1 * k,
+            )?;
+            spec.SetTransform(&Matrix3x2::rotation_around(-42.0, v(hx, hy)));
+            rt.FillGeometry(&g, &spec, None);
+
+            if size >= 20.0 {
+                let (gx, gy) = (x + 8.9 * k, y + 8.9 * k);
+                let glint = self.radial_gradient(
+                    rt,
+                    &[
+                        (0.00, Rgba::WHITE.opacity(0.72)),
+                        (0.45, Rgba::WHITE.opacity(0.20)),
+                        (1.00, Rgba::WHITE.opacity(0.0)),
+                    ],
+                    v(gx, gy),
+                    v(0.0, 0.0),
+                    2.1 * k,
+                    1.25 * k,
+                )?;
+                glint.SetTransform(&Matrix3x2::rotation_around(-42.0, v(gx, gy)));
+                rt.FillGeometry(&g, &glint, None);
+            }
+
+            // 7. Pearlescent crisp white outer rim with smooth round hotspot tip.
+            let rim = self.gradient(
+                rt,
+                &[
+                    (0.00, Rgba::WHITE),
+                    (0.55, Rgba::WHITE.opacity(0.96)),
+                    (1.00, hex(0xEDF0F5, 0.93)),
+                ],
+                v(x + 3.0 * k, y + 3.0 * k),
+                v(x + 25.0 * k, y + 25.0 * k),
+            )?;
+            rt.DrawGeometry(&g, &rim, 1.55 * k, &self.round);
+
+            // 8. State glyph with subtle drop shadow for crisp contrast.
             let (cx, cy) = (x + 16.0 * k, y + 16.0 * k);
-            match state {
-                BuddyState::Paused | BuddyState::Waiting => {
-                    self.glyph(rt, Glyph::Pause, cx, cy, 7.0 * k, Rgba::WHITE)?
-                }
-                BuddyState::Error => self.glyph(rt, Glyph::Exclaim, cx, cy, 10.0 * k, Rgba::WHITE)?,
-                BuddyState::Done => self.glyph(rt, Glyph::Check, cx, cy, 7.5 * k, Rgba::WHITE)?,
-                _ => {}
+            let inner = match state {
+                BuddyState::Paused | BuddyState::Waiting => Some((Glyph::Pause, 7.0 * k)),
+                BuddyState::Error => Some((Glyph::Exclaim, 10.0 * k)),
+                BuddyState::Done => Some((Glyph::Check, 7.5 * k)),
+                _ => None,
+            };
+            if let Some((glyph, gs)) = inner {
+                self.glyph(rt, glyph, cx, cy + 0.70 * k, gs, Rgba::BLACK.opacity(0.28))?;
+                self.glyph(rt, glyph, cx, cy, gs, Rgba::WHITE)?;
             }
         }
         Ok(())
@@ -591,11 +791,12 @@ impl Renderer {
                     rt.FillRoundedRectangle(&r, &b);
                 }
                 Glyph::Pause => {
+                    let cr = (0.13 * s).max(0.6);
                     for dx in [-0.31, 0.31] {
                         let r = D2D1_ROUNDED_RECT {
                             rect: rectf(Rect::new(cx + dx * s - 0.157 * s, cy - s / 2.0, 0.314 * s, s)),
-                            radiusX: 0.8,
-                            radiusY: 0.8,
+                            radiusX: cr,
+                            radiusY: cr,
                         };
                         rt.FillRoundedRectangle(&r, &b);
                     }

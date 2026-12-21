@@ -2,7 +2,7 @@
 //! runs, the label pill (or interactive ConfirmPill) under it, plus optional
 //! SpeechBubble beside it, as the macOS overlay draws them (`BuddyViews.swift`).
 
-use super::draw::{Align, Glyph, Hit, Measure, Op, Paint, Rect, Scene};
+use super::draw::{Align, Glyph, Hit, Measure, Op, Paint, Rect, Scene, mix_rgba};
 use super::model::{Bubble, ConfirmPending};
 use super::theme::{BuddyState, Font, Palette, Rgba, buddy, radius};
 
@@ -49,6 +49,24 @@ pub fn layout(
     )
 }
 
+/// Apply a tiny sub-pixel DIP offset (`[-0.5/scale, +0.5/scale]`) to the Drop
+/// and its aura while gliding so 60 FPS motion stays silky without softening
+/// stationary pill typography.
+pub fn offset_drop(scene: &mut Scene, dx: f32, dy: f32) {
+    if dx == 0.0 && dy == 0.0 {
+        return;
+    }
+    for op in &mut scene.ops {
+        match op {
+            Op::Drop { x, y, .. } | Op::DropAura { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Duration of the companion click ripple ring in seconds.
 pub const CLICK_RIPPLE_S: f64 = 0.45;
 
@@ -92,54 +110,43 @@ pub fn layout_full(
             cy,
             11.0 * (1.0 + lv * 0.9),
             None,
-            Some((p.canopy.opacity(0.55), 1.6)),
+            Some((p.canopy.opacity(0.42 + 0.25 * lv), 1.6)),
         );
         s.circle(
             cx,
             cy,
             11.0 * (1.3 + lv * 1.3),
             None,
-            Some((p.canopy.opacity(0.22), 1.2)),
+            Some((p.canopy.opacity(0.16 + 0.14 * lv), 1.2)),
         );
     }
     if state == BuddyState::Done && t < 0.6 {
         let b = (t / 0.6) as f32;
+        let ease = 1.0 - (1.0 - b).powi(3);
         s.circle(
             cx,
             cy,
-            11.0 * (0.6 + 1.6 * b),
+            11.0 * (0.65 + 1.55 * ease),
             None,
-            Some((p.landed.opacity(0.5 * (1.0 - b)), 2.0)),
+            Some((p.landed.opacity(0.55 * (1.0 - b)), 2.2 * (1.0 - 0.45 * b))),
         );
     }
     if let Some(age) = click_ripple_age
         && (0.0..CLICK_RIPPLE_S).contains(&age)
     {
         let prog = (age / CLICK_RIPPLE_S) as f32;
+        let ease = 1.0 - (1.0 - prog).powi(3);
         let fade = (1.0 - prog) * (1.0 - prog);
         let (tx, ty) = TIP;
         s.circle(
             tx,
             ty,
-            4.0 + 18.0 * prog,
+            4.0 + 18.5 * ease,
             None,
-            Some((p.canopy.opacity(0.68 * fade), 2.0)),
+            Some((p.canopy.opacity(0.72 * fade), 2.1 - 0.9 * prog)),
         );
-        s.circle(tx, ty, 2.0 + 10.0 * prog, Some(p.canopy.opacity(0.24 * fade)), None);
+        s.circle(tx, ty, 2.2 + 9.8 * ease, Some(p.canopy.opacity(0.24 * fade)), None);
     }
-    let (glow, blur) = match state {
-        BuddyState::Waiting | BuddyState::Paused => (p.hold.opacity(0.45), 7.0),
-        BuddyState::Error => (p.cutaway.opacity(0.4), 6.0),
-        BuddyState::Working => (p.canopy.opacity(0.55), 10.0),
-        _ => (p.canopy.opacity(0.40), 6.0),
-    };
-    s.push(Op::Shadow {
-        rect: Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0),
-        radius: 9.0,
-        color: glow,
-        blur,
-        dy: 4.0,
-    });
     // Error: one shake, 6 DIPs, 0.4 s.
     let shake = if state == BuddyState::Error && t < 0.4 {
         (6.0 * (t / 0.4 * 3.0 * 2.0 * std::f64::consts::PI).sin() * (1.0 - t / 0.4)) as f32
@@ -148,9 +155,33 @@ pub fn layout_full(
     };
     let grow = 1.0 + 0.035 * breath;
     let size = buddy::SIZE * grow;
+    let drop_x = bx + shake - (size - buddy::SIZE) * (16.0 / 28.0);
+    let drop_y = by - 1.5 * breath - (size - buddy::SIZE) * (16.0 / 28.0);
+
+    let (glow, blur, dy) = match state {
+        BuddyState::Waiting | BuddyState::Paused => (p.hold.opacity(0.42), 7.5, 4.0),
+        BuddyState::Error => (p.cutaway.opacity(0.40), 7.0, 4.0),
+        BuddyState::Working => {
+            let pulse = (clock * 3.2).sin() as f32;
+            (p.canopy.opacity(0.50 + 0.06 * pulse), 9.5 + 1.2 * pulse, 5.0)
+        }
+        BuddyState::Done if t < 1.2 => {
+            let mix = (t / 1.2) as f32;
+            (mix_rgba(p.landed, p.canopy, mix).opacity(0.42), 7.5, 4.0)
+        }
+        _ => (p.canopy.opacity(0.36), 6.5, 4.0),
+    };
+    s.push(Op::DropAura {
+        x: drop_x,
+        y: drop_y,
+        size,
+        color: glow,
+        blur,
+        dy,
+    });
     s.push(Op::Drop {
-        x: bx + shake - (size - buddy::SIZE) * (16.0 / 28.0),
-        y: by - 1.5 * breath - (size - buddy::SIZE) * (16.0 / 28.0),
+        x: drop_x,
+        y: drop_y,
         size,
         state,
         shimmer: (state == BuddyState::Thinking).then(|| ((clock % 1.1) / 1.1) as f32),
@@ -521,5 +552,43 @@ mod tests {
             None,
         );
         assert_eq!(ellipses(&expired), 0);
+    }
+
+    #[test]
+    fn drop_aura_tracks_drop_geometry_and_subpixel_offset() {
+        let mut s = layout(
+            BuddyState::Error,
+            "Error",
+            0.05,
+            3.5,
+            &Palette::light(),
+            &Estimate,
+            false,
+        );
+        let aura = s.ops.iter().find_map(|op| match *op {
+            Op::DropAura {
+                x, y, size, blur, dy, ..
+            } => Some((x, y, size, blur, dy)),
+            _ => None,
+        });
+        let drop = s.ops.iter().find_map(|op| match *op {
+            Op::Drop { x, y, size, .. } => Some((x, y, size)),
+            _ => None,
+        });
+        let (ax, ay, asz, blur, dy) = aura.expect("DropAura present");
+        let (dx, dy0, dsz) = drop.expect("Drop present");
+        assert_eq!((ax, ay, asz), (dx, dy0, dsz));
+        // Glow stays comfortably inside the companion window top margin (no clipping).
+        let k = asz / 28.0;
+        let gy = ay + 16.0 * k + dy;
+        let r = 9.0 * k + blur * 1.45;
+        assert!(gy - r > 0.0, "aura clips top edge: gy={gy}, r={r}");
+
+        offset_drop(&mut s, 0.25, -0.35);
+        let shifted = s.ops.iter().find_map(|op| match *op {
+            Op::Drop { x, y, .. } => Some((x, y)),
+            _ => None,
+        });
+        assert_eq!(shifted, Some((dx + 0.25, dy0 - 0.35)));
     }
 }

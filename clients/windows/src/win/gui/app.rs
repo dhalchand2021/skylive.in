@@ -530,11 +530,12 @@ unsafe fn setup() -> Result<(), String> {
 }
 
 fn make_drop_icon(renderer: &Renderer, palette: &Palette, px: f32) -> Option<HICON> {
-    let k = (px - 2.0) / 22.0;
+    let pad = (px * 0.08).max(1.5);
+    let k = (px - 2.0 * pad) / 22.0;
     let mut scene = Scene::default();
     scene.push(crate::ui::draw::Op::Drop {
-        x: 1.0 - 3.0 * k,
-        y: 1.0 - 3.0 * k,
+        x: pad - 3.0 * k,
+        y: pad - 3.0 * k,
         size: 28.0 * k,
         state: BuddyState::Idle,
         shimmer: None,
@@ -639,11 +640,12 @@ impl App {
         }
         // SAFETY: plain metrics query.
         let px = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as f32;
-        let k = (px - 2.0) / 22.0;
+        let pad = (px * 0.08).max(1.5);
+        let k = (px - 2.0 * pad) / 22.0;
         let mut scene = Scene::default();
         scene.push(crate::ui::draw::Op::Drop {
-            x: 1.0 - 3.0 * k,
-            y: 1.0 - 3.0 * k,
+            x: pad - 3.0 * k,
+            y: pad - 3.0 * k,
             size: 28.0 * k,
             state,
             shimmer: None,
@@ -1281,10 +1283,24 @@ impl App {
         unsafe {
             let _ = GetCursorPos(&mut p);
         }
-        let scale = system::scale_at(p) as f64;
+        let pointer_scale = system::scale_at(p) as f64;
+        let state = self.model.buddy;
+        let target = if let Some(ft) = &self.model.flight_target {
+            (ft.x, ft.y)
+        } else {
+            (
+                p.x as f64 + crate::ui::theme::buddy::REST_OFFSET.0 as f64 * pointer_scale,
+                p.y as f64 + crate::ui::theme::buddy::REST_OFFSET.1 as f64 * pointer_scale,
+            )
+        };
+        if !c.tip_ready {
+            c.tip = target;
+            c.tip_ready = true;
+        }
+        let prev_scale = c.surface.as_ref().map_or(pointer_scale, |x| x.scale as f64);
         let local = (
-            ((p.x - c.origin.0) as f64 / scale) as f32,
-            ((p.y - c.origin.1) as f64 / scale) as f32,
+            ((p.x - c.origin.0) as f64 / prev_scale) as f32,
+            ((p.y - c.origin.1) as f64 / prev_scale) as f32,
         );
         let hit = c.scene.hit(local.0, local.1);
         let interactive = matches!(
@@ -1293,19 +1309,6 @@ impl App {
         );
         if let Some(conf) = self.model.confirm.as_mut() {
             conf.hovering = matches!(hit, Some(Hit::ConfirmApprove | Hit::ConfirmCancel | Hit::ConfirmBody));
-        }
-        let state = self.model.buddy;
-        let target = if let Some(ft) = &self.model.flight_target {
-            (ft.x, ft.y)
-        } else {
-            (
-                p.x as f64 + crate::ui::theme::buddy::REST_OFFSET.0 as f64 * scale,
-                p.y as f64 + crate::ui::theme::buddy::REST_OFFSET.1 as f64 * scale,
-            )
-        };
-        if !c.tip_ready {
-            c.tip = target;
-            c.tip_ready = true;
         }
         let follow = self.settings.follow_pointer || state != BuddyState::Idle || self.model.flight_target.is_some();
         let speed_mul = self.settings.cursor_speed.factor();
@@ -1320,9 +1323,18 @@ impl App {
             let ay = k * (target.1 - c.tip.1) - damp * c.velocity.1;
             c.velocity = (c.velocity.0 + ax * dt, c.velocity.1 + ay * dt);
             c.tip = (c.tip.0 + c.velocity.0 * dt, c.tip.1 + c.velocity.1 * dt);
+            // Snap cleanly once settled so the spring never micro-oscillates indefinitely.
+            if (target.0 - c.tip.0).hypot(target.1 - c.tip.1) < 0.25 && c.velocity.0.hypot(c.velocity.1) < 4.0 {
+                c.tip = target;
+                c.velocity = (0.0, 0.0);
+            }
         } else {
             c.velocity = (0.0, 0.0);
         }
+        let scale = system::scale_at(POINT {
+            x: c.tip.0.round() as i32,
+            y: c.tip.1.round() as i32,
+        }) as f64;
         let s = scale as f32;
         if c.surface.as_ref().is_none_or(|x| x.scale != s) {
             c.surface = Surface::new(&self.renderer, companion::WIDTH, companion::HEIGHT, s).ok();
@@ -1346,8 +1358,10 @@ impl App {
             &self.renderer,
             hit,
         );
-        let mut ox = (c.tip.0 - companion::TIP.0 as f64 * scale).round() as i32;
-        let mut oy = (c.tip.1 - companion::TIP.1 as f64 * scale).round() as i32;
+        let raw_ox = c.tip.0 - companion::TIP.0 as f64 * scale;
+        let raw_oy = c.tip.1 - companion::TIP.1 as f64 * scale;
+        let mut ox = raw_ox.round() as i32;
+        let mut oy = raw_oy.round() as i32;
         if self.model.confirm.is_some() || self.model.bubble.is_some() {
             let (work, _) = system::monitor_at(POINT {
                 x: c.tip.0.round() as i32,
@@ -1357,6 +1371,10 @@ impl App {
             let sh = (companion::HEIGHT * s).ceil() as i32;
             ox = ox.clamp(work.left, (work.right - sw).max(work.left));
             oy = oy.clamp(work.top, (work.bottom - sh).max(work.top));
+        } else if c.velocity.0.hypot(c.velocity.1) > 1.0 {
+            let sub_x = ((raw_ox - ox as f64) / scale) as f32;
+            let sub_y = ((raw_oy - oy as f64) / scale) as f32;
+            companion::offset_drop(&mut c.scene, sub_x, sub_y);
         }
         c.origin = (ox, oy);
         if let Some(surface) = &c.surface

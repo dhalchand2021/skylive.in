@@ -155,6 +155,15 @@ pub enum Op {
         /// 0..1: the thinking shimmer's position.
         shimmer: Option<f32>,
     },
+    /// Soft ambient glow and geometry-matched contact shadow beneath the Drop.
+    DropAura {
+        x: f32,
+        y: f32,
+        size: f32,
+        color: Rgba,
+        blur: f32,
+        dy: f32,
+    },
     /// Clip what follows to a rectangle (Some) until the matching None.
     Clip(Option<Rect>),
     /// A soft shadow under a rounded rectangle.
@@ -491,15 +500,85 @@ pub struct DropOutline {
     pub arc_end: (f32, f32),
 }
 
+/// Exact analytical tangent coordinates from tip `(3, 3)` to circle `(16, 16, r = 9)`:
+/// solving `dx^2 + dy^2 = 81` and `(dx + 13) * dx + (dy + 13) * dy = 0` gives
+/// `16 + (-81 ± 9 * sqrt(257)) / 26`, ensuring mathematically G1-continuous
+/// line-to-arc joins at any DPI or hero scale.
+const DROP_TANGENT_FAR: f32 = 18.433_884;
+const DROP_TANGENT_NEAR: f32 = 7.335_347;
+
 pub fn drop_outline(x: f32, y: f32, size: f32) -> DropOutline {
     let k = size / 28.0;
     let p = |px: f32, py: f32| (x + px * k, y + py * k);
     DropOutline {
         tip: p(3.0, 3.0),
-        arc_start: p(18.43, 7.34),
+        arc_start: p(DROP_TANGENT_FAR, DROP_TANGENT_NEAR),
         center: p(16.0, 16.0),
         radius: 9.0 * k,
-        arc_end: p(7.34, 18.43),
+        arc_end: p(DROP_TANGENT_NEAR, DROP_TANGENT_FAR),
+    }
+}
+
+/// One layer of a multi-pass soft shadow: how much to expand the shape (`grow`,
+/// in DIPs) and the exact per-pass opacity (`alpha`) to paint it with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowLayer {
+    pub grow: f32,
+    pub alpha: f32,
+}
+
+/// Compute outermost-to-innermost feathered shadow layers whose quadratic falloff
+/// tapers imperceptibly to zero at the outer halo while compositing to exact
+/// `base_alpha` at the core.
+pub fn shadow_layers(blur: f32, base_alpha: f32) -> Vec<ShadowLayer> {
+    let base_alpha = base_alpha.clamp(0.0, 0.999);
+    if !blur.is_finite() || blur <= 0.0 || base_alpha <= 0.0 {
+        return Vec::new();
+    }
+    let steps: usize = if blur >= 5.0 { 8 } else { 6 };
+    let weights: Vec<f32> = (1..=steps)
+        .map(|i| {
+            let t = (i - 1) as f32 / steps as f32;
+            (1.0 - t) * (1.0 - t)
+        })
+        .collect();
+    let total: f32 = weights.iter().sum();
+    let remain = 1.0 - base_alpha;
+    (1..=steps)
+        .rev()
+        .map(|i| {
+            let grow = blur * i as f32 / steps as f32;
+            let w = weights[i - 1] / total;
+            let alpha = 1.0 - remain.powf(w);
+            ShadowLayer { grow, alpha }
+        })
+        .collect()
+}
+
+/// Linearly blend two colours (channel-wise, straight sRGB).
+pub fn mix_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    let u = 1.0 - t;
+    Rgba {
+        r: a.r * u + b.r * t,
+        g: a.g * u + b.g * t,
+        b: a.b * u + b.b * t,
+        a: a.a * u + b.a * t,
+    }
+}
+
+/// Opaque, luminous three-stop body gradient for the Drop. Avoids translucent
+/// alpha at the tip so Waiting/Paused/Error states stay bright and solid on dark
+/// wallpapers as well as light ones.
+pub fn drop_body_stops(state: BuddyState, p: &super::theme::Palette) -> [Rgba; 3] {
+    match state {
+        BuddyState::Waiting | BuddyState::Paused => [mix_rgba(p.hold, Rgba::WHITE, 0.30), p.hold, p.hold_deep],
+        BuddyState::Error => [
+            mix_rgba(p.cutaway, Rgba::WHITE, 0.28),
+            p.cutaway,
+            mix_rgba(p.cutaway, Rgba::BLACK, 0.22),
+        ],
+        _ => p.body(state),
     }
 }
 
@@ -522,8 +601,52 @@ mod tests {
         let d = drop_outline(0.0, 0.0, 28.0);
         for (x, y) in [d.arc_start, d.arc_end] {
             let r = ((x - d.center.0).powi(2) + (y - d.center.1).powi(2)).sqrt();
-            assert!((r - d.radius).abs() < 0.05, "{r}");
+            assert!((r - d.radius).abs() < 1e-4, "{r}");
+            // G1 tangency: vector (tip -> tangent) is perpendicular to radius (center -> tangent).
+            let dot = (x - d.tip.0) * (x - d.center.0) + (y - d.tip.1) * (y - d.center.1);
+            assert!(dot.abs() < 1e-3, "non-tangent join: dot={dot}");
         }
         assert_eq!(d.tip, (3.0, 3.0));
+    }
+
+    #[test]
+    fn shadow_layers_feather_smoothly_and_composite_to_base_alpha() {
+        let layers = shadow_layers(10.0, 0.35);
+        assert_eq!(layers.len(), 8);
+        // Outermost halo is painted first and is very faint (no hard ring).
+        assert!(layers[0].grow > layers[layers.len() - 1].grow);
+        assert!(layers[0].alpha < 0.01, "outermost halo too harsh: {}", layers[0].alpha);
+        // Compositing all layers yields the requested core opacity.
+        let composited = 1.0 - layers.iter().fold(1.0f32, |acc, l| acc * (1.0 - l.alpha));
+        assert!((composited - 0.35).abs() < 1e-4, "composited={composited}");
+        assert!(shadow_layers(0.0, 0.5).is_empty());
+        assert!(shadow_layers(6.0, 0.0).is_empty());
+    }
+
+    #[test]
+    fn drop_body_stops_are_opaque_across_all_states() {
+        for palette in [
+            super::super::theme::Palette::light(),
+            super::super::theme::Palette::dark(),
+        ] {
+            for state in [
+                BuddyState::Idle,
+                BuddyState::Listening,
+                BuddyState::Thinking,
+                BuddyState::Working,
+                BuddyState::Waiting,
+                BuddyState::Paused,
+                BuddyState::Error,
+                BuddyState::Done,
+            ] {
+                for stop in drop_body_stops(state, &palette) {
+                    assert!(
+                        (stop.a - 1.0).abs() < 1e-5,
+                        "non-opaque stop for {state:?}: alpha={}",
+                        stop.a
+                    );
+                }
+            }
+        }
     }
 }
