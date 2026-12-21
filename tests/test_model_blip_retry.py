@@ -151,6 +151,47 @@ def test_once_per_turn_a_later_turn_may_retry_too():
     assert result.status != "error", result.error
 
 
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("kind", ["legacy", "legacy_read", "wrapped", "parse_wrapper", "hidden"])
+def test_refusal_order_stops_both_retries(status, kind):
+    if kind == "legacy":
+        failure = ProviderError(f"HTTP {status} from example.invalid: XML syntax error")
+    elif kind == "legacy_read":
+        failure = ProviderError(f"HTTP {status} from example.invalid")
+    else:
+        failure = ProviderError("refused", status=status)
+    failure.__cause__ = httpx.ReadError("earlier reset", request=REQ)
+    if kind == "wrapped":
+        outer = RuntimeError("wrapper")
+        outer.__cause__ = failure
+    elif kind in ("parse_wrapper", "hidden"):
+        outer = ProviderError("tool call parsing failed")
+        outer.__context__ = failure
+        outer.__suppress_context__ = kind == "hidden"
+    else:
+        outer = failure
+    result, provider, _, waits = run(outer, 'done "unexpected"\n')
+    assert result.status == "error" and len(provider.calls) == 1 and not waits
+
+
+@pytest.mark.parametrize("status", [429, 503, None])
+def test_an_earlier_refusal_does_not_hide_the_current_failure(status):
+    if status is None:
+        current = httpx.ReadError("reset", request=REQ)
+    else:
+        current = ProviderError("busy", status=status, retry_after=2)
+    current.__context__ = ProviderError("earlier refusal", status=403)
+    result, provider, _, waits = run(current, 'done "recovered"\n')
+    assert result.status == "done" and len(provider.calls) == 2
+    assert waits == [2 if status else 1]
+
+
+def test_quoted_refusal_keeps_parser_recovery():
+    exc = ProviderError("ollama error: tool call parsing failed; earlier HTTP 403 from example.invalid")
+    result, provider, _, waits = run(exc, 'done "recovered"\n')
+    assert result.status == "done" and len(provider.calls) == 2 and not waits
+
+
 def test_next_steps_by_cause():
     assert next_step(ProviderError("x", status=403)).startswith("Re-enter the key")
     assert next_step(ProviderError("x", status=429)) == "Wait a minute or pick another model."
