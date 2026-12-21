@@ -1361,7 +1361,14 @@ impl App {
                 self.field_done(i, field_id(wparam.0), true);
                 Some(LRESULT(0))
             }
-            WM_CTLCOLOREDIT => Some(self.field_colors(i, HDC(wparam.0 as *mut _))),
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
+                let target = HWND(lparam.0 as *mut _);
+                self.pages[i]
+                    .fields
+                    .iter()
+                    .any(|f| f.hwnd == target)
+                    .then(|| self.field_colors(i, HDC(wparam.0 as *mut _)))
+            }
             _ => None,
         }
     }
@@ -1392,12 +1399,18 @@ impl App {
 
     /// A placeholder for a field, for its paint handler.
     fn placeholder(&self, hwnd: HWND) -> Option<(String, crate::ui::theme::Rgba)> {
-        let f = self
+        let (kind, f) = self
             .pages
             .iter()
-            .flat_map(|p| p.fields.iter())
-            .find(|f| f.hwnd == hwnd)?;
-        Some((f.placeholder.clone(), self.palette.ink3))
+            .find_map(|p| p.fields.iter().find(|f| f.hwnd == hwnd).map(|f| (p.kind, f)))?;
+        let color = match kind {
+            PageKind::Onboarding => {
+                let o = onboarding::Ob::new(self.palette.appearance);
+                o.ink2.opacity(0.75).over(o.surface)
+            }
+            _ => self.palette.ink3,
+        };
+        Some((f.placeholder.clone(), color))
     }
 
     /// Keys on the first-run window itself: Enter is the primary button,

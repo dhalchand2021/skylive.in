@@ -313,6 +313,8 @@ pub struct Settings {
     pub stop_shortcut: Option<ShortcutSpec>,
     /// The interface language; Chinese unless the user picks English.
     pub language: super::i18n::Lang,
+    /// Interface theme mode: follow Windows, pure white (Light), or Dark.
+    pub theme: super::theme::ThemeMode,
 }
 
 impl Default for Settings {
@@ -358,6 +360,7 @@ impl Default for Settings {
             open_shortcut: None,
             stop_shortcut: None,
             language: super::i18n::Lang::Zh,
+            theme: super::theme::ThemeMode::System,
         }
     }
 }
@@ -717,5 +720,33 @@ mod tests {
         .sanitized();
         assert_eq!(bad_url.voice_stt_url, "");
         assert_eq!(bad_url.voice_stt_model, "whisper-1");
+    }
+
+    #[test]
+    fn theme_mode_defaults_to_system_and_round_trips() {
+        use super::super::theme::ThemeMode;
+        let legacy: Settings = serde_json::from_str(r#"{"provider":"OpenAI"}"#).unwrap();
+        assert_eq!(legacy.theme, ThemeMode::System);
+
+        for mode in ThemeMode::ALL {
+            let s = Settings {
+                theme: mode,
+                ..Settings::default()
+            };
+            let json = serde_json::to_string(&s).unwrap();
+            let back: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.theme, mode);
+        }
+
+        // Case-insensitive and unknown/null values stay resilient without resetting other settings.
+        let mixed: Settings = serde_json::from_str(r#"{"provider":"Anthropic","theme":"DARK"}"#).unwrap();
+        assert_eq!(mixed.provider, "Anthropic");
+        assert_eq!(mixed.theme, ThemeMode::Dark);
+        let unknown: Settings = serde_json::from_str(r#"{"provider":"Anthropic","theme":"future-theme"}"#).unwrap();
+        assert_eq!(unknown.provider, "Anthropic");
+        assert_eq!(unknown.theme, ThemeMode::System);
+        let null_val: Settings = serde_json::from_str(r#"{"provider":"Anthropic","theme":null}"#).unwrap();
+        assert_eq!(null_val.provider, "Anthropic");
+        assert_eq!(null_val.theme, ThemeMode::System);
     }
 }

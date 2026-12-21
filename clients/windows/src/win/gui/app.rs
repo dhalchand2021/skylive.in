@@ -65,7 +65,7 @@ use crate::ui::onboarding;
 use crate::ui::popover;
 use crate::ui::speech_models::SpeechInstall;
 use crate::ui::store::{CaptureMode, Settings, Store};
-use crate::ui::theme::{BuddyState, Palette, Rgba};
+use crate::ui::theme::{BuddyState, Palette, Rgba, ThemeMode};
 use crate::ui::worker::{self, WorkerCmd};
 use crate::ui::{history, settings};
 use crate::win;
@@ -385,7 +385,7 @@ unsafe fn setup() -> Result<(), String> {
         i18n::set(settings.language);
         let (tx, rx) = channel();
         let renderer = Renderer::new().map_err(e)?;
-        let palette = Palette::for_appearance(system::appearance());
+        let palette = Palette::for_theme(settings.theme, system::appearance());
         let draw_overlay = DrawOverlay::new(
             instance,
             settings.drawings_visible && settings.capture_mode != CaptureMode::App,
@@ -552,7 +552,13 @@ impl App {
     }
 
     fn apply_theme(&mut self) {
-        self.palette = Palette::for_appearance(system::appearance());
+        let next = Palette::for_theme(self.settings.theme, system::appearance());
+        let changed = next != self.palette || self.edit_brush.is_invalid();
+        self.palette = next;
+        if !changed {
+            self.relayout_pages();
+            return;
+        }
         let p = self.palette;
         // SAFETY: window attributes and GDI objects owned by the app.
         unsafe {
@@ -570,6 +576,15 @@ impl App {
                 &border as *const _ as *const _,
                 size_of::<COLORREF>() as u32,
             );
+            let _ = SetWindowPos(
+                self.popover,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
             if !self.edit_brush.is_invalid() {
                 let _ = DeleteObject(self.edit_brush.into());
             }
@@ -577,10 +592,18 @@ impl App {
         }
         self.tray_state = None;
         self.refresh_tray();
+        self.relayout_pages();
         for i in 0..self.pages.len() {
             self.style_page(i);
+            // Repaint native EDIT children after sync_fields so their background,
+            // text, and placeholder colours switch immediately with the Direct2D surface.
+            // SAFETY: our own child edit controls.
+            unsafe {
+                for f in &self.pages[i].fields {
+                    let _ = InvalidateRect(Some(f.hwnd), None, true);
+                }
+            }
         }
-        self.relayout_pages();
         self.invalidate();
     }
 
@@ -1480,6 +1503,15 @@ impl App {
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text as *const _ as *const _, 4);
             let border = COLORREF(p.hairline_strong.over(p.surface).colorref());
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as *const _, 4);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
     }
 
@@ -1619,6 +1651,10 @@ impl App {
                     self.set_language(lang);
                 }
             }
+            Hit::ThemeMode(mode) => {
+                self.set_theme(mode);
+                return;
+            }
             Hit::PickProvider | Hit::PickKeyAccount | Hit::SaveKey | Hit::ReplaceKey | Hit::Input(_) => {
                 self.models_click(i, hit)
             }
@@ -1647,6 +1683,17 @@ impl App {
             self.pages[i].settings.scroll = 0.0;
             self.layout_page(i);
         }
+    }
+
+    /// Switch the interface theme mode and repaint every window immediately.
+    fn set_theme(&mut self, mode: ThemeMode) {
+        if self.settings.theme == mode {
+            return;
+        }
+        self.settings.theme = mode;
+        self.store.save_settings(&self.settings);
+        self.apply_theme();
+        self.relayout();
     }
 
     /// Show every window in `lang` from now on.
@@ -2113,23 +2160,29 @@ unsafe extern "system" fn popover_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 LRESULT(0)
             })
         }
-        WM_CTLCOLOREDIT => with_app(|a| {
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => with_app(|a| {
+            if HWND(lparam.0 as *mut _) != a.edit {
+                return None;
+            }
             let hdc = HDC(wparam.0 as *mut _);
             // SAFETY: colours for our field's DC.
             unsafe {
                 SetTextColor(hdc, COLORREF(a.palette.ink.colorref()));
                 windows::Win32::Graphics::Gdi::SetBkColor(hdc, COLORREF(a.palette.surface_sunken.colorref()));
             }
-            LRESULT(a.edit_brush.0 as isize)
-        }),
+            Some(LRESULT(a.edit_brush.0 as isize))
+        })
+        .flatten(),
         WM_DPICHANGED => with_app(|a| {
             a.scale = ((wparam.0 & 0xFFFF) as f32 / 96.0).max(1.0);
             a.relayout();
             LRESULT(0)
         }),
-        WM_SETTINGCHANGE | WM_THEMECHANGED => with_app(|a| {
-            a.apply_theme();
-            a.relayout();
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => with_app(|a| {
+            if Palette::for_theme(a.settings.theme, system::appearance()) != a.palette {
+                a.apply_theme();
+                a.relayout();
+            }
             LRESULT(0)
         }),
         WM_CLOSE => with_app(|a| {
