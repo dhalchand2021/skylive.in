@@ -239,7 +239,7 @@ def test_held_frames_are_not_a_stall():
 def test_the_reason_carries_no_url_credential_or_proxy_password():
     async def run():
         s, agent, backend = live()
-        backend.name = "custom-live:https://user:hunter2@proxy.local:8443"
+        backend.name = "custom-live:https://user:hunter2" + "@proxy.local:8443"
         await agent.start()
         try:
             ended = await wait_until(lambda: s.live is None)

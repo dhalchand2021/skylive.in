@@ -227,6 +227,36 @@ def test_local_stt_url_must_be_loopback():
     assert any("refused" in n for n in serve_notes(cfg))
 
 
+def test_local_stt_url_errors_never_echo_credentials():
+    secret = "s3cr3t-whisper-token"
+    for bad in (
+        f"http://user:{secret}@127.0.0.1:8178/v1",
+        f"ftp://user:{secret}@127.0.0.1:8178/v1",
+        f"http://user:{secret}@127.0.0.1:notaport/v1",
+        f"http://user:{secret}@192.168.1.20:8178/v1",
+        f"ftp://127.0.0.1:8178/v1?api_key={secret}",
+        f"http://127.0.0.1:notaport/v1?token={secret}",
+    ):
+        with pytest.raises(LocalURLError) as info:
+            loopback_url(bad)
+        assert secret not in str(info.value), bad
+        assert info.value.__cause__ is None, bad
+
+        probed = asyncio.run(probe_local(bad))
+        assert probed.startswith("REFUSED"), bad
+        assert secret not in probed, bad
+
+        cfg = Config(stt="whisper-local")
+        cfg.base_urls["whisper-local"] = bad
+        notes = serve_notes(cfg)
+        assert any("refused" in n for n in notes), bad
+        assert all(secret not in n for n in notes), bad
+
+        line, fix = voice_check(cfg)
+        assert "REFUSED" in line and secret not in line, bad
+        assert fix is not None and secret not in fix, bad
+
+
 def test_doctor_voice_check_reports_an_unusable_server_url(monkeypatch):
     monkeypatch.setenv("FREEFALL_OPENAI_BASE_URL", "http://example.com/v1")
     line, fix = voice_check(Config(stt="openai:gpt-4o-mini-transcribe"))
