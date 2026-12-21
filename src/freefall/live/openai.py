@@ -53,14 +53,17 @@ def pcm(delta: Any) -> bytes:
     4: A-Z, a-z, 0-9, +, / and = padding). That is what is accepted here:
     an unpadded string, the URL-safe alphabet (- and _) and a string that is
     not base64 at all are not repaired or reinterpreted, because guessing at
-    an encoding would play bytes the server never sent.
+    an encoding would play bytes the server never sent. The decode is strict
+    for the same reason: the lenient decoder drops characters outside the
+    alphabet, so "A!AE=" would otherwise play the two bytes "AAE=" stands for,
+    which the server never sent.
 
     A delta that is null, or that does not decode, is a frame that cannot be
     played (an empty one is skipped by `events`), not a reason to end the
     session with a TypeError.
     """
     try:
-        return base64.b64decode(delta or "")
+        return base64.b64decode(delta or "", validate=True)
     except (TypeError, ValueError):
         return b""
 

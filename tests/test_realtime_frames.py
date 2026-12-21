@@ -101,3 +101,11 @@ def test_pcm_accepts_only_padded_standard_base64():
     assert pcm("AAEC") == b"\x00\x01\x02"  # standard, padded
     assert pcm("AAE") == b""  # unpadded
     assert pcm("-_EC") == b""  # URL-safe alphabet
+
+
+def test_punctuation_inside_a_delta_is_not_dropped_by_a_lenient_decode():
+    """The default decoder ignores characters outside the alphabet, so "A!AE="
+    would play the bytes "AAE=" stands for. A delta is played as sent or not at
+    all: the decode is strict, and this one is no audio."""
+    assert pcm("A!AE=") == b""
+    assert pcm("AAE=") == b"\x00\x01"
