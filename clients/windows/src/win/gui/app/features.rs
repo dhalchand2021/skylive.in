@@ -615,7 +615,7 @@ impl App {
         self.speech_status_gen = self.speech_status_gen.wrapping_add(1);
         let epoch = self.speech_status_gen;
         let Some((py, flags)) = self.brain_python() else {
-            self.speech_install.feed_status("unavailable");
+            self.speech_install.mark_no_brain();
             return;
         };
         let tx = self.bg_tx.clone();
@@ -623,7 +623,7 @@ impl App {
         std::thread::spawn(move || {
             let out = Command::new(&py)
                 .args(&flags)
-                .args(["-m", "freefall.cli", "speech-model", "status"])
+                .args(["-m", "freefall.cli", "speech-model", "status", "--all-runtimes"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
             if let Ok(o) = out {

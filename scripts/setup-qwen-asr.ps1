@@ -1,10 +1,13 @@
 <#
 .SYNOPSIS
-  Automatically set up an isolated Python runtime (~/.freefall/qwen-asr-venv)
+  Automatically set up an isolated Python 3.13 runtime (~/.freefall/qwen-asr-venv)
   with PyTorch and qwen-asr for Freefall's local Qwen3-ASR speech models.
 
 .DESCRIPTION
-  - Never modifies Freefall's own brain .venv or MSI Python runtime.
+  - Zero manual prerequisites: if Python 3.13 (or 3.12) is not present, automatically
+    downloads and installs an isolated Python 3.13 (via uv with official/China mirrors,
+    or the official PSF-signed Python 3.13 Windows installer into ~/.freefall/python-3.13,
+    or winget fallback). Never modifies system PATH or Freefall's brain runtime.
   - Auto-detects NVIDIA GPU + CUDA driver via nvidia-smi (falls back to CPU).
   - Tries official PyTorch / PyPI indexes first, then automatically falls back
     to China mirrors (Aliyun / SJTU / Tsinghua TUNA) on timeout or failure.
@@ -14,6 +17,8 @@
 param(
     [string]$VenvDir = "",
     [string]$BasePython = "",
+    [ValidatePattern('^3\.13\.\d+$')]
+    [string]$PythonVersion = "3.13.17",
     [ValidateSet("auto", "cuda", "cpu")]
     [string]$Device = "auto",
     [switch]$Force,
@@ -22,6 +27,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+# Windows PowerShell 5.1 (.NET Framework 4.x) can default to TLS 1.0/1.1 unless TLS 1.2+ is enabled.
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains "Tls13") {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls13
+    }
+} catch {}
 
 function Invoke-Native([string]$Exe, [string[]]$ArgList = @()) {
     # PowerShell 5.1 turns native stderr output into terminating errors when
@@ -78,16 +91,40 @@ function Write-Fail([string]$Msg) {
     Write-Host "[ERROR] $Msg" -ForegroundColor Red
 }
 
-function Resolve-DefaultVenvDir {
+function Resolve-FreefallHome {
     if ($env:FREEFALL_MODELS_DIR -and $env:FREEFALL_MODELS_DIR.Trim()) {
         $modelsParent = Split-Path -Parent $env:FREEFALL_MODELS_DIR.Trim()
         if ($modelsParent) {
-            return (Join-Path $modelsParent "qwen-asr-venv")
+            return $modelsParent
         }
     }
     $homeDir = $env:USERPROFILE
     if (-not $homeDir) { $homeDir = $HOME }
-    return (Join-Path (Join-Path $homeDir ".freefall") "qwen-asr-venv")
+    return (Join-Path $homeDir ".freefall")
+}
+
+function Resolve-DefaultVenvDir {
+    return (Join-Path (Resolve-FreefallHome) "qwen-asr-venv")
+}
+
+function Find-UvExe {
+    $uvCmd = Get-Command "uv.exe" -ErrorAction SilentlyContinue
+    if ($uvCmd -and $uvCmd.Source) {
+        return $uvCmd.Source
+    }
+    $homeDir = $env:USERPROFILE
+    if (-not $homeDir) { $homeDir = $HOME }
+    $probePaths = @(
+        (Join-Path $homeDir ".local\bin\uv.exe"),
+        (Join-Path $homeDir ".cargo\bin\uv.exe"),
+        (Join-Path (Resolve-FreefallHome) "tools\uv.exe")
+    )
+    foreach ($p in $probePaths) {
+        if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) {
+            return $p
+        }
+    }
+    return ""
 }
 
 function Test-PythonCandidate([string]$ExePath, [bool]$RequireEnsurePip) {
@@ -120,26 +157,31 @@ function Test-PythonCandidate([string]$ExePath, [bool]$RequireEnsurePip) {
     return @{ Exe = $ExePath; Version = $parts[0] }
 }
 
-function Find-BasePython([string]$ExplicitPython, [bool]$RequireEnsurePip) {
+function Find-BasePython([string]$ExplicitPython, [bool]$RequireEnsurePip, [string]$ManagedPyRoot) {
     $candidates = New-Object System.Collections.Generic.List[string]
 
     if ($ExplicitPython -and $ExplicitPython.Trim()) {
         $candidates.Add($ExplicitPython.Trim())
     }
 
-    # 1. Freefall repo or MSI bundled Python relative to script location.
+    # 1. Freefall-managed isolated Python 3.13 (installed by an earlier auto-setup run).
+    if ($ManagedPyRoot) {
+        $candidates.Add((Join-Path $ManagedPyRoot "python.exe"))
+    }
+    $candidates.Add((Join-Path (Resolve-FreefallHome) "python-3.13\python.exe"))
+
+    # 2. Freefall repo .venv relative to script location.
     if ($PSScriptRoot) {
         $repoRoot = Split-Path -Parent $PSScriptRoot
         if ($repoRoot) {
             $candidates.Add((Join-Path $repoRoot ".venv\Scripts\python.exe"))
-            $candidates.Add((Join-Path $repoRoot "brain\python\python.exe"))
         }
     }
 
-    # 2. Windows py launcher (prefer 3.12 then 3.13 then 3.11).
+    # 3. Windows py launcher (prefer 3.13, then 3.12, 3.11, 3.10).
     $pyLauncher = Get-Command "py.exe" -ErrorAction SilentlyContinue
     if ($pyLauncher) {
-        foreach ($tag in @("-3.12", "-3.13", "-3.11", "-3.10")) {
+        foreach ($tag in @("-3.13", "-3.12", "-3.11", "-3.10")) {
             $res = Invoke-NativeCapture $pyLauncher.Source @($tag, "-c", "import sys; print(sys.executable)")
             if ($res.Code -eq 0 -and $res.Output) {
                 $p = ($res.Output | Select-Object -Last 1).ToString().Trim()
@@ -148,7 +190,7 @@ function Find-BasePython([string]$ExplicitPython, [bool]$RequireEnsurePip) {
         }
     }
 
-    # 3. python / python3 on PATH and standard per-user install locations.
+    # 4. python / python3 on PATH and standard per-user / per-machine install locations.
     foreach ($name in @("python.exe", "python3.exe")) {
         $cmds = Get-Command $name -All -ErrorAction SilentlyContinue
         foreach ($c in $cmds) {
@@ -156,8 +198,21 @@ function Find-BasePython([string]$ExplicitPython, [bool]$RequireEnsurePip) {
         }
     }
     if ($env:LOCALAPPDATA) {
-        foreach ($sub in @("Programs\Python\Python312\python.exe", "Programs\Python\Python313\python.exe", "Programs\Python\Python311\python.exe")) {
+        foreach ($sub in @(
+            "Programs\Python\Python313\python.exe",
+            "Programs\Python\Python312\python.exe",
+            "Programs\Python\Python311\python.exe"
+        )) {
             $candidates.Add((Join-Path $env:LOCALAPPDATA $sub))
+        }
+    }
+    if ($env:ProgramFiles) {
+        foreach ($sub in @(
+            "Python313\python.exe",
+            "Python312\python.exe",
+            "Python311\python.exe"
+        )) {
+            $candidates.Add((Join-Path $env:ProgramFiles $sub))
         }
     }
 
@@ -166,6 +221,159 @@ function Find-BasePython([string]$ExplicitPython, [bool]$RequireEnsurePip) {
         if (-not $cand -or -not $seen.Add($cand)) { continue }
         $info = Test-PythonCandidate $cand $RequireEnsurePip
         if ($info) { return $info }
+    }
+    return $null
+}
+
+function New-VenvWithUv([string]$UvExe, [string]$TargetVenv, $LocalPy) {
+    if ($LocalPy) {
+        Write-Info "Creating venv with uv using Python $($LocalPy.Version) ($($LocalPy.Exe))..."
+        if ((Invoke-Native $UvExe @("venv", "--seed", "--python", $LocalPy.Exe, $TargetVenv)) -eq 0) {
+            return $true
+        }
+        Write-Warn "uv venv with local Python failed; falling back to uv-managed Python 3.13 download..."
+    }
+
+    # No local Python 3.10-3.13 found (e.g. system only has Python 3.14 or MSI embeddable Python).
+    # Automatically fetch standalone Python 3.13 via uv: official first, then China mirrors.
+    $pyMirrors = @(
+        @{ Name = "Official standalone Python 3.13"; Url = "" },
+        @{ Name = "NJU China Mirror (Python 3.13)"; Url = "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/" },
+        @{ Name = "npmmirror China Mirror (Python 3.13)"; Url = "https://registry.npmmirror.com/-/binary/python-build-standalone/" }
+    )
+    $prevMirror = $env:UV_PYTHON_INSTALL_MIRROR
+    try {
+        foreach ($m in $pyMirrors) {
+            Write-Info "Auto-downloading Python 3.13 via uv ($($m.Name))..."
+            if ($m.Url) {
+                $env:UV_PYTHON_INSTALL_MIRROR = $m.Url
+            } else {
+                Remove-Item Env:UV_PYTHON_INSTALL_MIRROR -ErrorAction SilentlyContinue
+            }
+            $env:UV_HTTP_TIMEOUT = "30"
+            if (Test-Path -LiteralPath $TargetVenv) {
+                Remove-Item -LiteralPath $TargetVenv -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            $rc = Invoke-Native $UvExe @("venv", "--seed", "--python", "3.13", $TargetVenv)
+            if ($rc -eq 0 -and (Test-Path -LiteralPath (Join-Path $TargetVenv "Scripts\python.exe") -PathType Leaf)) {
+                Write-Info "Python 3.13 venv ready via $($m.Name)."
+                return $true
+            }
+            Write-Warn "$($m.Name) failed (exit $rc); trying next source..."
+        }
+    } finally {
+        if ($null -ne $prevMirror -and $prevMirror -ne "") {
+            $env:UV_PYTHON_INSTALL_MIRROR = $prevMirror
+        } else {
+            Remove-Item Env:UV_PYTHON_INSTALL_MIRROR -ErrorAction SilentlyContinue
+        }
+    }
+    return $false
+}
+
+function Download-VerifiedPythonInstaller([string]$Version, [string]$Arch, [string]$OutFile) {
+    $fileName = "python-$Version-$Arch.exe"
+    $sources = @(
+        @{ Name = "Official python.org ($Version)"; Url = "https://www.python.org/ftp/python/$Version/$fileName" },
+        @{ Name = "Huawei Cloud China Mirror ($Version)"; Url = "https://mirrors.huaweicloud.com/python/$Version/$fileName" },
+        @{ Name = "npmmirror China Mirror ($Version)"; Url = "https://registry.npmmirror.com/-/binary/python/$Version/$fileName" }
+    )
+    $prevProgress = $ProgressPreference
+    $ProgressPreference = "SilentlyContinue"
+    try {
+        foreach ($src in $sources) {
+            Write-Info "Downloading Python $Version ($Arch) from $($src.Name)..."
+            Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+            try {
+                Invoke-WebRequest -Uri $src.Url -OutFile $OutFile -UseBasicParsing -TimeoutSec 60
+            } catch {
+                Write-Warn "$($src.Name) download failed: $($_.Exception.Message)"
+                continue
+            }
+            if (-not (Test-Path -LiteralPath $OutFile -PathType Leaf)) {
+                Write-Warn "$($src.Name) did not produce an installer file; trying next mirror..."
+                continue
+            }
+            $size = (Get-Item -LiteralPath $OutFile).Length
+            if ($size -lt 10485760) {
+                Write-Warn "$($src.Name) returned an unexpectedly small file ($size bytes); trying next mirror..."
+                Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+                continue
+            }
+            $sig = Get-AuthenticodeSignature -FilePath $OutFile
+            if (-not $sig -or $sig.Status -ne "Valid" -or -not $sig.SignerCertificate -or ($sig.SignerCertificate.Subject -notmatch "Python Software Foundation")) {
+                $statusText = if ($sig) { $sig.Status } else { "Unknown" }
+                Write-Warn "$($src.Name) failed Python Software Foundation signature check ($statusText); trying next mirror..."
+                Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+                continue
+            }
+            Write-Info "Verified PSF-signed installer from $($src.Name) ($([Math]::Round($size / 1MB, 1)) MB)."
+            return $true
+        }
+    } finally {
+        $ProgressPreference = $prevProgress
+    }
+    return $false
+}
+
+function Install-ManagedPython313([string]$TargetDir, [string]$Version) {
+    Write-Step "Auto-installing isolated Python 3.13 (no manual setup required)"
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
+    $installerTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("freefall-python-$Version-$arch-" + $PID + ".exe")
+    try {
+        $downloaded = Download-VerifiedPythonInstaller -Version $Version -Arch $arch -OutFile $installerTmp
+        if (-not $downloaded -and $Version -ne "3.13.3") {
+            Write-Warn "Python $Version was unavailable across mirrors; retrying with Python 3.13.3..."
+            $downloaded = Download-VerifiedPythonInstaller -Version "3.13.3" -Arch $arch -OutFile $installerTmp
+        }
+        if ($downloaded) {
+            New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
+            Write-Info "Installing isolated Python 3.13 silently to $TargetDir (no PATH changes)..."
+            $argList = @(
+                "/quiet",
+                "InstallAllUsers=0",
+                "TargetDir=`"$TargetDir`"",
+                "PrependPath=0",
+                "Include_pip=1",
+                "Include_launcher=0",
+                "Include_test=0",
+                "Include_doc=0",
+                "Include_tcltk=0",
+                "Shortcuts=0"
+            )
+            $proc = Start-Process -FilePath $installerTmp -ArgumentList $argList -Wait -PassThru
+            if ($proc.ExitCode -eq 0) {
+                $found = Find-BasePython "" $true $TargetDir
+                if ($found) {
+                    Write-Info "Python $($found.Version) installed and ready ($($found.Exe))."
+                    return $found
+                }
+            } else {
+                Write-Warn "Silent Python 3.13 installer exited with code $($proc.ExitCode)."
+            }
+        }
+    } finally {
+        Remove-Item -LiteralPath $installerTmp -Force -ErrorAction SilentlyContinue
+    }
+
+    # Final fallback: winget per-user Python 3.13 install.
+    $winget = Get-Command "winget.exe" -ErrorAction SilentlyContinue
+    if ($winget) {
+        Write-Info "Trying winget to install Python 3.13 for current user..."
+        $rc = Invoke-Native $winget.Source @(
+            "install", "-e", "--id", "Python.Python.3.13",
+            "--scope", "user", "--silent",
+            "--accept-package-agreements", "--accept-source-agreements"
+        )
+        if ($rc -eq 0) {
+            $found = Find-BasePython "" $true $TargetDir
+            if ($found) {
+                Write-Info "Python $($found.Version) installed via winget ($($found.Exe))."
+                return $found
+            }
+        } else {
+            Write-Warn "winget install exited with code $rc."
+        }
     }
     return $null
 }
@@ -303,6 +511,8 @@ try {
     $VenvDir = [System.IO.Path]::GetFullPath($VenvDir.Trim())
     $venvPy = Join-Path $VenvDir "Scripts\python.exe"
     $readyMarker = Join-Path $VenvDir ".freefall-qwen-asr-ready"
+    $parentDir = Split-Path -Parent $VenvDir
+    $managedPyDir = if ($parentDir) { Join-Path $parentDir "python-3.13" } else { Join-Path (Resolve-FreefallHome) "python-3.13" }
 
     Write-Host "============================================================" -ForegroundColor Cyan
     Write-Host "  Freefall Qwen3-ASR Local Runtime Auto-Setup" -ForegroundColor Cyan
@@ -325,16 +535,14 @@ try {
     Write-Step "Detecting hardware and package installer"
     $flavor = Detect-TorchFlavor $Device
     Write-Info "Compute backend: $($flavor.Label)"
-    $uvCmd = Get-Command "uv.exe" -ErrorAction SilentlyContinue
-    $uvExe = if ($uvCmd) { $uvCmd.Source } else { "" }
+    $uvExe = Find-UvExe
     if ($uvExe) {
         Write-Info "Installer: uv ($uvExe)"
     } else {
         Write-Info "Installer: pip (python -m pip)"
     }
 
-    Write-Step "Preparing isolated Python environment"
-    $parentDir = Split-Path -Parent $VenvDir
+    Write-Step "Preparing isolated Python 3.13 environment"
     if ($parentDir) {
         New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
     }
@@ -342,27 +550,34 @@ try {
         Write-Info "Removing existing environment (-Force)..."
         Remove-Item -LiteralPath $VenvDir -Recurse -Force
     }
+    # If an incomplete venv already exists with an unsupported Python (e.g. 3.14), replace it automatically.
+    if (Test-Path -LiteralPath $venvPy -PathType Leaf) {
+        $existingVenvInfo = Test-PythonCandidate $venvPy $false
+        if (-not $existingVenvInfo) {
+            Write-Warn "Existing incomplete venv uses an incompatible Python version; recreating with Python 3.13..."
+            Remove-Item -LiteralPath $VenvDir -Recurse -Force
+        }
+    }
     if (-not (Test-Path -LiteralPath $venvPy -PathType Leaf)) {
+        $created = $false
         if ($uvExe) {
-            Write-Info "Creating venv with uv (Python 3.12/3.13)..."
-            $created = $false
-            $basePy = Find-BasePython $BasePython $false
-            if ($basePy) {
-                $created = ((Invoke-Native $uvExe @("venv", "--seed", "--python", $basePy.Exe, $VenvDir)) -eq 0)
-            }
-            if (-not $created) {
-                $created = ((Invoke-Native $uvExe @("venv", "--seed", "--python", "3.12", $VenvDir)) -eq 0)
-            }
-            if (-not $created) {
-                throw "uv venv failed to create $VenvDir"
-            }
-        } else {
-            $basePy = Find-BasePython $BasePython $true
+            $basePy = Find-BasePython $BasePython $false $managedPyDir
+            $created = New-VenvWithUv -UvExe $uvExe -TargetVenv $VenvDir -LocalPy $basePy
+        }
+        if (-not $created) {
+            $basePy = Find-BasePython $BasePython $true $managedPyDir
             if (-not $basePy) {
-                throw "No supported Python (3.10-3.13 with venv and pip) found. Install Python 3.12 or uv, then run setup again."
+                $basePy = Install-ManagedPython313 -TargetDir $managedPyDir -Version $PythonVersion
             }
-            Write-Info "Using Python $($basePy.Version) ($($basePy.Exe))"
-            $rc = Invoke-Native $basePy.Exe @("-m", "venv", $VenvDir)
+            if (-not $basePy) {
+                throw "Could not automatically download or install Python 3.13. Check your network connection and try again."
+            }
+            Write-Info "Creating venv with Python $($basePy.Version) ($($basePy.Exe))..."
+            if ($uvExe) {
+                $rc = Invoke-Native $uvExe @("venv", "--seed", "--python", $basePy.Exe, $VenvDir)
+            } else {
+                $rc = Invoke-Native $basePy.Exe @("-m", "venv", $VenvDir)
+            }
             if ($rc -ne 0) {
                 throw "Failed to create Python virtual environment at $VenvDir (exit $rc)"
             }

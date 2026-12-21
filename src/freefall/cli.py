@@ -1489,6 +1489,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="local folder or .zip archive containing the model files (for `import`)",
     )
+    speech.add_argument(
+        "--all-runtimes",
+        action="store_true",
+        help="include isolated Qwen3-ASR model/runtime status even when the brain Python lacks local-stt wheels",
+    )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
@@ -1841,6 +1846,24 @@ def cmd_speech_model(args):
         if not local_speech.python_supported():
             print("unavailable", flush=True)
             print(local_speech.UNSUPPORTED, file=sys.stderr)
+            if not getattr(args, "all_runtimes", False):
+                return 0
+            # Qwen3-ASR runs in its own isolated Python 3.13 venv (`~/.freefall/qwen-asr-venv`),
+            # so report its weight and runtime readiness even when the brain uses Python 3.14+.
+            for model_spec in local_speech.MODELS:
+                if not local_speech.is_qwen_asr(model_spec):
+                    continue
+                ready = local_speech.installed(model_spec)
+                print(model_spec, "ready" if ready else "missing", flush=True)
+                if not ready:
+                    frac = local_speech.partial_progress(model_spec)
+                    if frac > 0.0:
+                        print(f"partial {model_spec} {max(0.01, frac):.2f}", flush=True)
+            print(
+                "qwen-asr-runtime",
+                "ready" if local_speech.qwen_asr_runtime_available() else "missing",
+                flush=True,
+            )
             return 0
         if not runtime:
             print("needs-runtime", flush=True)
@@ -1876,10 +1899,11 @@ def cmd_speech_model(args):
             print(f"progress {p:.2f}", flush=True)
 
     try:
-        if not local_speech.python_supported():
-            raise local_speech.LocalSpeechError(local_speech.UNSUPPORTED)
-        if not local_speech.is_qwen_asr(spec) and not runtime:
-            raise local_speech.LocalSpeechError(local_speech.NO_RUNTIME)
+        if not local_speech.is_qwen_asr(spec):
+            if not local_speech.python_supported():
+                raise local_speech.LocalSpeechError(local_speech.UNSUPPORTED)
+            if not runtime:
+                raise local_speech.LocalSpeechError(local_speech.NO_RUNTIME)
         if args.action == "import":
             if not getattr(args, "source", None):
                 raise local_speech.LocalSpeechError("Provide --from PATH with a local model folder or .zip archive.")

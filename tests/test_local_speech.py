@@ -711,15 +711,43 @@ def test_qwen_asr_venv_readiness_status_and_setup_script(files, monkeypatch, tmp
     assert main(["speech-model", "status"]) == 0
     assert "qwen-asr-runtime missing\n" in capsys.readouterr().out
 
-    # Setup script exists, is pure ASCII (PowerShell 5.1 safe), and uses HTTPS official->CN mirrors only.
+    # Setup script exists, is pure ASCII (PowerShell 5.1 safe), and uses HTTPS official->CN mirrors only,
+    # including automatic Python 3.13 provisioning and PSF Authenticode verification.
     script = Path(__file__).parents[1] / "scripts" / "setup-qwen-asr.ps1"
     raw = script.read_text(encoding="ascii")
     assert "https://download.pytorch.org/whl/" in raw
     assert "https://mirrors.aliyun.com/pytorch-wheels/" in raw
     assert "https://pypi.org/simple" in raw
     assert "https://pypi.tuna.tsinghua.edu.cn/simple" in raw
+    assert "https://www.python.org/ftp/python/" in raw
+    assert "https://mirrors.huaweicloud.com/python/" in raw
+    assert "https://registry.npmmirror.com/-/binary/python/" in raw
+    assert "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/" in raw
+    assert "UV_PYTHON_INSTALL_MIRROR" in raw
+    assert "Get-AuthenticodeSignature" in raw
+    assert "Python Software Foundation" in raw
     assert "http://" not in raw
     assert local_speech.QWEN_ASR_READY_MARKER in raw
+
+    # On unsupported brain Python (e.g. 3.14), default `status` stays exact "unavailable\n",
+    # while `--all-runtimes` still exposes Qwen3-ASR models and runtime, and Qwen3-ASR install stays allowed.
+    monkeypatch.setattr(local_speech, "python_supported", lambda: False)
+    assert main(["speech-model", "status"]) == 0
+    assert capsys.readouterr().out == "unavailable\n"
+    assert main(["speech-model", "status", "--all-runtimes"]) == 0
+    out_314 = capsys.readouterr().out
+    assert out_314.startswith("unavailable\n")
+    assert "qwen3-asr:0.6b missing\n" in out_314
+    assert "qwen3-asr:1.7b missing\n" in out_314
+    assert "qwen-asr-runtime missing\n" in out_314
+    # ONNX install is still blocked on 3.14, while Qwen3-ASR weight install proceeds independently.
+    assert main(["speech-model", "install", SPEC]) == 1
+    assert "error On-device speech needs Python 3.12" in capsys.readouterr().out
+    installed_qwen: list[str] = []
+    monkeypatch.setattr(local_speech, "install", lambda s, progress=lambda _: None: installed_qwen.append(s))
+    assert main(["speech-model", "install", "qwen3-asr:0.6b"]) == 0
+    assert capsys.readouterr().out == "ready\n"
+    assert installed_qwen == ["qwen3-asr:0.6b"]
 
 
 class _ChunkStream(httpx.SyncByteStream):

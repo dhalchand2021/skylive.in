@@ -78,8 +78,10 @@ pub struct SpeechInstall {
     pub working: Option<String>,
     /// True when `speech-model status` reported `needs-runtime` (missing local-stt extra).
     pub needs_runtime: bool,
-    /// True when `speech-model status` reported `unavailable` (unsupported Python version).
+    /// True when `speech-model status` reported `unavailable` (brain Python lacks local-stt wheels).
     pub unavailable: bool,
+    /// True when no brain Python executable was found at all on this PC.
+    pub no_brain: bool,
     /// Whether the isolated Qwen3-ASR runtime (`torch` + `qwen-asr`) is ready (`None` = checking).
     pub qwen_runtime_ready: Option<bool>,
     /// True while the user-triggered Qwen3-ASR PowerShell setup window is running.
@@ -98,9 +100,28 @@ impl SpeechInstall {
     pub fn begin_refresh(&mut self) {
         self.needs_runtime = false;
         self.unavailable = false;
+        self.no_brain = false;
         self.qwen_runtime_ready = None;
         let working = self.working.clone();
         self.partial.retain(|id, _| working.as_deref() == Some(id.as_str()));
+    }
+
+    /// Called when no brain Python executable is present at all (so CLI download/import cannot run,
+    /// though standalone Qwen3-ASR Auto setup can still provision Python 3.13 independently).
+    pub fn mark_no_brain(&mut self) {
+        self.no_brain = true;
+        self.unavailable = true;
+        if self.qwen_runtime_ready.is_none() {
+            self.qwen_runtime_ready = Some(false);
+        }
+        for m in LOCAL_SPEECH_MODELS {
+            if !m.is_built_in() && self.working.as_deref() != Some(m.id) {
+                self.states.insert(
+                    m.id.to_string(),
+                    SpeechModelState::Unavailable("Not available on this PC".into()),
+                );
+            }
+        }
     }
 
     pub fn partial_progress(&self, id: &str) -> Option<f64> {
@@ -175,8 +196,8 @@ impl SpeechInstall {
         };
         if model.is_built_in()
             || self.working.is_some()
-            || self.unavailable
-            || (self.needs_runtime && model.needs_onnx_runtime())
+            || self.no_brain
+            || ((self.unavailable || self.needs_runtime) && model.needs_onnx_runtime())
             || self.states.get(id) == Some(&SpeechModelState::Ready)
         {
             return false;
@@ -194,7 +215,7 @@ impl SpeechInstall {
                 self.qwen_runtime_ready = Some(false);
             }
             for m in LOCAL_SPEECH_MODELS {
-                if !m.is_built_in() && self.working.as_deref() != Some(m.id) {
+                if m.needs_onnx_runtime() && self.working.as_deref() != Some(m.id) {
                     self.states.insert(
                         m.id.to_string(),
                         SpeechModelState::Unavailable("On-device speech needs Python 3.12 or 3.13".into()),
@@ -659,13 +680,26 @@ mod tests {
 
         sm.begin_refresh();
         sm.feed_status("unavailable");
+        sm.feed_status("qwen3-asr:0.6b missing");
+        sm.feed_status("qwen-asr-runtime missing");
         assert!(matches!(sm.state("parakeet:v3"), SpeechModelState::Unavailable(_)));
-        assert!(matches!(sm.state("qwen3-asr:0.6b"), SpeechModelState::Unavailable(_)));
         assert!(!sm.begin("parakeet:v3"));
-        assert!(!sm.begin("qwen3-asr:0.6b"));
+        // Even on an unsupported brain Python (e.g. 3.14), Qwen3-ASR runs in its own isolated
+        // Python 3.13 venv so weight downloads and Auto setup remain available.
+        assert_eq!(sm.state("qwen3-asr:0.6b"), SpeechModelState::Missing);
+        assert!(sm.can_install("qwen3-asr:0.6b"));
+        assert_eq!(sm.qwen_runtime_ready, Some(false));
         assert_eq!(sm.state("windows:zh-CN"), SpeechModelState::Ready);
         sm.removed("windows:zh-CN");
         assert_eq!(sm.state("windows:zh-CN"), SpeechModelState::Ready);
+
+        // When no brain Python exists at all, CLI downloads are blocked while Auto setup can still run.
+        sm.begin_refresh();
+        sm.mark_no_brain();
+        assert!(!sm.can_install("parakeet:v3"));
+        assert!(!sm.can_install("qwen3-asr:0.6b"));
+        assert_eq!(sm.qwen_runtime_ready, Some(false));
+        assert!(sm.begin_qwen_setup());
 
         // Failed removal records Failed state without dropping a downloadable model silently to Missing.
         let mut sm2 = SpeechInstall::new();

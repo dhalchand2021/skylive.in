@@ -880,7 +880,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 }
                 let (qwen_note, qwen_trailing) = if facts.speech.qwen_setup_running {
                     (
-                        "Installing PyTorch and qwen-asr in a PowerShell window (official first, China mirror fallback).",
+                        "Auto-provisioning Python 3.13, PyTorch and qwen-asr in a PowerShell window (official first, China mirror fallback).",
                         Trailing::Controls(vec![Ctl::Status {
                             text: "Setting up\u{2026}",
                             dot: p.hold,
@@ -888,24 +888,17 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     )
                 } else if facts.speech.qwen_runtime_ready == Some(true) {
                     (
-                        "Isolated environment in ~/.freefall/qwen-asr-venv (PyTorch + qwen-asr).",
+                        "Isolated environment in ~/.freefall/qwen-asr-venv (Python 3.13 + PyTorch + qwen-asr).",
                         Trailing::Controls(vec![Ctl::Status {
                             text: "Ready",
                             dot: p.landed,
                         }]),
                     )
-                } else if facts.speech.unavailable {
-                    (
-                        "On-device speech needs Python 3.12 or 3.13",
-                        Trailing::Text("Unavailable"),
-                    )
                 } else if facts.speech.qwen_runtime_ready == Some(false) {
                     (
-                        facts
-                            .speech
-                            .qwen_setup_error
-                            .as_deref()
-                            .unwrap_or("Auto-detects NVIDIA GPU or CPU (official PyPI first, China mirror fallback)."),
+                        facts.speech.qwen_setup_error.as_deref().unwrap_or(
+                            "Auto-installs Python 3.13 and detects NVIDIA GPU or CPU (official first, China mirror fallback).",
+                        ),
                         Trailing::Controls(vec![Ctl::Button {
                             text: "Auto setup",
                             hit: Hit::SetupQwenAsrRuntime,
@@ -2116,6 +2109,42 @@ mod tests {
         assert!(
             texts.iter().any(|t| t.contains("Paused at 43% (resumable)")),
             "missing paused percentage note: {texts:?}"
+        );
+
+        // Even when the brain Python is unsupported for ONNX (e.g. 3.14 -> `unavailable`),
+        // Auto setup for Qwen3-ASR stays clickable so users never have to install Python 3.13 manually.
+        let mut speech_314 = SpeechInstall::new();
+        speech_314.feed_status("unavailable");
+        speech_314.feed_status("qwen3-asr:0.6b missing");
+        speech_314.feed_status("qwen-asr-runtime missing");
+        let f_314 = Facts {
+            speech: &speech_314,
+            ..facts()
+        };
+        let mut found_auto_setup = false;
+        for scroll in [400.0_f32, 650.0, 900.0] {
+            let scene_314 = layout(
+                &st,
+                &m,
+                &f_314,
+                &View {
+                    tab: 1,
+                    scroll,
+                    ..View::default()
+                },
+                &Palette::light(),
+                &Estimate,
+            );
+            if scene_314.hits.iter().any(|(_, h)| *h == Hit::SetupQwenAsrRuntime)
+                && scene_314.texts().contains(&"Auto setup")
+            {
+                found_auto_setup = true;
+                break;
+            }
+        }
+        assert!(
+            found_auto_setup,
+            "Auto setup hit missing under unavailable brain Python"
         );
     }
 }
