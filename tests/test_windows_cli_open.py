@@ -69,6 +69,7 @@ def started(monkeypatch):
         # An uninstaller never opens, by its name or its file.
         (ENGLISH_11, "Uninstall Foo", None),
         (ENGLISH_11, "Remove Bar", None),
+        (ENGLISH_11, "Freefall", None),  # the safety gate denies starting itself, too
         # The Start menu is translated; the ids are not.
         (GERMAN_10, "Editor", "Editor"),
         (GERMAN_10, "Notepad", "Editor"),
@@ -127,6 +128,10 @@ TERMINAL = (1, 'freefall run --text "open Notepad"')
         ("Notepad", [TERMINAL], False),  # opened behind: its name in another title is not enough
         ("Notepad", [(1, "a.txt - Notepad")], True),  # already in front
         ("Downloads", [(1, "Downloads - File Explorer")], True),
+        # The same window retitled: a translated folder name, and the user's name for Home.
+        ("Documents", [(1, "Dieser PC"), (1, "Dokumente")], True),
+        ("Home", [(1, "This PC"), (1, "Sam")], True),
+        ("Edge", [(1, "Mail - Personal - Microsoft\u200b Edge")], True),  # its real title has a zero-width space
         ("https://example.com", [(1, "Mail - Chrome"), (1, "Example Domain - Chrome")], True),
         ("https://example.com", [(1, "Mail - Chrome")], False),
     ],
@@ -165,6 +170,17 @@ def test_a_stop_while_it_waits_ends_the_wait(started, monkeypatch):
     monkeypatch.setattr(launch_win, "_front", lambda: TERMINAL)
     with pytest.raises(ValueError, match="stopped"):
         open_target("chrome", stopped=lambda: bool(started))
+
+
+def test_an_install_without_pywin32_says_so(monkeypatch):
+    def missing():
+        raise ModuleNotFoundError("No module named 'win32gui'")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(launch_win, "_front", missing)
+    ex = Executor(DryRunBackend(), SessionClock(), KillSwitch(), live=True)
+    res = asyncio.run(ex.execute(parse_line('open "Downloads"'), None))
+    assert "win32gui" in res.error
 
 
 def test_the_prompt_offers_open_only_where_it_works():

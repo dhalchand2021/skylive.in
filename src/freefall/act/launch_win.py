@@ -3,7 +3,7 @@
 Windows itself opens it, so a model does not have to press Win, type a name
 and press Return. Links go to their default app. Apps come from the Start
 menu list (shell:AppsFolder), which holds desktop and Store apps alike. A
-file path never matches, and an uninstaller is never opened.
+file path never matches, and an uninstaller or Freefall itself is never opened.
 """
 
 from __future__ import annotations
@@ -31,6 +31,8 @@ FOLDERS = {
     "home": "shell:Profile",
 }
 
+# An uninstaller, and Freefall itself (the safety gate denies starting it).
+_NEVER = re.compile("uninstall|freefall", re.IGNORECASE)
 _WINDOWS_ID = re.compile(r"microsoft\.(?:windows\.?)?(\w+)_\w+!.*|\{[0-9a-f-]+\}\\(\w+)\.exe")
 
 
@@ -75,14 +77,16 @@ def _wait_in_front(kind: str, name: str, before: tuple[int, str], stopped: Calla
     """Return once what was opened is in front: Windows starts an app and
     returns before its window exists, and a `type` line may come next.
     In front is another window than `before`, or the same one when it is
-    titled as the app ("Untitled - Notepad") or, for a link, retitled."""
+    titled as the app ("Untitled - Notepad") or, for a link or a folder,
+    retitled (a folder's title can be translated)."""
     titled = re.compile(rf"(?:^|[-–—] ){re.escape(name)}(?:$| [-–—])", re.IGNORECASE)
     end = time.monotonic() + IN_FRONT_S
     while True:
         if stopped():
             raise ValueError("stopped by kill switch")
         hwnd, title = _front()
-        if hwnd and (hwnd != before[0] or titled.search(title) or (kind == "url" and title != before[1])):
+        shown = titled.search(title.replace("\u200b", ""))  # "Microsoft\u200b Edge"
+        if hwnd and (hwnd != before[0] or shown or (kind != "app" and title != before[1])):
             return
         if time.monotonic() >= end:
             raise ValueError(NOT_IN_FRONT)
@@ -106,7 +110,7 @@ def find_app(name: str, apps: list[tuple[str, str]]) -> tuple[str, str] | None:
     if not want:
         return None
     apps = sorted(
-        (a for a in apps if "uninstall" not in f"{a[0]} {a[1]}".casefold()),
+        (a for a in apps if not _NEVER.search(f"{a[0]} {a[1]}")),
         key=lambda a: (len(a[0]), a),
     )
     words = re.compile(rf"(?<!\w){re.escape(want)}(?!\w)")

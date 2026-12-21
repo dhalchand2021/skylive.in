@@ -74,7 +74,7 @@ class Executor:
                     open_target, cmd.args["text"], lambda: self.killswitch.stopped
                 )
                 res.injected = True
-            except (ValueError, OSError) as exc:
+            except (ValueError, OSError, ImportError) as exc:  # no pywin32
                 res.error = str(exc)
             res.posted_t = self.clock.now()
             return res
