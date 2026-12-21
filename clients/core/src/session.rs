@@ -305,6 +305,14 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    /// The user's request, with the state report ahead of it: the brain may
+    /// decide on the first command before an idle `pump` has reported the
+    /// focus. `publish_state` keeps its own rules, so nothing extra is read.
+    pub fn send_request(&mut self, text: &str) -> Result<(), String> {
+        self.publish_state()?;
+        self.send_text(text)
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {

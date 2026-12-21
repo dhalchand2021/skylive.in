@@ -887,6 +887,28 @@ fn an_idle_private_session_reports_the_targets_focus_once_per_change() {
 }
 
 #[test]
+fn a_request_goes_out_after_the_state_it_is_judged_with() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    *h.pointer.borrow_mut() = Some(Point { x: 400.0, y: 300.0 });
+    *h.frontmost.borrow_mut() = Some(APP);
+    *h.focus.borrow_mut() = focus("field", "Name", "");
+    c.send_request("type hello world").unwrap();
+    assert_eq!(
+        brain.expect("client.state")["ax_focus"],
+        json!({"role": "field", "title": "Name"})
+    );
+    assert_eq!(brain.expect("input.text.append")["text"], json!("type hello world"));
+    // The idle report that follows has nothing new to say.
+    c.pump(TICK).unwrap();
+    assert!(brain.idle());
+    // No pointer, no report: the request still goes out, and the brain asks.
+    *h.pointer.borrow_mut() = None;
+    c.send_request("press return").unwrap();
+    assert_eq!(brain.expect("input.text.append")["text"], json!("press return"));
+    assert!(brain.idle());
+}
+
+#[test]
 fn a_full_screen_session_reads_no_apps_focus() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     *h.pointer.borrow_mut() = Some(Point { x: 1.0, y: 2.0 });
