@@ -35,7 +35,7 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
     DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, GetDC, HBRUSH,
     HDC, HFONT, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -179,6 +179,10 @@ struct App {
     edit_brush: HBRUSH,
     edit_font: HFONT,
     edit_font_scale: f32,
+    /// True while `self.edit` holds text auto-synced from voice transcription.
+    edit_voice_synced: bool,
+    /// Guard against `EN_CHANGE` fired synchronously by our own `SetWindowTextW`.
+    setting_edit_text: bool,
     tray_icon: Option<HICON>,
     app_icon_big: Option<HICON>,
     app_icon_small: Option<HICON>,
@@ -469,6 +473,8 @@ unsafe fn setup() -> Result<(), String> {
             edit_brush: HBRUSH::default(),
             edit_font: HFONT::default(),
             edit_font_scale: 0.0,
+            edit_voice_synced: false,
+            setting_edit_text: false,
             tray_icon: None,
             app_icon_big,
             app_icon_small,
@@ -1042,6 +1048,38 @@ impl App {
         self.relayout();
     }
 
+    pub(super) fn clear_ask_edit(&mut self) {
+        self.edit_voice_synced = false;
+        self.setting_edit_text = true;
+        // SAFETY: clears our own child edit control.
+        unsafe {
+            let _ = SetWindowTextW(self.edit, w!(""));
+            let _ = InvalidateRect(Some(self.edit), None, true);
+        }
+        self.setting_edit_text = false;
+    }
+
+    pub(super) fn sync_ask_edit(&mut self) {
+        let Some(text) = self.model.take_pending_ask_text() else {
+            return;
+        };
+        // SAFETY: queries and updates our own child edit control.
+        let len = unsafe { GetWindowTextLengthW(self.edit) };
+        if len > 0 && !self.edit_voice_synced {
+            return;
+        }
+        let wide_text = wide(&text);
+        self.setting_edit_text = true;
+        // SAFETY: updates our own child edit control.
+        unsafe {
+            let _ = SetWindowTextW(self.edit, PCWSTR(wide_text.as_ptr()));
+            SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+            let _ = InvalidateRect(Some(self.edit), None, true);
+        }
+        self.setting_edit_text = false;
+        self.edit_voice_synced = true;
+    }
+
     fn submit(&mut self) {
         let mut buf = [0u16; 2048];
         // SAFETY: reads our own field.
@@ -1055,10 +1093,7 @@ impl App {
             self.relayout();
             return;
         }
-        // SAFETY: clears our own field.
-        unsafe {
-            let _ = SetWindowTextW(self.edit, w!(""));
-        }
+        self.clear_ask_edit();
         self.start_task(text);
     }
 
@@ -1212,6 +1247,7 @@ impl App {
         if ended {
             self.store.save_history(&self.model.history);
         }
+        self.sync_ask_edit();
         self.check_mic_auto_stop();
         self.relayout_pages();
         self.refresh_tray();
@@ -1250,6 +1286,7 @@ impl App {
         };
         self.last_tick = now;
         let before = self.model.buddy;
+        let before_transcribing = self.model.transcribing;
         self.model.tick(now);
         if let Some(expired_id) = self.model.tick_confirm(dt) {
             let _ = self.send_worker(WorkerCmd::ConfirmReply {
@@ -1303,7 +1340,12 @@ impl App {
         if before != self.model.buddy {
             self.refresh_tray();
         }
-        if self.visible() && (self.model.busy() || self.model.confirm.is_some() || before != self.model.buddy) {
+        if self.visible()
+            && (self.model.busy()
+                || self.model.confirm.is_some()
+                || before != self.model.buddy
+                || before_transcribing != self.model.transcribing)
+        {
             self.relayout();
         }
         self.tick_companion(now, dt);
@@ -1971,7 +2013,7 @@ impl App {
         self.mic = None;
         self.talk_held = false;
         self.mic_auto_stop_gen.store(0, Ordering::Release);
-        self.model.listening = false;
+        self.model.clear_voice_activity();
         self.mic_level_bits.store(0, Ordering::Relaxed);
         self.model.confirm = None;
         if self.model.live {
@@ -2170,10 +2212,23 @@ unsafe extern "system" fn foreground_changed(
 
 unsafe extern "system" fn popover_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let handled: Option<LRESULT> = match msg {
-        WM_PAINT => with_app(|a| {
-            a.paint();
-            LRESULT(0)
-        }),
+        WM_PAINT => {
+            let edit = with_app(|a| {
+                a.paint();
+                a.visible().then_some(a.edit)
+            })
+            .flatten();
+            if let Some(edit) = edit {
+                // `APP` borrow is dropped: repaint child EDIT synchronously on top of
+                // Direct2D's `EndDraw()` so text and placeholder never blank out or lag.
+                // SAFETY: our own child edit control.
+                unsafe {
+                    let _ = InvalidateRect(Some(edit), None, true);
+                    let _ = UpdateWindow(edit);
+                }
+            }
+            Some(LRESULT(0))
+        }
         WM_ERASEBKGND => Some(LRESULT(1)),
         WM_TIMER if wparam.0 == TIMER_FRAME => with_app(|a| {
             a.tick();
@@ -2275,10 +2330,15 @@ unsafe extern "system" fn popover_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         }),
         WM_COMMAND => {
             let code = (wparam.0 >> 16) as u32;
+            let src = HWND(lparam.0 as *mut _);
             with_app(|a| {
-                if code == EN_SETFOCUS || code == EN_KILLFOCUS {
-                    a.model.field_focused = code == EN_SETFOCUS;
-                    a.relayout();
+                if src == a.edit {
+                    if code == EN_SETFOCUS || code == EN_KILLFOCUS {
+                        a.model.field_focused = code == EN_SETFOCUS;
+                        a.relayout();
+                    } else if code == EN_CHANGE && !a.setting_edit_text {
+                        a.edit_voice_synced = false;
+                    }
                 }
                 LRESULT(0)
             })
@@ -2459,13 +2519,28 @@ unsafe extern "system" fn edit_proc(
                     if GetClientRect(hwnd, &mut rc).is_ok() {
                         rc.left += 2;
                         rc.right = (rc.right - 2).max(rc.left);
-                        let color = APP.with(|a| a.try_borrow().ok().and_then(|g| g.as_ref().map(|a| a.palette.ink3)));
+                        let (placeholder, color) = APP
+                            .with(|a| {
+                                a.try_borrow().ok().and_then(|g| {
+                                    g.as_ref().map(|a| {
+                                        let c = if a.model.listening || a.model.live {
+                                            a.palette.canopy
+                                        } else if a.model.transcribing {
+                                            a.palette.ink2
+                                        } else {
+                                            a.palette.ink3
+                                        };
+                                        (a.model.ask_placeholder(), c)
+                                    })
+                                })
+                            })
+                            .unwrap_or(("Ask Freefall to do something", Rgba::BLACK.opacity(0.5)));
                         let dc = GetDC(Some(hwnd));
                         let font = SendMessageW(hwnd, WM_GETFONT, None, None);
                         let old = SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(font.0 as *mut _));
                         SetBkMode(dc, TRANSPARENT);
-                        SetTextColor(dc, COLORREF(color.unwrap_or(Rgba::BLACK.opacity(0.5)).colorref()));
-                        let mut text: Vec<u16> = tr("Ask Freefall to do something").encode_utf16().collect();
+                        SetTextColor(dc, COLORREF(color.colorref()));
+                        let mut text: Vec<u16> = tr(placeholder).encode_utf16().collect();
                         let _ = DrawTextW(
                             dc,
                             &mut text,

@@ -64,6 +64,10 @@ pub struct ConfirmPending {
 /// How long a confirmation must be on screen before Enter can approve it.
 pub const CONFIRM_ARM_S: f64 = 0.4;
 
+/// Safety timeout for clearing the "Transcribing…" ask-field placeholder if
+/// the brain never replies after `input.audio.end` (e.g. a dropped message).
+const TRANSCRIBING_TIMEOUT_S: f64 = 20.0;
+
 /// May a fresh Enter key-down (pressed after the confirmation appeared)
 /// approve it? Only once it has been on screen for `CONFIRM_ARM_S`, only
 /// while Freefall's own popover is the window in front, and only while its
@@ -333,6 +337,12 @@ pub struct Model {
     pub live: bool,
     pub live_detail: Option<String>,
     pub listening: bool,
+    /// True between `input.audio.end` and the brain's transcribed task/error reply.
+    pub transcribing: bool,
+    /// App clock when `transcribing` started (timeout fail-safe).
+    transcribing_since: Option<f64>,
+    /// Recognized voice text waiting to be synced into the popover ask field.
+    pending_ask_text: Option<String>,
     pub mic_level: f32,
     pub buddy: BuddyState,
     pub buddy_text: String,
@@ -382,6 +392,51 @@ impl Model {
 
     pub fn busy(&self) -> bool {
         self.current.is_some()
+    }
+
+    /// Mark voice recording as active and clear any stale transcription state.
+    pub fn begin_listening(&mut self) {
+        self.listening = true;
+        self.transcribing = false;
+        self.transcribing_since = None;
+        self.pending_ask_text = None;
+    }
+
+    /// Mark voice recording as ended; when `awaiting_transcript` is true
+    /// (`input.audio.end` was queued to the brain), shows "Transcribing…".
+    pub fn end_listening(&mut self, awaiting_transcript: bool, now: f64) {
+        self.listening = false;
+        self.mic_level = 0.0;
+        self.transcribing = awaiting_transcript;
+        self.transcribing_since = awaiting_transcript.then_some(now);
+        if !awaiting_transcript {
+            self.pending_ask_text = None;
+        }
+    }
+
+    /// Clear all in-flight voice capture and transcription state (Stop / disconnect).
+    pub fn clear_voice_activity(&mut self) {
+        self.listening = false;
+        self.mic_level = 0.0;
+        self.transcribing = false;
+        self.transcribing_since = None;
+        self.pending_ask_text = None;
+    }
+
+    /// Take the latest recognized voice text waiting to populate the ask field.
+    pub fn take_pending_ask_text(&mut self) -> Option<String> {
+        self.pending_ask_text.take()
+    }
+
+    /// Dynamic placeholder text shown in the popover ask field when empty.
+    pub fn ask_placeholder(&self) -> &'static str {
+        if self.listening || self.live {
+            "Listening\u{2026}"
+        } else if self.transcribing {
+            "Transcribing\u{2026}"
+        } else {
+            "Ask Freefall to do something"
+        }
     }
 
     /// The header's status words and their dot.
@@ -440,6 +495,14 @@ impl Model {
         if matches!(self.buddy, BuddyState::Done | BuddyState::Error) && now - self.buddy_since > 2.5 {
             self.set_buddy(BuddyState::Idle, "", now);
         }
+        if self.transcribing
+            && self
+                .transcribing_since
+                .is_some_and(|since| now - since >= TRANSCRIBING_TIMEOUT_S)
+        {
+            self.transcribing = false;
+            self.transcribing_since = None;
+        }
         if self.bubble.as_ref().is_some_and(|b| b.expired(now)) {
             self.bubble = None;
         }
@@ -495,7 +558,7 @@ impl Model {
                 self.brain_note = Some(note);
                 self.live = false;
                 self.live_detail = None;
-                self.listening = false;
+                self.clear_voice_activity();
                 self.confirm = None;
                 self.flight_target = None;
                 self.click_ripple_at = None;
@@ -504,6 +567,9 @@ impl Model {
                 }
             }
             SessionEvent::Submitted { text } => {
+                self.transcribing = false;
+                self.transcribing_since = None;
+                self.pending_ask_text = None;
                 self.answer = None;
                 self.answer_note = None;
                 self.confirm = None;
@@ -519,30 +585,49 @@ impl Model {
                 self.set_buddy(BuddyState::Thinking, "Thinking", now);
             }
             SessionEvent::TaskUpdated { title, state, origin } => {
+                let trimmed = title.trim();
+                let is_user_origin = origin.as_deref() == Some("user");
+                let is_active = matches!(state.as_str(), "active" | "running" | "in_progress");
+                if self.transcribing
+                    && is_user_origin
+                    && !trimmed.is_empty()
+                    && (is_active || (state == "done" && self.current.is_none()))
+                {
+                    self.transcribing = false;
+                    self.transcribing_since = None;
+                    self.pending_ask_text = Some(trimmed.to_string());
+                } else if matches!(state.as_str(), "done" | "stopped") {
+                    self.transcribing = false;
+                    self.transcribing_since = None;
+                }
                 if let Some(t) = self.current.as_mut() {
                     if let Some(orig) = origin {
                         t.user_origin = orig == "user";
                     }
-                    if !title.trim().is_empty() && state != "done" {
+                    if !trimmed.is_empty() && state != "done" {
                         t.title = short_title(&title);
                     }
-                } else if matches!(state.as_str(), "active" | "running" | "in_progress") && !title.trim().is_empty() {
+                } else if is_active && !trimmed.is_empty() {
                     self.current = Some(Task {
                         title: short_title(&title),
                         full_prompt: title,
                         started: now,
                         steps: Vec::new(),
-                        user_origin: origin.as_deref() == Some("user"),
+                        user_origin: is_user_origin,
                     });
                 }
             }
             SessionEvent::Label { label, detail } => {
                 let s = BuddyState::from_label(&label);
+                if matches!(s, BuddyState::Paused | BuddyState::Error | BuddyState::Done) {
+                    self.transcribing = false;
+                    self.transcribing_since = None;
+                }
                 // Protocol label "Listening" means the brain is idle and ready for
                 // the next request, NOT that the user's microphone is open. Only show
                 // BuddyState::Listening ("正在聆听") while mic capture or Live is active.
                 if s == BuddyState::Listening && !self.listening && !self.live {
-                    if !matches!(self.buddy, BuddyState::Done | BuddyState::Error) {
+                    if !matches!(self.buddy, BuddyState::Done | BuddyState::Error) && !self.transcribing {
                         self.set_buddy(BuddyState::Idle, "", now);
                     }
                     return;
@@ -669,6 +754,8 @@ impl Model {
                 self.set_buddy(BuddyState::Waiting, &pill_words(&summary), now);
             }
             SessionEvent::BrainError { code, message } => {
+                self.transcribing = false;
+                self.transcribing_since = None;
                 if code == "insert" {
                     self.answer_note = Some(message);
                 } else {
@@ -697,8 +784,10 @@ impl Model {
                 }
             }
             SessionEvent::LiveTranscript { user, text, is_final } => {
-                if !text.trim().is_empty() {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
                     if user {
+                        self.pending_ask_text = Some(trimmed.to_string());
                         self.bubble = Some(Bubble::transcript(text, is_final, now));
                     } else {
                         self.bubble = Some(Bubble::say(text.clone(), now));
@@ -728,6 +817,8 @@ impl Model {
             }
             SessionEvent::Draw(_) | SessionEvent::InkDraw(_) => {}
             SessionEvent::Ended { error, stopped } => {
+                self.transcribing = false;
+                self.transcribing_since = None;
                 self.confirm = None;
                 if stopped || error.is_some() {
                     self.flight_target = None;
@@ -1245,6 +1336,186 @@ mod tests {
         );
         assert_eq!(m.buddy, BuddyState::Listening);
         assert_eq!(m.status_word().0, "Listening");
+    }
+
+    #[test]
+    fn voice_lifecycle_updates_placeholder_and_syncs_transcript_to_ask_field() {
+        let mut m = Model::new("Ctrl+Space", true, Vec::new());
+        assert_eq!(m.ask_placeholder(), "Ask Freefall to do something");
+
+        m.begin_listening();
+        assert_eq!(m.ask_placeholder(), "Listening\u{2026}");
+
+        m.end_listening(true, 1.0);
+        assert!(m.transcribing);
+        assert_eq!(m.ask_placeholder(), "Transcribing\u{2026}");
+
+        // Stray idle "Listening" label while transcribing must not clear transcribing state.
+        m.apply(
+            SessionEvent::Label {
+                label: "Listening".into(),
+                detail: None,
+            },
+            1.1,
+            1000,
+        );
+        assert!(m.transcribing);
+        assert_eq!(m.ask_placeholder(), "Transcribing\u{2026}");
+
+        // Brain starts the transcribed user task -> queues full transcript for the ask field.
+        m.apply(
+            SessionEvent::TaskUpdated {
+                title: "  打开记事本并写一段话  ".into(),
+                state: "active".into(),
+                origin: Some("user".into()),
+            },
+            1.3,
+            1000,
+        );
+        assert!(!m.transcribing);
+        assert_eq!(m.ask_placeholder(), "Ask Freefall to do something");
+        assert_eq!(m.take_pending_ask_text().as_deref(), Some("打开记事本并写一段话"));
+        assert_eq!(m.take_pending_ask_text(), None);
+
+        // Task completes -> does not re-queue stale text or enter transcribing again.
+        m.apply(
+            SessionEvent::Ended {
+                error: None,
+                stopped: false,
+            },
+            3.0,
+            1002,
+        );
+        assert!(!m.transcribing);
+        assert_eq!(m.take_pending_ask_text(), None);
+
+        // Starting the next voice turn clears any leftover queued text.
+        m.begin_listening();
+        assert_eq!(m.ask_placeholder(), "Listening\u{2026}");
+        assert_eq!(m.take_pending_ask_text(), None);
+    }
+
+    #[test]
+    fn voice_transcribing_clears_on_error_stop_word_and_timeout() {
+        let mut m = Model::new("Ctrl+Space", true, Vec::new());
+
+        // Audio error clears transcribing.
+        m.begin_listening();
+        m.end_listening(true, 1.0);
+        m.apply(
+            SessionEvent::BrainError {
+                code: "audio".into(),
+                message: "No speech heard".into(),
+            },
+            1.4,
+            1000,
+        );
+        assert!(!m.transcribing);
+        assert_eq!(m.ask_placeholder(), "Ask Freefall to do something");
+        assert_eq!(m.take_pending_ask_text(), None);
+
+        // Spoken stop word emits Paused label without starting a task -> clears transcribing.
+        m.begin_listening();
+        m.end_listening(true, 2.0);
+        m.apply(
+            SessionEvent::Label {
+                label: "Paused".into(),
+                detail: None,
+            },
+            2.3,
+            1001,
+        );
+        assert!(!m.transcribing);
+        assert_eq!(m.take_pending_ask_text(), None);
+
+        // Model-origin task must not overwrite the ask field.
+        m.begin_listening();
+        m.end_listening(true, 3.0);
+        m.apply(
+            SessionEvent::TaskUpdated {
+                title: "internal subtask".into(),
+                state: "active".into(),
+                origin: Some("model".into()),
+            },
+            3.2,
+            1002,
+        );
+        assert!(m.transcribing);
+        assert_eq!(m.take_pending_ask_text(), None);
+
+        // Safety timeout guarantees placeholder never stays stuck on "Transcribing…".
+        m.tick(23.5);
+        assert!(!m.transcribing);
+        assert_eq!(m.ask_placeholder(), "Ask Freefall to do something");
+    }
+
+    #[test]
+    fn typed_submit_and_live_transcript_ask_field_rules() {
+        let mut m = Model::new("Ctrl+Space", true, Vec::new());
+
+        // Typed submission does NOT re-populate the ask field on TaskUpdated.
+        m.apply(
+            SessionEvent::Submitted {
+                text: "open calc".into(),
+            },
+            1.0,
+            1000,
+        );
+        m.apply(
+            SessionEvent::TaskUpdated {
+                title: "open calc".into(),
+                state: "active".into(),
+                origin: Some("user".into()),
+            },
+            1.1,
+            1000,
+        );
+        assert_eq!(m.take_pending_ask_text(), None);
+
+        // Fast instant voice command that lands straight in "done" while idle still syncs.
+        m.apply(
+            SessionEvent::Ended {
+                error: None,
+                stopped: false,
+            },
+            1.5,
+            1000,
+        );
+        m.begin_listening();
+        m.end_listening(true, 2.0);
+        m.apply(
+            SessionEvent::TaskUpdated {
+                title: "scroll down".into(),
+                state: "done".into(),
+                origin: Some("user".into()),
+            },
+            2.1,
+            1001,
+        );
+        assert!(!m.transcribing);
+        assert_eq!(m.take_pending_ask_text().as_deref(), Some("scroll down"));
+
+        // Live user transcript syncs to the ask field; assistant reply does not.
+        m.apply(
+            SessionEvent::LiveTranscript {
+                user: true,
+                text: "打开浏览器".into(),
+                is_final: true,
+            },
+            3.0,
+            1002,
+        );
+        assert_eq!(m.take_pending_ask_text().as_deref(), Some("打开浏览器"));
+        m.apply(
+            SessionEvent::LiveTranscript {
+                user: false,
+                text: "好的，我来打开。".into(),
+                is_final: true,
+            },
+            3.5,
+            1002,
+        );
+        assert_eq!(m.take_pending_ask_text(), None);
     }
 
     #[test]

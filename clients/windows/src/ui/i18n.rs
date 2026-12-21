@@ -594,6 +594,8 @@ const ZH: &[(&str, &str)] = &[
         "你的屏幕和应用文字留在这台电脑上",
     ),
     ("Listening", "正在聆听"),
+    ("Listening\u{2026}", "正在聆听\u{2026}"),
+    ("Transcribing\u{2026}", "正在识别\u{2026}"),
     ("Thinking", "正在思考"),
     ("Working", "正在工作"),
     ("Paused", "已暂停"),
@@ -2026,6 +2028,8 @@ mod tests {
         assert_eq!(z("File search tool"), "文件搜索工具");
         assert_eq!(z("Screen text assist (OCR)"), "屏幕文字辅助识别（OCR）");
         assert_eq!(z("Filter speaker echo (AEC)"), "过滤电脑播放声音（回声消除）");
+        assert_eq!(z("Listening\u{2026}"), "正在聆听\u{2026}");
+        assert_eq!(z("Transcribing\u{2026}"), "正在识别\u{2026}");
         assert_eq!(z("Test mic"), "试音");
         assert_eq!(z("Stop test"), "停止试音");
         assert_eq!(z("Custom vocabulary"), "自定义词汇与口音纠偏");

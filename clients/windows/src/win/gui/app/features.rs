@@ -496,7 +496,8 @@ impl App {
             Ok(cap) => {
                 self.mic = Some(cap);
                 self.talk_held = hold_key;
-                self.model.listening = true;
+                self.model.begin_listening();
+                self.clear_ask_edit();
                 self.model
                     .set_buddy(crate::ui::theme::BuddyState::Listening, "Listening", self.now());
                 self.relayout();
@@ -521,14 +522,14 @@ impl App {
         self.talk_held = false;
         self.mic_listen_gen = self.mic_listen_gen.wrapping_add(1).max(1);
         self.mic_auto_stop_gen.store(0, Ordering::Release);
-        self.model.listening = false;
-        self.model.mic_level = 0.0;
         self.mic_level_bits.store(0, Ordering::Relaxed);
         if !self.model.live {
             // Dropping `self.mic` flushes the final partial WinMM buffer into `worker_tx`
             // strictly before `WorkerCmd::AudioEnd` is queued.
             self.mic = None;
-            let _ = self.send_worker(WorkerCmd::AudioEnd);
+            let sent = self.send_worker(WorkerCmd::AudioEnd);
+            let now = self.now();
+            self.model.end_listening(sent, now);
             let chunks = self.mic_chunks_sent.load(Ordering::Acquire);
             let vad_snap = self.mic_vad_snapshot.lock().ok().and_then(|g| *g);
             let effective_reason = vad_snap
@@ -544,8 +545,12 @@ impl App {
                 vad_snap,
             );
             append_voice_diag_log(&line);
-            self.model
-                .set_buddy(crate::ui::theme::BuddyState::Thinking, "Thinking", self.now());
+            if sent {
+                self.model
+                    .set_buddy(crate::ui::theme::BuddyState::Thinking, "Thinking", now);
+            }
+        } else {
+            self.model.end_listening(false, self.now());
         }
         self.relayout();
     }
@@ -594,6 +599,7 @@ impl App {
                         speak: Some(self.settings.voice_on),
                     });
                     self.model.live = true;
+                    self.clear_ask_edit();
                     self.model.live_detail = Some("Starting Live\u{2026}".into());
                 }
                 Err(e) => {
