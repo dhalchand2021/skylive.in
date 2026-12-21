@@ -113,3 +113,35 @@ import Testing
         #expect(measured.outline.maxX <= measured.contentWidth + 0.5, "sidebar outline exceeds window at \(size): \(measured.outline)")
     }
 }
+
+@Test func timingBarSegmentsFitInsideTrackWithGapsAndMinimums() {
+    let cases: [([Double], Double, Double)] = [
+        ([90, 40, 410, 3260, 120, 100], 4020, 114.5),  // 680 pt window with 230 pt sidebar
+        ([90, 40, 410, 3260, 120, 100], 4020, 214.5),  // 780 pt default window
+        ([1, 1, 1, 10_000, 1, 1], 10_005, 80),         // five tiny segments hitting min width
+        ([10, 10, 10, 10, 10, 10], 60, 10),            // narrower than 6 * minWidth + gaps
+    ]
+    for (values, scale, trackWidth) in cases {
+        let widths = HistoryView.timingSegmentWidths(values: values, scale: scale, trackWidth: trackWidth)
+        let active = widths.indices.filter { values[$0] > 0 }
+        let gaps = Double(max(0, active.count - 1)) * HistoryView.timingSegmentSpacing
+        var cursor = 0.0
+        for (offset, idx) in active.enumerated() {
+            #expect(widths[idx] > 0, "active segment \(idx) should stay visible")
+            cursor += widths[idx]
+            if offset < active.count - 1 { cursor += HistoryView.timingSegmentSpacing }
+        }
+        #expect(cursor <= trackWidth + 0.001, "last nonzero segment overflows track \(trackWidth): end=\(cursor), gaps=\(gaps)")
+        if trackWidth >= Double(active.count) * HistoryView.timingSegmentMinWidth + gaps {
+            for idx in active {
+                #expect(widths[idx] >= HistoryView.timingSegmentMinWidth - 0.001)
+            }
+        }
+    }
+
+    for (segW, actMs, waitedMs) in [(88.0, 3260.0, 3000.0), (40.0, 3260.0, 3259.0), (40.0, 3260.0, 3260.0)] {
+        let split = HistoryView.actSegmentSplit(segmentWidth: segW, actMs: actMs, waitedMs: waitedMs)
+        #expect(abs((split.active + split.waited) - segW) < 0.001)
+        #expect(split.active >= 0 && split.waited >= 0)
+    }
+}
