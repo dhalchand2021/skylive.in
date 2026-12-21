@@ -192,6 +192,10 @@ def test_the_live_prompt_still_takes_live_typed_after_it(tty, monkeypatch):
         ("YES", True),
         ("Yes.", True),
         ("Yes! ", True),
+        # One final mark, no more: "yes..." is hesitant, not a yes.
+        ("yes...", False),
+        ("yes\u2026", False),
+        ("yes.!", False),
         ("", False),
         (".", False),
         ("No.", False),
