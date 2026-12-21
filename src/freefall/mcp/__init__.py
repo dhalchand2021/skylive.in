@@ -78,9 +78,11 @@ class Bridge:
         return reader, writer, token
 
     async def call(self, op, **args):
-        # The inbox must not tear down a local task if an app appeared since it started.
-        if op == "inbox" and self.local and self.local.tasks.active() is not None:
-            return await self.local.call(op, **args)
+        # Keep inbox IDs readable if the app connects during local work.
+        # Unknown IDs may belong to the app, so leave those on the normal path.
+        if op in ("inbox", "task_status") and self.local and self.local.tasks.active() is not None:
+            if op == "inbox" or self.local.tasks.get(args["id"]) is not None:
+                return await self.local.call(op, **args)
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
         conn = None
         if sys.platform == "win32":

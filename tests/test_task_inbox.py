@@ -54,12 +54,27 @@ def test_inbox_follows_local_work_without_connecting_to_a_different_session(monk
         bridge = Bridge()
         bridge.local = Session(Config())
         try:
+            question = bridge.local.tasks.add("question")
+            bridge.local.tasks.done(question.id)
+            bridge.local.asked.add(question.id)
             bridge.local.tasks.add("working")
             connect = AsyncMock(side_effect=AssertionError("must stay local"))
             monkeypatch.setattr(asyncio, "open_unix_connection", connect, raising=False)
             monkeypatch.setattr(bridge, "_open_windows", connect)
-            assert (await bridge.call("inbox", limit=2))["active"] == 1
-            connect.assert_not_awaited()
+            async with create_connected_server_and_client_session(build(bridge)) as client:
+                inbox = await client.call_tool("freefall_inbox", {"limit": 2})
+                data = json.loads(inbox.content[0].text)
+                assert data["active"] == 1
+                assert data["question_ids"] == [question.id]
+                status = await client.call_tool("freefall_task_status", {"id": data["question_ids"][0]})
+                assert not status.isError
+                assert json.loads(status.content[0].text)["outcome"] == "needs_input"
+                connect.assert_not_awaited()
+                connect.side_effect = ValueError("app lookup")
+                unknown = await client.call_tool("freefall_task_status", {"id": question.id + 100})
+                assert unknown.isError
+                assert "app lookup" in unknown.content[0].text
+                connect.assert_awaited_once()
         finally:
             await bridge.close()
 

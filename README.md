@@ -383,8 +383,9 @@ Tools:
 Call `freefall_inbox` with `{"limit": 5}` to see up to five question IDs in
 descending task ID order. Counts cover the session. `has_more` indicates further
 questions. These are recorded outcomes, not unread markers. Inspect a specific
-ID with `freefall_task_status` in the same session. The inbox stays with an
-active local task if the app connects during a dry run.
+ID with `freefall_task_status` in the same session. If the app connects during a local dry run,
+the inbox and status lookups for known local IDs stay local while a local
+task is active.
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
