@@ -170,6 +170,23 @@ def realtime_ws_url(base_url: str, model: str) -> str:
     return urlunsplit((scheme, parts.netloc, path, urlencode({"model": model}), ""))
 
 
+def qwen_realtime_base_url(base_url: str) -> str:
+    """Normalize a Qwen/DashScope HTTP or WS base URL for Realtime WebSocket use.
+
+    Strips an accidental `/chat/completions` suffix and remaps DashScope's HTTP
+    `/compatible-mode/v1` (or empty path) onto `/api-ws/v1` while preserving
+    explicit custom WebSocket paths such as `/api-ws/v1/realtime`.
+    """
+    parts = urlsplit(base_url)
+    path = parts.path.rstrip("/")
+    if path.lower().endswith("/chat/completions"):
+        path = path[: -len("/chat/completions")].rstrip("/")
+    if path.lower() in {"", "/compatible-mode/v1"}:
+        scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}.get(parts.scheme.lower(), "wss")
+        return urlunsplit((scheme, parts.netloc, "/api-ws/v1", "", ""))
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
 def ws_proxy(url: str) -> bool | None:
     """`proxy=` for websockets' connect: None (direct) for a loopback host, so
     a local server never sends its key and frames through a proxy (as the

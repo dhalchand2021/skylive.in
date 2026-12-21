@@ -1589,6 +1589,9 @@ impl App {
                 if inp.value != f.pushed {
                     let text = wide(&inp.value);
                     let _ = SetWindowTextW(f.hwnd, PCWSTR(text.as_ptr()));
+                    if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey) {
+                        zero_string(&mut f.pushed);
+                    }
                     f.pushed = inp.value.clone();
                 }
                 let _ = InvalidateRect(Some(f.hwnd), None, true);
@@ -1666,10 +1669,16 @@ impl App {
                 }
             }
             FieldId::AppNote => {
+                if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::AppNote) {
+                    f.pushed = text.clone();
+                }
                 self.pages[i].settings.note_draft = text;
                 self.layout_page(i);
             }
             FieldId::HistorySearch => {
+                if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::HistorySearch) {
+                    f.pushed = text.clone();
+                }
                 self.pages[i].history.query = text;
                 self.pages[i].history.list_scroll = 0.0;
                 self.layout_page(i);
@@ -1942,9 +1951,17 @@ impl App {
                 self.reset_session();
             }
             Setting::VoiceLocal => {
-                self.settings.voice_local = !self.settings.voice_local;
-                if self.settings.voice_local && self.model.live {
-                    self.set_live(false);
+                if self.settings.voice_stays_local() {
+                    // Turning off "Voice stays on this PC" also deactivates the selected
+                    // on-device model without deleting its weights, so Cloud Speech API
+                    // and Live mode can resume cleanly.
+                    self.settings.voice_local = false;
+                    self.settings.speech_model.clear();
+                } else {
+                    self.settings.voice_local = true;
+                    if self.model.live {
+                        self.set_live(false);
+                    }
                 }
                 self.brain_settings_changed();
             }

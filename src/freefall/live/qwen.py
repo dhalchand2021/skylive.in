@@ -27,11 +27,10 @@ import json
 import time
 from io import BytesIO
 from typing import Callable, Sequence
-from urllib.parse import urlsplit, urlunsplit
 
 from PIL import Image
 
-from ..config import realtime_ws_url, split_spec
+from ..config import qwen_realtime_base_url, realtime_ws_url, split_spec
 from ..providers.base import ProviderError
 from ..types import Frame, ToolSpec
 from .openai import OpenAIRealtimeBackend
@@ -193,12 +192,7 @@ def _resolve_base_url(config) -> str:
         return explicit
     has_override = getattr(config, "has_stt_base_url_override", None)
     if _is_qwen_stt(config) and callable(has_override) and has_override():
-        url = config.stt_base_url_for("qwen")
-        parts = urlsplit(url)
-        if parts.path.rstrip("/").lower() in {"", "/compatible-mode/v1"}:
-            scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}.get(parts.scheme.lower(), "wss")
-            return urlunsplit((scheme, parts.netloc, "/api-ws/v1", "", ""))
-        return url
+        return qwen_realtime_base_url(config.stt_base_url_for("qwen"))
     return DEFAULT_BASE_URL
 
 

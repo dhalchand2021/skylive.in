@@ -577,7 +577,13 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     from .audio.stt import LOCAL_VENDOR, language_name, probe_local
 
     vendor, _ = split_spec(cfg.stt)
-    lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
+    try:
+        lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
+    except ValueError as exc:
+        return (
+            f"{cfg.stt}, speech language refused: {exc}",
+            "Set an ISO 639-1 language code such as en, zh, es or fr (or leave blank for auto-detect).",
+        )
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
     if local_speech.is_local(cfg.stt):
@@ -594,7 +600,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         except ValueError as exc:
             return (
                 f"{cfg.stt}, speech API config refused: {exc}{lang}",
-                "Set an https:// URL (or http:// on this PC only) and a clean API key for speech-to-text.",
+                "Set an https:// or wss:// URL (or http:// / ws:// on this PC only) and a clean API key for speech-to-text.",
             )
         where = "sent to " + redact.redact(url)
         line = f"{cfg.stt}, audio is {where}{lang}" + (" (key missing)" if missing else "")

@@ -866,6 +866,9 @@ impl App {
                     if let Some(ready_id) = self.speech_install.ended() {
                         self.settings.speech_model = ready_id;
                         self.store.save_settings(&self.settings);
+                        if self.model.live {
+                            self.set_live(false);
+                        }
                         self.brain_settings_changed();
                     }
                 }
@@ -887,9 +890,9 @@ impl App {
                             .to_string();
                         self.settings.speech_model = fallback;
                         self.store.save_settings(&self.settings);
-                        if self.settings.voice_local {
-                            self.brain_settings_changed();
-                        }
+                        // Active on-device speech_model changed (even when voice_local is false),
+                        // so always restart the brain instead of leaving it bound to deleted weights.
+                        self.brain_settings_changed();
                     }
                 }
                 BgMsg::AppNotes(Ok(ans)) => {
@@ -1108,6 +1111,9 @@ impl App {
                 if let Some(sm) = LOCAL_SPEECH_MODELS.get(idx) {
                     self.settings.speech_model = sm.id.to_string();
                     self.store.save_settings(&self.settings);
+                    if self.model.live {
+                        self.set_live(false);
+                    }
                     self.brain_settings_changed();
                 }
             }

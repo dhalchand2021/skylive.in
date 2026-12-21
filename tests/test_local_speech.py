@@ -290,6 +290,17 @@ def test_import_from_zip_verifies_sha256_and_rejects_traversal_or_bomb(files, tm
         local_speech.import_model(SPEC, bomb_zip)
     assert not local_speech.installed(SPEC) and not list(local_speech.model_dir(SPEC).glob("*.part"))
 
+    # Unix symlink entries inside a zip archive are skipped so they cannot impersonate weights.
+    sym_zip = tmp_path / "symlink.zip"
+    with zipfile.ZipFile(sym_zip, "w") as zf:
+        info = zipfile.ZipInfo("a.onnx")
+        info.external_attr = (0o120777) << 16
+        zf.writestr(info, "/etc/passwd")
+        zf.writestr("vocab.txt", files["vocab.txt"])
+    with pytest.raises(local_speech.LocalSpeechError, match="Missing required model file"):
+        local_speech.import_model(SPEC, sym_zip)
+    assert not local_speech.installed(SPEC) and not list(local_speech.model_dir(SPEC).glob("*.part"))
+
 
 def test_import_failure_is_transactional_on_sha256_mismatch(files, tmp_path):
     # Pre-install a valid model first.

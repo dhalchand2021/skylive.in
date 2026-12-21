@@ -39,7 +39,7 @@ from freefall.live.openai import OpenAIRealtimeBackend
 from freefall.live.qwen import MAX_JPEG_BYTES, QwenOmniBackend
 from freefall.providers import get_provider
 from freefall.providers.base import Message
-from freefall.server.session import Session
+from freefall.server.session import Session, SpeechSetting
 from freefall.types import Frame
 
 TEST_KEY = "test-placeholder-key"
@@ -675,3 +675,86 @@ def test_realtime_live_connect_skips_ssl_for_ws_urls(monkeypatch):
     assert captured["url"] == "ws://127.0.0.1:8080/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime"
     assert captured["kwargs"]["ssl"] is None
     assert captured["kwargs"]["proxy"] is None
+
+
+def test_realtime_stt_deduplicates_dual_delta_streams_and_handles_done_fallback_and_close_error(monkeypatch):
+    from websockets.exceptions import ConnectionClosedError
+    from websockets.frames import Close
+
+    monkeypatch.setenv("DASHSCOPE_API_KEY", TEST_KEY)
+    monkeypatch.delenv("FREEFALL_STT_BASE_URL", raising=False)
+    rec = make_stt("qwen:qwen-audio-3.1-realtime-flash", Config())
+
+    # 1. Server emitting both text and audio_transcript deltas must not duplicate words.
+    dual_replies = [
+        {"type": "response.text.delta", "delta": "打开"},
+        {"type": "response.audio_transcript.delta", "delta": "打开"},
+        {"type": "response.text.delta", "delta": "终端"},
+        {"type": "response.audio_transcript.delta", "delta": "终端"},
+        {"type": "response.done", "response": {"status": "completed"}},
+    ]
+    monkeypatch.setattr(stt_mod, "ws_connect", _fake_ws_connector(dual_replies, {}))
+    assert asyncio.run(rec.transcribe(VOICED, 16000)) == "打开终端"
+
+    # 2. Server returning text only in response.done.response.output still extracts cleanly.
+    done_only = [
+        {
+            "type": "response.done",
+            "response": {
+                "status": "completed",
+                "output": [{"content": [{"type": "output_text", "text": "关闭窗口"}]}],
+            },
+        }
+    ]
+    monkeypatch.setattr(stt_mod, "ws_connect", _fake_ws_connector(done_only, {}))
+    assert asyncio.run(rec.transcribe(VOICED, 16000)) == "关闭窗口"
+
+    # 3. Abnormal WebSocket close with no text raises a redacted RuntimeError instead of empty string.
+    secret = "sk-close-secret-1234567890"
+
+    class _AbortWS:
+        async def send(self, payload: str):
+            pass
+
+        async def recv(self):
+            raise ConnectionClosedError(Close(1008, f"bad token {secret}"), None)
+
+    class _AbortCM:
+        async def __aenter__(self):
+            return _AbortWS()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(stt_mod, "ws_connect", lambda url, **kw: _AbortCM())
+    with pytest.raises(RuntimeError, match="closed \\(1008\\)") as exc:
+        asyncio.run(rec.transcribe(VOICED, 16000))
+    assert secret not in str(exc.value)
+
+
+def test_qwen_live_strips_chat_completions_and_session_speech_cache_tracks_env(monkeypatch):
+    monkeypatch.delenv("FREEFALL_DASHSCOPE_BASE_URL", raising=False)
+    monkeypatch.setenv("FREEFALL_STT_API_KEY", TEST_KEY)
+    monkeypatch.setenv(
+        "FREEFALL_STT_BASE_URL",
+        "https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions",
+    )
+    cfg = Config(stt="qwen:qwen3.8-omni-flash-realtime")
+    backend = make_backend("qwen:qwen3.8-omni-flash-realtime", cfg)
+    assert (
+        backend.url() == "wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime"
+    )
+
+    # Session.speech() error cache must re-evaluate when FREEFALL_STT_BASE_URL changes.
+    monkeypatch.setenv("FREEFALL_STT_BASE_URL", "http://remote.invalid/v1")
+    s = Session(Config(stt="qwen:qwen3-asr-flash"))
+    with pytest.raises(SpeechSetting):
+        s.speech()
+    assert s.speech_error is not None
+    monkeypatch.setenv("FREEFALL_STT_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+    assert isinstance(s.speech(), QwenTranscription)
+
+    # voice_check handles invalid stt_language gracefully without raising.
+    line, fix = voice_check(Config(stt="qwen:qwen3-asr-flash", stt_language="english123"))
+    assert "speech language refused" in line
+    assert fix is not None

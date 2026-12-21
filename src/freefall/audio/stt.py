@@ -34,14 +34,14 @@ import ssl
 import time
 import wave
 from typing import Protocol
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 import certifi
 import httpx
 from websockets.asyncio.client import connect as ws_connect
-from websockets.exceptions import ConnectionClosed, WebSocketException
+from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK, WebSocketException
 
-from ..config import Config, realtime_ws_url, split_spec, ws_proxy
+from ..config import Config, qwen_realtime_base_url, realtime_ws_url, split_spec, ws_proxy
 from ..platforms import THIS_COMPUTER
 from ..providers._http import _safe_error_text, client
 from .local_speech import LocalTranscription, is_local
@@ -160,12 +160,29 @@ def _require_http_url(base_url: str, label: str) -> str:
 
 
 def _realtime_ws_target(base_url: str, model: str, *, qwen: bool) -> str:
-    parts = urlsplit(base_url)
-    path_lower = parts.path.rstrip("/").lower()
-    if qwen and path_lower in {"", "/compatible-mode/v1"}:
-        scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}.get(parts.scheme.lower(), "wss")
-        return urlunsplit((scheme, parts.netloc, "/api-ws/v1/realtime", urlencode({"model": model}), ""))
+    if qwen:
+        base_url = qwen_realtime_base_url(base_url)
     return realtime_ws_url(base_url, model)
+
+
+def _extract_response_done_text(resp_obj: dict) -> str:
+    output = resp_obj.get("output")
+    if not isinstance(output, list):
+        return ""
+    parts: list[str] = []
+    for item in output:
+        if not isinstance(item, dict):
+            continue
+        content = item.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            val = part.get("text") or part.get("transcript")
+            if isinstance(val, str) and val:
+                parts.append(val)
+    return "".join(parts).strip()
 
 
 def _is_qwen_ws_target(base_url: str, model: str) -> bool:
@@ -256,15 +273,26 @@ async def _transcribe_realtime_ws(
                 else:
                     await ws.send(json.dumps({"type": "response.create", "response": {"modalities": ["text"]}}))
 
-                deltas: list[str] = []
+                text_deltas: list[str] = []
+                transcript_deltas: list[str] = []
                 completed_transcript = ""
                 partial_transcript = ""
                 final_text = ""
                 while True:
                     try:
                         raw = await ws.recv()
-                    except ConnectionClosed:
+                    except ConnectionClosedOK:
                         break
+                    except ConnectionClosedError as exc:
+                        has_any = bool(
+                            text_deltas or transcript_deltas or final_text or completed_transcript or partial_transcript
+                        )
+                        if has_any:
+                            break
+                        code = exc.rcvd.code if exc.rcvd is not None else "unknown"
+                        reason = exc.rcvd.reason if exc.rcvd is not None else str(exc)
+                        safe = _safe_error_text(str(reason or exc).encode("utf-8", "replace"), 200)
+                        raise RuntimeError(f"{label} closed ({code}): {safe}") from exc
                     if not isinstance(raw, (str, bytes)):
                         continue
                     try:
@@ -292,32 +320,34 @@ async def _transcribe_realtime_ws(
                         raise RuntimeError(
                             f"{label} error: {_safe_error_text(str(msg).encode('utf-8', 'replace'), 200)}"
                         )
-                    elif kind in {
-                        "response.text.delta",
-                        "response.output_text.delta",
-                        "response.audio_transcript.delta",
-                        "response.output_audio_transcript.delta",
-                    }:
+                    elif kind in {"response.text.delta", "response.output_text.delta"}:
                         delta = ev.get("delta")
                         if isinstance(delta, str) and delta:
-                            deltas.append(delta)
+                            text_deltas.append(delta)
+                    elif kind in {"response.audio_transcript.delta", "response.output_audio_transcript.delta"}:
+                        delta = ev.get("delta")
+                        if isinstance(delta, str) and delta:
+                            transcript_deltas.append(delta)
                     elif kind in {"response.text.done", "response.output_text.done"}:
                         text = ev.get("text")
                         if isinstance(text, str) and text.strip():
                             final_text = text.strip()
                     elif kind in {"response.audio_transcript.done", "response.output_audio_transcript.done"}:
                         text = ev.get("transcript")
-                        if isinstance(text, str) and text.strip():
+                        if isinstance(text, str) and text.strip() and not final_text:
                             final_text = text.strip()
                     elif kind == "response.done":
                         resp_obj = ev.get("response")
-                        if isinstance(resp_obj, dict) and resp_obj.get("status") == "failed":
-                            details = resp_obj.get("status_details")
-                            err = details.get("error") if isinstance(details, dict) else None
-                            msg = err.get("message", "") if isinstance(err, dict) else str(details or "failed")
-                            raise RuntimeError(
-                                f"{label} error: {_safe_error_text(str(msg).encode('utf-8', 'replace'), 200)}"
-                            )
+                        if isinstance(resp_obj, dict):
+                            if resp_obj.get("status") == "failed":
+                                details = resp_obj.get("status_details")
+                                err = details.get("error") if isinstance(details, dict) else None
+                                msg = err.get("message", "") if isinstance(err, dict) else str(details or "failed")
+                                raise RuntimeError(
+                                    f"{label} error: {_safe_error_text(str(msg).encode('utf-8', 'replace'), 200)}"
+                                )
+                            if not final_text and not text_deltas and not transcript_deltas:
+                                final_text = _extract_response_done_text(resp_obj)
                         break
                     elif kind == "session.finished":
                         break
@@ -328,9 +358,10 @@ async def _transcribe_realtime_ws(
             f"{label} connection failed: {_safe_error_text(str(exc).encode('utf-8', 'replace'), 200)}"
         ) from exc
 
+    delta_text = "".join(text_deltas).strip() or "".join(transcript_deltas).strip()
     if is_asr_model:
-        return (completed_transcript or partial_transcript or "".join(deltas).strip() or final_text).strip()
-    return ("".join(deltas).strip() or final_text or completed_transcript or partial_transcript).strip()
+        return (completed_transcript or partial_transcript or delta_text or final_text).strip()
+    return (delta_text or final_text or completed_transcript or partial_transcript).strip()
 
 
 def _json_dict(resp: httpx.Response, label: str) -> dict:

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import struct
 import sys
 import time
@@ -628,7 +629,7 @@ class Session:
 
         A setting the brain cannot use raises SpeechSetting, naming the setting
         in the overlay instead of a generic transcription failure."""
-        key = (self.cfg.stt, self.cfg.stt_base_url)
+        key = (self.cfg.stt, os.environ.get("FREEFALL_STT_BASE_URL", ""), self.cfg.stt_base_url, self.cfg.stt_language)
         if self.speech_error is not None and self.speech_error[0] == key:
             raise self.speech_error[1]
         try:

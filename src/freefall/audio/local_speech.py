@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -496,6 +497,9 @@ def import_model(
                 for info in zf.infolist():
                     if info.is_dir():
                         continue
+                    # Ignore Unix symlinks inside archives so they can never impersonate weight files.
+                    if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                        continue
                     norm = _normalize_zip_name(info.filename)
                     if norm is None:
                         continue
@@ -517,11 +521,20 @@ def import_model(
                     raise LocalSpeechError(f"Missing required model file(s): {', '.join(missing)}")
                 for name, (_, size, sha) in model.files.items():
                     info = matched[name]
+                    if info.file_size > size:
+                        raise LocalSpeechError(f"File {name} is larger than expected ({size} bytes).")
+                    if info.file_size != size:
+                        raise LocalSpeechError(
+                            f"File {name} has unexpected size ({info.file_size} bytes, expected {size})."
+                        )
 
                     def read_zip(member: zipfile.ZipInfo = info) -> Iterable[bytes]:
-                        with zf.open(member, "r") as f:
-                            while chunk := f.read(CHUNK):
-                                yield chunk
+                        try:
+                            with zf.open(member, "r") as f:
+                                while chunk := f.read(CHUNK):
+                                    yield chunk
+                        except (zipfile.BadZipFile, RuntimeError, zlib.error) as exc:
+                            raise LocalSpeechError("The selected .zip archive is unreadable or encrypted.") from exc
 
                     part = _stage_verified_file(
                         read_zip(),
@@ -538,14 +551,14 @@ def import_model(
 
         for part, target in staged:
             _replace_file(part, target)
-    except LocalSpeechError:
-        for part, _ in staged:
-            part.unlink(missing_ok=True)
-        raise
     except OSError as exc:
         for part, _ in staged:
             part.unlink(missing_ok=True)
         raise LocalSpeechError(f"Cannot import the speech model: {exc.strerror or exc}") from exc
+    except BaseException:
+        for part, _ in staged:
+            part.unlink(missing_ok=True)
+        raise
     return folder
 
 

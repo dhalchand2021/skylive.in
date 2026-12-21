@@ -631,7 +631,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 f.row(
                     "Voice stays on this PC",
                     Some("Your speech is turned into text on this PC, never sent to a cloud service. Live mode stays off while this is on."),
-                    Trailing::Switch(settings.voice_local, Some(Setting::VoiceLocal)),
+                    Trailing::Switch(settings.voice_stays_local(), Some(Setting::VoiceLocal)),
                 );
                 f.row(
                     "Language",
@@ -1852,5 +1852,27 @@ mod tests {
         for inp in &sv.inputs {
             assert!(inp.rect.x >= card_left - 0.5 && inp.rect.right() <= card_right + 0.5);
         }
+
+        // Selecting an on-device speech_model reflects as ON in the "Voice stays on this PC" switch
+        // and marks Cloud speech API as paused even when voice_local is false.
+        let local_model_settings = Settings {
+            voice_local: false,
+            speech_model: "whisper:small".into(),
+            ..Settings::default()
+        };
+        assert!(local_model_settings.voice_stays_local());
+        let sl = layout(
+            &local_model_settings,
+            &m,
+            &facts(),
+            &View {
+                tab: 1,
+                scroll: 180.0,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        assert!(sl.texts().contains(&"Paused while Voice stays on this PC is on."));
     }
 }
