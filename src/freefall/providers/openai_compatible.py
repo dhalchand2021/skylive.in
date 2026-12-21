@@ -43,10 +43,12 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
 def delta_text(delta: dict) -> str:
     """The text of a streamed delta. Reasoning models on some servers
     (Mistral's, for one) send `content` as a list of parts, thinking and
-    text: only the text parts are command lines."""
+    text: only the text parts are command lines. A text part whose text is
+    missing or not a string adds nothing."""
     content = delta.get("content")
     if isinstance(content, list):
-        return "".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+        texts = (p.get("text") for p in content if isinstance(p, dict) and p.get("type") == "text")
+        return "".join(t for t in texts if isinstance(t, str))
     return content if isinstance(content, str) else ""
 
 

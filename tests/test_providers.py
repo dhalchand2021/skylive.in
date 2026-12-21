@@ -510,6 +510,28 @@ def test_mistral_stream_keeps_only_text_parts(mock, monkeypatch):
     assert get_provider("mistralai:mistral-small-latest", Config()).vendor == "mistral"
 
 
+@pytest.mark.parametrize(
+    "part", [{"type": "text"}, {"type": "text", "text": None}, {"type": "text", "text": 7}, "loose", None]
+)
+def test_mistral_stream_skips_a_text_part_without_text(mock, monkeypatch, part):
+    thinking = {"type": "thinking", "thinking": [{"type": "text", "text": "x"}], "text": "hidden"}
+    mixed = [thinking, part, {"type": "text", "text": "click 1 2\n"}]
+    mock(lambda r: sse([{"choices": [{"delta": {"content": mixed}}]}]))
+    p = get_provider("mistral:mistral-medium-latest", cfg_with(monkeypatch, MISTRAL_API_KEY="m"))
+    assert "".join(collect(p)) == "click 1 2\n"
+
+
+@pytest.mark.parametrize(
+    "model, temperature",
+    [("mistral-medium-latest", 0.2), ("mistral-5-nano", None), ("mistral-5-flash", None), ("mistral-5-0-flash", None)],
+)
+def test_mistral_5_is_asked_without_a_temperature(mock, monkeypatch, model, temperature):
+    """The Mistral 5 models answer HTTP 400 for any temperature but 1.0."""
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "wait 1\n"}}]}]))
+    collect(get_provider(f"mistral:{model}", cfg_with(monkeypatch, MISTRAL_API_KEY="m")))
+    assert json.loads(seen[0].content).get("temperature") == temperature
+
+
 def test_mistral_needs_its_key(mock, monkeypatch):
     seen = mock(lambda r: sse([]))
     monkeypatch.delenv("MISTRAL_API_KEY", raising=False)

@@ -7,7 +7,9 @@ content parts; the shared client keeps only the text parts."""
 
 from __future__ import annotations
 
-from .base import ProviderError
+from collections.abc import Sequence
+
+from .base import Frame, Message, ProviderError
 from .openai_compatible import OpenAICompatibleProvider
 
 
@@ -18,6 +20,13 @@ class MistralProvider(OpenAICompatibleProvider):
         if not self._key:
             raise ProviderError("no Mistral API key (set MISTRAL_API_KEY)")
         return super().headers()
+
+    def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+        p = super().payload(messages, images, max_tokens)
+        if self.model.startswith("mistral-5"):
+            # HTTP 400: "temperature is controlled by reasoning_effort for this model"
+            del p["temperature"]
+        return p
 
 
 def create(model: str, config) -> MistralProvider:
