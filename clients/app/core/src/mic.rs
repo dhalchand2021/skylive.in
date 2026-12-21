@@ -436,10 +436,7 @@ mod tests {
         let ok_cmd = ("cmd".into(), vec!["/C".into(), "exit 0".into()]);
         #[cfg(not(windows))]
         let ok_cmd = ("sh".into(), vec!["-c".into(), "exit 0".into()]);
-        let mut m = CommandMic::new(
-            "x",
-            vec![("freefall-no-such-recorder".into(), vec![]), ok_cmd],
-        );
+        let mut m = CommandMic::new("x", vec![("freefall-no-such-recorder".into(), vec![]), ok_cmd]);
         assert!(m.start(Box::new(|_| {})).is_ok());
         m.stop();
     }

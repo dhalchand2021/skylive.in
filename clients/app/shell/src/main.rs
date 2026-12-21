@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Freefall desktop app shell (Tauri 2).
 //!
 //! A tray / menu-bar item opens a popover window (ask field, mode switch,
@@ -522,9 +523,9 @@ fn main() {
                 let status = ensure_brain(&bg, true);
                 let _ = notify.emit_to(POPOVER, "brain-status", status);
             });
-            if cfg!(debug_assertions) || fake {
-                show_popover(&handle);
-            }
+            // Open the popover on launch so starting from the Start menu or
+            // app launcher shows the window immediately (closing it keeps the tray item).
+            show_popover(&handle);
             Ok(())
         })
         .build(tauri::generate_context!())

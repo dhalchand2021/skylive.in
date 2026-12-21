@@ -609,9 +609,7 @@ impl<T: Transport> Client<T> {
                 state: t.state.clone(),
                 title: t.title.clone(),
             }),
-            BrainEvent::LiveState(_)
-            | BrainEvent::LiveTranscript(_)
-            | BrainEvent::Other(_) => {}
+            BrainEvent::LiveState(_) | BrainEvent::LiveTranscript(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
