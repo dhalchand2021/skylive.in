@@ -2,6 +2,14 @@
 
 Thanks for helping. A few rules keep this project safe to run on people's machines.
 
+## Your first pull request
+
+1. Pick an open issue labeled [good first issue](https://github.com/walidboulanouar/freefall/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22).
+   Read the discussion and search [open pull requests](https://github.com/walidboulanouar/freefall/pulls)
+   by issue number and title to see if someone is already working on it.
+2. Fork Freefall, make the change on a branch, and follow the setup and test instructions below.
+3. Open a pull request from your fork. Link the issue, describe what changed, and say what you tested and on which platform.
+
 ## Setup
 
 ```bash
