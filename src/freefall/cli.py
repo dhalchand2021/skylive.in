@@ -1352,6 +1352,12 @@ def cmd_replay(args) -> int:
 
 
 # ----------------------------------------------------------------------- bench
+def cmd_live_report(args) -> int:
+    from .live_report import show
+
+    return show(args.results, args.deadline_ms)
+
+
 def cmd_bench(args) -> int:
     if args.target == "live" and sys.platform == "win32":
         print("bench live requires the macOS app", file=sys.stderr)
@@ -1516,6 +1522,11 @@ def build_parser() -> argparse.ArgumentParser:
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
     rp.set_defaults(func=cmd_replay)
+
+    report = sub.add_parser("live-report", help="check saved bench live results against a verification deadline")
+    report.add_argument("results", type=Path)
+    report.add_argument("--deadline-ms", type=int, required=True)
+    report.set_defaults(func=cmd_live_report)
 
     b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
     common(b)

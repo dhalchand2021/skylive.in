@@ -247,6 +247,15 @@ Turn it on with **Live** in the app's popover, or headless with `app/build/freef
 
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
 
+## Check a saved Live benchmark
+
+`freefall live-report results.json --deadline-ms 3000` reads a `bench live`
+export offline. It groups raw trials by mode and client, counts guard aborts
+and reports p95 speech-end to verification time for verified, timed trials.
+It prints no action text or trial notes. Exit 0 means every recorded trial
+verified within the deadline. Late, failed, untimed or guard-aborted trials
+return 1. Unusable reports return 2. Only recorded trials can be checked.
+
 ## The macOS app
 
 <p align="center">
