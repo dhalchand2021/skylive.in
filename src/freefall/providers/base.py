@@ -122,6 +122,8 @@ def _network(e: BaseException) -> bool:
 def blip_delay(exc: BaseException) -> float | None:
     """Seconds to wait before planning the turn once more, or None when the
     failure is not a blip. Retry-After is honoured up to BLIP_MAX_WAIT_S."""
+    if isinstance(exc, ProviderError) and exc.status in (401, 403):
+        return None  # An earlier network failure does not undo a refusal.
     for e in _chain(exc):
         if _status(e) in BLIP_STATUS:
             wait = getattr(e, "retry_after", None)
@@ -156,6 +158,8 @@ def unreadable_reply(exc: BaseException) -> bool:
     work. Any other provider error is not this."""
     if not isinstance(exc, ProviderError):
         return False
+    if exc.status in (401, 403):
+        return False  # The request was refused, even if the message quotes a parser error.
     text = str(exc).lower()
     return "xml syntax error" in text or "tool call parsing failed" in text
 

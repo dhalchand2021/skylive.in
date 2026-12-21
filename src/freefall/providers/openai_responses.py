@@ -7,7 +7,7 @@ from dataclasses import asdict
 
 import httpx
 
-from ._http import _safe_error_text
+from ._http import _http_error_text, _safe_error_text
 from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after
 
 
@@ -63,7 +63,7 @@ class OpenAIResponses:
                 if not response.is_success:
                     # The body says why (invalid_api_key, model_not_found,
                     # rate_limit_exceeded); keys are scrubbed from it.
-                    reason = _safe_error_text(await response.aread(), limit=200)
+                    reason = await _http_error_text(response, limit=200)
                     raise ProviderError(
                         f"HTTP {response.status_code} from {host}" + (f": {reason}" if reason else ""),
                         status=response.status_code,

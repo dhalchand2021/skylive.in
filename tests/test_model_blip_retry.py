@@ -34,7 +34,10 @@ def run(*replies, max_turns=4, stop_during_wait=False):
             brain.killswitch.trigger("user")
 
     brain._blip_sleep = no_wait
-    result = asyncio.run(brain.run("open the report"))
+    try:
+        result = asyncio.run(brain.run("open the report"))
+    finally:
+        brain.tasks.close()
     return result, brain.provider, backend, waits
 
 
@@ -96,10 +99,25 @@ def test_other_failures_are_not_retried(exc):
     assert result.status == "error"
 
 
-def test_a_refused_key_says_where_to_fix_it():
-    result, *_ = run(ProviderError("HTTP 401 from api.example.com: invalid key", status=401))
+@pytest.mark.parametrize(
+    "status, message",
+    [(401, "invalid key"), (401, "XML syntax error"), (403, "tool call parsing failed")],
+)
+def test_a_refused_key_says_where_to_fix_it(status, message):
+    exc = ProviderError(f"HTTP {status} from api.example.com: {message}", status=status)
+    result, provider, _, waits = run(exc)
+    assert len(provider.calls) == 1 and waits == []
+    assert result.status == "error"
     assert result.error.startswith("Re-enter the key in Settings > Models")
     assert "after one retry" not in result.error
+
+
+def test_a_refused_key_is_not_retried_for_an_earlier_read_error():
+    exc = ProviderError("HTTP 403 from api.example.com: access denied", status=403)
+    exc.__cause__ = httpx.ReadError("reset", request=REQ)
+    result, provider, _, waits = run(exc)
+    assert len(provider.calls) == 1 and waits == []
+    assert result.status == "error" and result.error.startswith("Re-enter the key")
 
 
 def test_never_again_once_a_line_of_the_turn_went_out():
