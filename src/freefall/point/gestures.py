@@ -109,13 +109,23 @@ class Lane:
                 # pointer was actually sent to.
                 self.cursor = (x, y)
         if g.kind != "move":
-            # A click, a double, a right click and a scroll all position the
-            # pointer before acting ("Mouse down/up and scroll act at the
-            # cursor: position it first", act/windows.py; QuartzBackend
-            # matches), so they move it as surely as a `move` does. Recording
-            # only moves left the lane believing the pointer was still where it
-            # last moved to, and the next small move was dropped as
-            # unnecessary while the pointer sat on whatever was clicked.
+            # The four that changed here are `click`, `double`, `right` and
+            # `scroll`. Each positions the pointer before acting ("Mouse
+            # down/up and scroll act at the cursor: position it first",
+            # act/windows.py; QuartzBackend matches), so each moves it as
+            # surely as a `move` does, and each had a branch that recorded
+            # nothing. The lane went on believing the pointer was where it
+            # last moved to, and dropped the next small move as unnecessary
+            # while the pointer sat on whatever was clicked.
+            #
+            # `hold` and `release` reach this line too, and do what they did
+            # before: a pending hold records its point although no move was
+            # sent, and a release records where it ended although a short one
+            # emits `click` at the hold origin instead. Both leave `cursor`
+            # within DRAG_MIN_PX of a point the pointer was never sent to, so
+            # for those two it is the gesture's own point rather than the last
+            # one commanded. That is not what this change is about and it is
+            # not changed here.
             self.cursor = (x, y)
         self.sent.extend(out)
         return out
