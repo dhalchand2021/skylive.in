@@ -194,6 +194,46 @@ def test_first_action_marks_split_where_the_time_went():
     assert r.frame_to_decided_ms == 1000 and r.decided_to_posted_ms is None and r.posted_to_acked_ms is None
 
 
+@pytest.mark.parametrize("posted", [10.9999, 11.0341, 11.05])
+def test_inconsistent_first_post_keeps_the_run_but_neither_split(posted):
+    r = run(i=2, ok=False, end_to_first_ms=-120)
+    bench_live.first_marks(r, [dict(frame_t=10.0, decided_t=11.0, posted_t=posted, acked_t=11.034)])
+    assert r.first_posted == posted and r.frame_to_decided_ms == 1000
+    assert r.decided_to_posted_ms is None and r.posted_to_acked_ms is None
+    assert r.notes
+    valid = run(i=1, decided_to_posted_ms=30, posted_to_acked_ms=4)
+    row = bench_live.summary([valid, r])[0]
+    assert row["failed_runs"] == [2] and row["end_to_first_ms"]["median"] == -120
+    assert row["decided_to_posted_ms"] == {"n": 1, "median": 30, "p95": 30}
+    assert row["posted_to_acked_ms"] == {"n": 1, "median": 4, "p95": 4}
+
+
+def test_first_post_tied_with_ack_after_clock_conversion():
+    # Subtracting two client-clock readings can put an exact tie a fraction of a nanosecond past the ack.
+    r = run()
+    posted = 10.630 + (0.104 - 10.100)
+    bench_live.first_marks(r, [dict(frame_t=0.104, decided_t=0.6, posted_t=posted, acked_t=0.634)])
+    assert (r.decided_to_posted_ms, r.posted_to_acked_ms) == (34, 0)
+    assert not r.notes
+
+
+def test_first_action_round_trip_uses_the_session_clock_even_without_a_usable_post_time():
+    results = []
+    for i, posted in enumerate((11.031, 11.048, 11.095, None), 1):
+        r = run(i=i)
+        bench_live.first_marks(r, [dict(frame_t=10.0, decided_t=11.0, posted_t=posted, acked_t=11.079)])
+        results.append(r)
+    row = bench_live.summary(results)[0]
+    assert row["decided_to_acked_ms"] == {"n": 4, "median": 79, "p95": 79}
+    assert row["posted_to_acked_ms"]["n"] == 2
+    table = bench_live.table(results)
+    assert "| First action decision to acknowledgement (ms) | 79 / 79 (4) |" in table
+    assert table.count("(estimated ms)") == 2
+    raw = bench_live.asdict(results[0])
+    assert "decided_to_acked_ms" not in raw
+    assert bench_live.RunResult(**raw).decided_to_acked_ms == 79
+
+
 def test_summary_and_table_report_runs_success_rate_median_p95_and_failures():
     results = [
         run(i=1, end_to_first_ms=-200, end_to_verified_ms=4000, decided_to_posted_ms=40),

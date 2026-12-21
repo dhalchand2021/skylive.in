@@ -15,8 +15,11 @@ Clocks (all on the brain's session clock):
 For the first action the run also keeps where its time went:
   frame                the frame it was planned on reached the brain (capture)
   decided              the brain had the command (model response)
-  posted               the client posted the input (client clock, mapped)
+  posted               the client posted the input (estimated from a frame's clock offset)
   acked                the client's result reached the brain
+
+The decision and acknowledgement use the same clock. Frame delivery delay
+can shift the estimated input time, affecting both parts of that interval.
 
 `--clients headless,overlay` runs the same requests with the client's
 companion overlay on (the overlay the app shows) and without it.
@@ -90,6 +93,13 @@ class RunResult:
     guard_tripped: str | None = None
     actions: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+
+    @property
+    def decided_to_acked_ms(self) -> int | None:
+        """Use the two recorded session timestamps without changing the raw run format."""
+        if self.first_decided is None or self.first_acked is None:
+            return None
+        return round((self.first_acked - self.first_decided) * 1000)
 
 
 # ------------------------------------------------------------------ audio
@@ -488,8 +498,19 @@ def first_marks(r: RunResult, times: list[dict]) -> None:
         return round((y - x) * 1000) if x is not None and y is not None else None
 
     r.frame_to_decided_ms = gap(r.first_frame, r.first_decided)
-    r.decided_to_posted_ms = gap(r.first_decided, r.first_posted)
-    r.posted_to_acked_ms = gap(r.first_posted, r.first_acked)
+    # The client post time is mapped using a frame that may have taken
+    # longer to reach us than the acknowledgement. Keep the raw estimate,
+    # but omit both splits if it falls outside the session-clock interval.
+    # Allow one nanosecond for floating-point error at a tie.
+    posted = r.first_posted
+    if posted is not None and (
+        (r.first_decided is not None and posted < r.first_decided - 1e-9)
+        or (r.first_acked is not None and posted > r.first_acked + 1e-9)
+    ):
+        r.notes.append("First input timing split omitted because the estimated post is outside the action interval.")
+        posted = None
+    r.decided_to_posted_ms = gap(r.first_decided, posted)
+    r.posted_to_acked_ms = gap(posted, r.first_acked)
 
 
 async def assert_private(s):
@@ -550,6 +571,7 @@ def summary(results: list[RunResult]) -> list[dict]:
         "action_to_verified_ms",
         "end_to_verified_ms",
         "frame_to_decided_ms",
+        "decided_to_acked_ms",
         "decided_to_posted_ms",
         "posted_to_acked_ms",
     )
@@ -600,8 +622,15 @@ def table(results: list[RunResult]) -> str:
         ("First action -> verified (ms), median / p95 (n)", lambda rs: spread(r.action_to_verified_ms for r in rs)),
         ("Speech end -> verified (ms), median / p95 (n)", lambda rs: spread(r.end_to_verified_ms for r in rs)),
         ("First action: capture -> model response (ms)", lambda rs: spread(r.frame_to_decided_ms for r in rs)),
-        ("First action: model response -> input posted (ms)", lambda rs: spread(r.decided_to_posted_ms for r in rs)),
-        ("First action: input posted -> result back (ms)", lambda rs: spread(r.posted_to_acked_ms for r in rs)),
+        ("First action decision to acknowledgement (ms)", lambda rs: spread(r.decided_to_acked_ms for r in rs)),
+        (
+            "First action, model response -> input posted (estimated ms)",
+            lambda rs: spread(r.decided_to_posted_ms for r in rs),
+        ),
+        (
+            "First action, input posted -> result back (estimated ms)",
+            lambda rs: spread(r.posted_to_acked_ms for r in rs),
+        ),
         ("Frames to the model per minute", lambda rs: _fmt(median(r.frames_per_min for r in rs), 1)),
         ("Model calls (tool calls / planner turns)", lambda rs: _fmt(median(r.model_calls for r in rs), 1)),
         ("Decisions calls", lambda rs: _fmt(median(r.decisions for r in rs), 1)),
