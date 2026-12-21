@@ -1427,6 +1427,13 @@ def _brace_readings(reading: str) -> list[str]:
     while i < len(reading):
         ch = reading[i]
         if quote:
+            # A backslash escapes the next character inside double quotes, so
+            # a \" there does not end the span: echo "say \"{rm,-rf,/}\"" prints
+            # the braces, it does not expand them.
+            if ch == "\\" and quote == '"' and i + 1 < len(reading):
+                out.append(reading[i : i + 2])
+                i += 2
+                continue
             quote = "" if ch == quote else quote
             out.append(ch)
             i += 1
@@ -1495,19 +1502,47 @@ def _printf_decode(body: str) -> str:
     return re.sub(r"\\(.)", lambda m: _CHAR_ESCAPES.get(m[1], "\\" + m[1]), body, flags=re.S)
 
 
+def _substitute_outside_quotes(reading: str) -> str:
+    """`$(printf ...)` replaced by what it prints, but not inside single
+    quotes, where the shell runs nothing: echo '$(printf ...)' prints it."""
+    out: list[str] = []
+    i = 0
+    single = False
+    while i < len(reading):
+        ch = reading[i]
+        if ch == "'":
+            single = not single
+            out.append(ch)
+            i += 1
+            continue
+        match = None if single else _PRINTF_SUBST.match(reading, i)
+        if match is not None:
+            out.append(_printf_decode(match[2]))
+            i = match.end()
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _printf_readings(reading: str) -> list[str]:
     """Readings of a printf whose output a shell runs; none when nothing runs it."""
     if "printf" not in reading:
         return []
     out: list[str] = []
-    substituted = _PRINTF_SUBST.sub(lambda m: _printf_decode(m[2]), reading)
+    substituted = _substitute_outside_quotes(reading)
     if substituted != reading:
         out.append(substituted)
-    if _SHELL_RUNS_OUTPUT.search(reading) or _SHELL_RUNS_OUTPUT.search(substituted):
-        for match in _PRINTF_FORMAT.finditer(reading):
-            decoded = _printf_decode(match[2])
-            if decoded:
-                out.append(decoded)
+    for match in _PRINTF_FORMAT.finditer(reading):
+        # Only this printf's own command line counts: a shell after ";" or
+        # "&&" runs something else (printf '...' ; echo ok | sh).
+        tail = reading[match.end() :]
+        ends = [i for i in (tail.find(c) for c in (";", "\n", "&&", "||")) if i >= 0]
+        if not _SHELL_RUNS_OUTPUT.search(tail[: min(ends)] if ends else tail):
+            continue
+        decoded = _printf_decode(match[2])
+        if decoded:
+            out.append(decoded)
     return out
 
 

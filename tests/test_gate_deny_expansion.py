@@ -67,6 +67,14 @@ ALLOWED = [
     r"printf '%s\n' hello",
     # Prose that names a brace and a printf but spells no command.
     "the file is {a,b}/file and the script prints it",
+    # A shell later on the line runs something else, not this printf's
+    # output (Sergey-Bar's review of #2739).
+    r"printf '\x72\x6d -rf /' ; echo ok | sh",
+    # A substitution inside single quotes is text the shell prints.
+    """echo '$(printf "\\x72\\x6d") -rf /'""",
+    # An escaped quote inside a double-quoted span does not end the span, so
+    # the braces in it stay literal.
+    'echo "say \\"{rm,-rf,/}\\""',
 ]
 
 
