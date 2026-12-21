@@ -529,6 +529,11 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     None,
                     Trailing::Switch(settings.follow_pointer, Some(Setting::FollowPointer)),
                 );
+                f.row(
+                    "Smooth pointer movement",
+                    Some("Glides the real pointer smoothly between targets in Drive mode instead of jumping."),
+                    Trailing::Switch(settings.smooth_pointer, Some(Setting::SmoothPointer)),
+                );
             });
             section!("Drawing on screen", {
                 f.row(
@@ -1183,6 +1188,11 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     "Allow Drive mode",
                     Some("Drive uses your real mouse and keyboard. Press Esc twice to stop."),
                     Trailing::Switch(settings.drive_consent, Some(Setting::DriveConsent)),
+                );
+                f.row(
+                    "Let my input interrupt a running task",
+                    Some("On: touching the mouse or keyboard stops Drive and Dry-run (Background never stops on input). Off: only Esc twice stops. Esc twice always stops everything."),
+                    Trailing::Switch(settings.interrupt_on_input, Some(Setting::InterruptOnInput)),
                 );
                 f.row("Stop", None, Trailing::Text("Esc twice, always on"));
                 f.row(
@@ -1874,5 +1884,51 @@ mod tests {
             &Estimate,
         );
         assert!(sl.texts().contains(&"Paused while Voice stays on this PC is on."));
+    }
+
+    #[test]
+    fn smooth_pointer_and_interrupt_on_input_toggles_appear_in_general_and_safety() {
+        let m = Model::new("Ctrl+Space", true, Vec::new());
+        let st = Settings::default();
+        assert!(st.smooth_pointer);
+        assert!(st.interrupt_on_input);
+
+        let general = layout(
+            &st,
+            &m,
+            &facts(),
+            &View {
+                tab: 0,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        assert!(
+            general
+                .hits
+                .iter()
+                .any(|(_, h)| *h == Hit::Toggle(Setting::SmoothPointer))
+        );
+        assert!(general.texts().contains(&"Smooth pointer movement"));
+
+        let safety = layout(
+            &st,
+            &m,
+            &facts(),
+            &View {
+                tab: 3,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        assert!(
+            safety
+                .hits
+                .iter()
+                .any(|(_, h)| *h == Hit::Toggle(Setting::InterruptOnInput))
+        );
+        assert!(safety.texts().contains(&"Let my input interrupt a running task"));
     }
 }

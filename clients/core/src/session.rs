@@ -39,6 +39,9 @@ pub struct ClientConfig {
     pub extra_capabilities: Vec<String>,
     /// Pointer takeover tolerance for Drive and Dry-run (Background keeps Standard).
     pub pointer_rule: PointerRule,
+    /// Let user mouse/keyboard input interrupt a running Drive or Dry-run task
+    /// (Background and Guide never stop on user input; Esc twice always stops).
+    pub interrupt_on_input: bool,
     /// The owner token of the brain this app started (core/src/owner.rs):
     /// proved, never sent, in session.create, and the brain must prove it
     /// back in session.created before anything else leaves the client.
@@ -61,6 +64,7 @@ impl ClientConfig {
             app_notes: None,
             extra_capabilities: Vec::new(),
             pointer_rule: PointerRule::Standard,
+            interrupt_on_input: true,
             owner_token: None,
             platform: platform_of(client_name).map(str::to_string),
         }
@@ -89,6 +93,20 @@ pub enum DrawAction {
 
 /// Handles `Line::Draw` and `Line::ClearInk` for the overlay.
 pub type DrawHandler = Box<dyn FnMut(DrawAction) -> Result<(), String>>;
+
+/// Resolved screen point a command acts on (global points), for companion
+/// flight and click ripple visual feedback across Drive, Background and Dry-run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointerHint {
+    pub cmd_id: String,
+    pub x: f64,
+    pub y: f64,
+    /// True when the command clicks, presses, or starts a drag at `(x, y)`.
+    pub click: bool,
+}
+
+/// Receives pointer targets right before commands execute.
+pub type PointerHandler = Box<dyn FnMut(PointerHint)>;
 
 /// Another program answered on the brain's port without the owner proof.
 pub const UNVERIFIED_BRAIN: &str = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it.";
@@ -143,6 +161,7 @@ pub struct Client<T: Transport> {
     pub state_lag: Duration,
     on_voice_out: Option<VoiceOutHandler>,
     on_draw: Option<DrawHandler>,
+    on_pointer: Option<PointerHandler>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -181,6 +200,7 @@ impl<T: Transport> Client<T> {
             state_lag: STATE_LAG,
             on_voice_out: None,
             on_draw: None,
+            on_pointer: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -408,6 +428,10 @@ impl<T: Transport> Client<T> {
 
     pub fn set_draw_handler(&mut self, handler: DrawHandler) {
         self.on_draw = Some(handler);
+    }
+
+    pub fn set_pointer_handler(&mut self, handler: PointerHandler) {
+        self.on_pointer = Some(handler);
     }
 
     /// Frame mapping for `seq`, or the latest frame mapping if `seq` is `None`.
@@ -772,12 +796,47 @@ impl<T: Transport> Client<T> {
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
+        let click = events.iter().any(|e| matches!(e, plan::PlannedEvent::MouseDown { .. }));
+        let first_move = events.iter().find_map(|e| match *e {
+            plan::PlannedEvent::MouseMove { x, y } => Some((x, y)),
+            _ => None,
+        });
+        let last_move = events.iter().rev().find_map(|e| match *e {
+            plan::PlannedEvent::MouseMove { x, y } => Some((x, y)),
+            _ => None,
+        });
+        if let (Some((x, y)), Some(cb)) = (first_move, self.on_pointer.as_mut()) {
+            cb(PointerHint {
+                cmd_id: c.cmd_id.clone(),
+                x,
+                y,
+                click,
+            });
+        }
         if self.cfg.mode == Mode::DryRun {
+            if let (Some((x, y)), Some(cb)) = (last_move.filter(|m| Some(*m) != first_move), self.on_pointer.as_mut()) {
+                cb(PointerHint {
+                    cmd_id: c.cmd_id.clone(),
+                    x,
+                    y,
+                    click: false,
+                });
+            }
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
         match self.b.input.post(&events, self.cfg.mode, target) {
             Ok(via) => {
+                if let (Some((x, y)), Some(cb)) =
+                    (last_move.filter(|m| Some(*m) != first_move), self.on_pointer.as_mut())
+                {
+                    cb(PointerHint {
+                        cmd_id: c.cmd_id.clone(),
+                        x,
+                        y,
+                        click: false,
+                    });
+                }
                 if !matches!(
                     line,
                     Line::Move { .. } | Line::Release { .. } | Line::Scroll { dx: 0, dy: 0, .. }
@@ -831,7 +890,7 @@ impl<T: Transport> Client<T> {
 
     /// Whether the user's mouse and keyboard interrupt the agent now.
     fn can_take_over(&self) -> bool {
-        let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
+        let interrupts = self.cfg.interrupt_on_input && !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty())
     }
 
@@ -978,6 +1037,18 @@ impl<T: Transport> Client<T> {
             );
         }
         let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
+        if let Some(cb) = self.on_pointer.as_mut() {
+            let sx = m.region[2] / m.frame[0].max(1) as f64;
+            let sy = m.region[3] / m.frame[1].max(1) as f64;
+            let x = m.region[0] + (current.x as f64 + current.w.max(1) as f64 * 0.5) * sx;
+            let y = m.region[1] + (current.y as f64 + current.h.max(1) as f64 * 0.5) * sy;
+            cb(PointerHint {
+                cmd_id: c.cmd_id.clone(),
+                x,
+                y,
+                click: matches!(action, AxAction::Press),
+            });
+        }
         if self.cfg.mode == Mode::DryRun {
             let verb = match action {
                 AxAction::Press => "press",
@@ -999,6 +1070,17 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        // The Windows preview never moves the pointer. Incidental motion
+        // should not cancel its queue. Clicks, scrolls and keys still can.
+        if self.cfg.mode == Mode::DryRun
+            && self.cfg.platform.as_deref() == Some("windows")
+            && matches!(
+                e.kind,
+                safety::UserEventKind::MouseMove | safety::UserEventKind::MouseMoveAt { .. }
+            )
+        {
+            return Ok(Decision::Ignore);
+        }
         let busy = self.can_take_over();
         let d = self.arbiter.observe(e, busy);
         let scope = match d {

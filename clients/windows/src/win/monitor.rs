@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::safety::{Decision, InputArbiter, UserEvent};
+use freefall_client_core::safety::{Decision, InputArbiter, PointerRule, UserEvent};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -109,9 +109,14 @@ pub struct Monitor {
 impl Monitor {
     /// Install both hooks. One monitor per process.
     pub fn start() -> Result<Monitor, String> {
+        Self::start_with_rule(PointerRule::Standard)
+    }
+
+    /// Install both hooks with the given pointer takeover tolerance rule.
+    pub fn start_with_rule(rule: PointerRule) -> Result<Monitor, String> {
         let (tx, rx) = channel();
         let sink = SINK.get_or_init(|| Mutex::new(None));
-        *sink.lock().map_err(|_| "monitor: poisoned")? = Some((tx, InputArbiter::new()));
+        *sink.lock().map_err(|_| "monitor: poisoned")? = Some((tx, InputArbiter::with_rule(rule)));
         // Advance generation and clear any hook-loss flag from a previous
         // session in this process before installing fresh hooks.
         let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;

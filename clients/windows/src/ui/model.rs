@@ -132,12 +132,15 @@ impl Bubble {
     }
 }
 
-/// Companion flight target from `computer.safety.started`.
+/// Companion flight target from `computer.safety.started` or a live pointer action.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlightTarget {
     pub cmd_id: String,
     pub x: f64,
     pub y: f64,
+    /// When set, holds the Drop on the action target briefly so fast Background /
+    /// Dry-run clicks visibly land and pulse a ripple before returning.
+    pub hold_until: Option<f64>,
 }
 
 /// What the session worker reports, in order.
@@ -186,6 +189,13 @@ pub enum SessionEvent {
         cmd_id: String,
         outcome: Option<String>,
         withdrawn: bool,
+    },
+    /// Resolved action target in global coordinates (Drive, Background, Dry-run).
+    PointerAction {
+        cmd_id: String,
+        x: f64,
+        y: f64,
+        click: bool,
     },
     Said {
         text: String,
@@ -340,6 +350,8 @@ pub struct Model {
     pub confirm_countdown_s: f64,
     pub bubble: Option<Bubble>,
     pub flight_target: Option<FlightTarget>,
+    /// App clock timestamp of the most recent click/press action (drives click ripple).
+    pub click_ripple_at: Option<f64>,
     /// The shortcut that opens the ask box, in words ("Ctrl+Shift+Space").
     pub hotkey: String,
     /// The shortcut held to talk ("Ctrl+Space").
@@ -422,13 +434,28 @@ impl Model {
         }
     }
 
-    /// Done and Error fall back to idle after a moment; speech bubbles expire.
+    /// Done and Error fall back to idle after a moment; speech bubbles, held
+    /// action flight targets and click ripples expire automatically.
     pub fn tick(&mut self, now: f64) {
         if matches!(self.buddy, BuddyState::Done | BuddyState::Error) && now - self.buddy_since > 2.5 {
             self.set_buddy(BuddyState::Idle, "", now);
         }
         if self.bubble.as_ref().is_some_and(|b| b.expired(now)) {
             self.bubble = None;
+        }
+        if self
+            .flight_target
+            .as_ref()
+            .and_then(|f| f.hold_until)
+            .is_some_and(|until| now >= until)
+        {
+            self.flight_target = None;
+        }
+        if self
+            .click_ripple_at
+            .is_some_and(|at| now - at >= super::companion::CLICK_RIPPLE_S)
+        {
+            self.click_ripple_at = None;
         }
     }
 
@@ -471,6 +498,7 @@ impl Model {
                 self.listening = false;
                 self.confirm = None;
                 self.flight_target = None;
+                self.click_ripple_at = None;
                 if self.answer_note.as_deref() == Some("Inserting\u{2026}") {
                     self.answer_note = None;
                 }
@@ -480,6 +508,7 @@ impl Model {
                 self.answer_note = None;
                 self.confirm = None;
                 self.flight_target = None;
+                self.click_ripple_at = None;
                 self.current = Some(Task {
                     title: short_title(&text),
                     full_prompt: text,
@@ -531,7 +560,11 @@ impl Model {
                 }
             }
             SessionEvent::Result { cmd_id, ok, .. } => {
-                if self.flight_target.as_ref().is_some_and(|f| f.cmd_id == cmd_id) {
+                if self
+                    .flight_target
+                    .as_ref()
+                    .is_some_and(|f| f.cmd_id == cmd_id && f.hold_until.is_none())
+                {
                     self.flight_target = None;
                 }
                 if let Some(t) = self.current.as_mut() {
@@ -559,7 +592,12 @@ impl Model {
             }
             SessionEvent::SafetyStarted { cmd_id, target } => {
                 if let Some((x, y)) = target {
-                    self.flight_target = Some(FlightTarget { cmd_id, x, y });
+                    self.flight_target = Some(FlightTarget {
+                        cmd_id,
+                        x,
+                        y,
+                        hold_until: None,
+                    });
                 }
             }
             SessionEvent::SafetyFinished {
@@ -569,6 +607,19 @@ impl Model {
             } => {
                 if withdrawn && self.flight_target.as_ref().is_some_and(|f| f.cmd_id == cmd_id) {
                     self.flight_target = None;
+                }
+            }
+            SessionEvent::PointerAction { cmd_id, x, y, click } => {
+                if x.is_finite() && y.is_finite() {
+                    self.flight_target = Some(FlightTarget {
+                        cmd_id,
+                        x,
+                        y,
+                        hold_until: Some(now + 0.75),
+                    });
+                    if click {
+                        self.click_ripple_at = Some(now);
+                    }
                 }
             }
             SessionEvent::Said { text } => {
@@ -669,7 +720,12 @@ impl Model {
             SessionEvent::Draw(_) | SessionEvent::InkDraw(_) => {}
             SessionEvent::Ended { error, stopped } => {
                 self.confirm = None;
-                self.flight_target = None;
+                if stopped || error.is_some() {
+                    self.flight_target = None;
+                    self.click_ripple_at = None;
+                } else if let Some(ft) = self.flight_target.as_mut() {
+                    ft.hold_until = Some(ft.hold_until.unwrap_or(now).min(now + 0.45));
+                }
                 if self.answer_note.as_deref() == Some("Inserting\u{2026}") {
                     self.answer_note = if error.is_none() && !stopped {
                         Some("Inserted".into())
@@ -1203,5 +1259,63 @@ mod tests {
         assert!(!enter_approves(&c, 6.0, true, false));
         // Another app in front, even with the pointer over the pill.
         assert!(!enter_approves(&c, 6.0, false, true));
+    }
+
+    #[test]
+    fn pointer_action_holds_flight_target_and_triggers_expiring_click_ripple() {
+        let mut m = Model::new("Ctrl+Space", true, Vec::new());
+        m.apply(
+            SessionEvent::PointerAction {
+                cmd_id: "c1".into(),
+                x: 640.0,
+                y: 360.0,
+                click: true,
+            },
+            1.0,
+            1000,
+        );
+        assert_eq!(m.flight_target.as_ref().map(|f| (f.x, f.y)), Some((640.0, 360.0)));
+        assert_eq!(m.click_ripple_at, Some(1.0));
+
+        // Fast command Result does not immediately yank the Drop off a PointerAction target.
+        m.apply(
+            SessionEvent::Result {
+                cmd_id: "c1".into(),
+                ok: true,
+                error: None,
+            },
+            1.01,
+            1000,
+        );
+        assert!(m.flight_target.is_some());
+
+        // Click ripple expires after CLICK_RIPPLE_S, flight target expires after hold window.
+        m.tick(1.50);
+        assert_eq!(m.click_ripple_at, None);
+        assert!(m.flight_target.is_some());
+        m.tick(1.80);
+        assert_eq!(m.flight_target, None);
+
+        // User stop immediately clears both.
+        m.apply(
+            SessionEvent::PointerAction {
+                cmd_id: "c2".into(),
+                x: 100.0,
+                y: 200.0,
+                click: true,
+            },
+            2.0,
+            1001,
+        );
+        m.apply(
+            SessionEvent::Ended {
+                error: None,
+                stopped: true,
+            },
+            2.05,
+            1001,
+        );
+        assert_eq!(m.flight_target, None);
+        assert_eq!(m.click_ripple_at, None);
     }
 }

@@ -542,6 +542,150 @@ pub fn require_on_target(
     Ok(())
 }
 
+/// Smooth OS pointer glide parameters for Drive mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlideConfig {
+    pub enabled: bool,
+    /// Multiplier from `CursorSpeed::factor()` (Slow=0.65, Normal=1.0, Fast=1.6).
+    pub speed_factor: f64,
+}
+
+impl Default for GlideConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            speed_factor: 1.0,
+        }
+    }
+}
+
+/// Minimum distance (physical pixels) before Drive mode interpolates a glide.
+pub const GLIDE_MIN_PX: f64 = 12.0;
+
+/// What kind of pause sits at index `i` of a paced Drive batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseKind {
+    /// Explicit `wait` sleep (not a per-step check).
+    Explicit,
+    /// Inter-character typing pause (`TypingWatch` checks modifiers, input, front window).
+    Typing,
+    /// Inter-step pointer glide pause (aborts immediately on Esc / Stop / user takeover).
+    Glide,
+}
+
+/// Pure minimum-jerk pointer trajectory from `from` to `to`.
+/// Returns `(x, y, sleep_ms)` steps ending on exact `(to.0, to.1)`.
+/// When `curved` is true (free moves, not drags), adds a subtle perpendicular
+/// arc that vanishes smoothly at both endpoints.
+pub fn glide_path(from: (f64, f64), to: (f64, f64), speed_factor: f64, curved: bool) -> Vec<(f64, f64, u64)> {
+    if !from.0.is_finite() || !from.1.is_finite() || !to.0.is_finite() || !to.1.is_finite() {
+        return vec![(to.0, to.1, 0)];
+    }
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let dist = dx.hypot(dy);
+    if dist < GLIDE_MIN_PX {
+        return vec![(to.0, to.1, 0)];
+    }
+    let speed = if speed_factor.is_finite() {
+        speed_factor.clamp(0.4, 2.5)
+    } else {
+        1.0
+    };
+    let total_ms = ((80.0 + dist.sqrt() * 8.0).clamp(90.0, 260.0) / speed).clamp(50.0, 360.0);
+    let steps = (total_ms / 12.0).round().clamp(4.0, 28.0) as usize;
+    let step_ms = (total_ms / steps as f64).round().clamp(6.0, 20.0) as u64;
+    let arc_amp = if curved { (dist * 0.035).min(22.0) } else { 0.0 };
+    let nx = -dy / dist;
+    let ny = dx / dist;
+    let mut pts = Vec::with_capacity(steps);
+    for i in 1..=steps {
+        let t = i as f64 / steps as f64;
+        let t3 = t * t * t;
+        let u = t3 * (10.0 - 15.0 * t + 6.0 * t * t);
+        let (x, y) = if i == steps {
+            (to.0, to.1)
+        } else {
+            let bend = arc_amp * (std::f64::consts::PI * u).sin();
+            (from.0 + dx * u + nx * bend, from.1 + dy * u + ny * bend)
+        };
+        pts.push((x, y, if i == steps { 0 } else { step_ms }));
+    }
+    pts
+}
+
+/// Expand `MouseMove` events into smooth minimum-jerk glide steps when
+/// `glide.enabled` is true. Tracks whether a mouse button is currently down
+/// (already held or pressed earlier in `events`) so drags stay straight-line.
+/// Any intermediate step where `allow_intermediate(x, y)` returns false is
+/// skipped, keeping Private mode strictly on target windows.
+pub fn expand_glide(
+    events: &[PlannedEvent],
+    start: Option<(f64, f64)>,
+    already_dragging: bool,
+    glide: GlideConfig,
+    allow_intermediate: &dyn Fn(f64, f64) -> bool,
+) -> (Vec<PlannedEvent>, Vec<PauseKind>) {
+    let (paced, typing_gaps) = pace_typing(events);
+    if !glide.enabled {
+        let kinds = typing_gaps
+            .into_iter()
+            .map(|g| if g { PauseKind::Typing } else { PauseKind::Explicit })
+            .collect();
+        return (paced, kinds);
+    }
+    let mut out = Vec::with_capacity(paced.len());
+    let mut kinds = Vec::with_capacity(paced.len());
+    let mut cur = start;
+    let mut dragging = already_dragging;
+    for (e, is_typing_gap) in paced.into_iter().zip(typing_gaps) {
+        match &e {
+            PlannedEvent::MouseMove { x, y } => {
+                let to = (*x, *y);
+                if let Some(from) = cur {
+                    let steps = glide_path(from, to, glide.speed_factor, !dragging);
+                    let last_idx = steps.len().saturating_sub(1);
+                    for (idx, (px, py, ms)) in steps.into_iter().enumerate() {
+                        let is_last = idx == last_idx;
+                        if !is_last && !allow_intermediate(px, py) {
+                            continue;
+                        }
+                        out.push(PlannedEvent::MouseMove { x: px, y: py });
+                        kinds.push(PauseKind::Explicit);
+                        if ms > 0 {
+                            out.push(PlannedEvent::Sleep { ms });
+                            kinds.push(PauseKind::Glide);
+                        }
+                    }
+                } else {
+                    out.push(e);
+                    kinds.push(PauseKind::Explicit);
+                }
+                cur = Some(to);
+            }
+            PlannedEvent::MouseDown { .. } => {
+                dragging = true;
+                out.push(e);
+                kinds.push(PauseKind::Explicit);
+            }
+            PlannedEvent::MouseUp { .. } => {
+                dragging = false;
+                out.push(e);
+                kinds.push(PauseKind::Explicit);
+            }
+            _ => {
+                out.push(e);
+                kinds.push(if is_typing_gap {
+                    PauseKind::Typing
+                } else {
+                    PauseKind::Explicit
+                });
+            }
+        }
+    }
+    (out, kinds)
+}
+
 /// Drive mode, pure. Plans every event's records first (an unknown key
 /// refuses the whole batch before anything is sent), then sends them in
 /// SendInput batches split at sleeps. `send` returns how many records
@@ -562,7 +706,42 @@ pub fn drive(
     sleep: &mut dyn FnMut(u64),
     pause: &mut dyn FnMut(u64, &Held) -> Result<(), String>,
 ) -> Result<(), String> {
-    let (paced, gaps) = pace_typing(events);
+    drive_with_glide(
+        events,
+        screen,
+        layout,
+        held,
+        None,
+        GlideConfig {
+            enabled: false,
+            speed_factor: 1.0,
+        },
+        &|_, _| true,
+        send,
+        sleep,
+        pause,
+        &mut |_, _| Ok(()),
+    )
+}
+
+/// [`drive`] with optional smooth pointer glide interpolation and separate
+/// per-step abort checks for glide pauses (`glide_pause`).
+#[allow(clippy::too_many_arguments)]
+pub fn drive_with_glide(
+    events: &[PlannedEvent],
+    screen: VirtualScreen,
+    layout: &dyn Fn(char) -> Option<i16>,
+    held: &mut Held,
+    cursor_start: Option<(f64, f64)>,
+    glide: GlideConfig,
+    allow_intermediate: &dyn Fn(f64, f64) -> bool,
+    send: &mut dyn FnMut(&[Record]) -> usize,
+    sleep: &mut dyn FnMut(u64),
+    pause: &mut dyn FnMut(u64, &Held) -> Result<(), String>,
+    glide_pause: &mut dyn FnMut(u64, &Held) -> Result<(), String>,
+) -> Result<(), String> {
+    let already_dragging = held.names().iter().any(|n| n.starts_with("mouse_"));
+    let (paced, kinds) = expand_glide(events, cursor_start, already_dragging, glide, allow_intermediate);
     let events = &paced[..];
     let per_event: Vec<Vec<Record>> = events
         .iter()
@@ -571,9 +750,15 @@ pub fn drive(
     let mut i = 0;
     while i < events.len() {
         if let PlannedEvent::Sleep { ms } = events[i] {
-            if !gaps[i] {
-                sleep(ms);
-            } else if let Err(e) = pause(ms, held) {
+            let check = match kinds[i] {
+                PauseKind::Explicit => {
+                    sleep(ms);
+                    Ok(())
+                }
+                PauseKind::Typing => pause(ms, held),
+                PauseKind::Glide => glide_pause(ms, held),
+            };
+            if let Err(e) = check {
                 let release = let_go_records(held, screen, layout);
                 held.clear();
                 if !release.is_empty() {
@@ -1883,5 +2068,92 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn glide_path_ends_exact_and_skips_short_moves() {
+        let short = glide_path((100.0, 100.0), (105.0, 103.0), 1.0, true);
+        assert_eq!(short, vec![(105.0, 103.0, 0)]);
+
+        let pts = glide_path((100.0, 200.0), (700.0, 500.0), 1.0, true);
+        assert!(pts.len() >= 8);
+        assert_eq!(*pts.last().unwrap(), (700.0, 500.0, 0));
+        assert!(pts[..pts.len() - 1].iter().all(|&(_, _, ms)| ms > 0));
+        let mid = pts[pts.len() / 2];
+        let straight_y = 200.0 + (mid.0 - 100.0) * (300.0 / 600.0);
+        assert!((mid.1 - straight_y).abs() > 0.5, "curved glide should arc: {mid:?}");
+
+        let drag = glide_path((100.0, 200.0), (700.0, 500.0), 1.0, false);
+        let dmid = drag[drag.len() / 2];
+        let dstraight_y = 200.0 + (dmid.0 - 100.0) * (300.0 / 600.0);
+        assert!(
+            (dmid.1 - dstraight_y).abs() < 1e-6,
+            "drag glide must be straight-line: {dmid:?}"
+        );
+
+        let slow = glide_path((0.0, 0.0), (800.0, 0.0), 0.65, true);
+        let fast = glide_path((0.0, 0.0), (800.0, 0.0), 1.6, true);
+        assert!(fast.len() < slow.len());
+    }
+
+    #[test]
+    fn expand_glide_filters_private_intermediates_and_aborts_cleanly_in_drive() {
+        let click = [
+            PlannedEvent::MouseMove { x: 500.0, y: 500.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        let (expanded, kinds) = expand_glide(&click, Some((100.0, 100.0)), false, GlideConfig::default(), &|x, _| {
+            x >= 400.0
+        });
+        for e in &expanded {
+            if let PlannedEvent::MouseMove { x, .. } = *e {
+                assert!(x >= 400.0, "private mode must not emit off-target move x={x}");
+            }
+        }
+        assert!(kinds.contains(&PauseKind::Glide));
+
+        let screen = [0, 0, 1920, 1080];
+        let drag = [
+            PlannedEvent::MouseMove { x: 100.0, y: 100.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseMove { x: 600.0, y: 100.0 },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        let mut held = Held::default();
+        let mut sent = Vec::<Vec<Record>>::new();
+        let mut glide_steps = 0usize;
+        let err = drive_with_glide(
+            &drag,
+            screen,
+            &|_| None,
+            &mut held,
+            Some((100.0, 100.0)),
+            GlideConfig::default(),
+            &|_, _| true,
+            &mut |recs| {
+                sent.push(recs.to_vec());
+                recs.len()
+            },
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+            &mut |_, _| {
+                glide_steps += 1;
+                if glide_steps == 2 {
+                    Err("interrupted".into())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, "interrupted");
+        assert!(held.is_empty(), "held button must be released when glide aborts");
+        let last = sent.last().unwrap();
+        assert!(
+            last.iter()
+                .any(|r| matches!(r, Record::Mouse { flags, .. } if flags & 0x0004 != 0)),
+            "abort must emit left button up: {last:?}"
+        );
     }
 }

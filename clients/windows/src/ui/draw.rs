@@ -305,9 +305,11 @@ pub struct Input {
 pub enum Setting {
     Companion,
     FollowPointer,
+    SmoothPointer,
     OpenAtSignIn,
     StartBrain,
     DriveConsent,
+    InterruptOnInput,
     ConfirmRisky,
     DrawingOn,
     DrawingsVisible,

@@ -1904,6 +1904,11 @@ impl App {
                 }
             }
             Setting::FollowPointer => self.settings.follow_pointer = !self.settings.follow_pointer,
+            Setting::SmoothPointer => {
+                self.settings.smooth_pointer = !self.settings.smooth_pointer;
+                self.smooth_pointer_flag
+                    .store(self.settings.smooth_pointer, std::sync::atomic::Ordering::Relaxed);
+            }
             Setting::StartBrain => {
                 self.settings.start_brain = !self.settings.start_brain;
                 self.brain_failed = false;
@@ -1916,6 +1921,10 @@ impl App {
                     self.settings.mode = Mode::Background;
                     self.model.mode = Mode::Background;
                 }
+                self.reset_session();
+            }
+            Setting::InterruptOnInput => {
+                self.settings.interrupt_on_input = !self.settings.interrupt_on_input;
                 self.reset_session();
             }
             Setting::ConfirmRisky => {

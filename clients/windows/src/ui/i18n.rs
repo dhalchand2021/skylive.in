@@ -813,6 +813,11 @@ const ZH: &[(&str, &str)] = &[
     ("About", "关于"),
     ("Behaviour", "行为"),
     ("Follow my pointer when idle", "空闲时跟随鼠标指针"),
+    ("Smooth pointer movement", "平滑移动鼠标指针"),
+    (
+        "Glides the real pointer smoothly between targets in Drive mode instead of jumping.",
+        "在接管模式下，鼠标指针会平滑滑行到目标位置，而不是瞬间跳过去。",
+    ),
     ("Startup", "启动"),
     ("Setup", "设置向导"),
     ("Onboarding", "新手引导"),
@@ -846,6 +851,11 @@ const ZH: &[(&str, &str)] = &[
         "在 Windows 版支持确认按钮之前，Freefall 会拒绝大脑请求确认的任何操作（发送、删除、付款、密码）。",
     ),
     ("Allow Drive mode", "允许接管模式"),
+    ("Let my input interrupt a running task", "允许我的输入中断运行中的任务"),
+    (
+        "On: touching the mouse or keyboard stops Drive and Dry-run (Background never stops on input). Off: only Esc twice stops. Esc twice always stops everything.",
+        "开启：移动鼠标或按键会立即停止接管与演练任务（后台模式不会因输入而停止）。关闭：仅按两次 Esc 会停止。无论开关状态，连按两次 Esc 始终会立即停止一切。",
+    ),
     (
         "Not on Windows yet: Drive needs its consent screen and a test on a real desktop first.",
         "Windows 版暂不支持：接管模式需要先有授权界面，并在真实桌面上测试。",

@@ -6,9 +6,12 @@
 //! on the target's window in Private mode; what the agent holds is tracked
 //! and released (`keys::drive`, `Input::release_all`).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::Input;
+use freefall_client_core::offthread::INTERRUPTED;
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::{Mode, Point};
@@ -35,6 +38,26 @@ use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
 use crate::winlist;
 
+/// Live Drive-mode motion & interruption controls shared with the GUI.
+#[derive(Clone)]
+pub struct DriveControls {
+    pub smooth_pointer: Arc<AtomicBool>,
+    pub cursor_speed_bits: Arc<AtomicU64>,
+    pub interrupt_on_input: bool,
+    pub stop: Option<Arc<AtomicBool>>,
+}
+
+impl Default for DriveControls {
+    fn default() -> Self {
+        Self {
+            smooth_pointer: Arc::new(AtomicBool::new(true)),
+            cursor_speed_bits: Arc::new(AtomicU64::new(1.0f64.to_bits())),
+            interrupt_on_input: true,
+            stop: None,
+        }
+    }
+}
+
 /// Holds what the agent holds down in drive mode, so the modifier guard
 /// skips it and `release_all` lets go of it.
 #[derive(Default)]
@@ -46,6 +69,17 @@ pub struct WinInput {
     held_layout: Option<HKL>,
     /// Lazily created for Drive-mode typing readback (#939 / #1072).
     uia: Option<IUIAutomation>,
+    /// Live smooth-glide and interruption settings for Drive mode.
+    controls: DriveControls,
+}
+
+impl WinInput {
+    pub fn with_controls(controls: DriveControls) -> Self {
+        Self {
+            controls,
+            ..Self::default()
+        }
+    }
 }
 
 const MAX_ANCESTOR_DEPTH: usize = 40;
@@ -468,17 +502,17 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
+        let mut cursor_pos = POINT::default();
+        // SAFETY: plain cursor position query.
+        let cursor_start =
+            unsafe { GetCursorPos(&mut cursor_pos).is_ok() }.then_some((cursor_pos.x as f64, cursor_pos.y as f64));
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent, so
             // one start-time read per pid serves every point.
             let start_time = probe::memo_start_time();
-            let mut cursor = POINT::default();
-            // SAFETY: plain reads; results are checked before use.
-            let (cursor, front) = unsafe {
-                let _ = GetCursorPos(&mut cursor);
-                (cursor, GetForegroundWindow())
-            };
+            // SAFETY: plain read; result is checked before use.
+            let front = unsafe { GetForegroundWindow() };
             let on_target = |x: f64, y: f64| {
                 // SAFETY: a plain query; the window is checked against the target.
                 owned_by(
@@ -494,7 +528,7 @@ impl WinInput {
             };
             keys::require_on_target(
                 events,
-                (cursor.x as f64, cursor.y as f64),
+                (cursor_pos.x as f64, cursor_pos.y as f64),
                 &on_target,
                 top_owned_by(front, target, &start_time),
             )?;
@@ -504,10 +538,20 @@ impl WinInput {
         let (screen, front_layout) = screen_and_layout();
         let layout = self.held_layout.unwrap_or(front_layout);
         // Checked again before each typed character after the first (#939
-        // review): Esc, a takeover, a held modifier or another window in
-        // front stops the line within one pause.
-        let user_input = monitor::user_input_count;
+        // review) and between smooth-glide steps: Esc twice, Stop, and (when
+        // enabled) user input stop immediately.
+        let interrupt_on_input = self.controls.interrupt_on_input;
+        let stop_flag = self.controls.stop.clone();
+        let user_input = || {
+            if interrupt_on_input {
+                monitor::user_input_count()
+            } else {
+                monitor::signals().0
+            }
+        };
         let input_at_start = user_input();
+        let (stops_at_start, takeovers_at_start) = monitor::signals();
+        let raw_input_at_start = monitor::user_input_count();
         // SAFETY: GetAsyncKeyState only reads key state.
         let modifiers =
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
@@ -517,16 +561,58 @@ impl WinInput {
         // target may exit and its pid be reused partway through a line.
         let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t, &probe::start_time));
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
-        let driven = keys::drive(
+        let glide = keys::GlideConfig {
+            enabled: self.controls.smooth_pointer.load(Ordering::Relaxed),
+            speed_factor: f64::from_bits(self.controls.cursor_speed_bits.load(Ordering::Relaxed)),
+        };
+        let allow_point = |x: f64, y: f64| -> bool {
+            let Some(t) = target else {
+                return true;
+            };
+            // SAFETY: plain query; Private mode only glides through pixels owned by target.
+            owned_by(
+                unsafe {
+                    WindowFromPoint(POINT {
+                        x: x.floor() as i32,
+                        y: y.floor() as i32,
+                    })
+                },
+                t,
+                &probe::start_time,
+            )
+        };
+        let driven = keys::drive_with_glide(
             events,
             screen,
             &layout_fn(layout),
             &mut self.held,
+            cursor_start,
+            glide,
+            &allow_point,
             &mut send,
             &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
             &mut |ms, held| {
                 std::thread::sleep(Duration::from_millis(ms));
+                if stop_flag.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+                    return Err(INTERRUPTED.into());
+                }
                 watch.check(held)
+            },
+            &mut |ms, _held| {
+                std::thread::sleep(Duration::from_millis(ms));
+                if stop_flag.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+                    return Err(INTERRUPTED.into());
+                }
+                let (stops, takeovers) = monitor::signals();
+                if stops == u64::MAX || stops != stops_at_start {
+                    return Err(INTERRUPTED.into());
+                }
+                if interrupt_on_input
+                    && (takeovers != takeovers_at_start || monitor::user_input_count() != raw_input_at_start)
+                {
+                    return Err(INTERRUPTED.into());
+                }
+                Ok(())
             },
         );
         self.held_layout = (!self.held.is_empty()).then_some(layout);

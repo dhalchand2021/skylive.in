@@ -40,6 +40,7 @@ pub fn layout(
         None,
         None,
         0.0,
+        None,
         t,
         clock,
         p,
@@ -48,7 +49,11 @@ pub fn layout(
     )
 }
 
-/// Full companion layout with optional `ConfirmPill`, `SpeechBubble`, and live `mic_level`.
+/// Duration of the companion click ripple ring in seconds.
+pub const CLICK_RIPPLE_S: f64 = 0.45;
+
+/// Full companion layout with optional `ConfirmPill`, `SpeechBubble`, live `mic_level`,
+/// and click ripple age (seconds since the latest click/press action).
 #[allow(clippy::too_many_arguments)]
 pub fn layout_full(
     state: BuddyState,
@@ -56,6 +61,7 @@ pub fn layout_full(
     confirm: Option<&ConfirmPending>,
     bubble: Option<&Bubble>,
     mic_level: f32,
+    click_ripple_age: Option<f64>,
     t: f64,
     clock: f64,
     p: &Palette,
@@ -105,6 +111,21 @@ pub fn layout_full(
             None,
             Some((p.landed.opacity(0.5 * (1.0 - b)), 2.0)),
         );
+    }
+    if let Some(age) = click_ripple_age
+        && (0.0..CLICK_RIPPLE_S).contains(&age)
+    {
+        let prog = (age / CLICK_RIPPLE_S) as f32;
+        let fade = (1.0 - prog) * (1.0 - prog);
+        let (tx, ty) = TIP;
+        s.circle(
+            tx,
+            ty,
+            4.0 + 18.0 * prog,
+            None,
+            Some((p.canopy.opacity(0.68 * fade), 2.0)),
+        );
+        s.circle(tx, ty, 2.0 + 10.0 * prog, Some(p.canopy.opacity(0.24 * fade)), None);
     }
     let (glow, blur) = match state {
         BuddyState::Waiting | BuddyState::Paused => (p.hold.opacity(0.45), 7.0),
@@ -401,6 +422,7 @@ mod tests {
             Some(&c),
             None,
             0.0,
+            None,
             0.5,
             0.5,
             &Palette::light(),
@@ -437,6 +459,7 @@ mod tests {
             Some(&c),
             Some(&b),
             0.0,
+            None,
             0.5,
             1.0,
             &Palette::light(),
@@ -445,5 +468,58 @@ mod tests {
         );
         assert!(s.texts().contains(&"Delete file"));
         assert!(!s.texts().iter().any(|t| t.contains("Should stay hidden")));
+    }
+
+    #[test]
+    fn click_ripple_draws_concentric_rings_at_drop_tip_within_bounds() {
+        let base = layout_full(
+            BuddyState::Working,
+            "Working",
+            None,
+            None,
+            0.0,
+            None,
+            0.2,
+            0.2,
+            &Palette::light(),
+            &Estimate,
+            None,
+        );
+        let rip = layout_full(
+            BuddyState::Working,
+            "Working",
+            None,
+            None,
+            0.0,
+            Some(0.15),
+            0.2,
+            0.2,
+            &Palette::light(),
+            &Estimate,
+            None,
+        );
+        let ellipses = |sc: &Scene| {
+            sc.ops
+                .iter()
+                .filter(|op| matches!(op, Op::Ellipse { cx, cy, .. } if (*cx - TIP.0).abs() < 0.1 && (*cy - TIP.1).abs() < 0.1))
+                .count()
+        };
+        assert_eq!(ellipses(&base), 0);
+        assert_eq!(ellipses(&rip), 2);
+        // Expired ripple produces no rings.
+        let expired = layout_full(
+            BuddyState::Working,
+            "Working",
+            None,
+            None,
+            0.0,
+            Some(CLICK_RIPPLE_S + 0.05),
+            0.2,
+            0.2,
+            &Palette::light(),
+            &Estimate,
+            None,
+        );
+        assert_eq!(ellipses(&expired), 0);
     }
 }

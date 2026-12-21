@@ -275,6 +275,9 @@ pub struct Settings {
     pub mode: Mode,
     /// Drive mode uses your real mouse and keyboard; opt-in via Settings > Safety.
     pub drive_consent: bool,
+    /// Let user mouse/keyboard input interrupt a running Drive or Dry-run task
+    /// (Esc twice always stops everything regardless of this setting).
+    pub interrupt_on_input: bool,
     /// Ask before sending, deleting, paying or entering a password.
     pub confirm_risky: bool,
     /// Seconds a confirmation pill waits before auto-cancelling (1..=10).
@@ -287,6 +290,8 @@ pub struct Settings {
     pub show_companion: bool,
     /// The Drop follows the pointer when idle (else it stays where it is).
     pub follow_pointer: bool,
+    /// Smoothly glide the real OS pointer between targets in Drive mode.
+    pub smooth_pointer: bool,
     /// Let Freefall draw annotations and answer cards on screen.
     pub drawing_on: bool,
     /// Include drawings in screenshots so the model can verify them (never in Private mode).
@@ -355,12 +360,14 @@ impl Default for Settings {
             custom_allow_http: false,
             mode: Mode::Background,
             drive_consent: false,
+            interrupt_on_input: true,
             confirm_risky: true,
             countdown: 3,
             pointer_tolerance: PointerTolerance::Standard,
             speed: 0.5,
             show_companion: true,
             follow_pointer: true,
+            smooth_pointer: true,
             drawing_on: true,
             drawings_visible: true,
             cursor_speed: CursorSpeed::Normal,

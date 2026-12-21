@@ -166,6 +166,15 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
     backends_with_capture(target, background, CaptureMode::from_env())
 }
 
+/// Same as [`backends`], with custom GUI Drive controls (smooth glide, speed, interruption).
+pub(crate) fn backends_with_controls(
+    target: Option<TargetBinding>,
+    background: bool,
+    controls: input::DriveControls,
+) -> Result<Backends, String> {
+    backends_full(target, background, CaptureMode::from_env(), None, controls)
+}
+
 /// Same as [`backends`], with an explicit [`CaptureMode`].
 pub fn backends_with_capture(
     target: Option<TargetBinding>,
@@ -183,6 +192,22 @@ pub(crate) fn backends_with_capture_on_display(
     capture_mode: CaptureMode,
     selected: Option<capture::DisplayHandle>,
 ) -> Result<Backends, String> {
+    backends_full(
+        target,
+        background,
+        capture_mode,
+        selected,
+        input::DriveControls::default(),
+    )
+}
+
+fn backends_full(
+    target: Option<TargetBinding>,
+    background: bool,
+    capture_mode: CaptureMode,
+    selected: Option<capture::DisplayHandle>,
+    controls: input::DriveControls,
+) -> Result<Backends, String> {
     let capture = capture::WinCapture::new_with_mode_on_display(target, capture_mode, selected)?;
     // Only UI Automation waits for other programs, so it gets its own thread (#1782).
     let ax = OffThread::start(LIMIT, Box::new(monitor::signals), move |permit| {
@@ -192,7 +217,7 @@ pub(crate) fn backends_with_capture_on_display(
     Ok(Backends {
         capture: Box::new(capture),
         ax: Box::new(ax),
-        input: Box::new(input::WinInput::default()),
+        input: Box::new(input::WinInput::with_controls(controls)),
         probe: Box::new(probe::WinProbe),
     })
 }

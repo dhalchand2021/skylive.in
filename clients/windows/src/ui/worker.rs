@@ -12,7 +12,7 @@ use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::{BrainEvent, DrawEvent, Point};
 use freefall_client_core::safety::ConfirmPolicy;
-use freefall_client_core::session::{Client, ClientConfig, DrawAction, UserMonitor, VoiceOutHandler};
+use freefall_client_core::session::{Client, ClientConfig, DrawAction, PointerHint, UserMonitor, VoiceOutHandler};
 use freefall_client_core::transport::Transport;
 
 /// Reads the live pointer position and frontmost app binding for `client.state`.
@@ -121,6 +121,13 @@ pub fn run_interactive<T: Transport>(
             }
             Ok(())
         }));
+        let pointer_queue = Arc::new(std::sync::Mutex::new(Vec::<PointerHint>::new()));
+        let pq = pointer_queue.clone();
+        c.set_pointer_handler(Box::new(move |hint| {
+            if let Ok(mut q) = pq.lock() {
+                q.push(hint);
+            }
+        }));
         let created = c.start(Duration::from_secs(5))?;
         emit(SessionEvent::Connected {
             brain: created.brain,
@@ -133,7 +140,7 @@ pub fn run_interactive<T: Transport>(
         }
         c.capture_once()?;
         c.send_text_ex(text, replay)?;
-        let r = follow(&mut c, &cmds, &draw_queue, budget, emit);
+        let r = follow(&mut c, &cmds, &draw_queue, &pointer_queue, budget, emit);
         stopped = c.stopped();
         let _ = c.release_input();
         r
@@ -143,6 +150,10 @@ pub fn run_interactive<T: Transport>(
         stopped,
     });
 }
+
+/// Optional immediate notifier for pointer actions so the UI companion starts
+/// flying before a Drive-mode smooth glide finishes.
+pub type PointerPush = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 
 /// Run a persistent interactive session (for Live mode, hold-to-talk voice,
 /// answer insert, and sequential tasks) until `WorkerCmd::Shutdown` or disconnect.
@@ -157,6 +168,7 @@ pub fn run_persistent<T: Transport>(
     voice_out: Option<VoiceOutHandler>,
     mut state_probe: Option<StateProbe>,
     draw_paused: Arc<AtomicBool>,
+    pointer_push: Option<PointerPush>,
     emit: &mut dyn FnMut(SessionEvent),
 ) {
     let t = match connect() {
@@ -184,6 +196,20 @@ pub fn run_persistent<T: Transport>(
             q.push(action);
         }
         Ok(())
+    }));
+    let pointer_queue = Arc::new(std::sync::Mutex::new(Vec::<PointerHint>::new()));
+    let pq = pointer_queue.clone();
+    c.set_pointer_handler(Box::new(move |hint| {
+        if let Some(push) = &pointer_push {
+            push(SessionEvent::PointerAction {
+                cmd_id: hint.cmd_id,
+                x: hint.x,
+                y: hint.y,
+                click: hint.click,
+            });
+        } else if let Ok(mut q) = pq.lock() {
+            q.push(hint);
+        }
     }));
     let created = match c.start(Duration::from_secs(5)) {
         Ok(cr) => cr,
@@ -401,6 +427,7 @@ pub fn run_persistent<T: Transport>(
                         stopped: false,
                     });
                     flush_draws(&draw_queue, emit);
+                    flush_pointers(&pointer_queue, emit);
                     flush_results(&c, &mut reported, &mut said, emit);
                     continue;
                 }
@@ -417,6 +444,7 @@ pub fn run_persistent<T: Transport>(
             }
         }
         flush_draws(&draw_queue, emit);
+        flush_pointers(&pointer_queue, emit);
         flush_results(&c, &mut reported, &mut said, emit);
         if c.stopped() {
             c.deny_pending_confirm();
@@ -473,6 +501,19 @@ fn flush_draws(draw_queue: &Arc<std::sync::Mutex<Vec<DrawAction>>>, emit: &mut d
     if let Ok(mut q) = draw_queue.lock() {
         for action in q.drain(..) {
             emit(SessionEvent::Draw(action));
+        }
+    }
+}
+
+fn flush_pointers(pointer_queue: &Arc<std::sync::Mutex<Vec<PointerHint>>>, emit: &mut dyn FnMut(SessionEvent)) {
+    if let Ok(mut q) = pointer_queue.lock() {
+        for hint in q.drain(..) {
+            emit(SessionEvent::PointerAction {
+                cmd_id: hint.cmd_id,
+                x: hint.x,
+                y: hint.y,
+                click: hint.click,
+            });
         }
     }
 }
@@ -616,6 +657,7 @@ fn follow<T: Transport>(
     c: &mut Client<T>,
     cmds: &Receiver<WorkerCmd>,
     draw_queue: &Arc<std::sync::Mutex<Vec<DrawAction>>>,
+    pointer_queue: &Arc<std::sync::Mutex<Vec<PointerHint>>>,
     budget: Duration,
     emit: &mut dyn FnMut(SessionEvent),
 ) -> Result<(), String> {
@@ -652,6 +694,7 @@ fn follow<T: Transport>(
         let event = c.pump(remaining.min(Duration::from_millis(60)))?;
         let ended = event.as_ref().and_then(|ev| emit_brain_event(c, ev, emit));
         flush_draws(draw_queue, emit);
+        flush_pointers(pointer_queue, emit);
         flush_results(c, &mut reported, &mut said, emit);
         if c.stopped() {
             return Ok(());
@@ -725,6 +768,7 @@ mod tests {
                 "Connected",
                 "Label",
                 "Planned",
+                "PointerAction",
                 "Result",
                 "Said",
                 "TaskUpdated",
@@ -732,9 +776,14 @@ mod tests {
             ]
         );
         assert!(
-            matches!(&events[4], SessionEvent::Result { ok: true, .. }),
+            matches!(&events[4], SessionEvent::PointerAction { click: true, .. }),
             "{:?}",
             events[4]
+        );
+        assert!(
+            matches!(&events[5], SessionEvent::Result { ok: true, .. }),
+            "{:?}",
+            events[5]
         );
         assert!(matches!(
             events.last(),
@@ -825,6 +874,7 @@ mod tests {
             None,
             None,
             paused,
+            None,
             &mut |e| {
                 if matches!(e, SessionEvent::ConfirmRequested { .. }) {
                     let _ = tx_stop.send(WorkerCmd::Stop);
@@ -903,6 +953,7 @@ mod tests {
             None,
             Some(probe),
             paused,
+            None,
             &mut |e| {
                 if matches!(e, SessionEvent::Ended { .. }) {
                     let _ = tx_done.send(WorkerCmd::Shutdown);

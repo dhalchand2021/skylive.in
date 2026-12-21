@@ -212,10 +212,13 @@ impl App {
         // user runs with auto-start off; never another program on its port.
         let connection = self.brain_connection(false);
         let drive_consent = self.settings.drive_consent;
+        let interrupt_on_input = self.settings.interrupt_on_input;
         let confirmations = Some(self.settings.confirm_risky);
         let drawing_on = self.settings.drawing_on;
         let drawings_visible = self.settings.drawings_visible && self.settings.capture_mode != CaptureMode::App;
         let pointer_rule = self.settings.pointer_tolerance.to_rule();
+        let smooth_pointer_flag = self.smooth_pointer_flag.clone();
+        let cursor_speed_bits = self.cursor_speed_bits.clone();
         let initial_memory = self
             .settings
             .memory_enabled
@@ -233,6 +236,15 @@ impl App {
                     }
                 }
                 let _alive_guard = AliveGuard(alive);
+                let pointer_tx = tx.clone();
+                let pointer_push: worker::PointerPush = Arc::new(move |e: SessionEvent| {
+                    let _ = pointer_tx.send(e);
+                    // SAFETY: wakes UI thread on our own window so the Drop begins
+                    // flying before a Drive-mode smooth glide finishes.
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+                    }
+                });
                 let mut emit = |e: SessionEvent| {
                     let _ = tx.send(e);
                     unsafe {
@@ -257,10 +269,13 @@ impl App {
                     target_hwnd,
                     private_app.as_deref(),
                     drive_consent,
+                    interrupt_on_input,
                     confirmations,
                     drawing_on,
                     drawings_visible,
                     pointer_rule,
+                    smooth_pointer_flag,
+                    cursor_speed_bits,
                     stop,
                 ) {
                     Ok((mut cfg, backends, monitor)) => {
@@ -297,6 +312,7 @@ impl App {
                             Some(voice_cb),
                             Some(state_probe),
                             draw_paused,
+                            Some(pointer_push),
                             &mut emit,
                         );
                     }
@@ -949,6 +965,8 @@ impl App {
                     2 => CursorSpeed::Fast,
                     _ => CursorSpeed::Normal,
                 };
+                self.cursor_speed_bits
+                    .store(self.settings.cursor_speed.factor().to_bits(), Ordering::Relaxed);
                 self.store.save_settings(&self.settings);
             }
             Hit::PointerTolerance(n) => {

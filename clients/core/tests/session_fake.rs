@@ -775,6 +775,91 @@ fn a_stop_mid_drag_lets_go_where_the_button_went_down() {
 }
 
 #[test]
+fn windows_preview_plans_typing_during_pointer_motion_but_escape_twice_still_stops() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    c.cfg.platform = Some("windows".into());
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+    let typing = json!([{"cmd_id": "c1", "line": "type \"olá do freefall\"", "frame_seq": 1, "mode": "dry-run"}]);
+    let motion = |t| UserEvent {
+        kind: UserEventKind::MouseMove,
+        tag: 0,
+        t,
+    };
+    let motion_at = |x, y, t| UserEvent {
+        kind: UserEventKind::MouseMoveAt { x, y },
+        tag: 0,
+        t,
+    };
+    c.set_user_monitor(monitor(vec![vec![
+        motion(1.0),
+        motion_at(10.0, 20.0, 1.05),
+        motion_at(80.0, 90.0, 1.1),
+    ]]));
+    let result = command(&mut brain, &mut c, typing);
+    assert_eq!(result[0]["observed"]["planned"], json!(["unicode 15 chars"]));
+
+    c.set_user_monitor(monitor(vec![vec![esc(2.0)]]));
+    brain.say(ev::COMMANDS, json!({"cmds": [{"cmd_id": "c2", "line": "wait 5000"}]}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect(ev::INPUT_NACK)["scope"], "user-input");
+    assert_eq!(brain.expect(ev::COMMAND_RESULTS)["results"][0]["ok"], false);
+    assert_eq!(c.on_user_event(esc(2.1)).unwrap(), Decision::KillAll);
+    assert_eq!(brain.expect(ev::INPUT_NACK)["scope"], "escape");
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn disabling_interrupt_on_input_ignores_takeover_but_escape_twice_still_kills() {
+    let (mut c, mut brain, h) = drive_session();
+    c.cfg.interrupt_on_input = false;
+    c.set_user_monitor(monitor(vec![vec![], vec![CLICK]]));
+    let results = command(&mut brain, &mut c, json!([cmd("c1", "press a"), cmd("c2", "press b")]));
+    assert!(results.iter().all(|r| r["ok"] == json!(true)), "{results:?}");
+    assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
+    assert_eq!(brain.expect(ev::INPUT_NACK)["scope"], "escape");
+    assert!(c.stopped());
+    assert!(!h.posted.borrow().is_empty());
+}
+
+#[test]
+fn pointer_handler_reports_click_move_and_drag_in_drive_and_dry_run() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let hints = Rc::new(RefCell::new(Vec::new()));
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+    let h_ref = hints.clone();
+    c.set_pointer_handler(Box::new(move |hint| h_ref.borrow_mut().push(hint)));
+    let res = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "move 100 100", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c2", "line": "click 200 150", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c3", "line": "drag 100 100 300 250", "frame_seq": 1, "mode": "dry-run"}
+        ]),
+    );
+    assert!(res.iter().all(|r| r["ok"] == json!(true)));
+    let got = hints.borrow();
+    assert_eq!(got.len(), 4);
+    assert_eq!(got[0].cmd_id, "c1");
+    assert!(!got[0].click);
+    assert_eq!(got[1].cmd_id, "c2");
+    assert!(got[1].click);
+    assert_eq!(got[2].cmd_id, "c3");
+    assert!(got[2].click);
+    assert_eq!(got[3].cmd_id, "c3");
+    assert!(!got[3].click);
+    assert!((got[3].x - got[2].x).abs() > 1.0);
+}
+
+#[test]
 fn takeover_fires_while_a_batch_runs_and_the_rest_never_runs() {
     let (mut c, mut brain, h) = drive_session();
     // Nothing before c1; the user clicks before c2.

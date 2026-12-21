@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::process::Child;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -212,6 +212,8 @@ struct App {
     worker_alive: Arc<AtomicBool>,
     worker_mode: Option<Mode>,
     draw_paused: Arc<AtomicBool>,
+    smooth_pointer_flag: Arc<AtomicBool>,
+    cursor_speed_bits: Arc<AtomicU64>,
     draw_board: DrawBoard,
     draw_overlay: Option<DrawOverlay>,
     voice_player: VoicePlayer,
@@ -411,6 +413,8 @@ unsafe fn setup() -> Result<(), String> {
         let draw_paused = Arc::new(AtomicBool::new(!settings.drawing_on));
         let mut draw_board = DrawBoard::new();
         draw_board.paused = !settings.drawing_on;
+        let smooth_pointer_flag = Arc::new(AtomicBool::new(settings.smooth_pointer));
+        let cursor_speed_bits = Arc::new(AtomicU64::new(settings.cursor_speed.factor().to_bits()));
 
         let app = App {
             pages: Vec::new(),
@@ -469,6 +473,8 @@ unsafe fn setup() -> Result<(), String> {
             worker_tx: None,
             worker_alive: Arc::new(AtomicBool::new(false)),
             worker_mode: None,
+            smooth_pointer_flag,
+            cursor_speed_bits,
             draw_paused,
             draw_board,
             draw_overlay,
@@ -1321,6 +1327,11 @@ impl App {
         if c.surface.as_ref().is_none_or(|x| x.scale != s) {
             c.surface = Surface::new(&self.renderer, companion::WIDTH, companion::HEIGHT, s).ok();
         }
+        let click_ripple_age = self
+            .model
+            .click_ripple_at
+            .map(|at| now - at)
+            .filter(|&age| (0.0..companion::CLICK_RIPPLE_S).contains(&age));
         c.hover = hit;
         c.scene = companion::layout_full(
             state,
@@ -1328,6 +1339,7 @@ impl App {
             self.model.confirm.as_ref(),
             self.model.bubble.as_ref(),
             self.model.mic_level,
+            click_ripple_age,
             now - self.model.buddy_since,
             now,
             &self.palette,
@@ -1913,10 +1925,13 @@ fn prepare_full(
     target_hwnd: isize,
     private_app_name: Option<&str>,
     drive_consent: bool,
+    interrupt_on_input: bool,
     confirmations: Option<bool>,
     drawing_on: bool,
     drawings_visible: bool,
     pointer_rule: freefall_client_core::safety::PointerRule,
+    smooth_pointer: Arc<AtomicBool>,
+    cursor_speed_bits: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
 ) -> Result<
     (
@@ -1930,6 +1945,7 @@ fn prepare_full(
     let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
     cfg.mode = mode;
     cfg.drive_consent = drive_consent;
+    cfg.interrupt_on_input = interrupt_on_input;
     cfg.pointer_rule = pointer_rule;
     cfg.confirm = if confirmations == Some(false) {
         freefall_client_core::safety::ConfirmPolicy::Approve
@@ -1960,7 +1976,13 @@ fn prepare_full(
         (b, name)
     });
 
-    let backends = win::backends(binding.as_ref().map(|b| b.0), mode == Mode::Background)?;
+    let controls = win::input::DriveControls {
+        smooth_pointer,
+        cursor_speed_bits,
+        interrupt_on_input,
+        stop: Some(stop.clone()),
+    };
+    let backends = win::backends_with_controls(binding.as_ref().map(|b| b.0), mode == Mode::Background, controls)?;
     if let Some((b, name)) = &binding {
         let displays = backends.capture.displays();
         let display = match displays.as_slice() {
@@ -1975,7 +1997,7 @@ fn prepare_full(
             name: name.clone(),
         };
     }
-    let monitor = win::monitor::Monitor::start()?;
+    let monitor = win::monitor::Monitor::start_with_rule(pointer_rule.effective(mode))?;
     let user = worker::with_stop(Box::new(move || monitor.drain()), stop);
     Ok((cfg, backends, user))
 }
