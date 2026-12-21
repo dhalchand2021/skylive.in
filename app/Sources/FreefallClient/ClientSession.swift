@@ -1159,7 +1159,7 @@ public final class ClientSession {
         let target = config.targetApp
         let free = spec.shape == .answer && spec.nums.isEmpty && element == nil
         let center = CGPoint(x: place.rect.midX, y: place.rect.midY)
-        axWork.async { [weak self] in
+        let prepare = { [weak self] (target: String?, onMain: Bool) in
             // The window it sits on (it follows that window), and that app's
             // password fields: frames only, never values, never sent.
             guard let self else { return }
@@ -1167,7 +1167,7 @@ public final class ClientSession {
             let found = free ? (window: nil, fields: []) : self.drawLookup(center, pid, element == nil)
             let win = found.window
             let covers = SecureFields.covers(place, shape: spec.shape, fields: found.fields)
-            DispatchQueue.main.async {
+            let display = {
                 guard self.generation == ticket else { return }
                 if covers {
                     done(ExecOutcome(ok: false, error: "draw_secure_field: never drawn over a password field", via: "none"))
@@ -1197,6 +1197,21 @@ public final class ClientSession {
                                             rect: place.rect, label: spec.text))
                 done(ExecOutcome(ok: true, via: "overlay", postedAt: self.clock.now(), cursor: place.anchor))
             }
+            if onMain { display() } else { DispatchQueue.main.async { display() } }
+        }
+        // An unanchored Guide answer needs nothing from a pending table read.
+        // Keep it in flight and defer display so a stop still invalidates its ticket.
+        if free, cmd.mode == InputMode.guide.rawValue, readingElements, framesHeld == nil {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == ticket else { return }
+                if self.framesHeld == nil {
+                    prepare(nil, true)
+                } else {
+                    self.axWork.async { prepare(target, false) }
+                }
+            }
+        } else {
+            axWork.async { prepare(target, false) }
         }
     }
 
