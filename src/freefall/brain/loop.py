@@ -1765,7 +1765,7 @@ class Brain:
             held=self.executor.held.describe(),
             confirmed=self.confirmed,
             feedback=self.feedback,
-            tasks_summary=self.tasks.summary(),
+            tasks_summary=self.tasks.summary(current=self.task),
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,

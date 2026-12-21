@@ -40,6 +40,15 @@ class Task:
     status: str
 
 
+def _short(title: str, width: int) -> str:
+    """The first line of a title, at most `width` characters; "..." when cut."""
+    first, *rest = title.strip().split("\n", 1)
+    first = " ".join(first.split())
+    if len(first) <= width and not rest:
+        return first
+    return first[: width - 3].rstrip() + "..."
+
+
 class TaskStore:
     """`next_id`: where new task ids come from. The brain's Hub passes one
     counter to every app session, so a task id is never reused while the
@@ -156,21 +165,27 @@ class TaskStore:
         )
         self.db.commit()
 
-    def summary(self, limit: int = 5, width: int = 80) -> str:
-        """The newest open tasks, one short line each. Whole titles used to be
-        sent every turn: a typed task that pastes a long text (a resume, a
-        document) and was left open by earlier runs filled the prompt with
-        copies of it. The current task is in full on the prompt's Task line."""
+    def summary(self, current: str = "", limit: int = 5, width: int = 80) -> str:
+        """The newest open tasks and the active one, one short line each. Whole
+        titles used to be sent every turn: a typed task that pastes a long text
+        (a resume, a document) and was left open by earlier runs filled the
+        prompt with copies of it.
+
+        `current` is the text already in full on the prompt's Task line. An
+        active task with another text (the planner ran `task activate`) is
+        shown whole, since nothing else in the prompt says what it asks."""
         rows = self.db.execute(
-            "SELECT id, title, status FROM tasks WHERE status!='done' ORDER BY id DESC LIMIT ?", (limit,)
+            "SELECT id, title, status FROM tasks WHERE status='active' OR id IN "
+            "(SELECT id FROM tasks WHERE status!='done' ORDER BY id DESC LIMIT ?) ORDER BY id",
+            (limit,),
         ).fetchall()
         lines = []
-        for task_id, title, status in reversed(rows):
-            first = " ".join(title.split("\n", 1)[0].split())
-            short = first if len(first) <= width else first[: width - 3].rstrip() + "..."
-            lines.append(f"#{task_id} [{status}] {short}")
-        if len(rows) == limit:
+        for task_id, title, status in rows:
+            if status != "active" or title == current:
+                title = _short(title, width)
+            lines.append(f"#{task_id} [{status}] {title}")
+        if len(rows) >= limit:
             (open_count,) = self.db.execute("SELECT COUNT(*) FROM tasks WHERE status!='done'").fetchone()
-            if open_count > limit:
-                lines.insert(0, f"({open_count - limit} older open tasks not shown)")
+            if open_count > len(rows):
+                lines.insert(0, f"({open_count - len(rows)} older open tasks not shown)")
         return "\n".join(lines) or "none"
