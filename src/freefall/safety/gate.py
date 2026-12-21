@@ -1449,10 +1449,20 @@ TEXT_INPUT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", 
 SINGLE_LINE_ROLES = {"AXTextField", "AXSearchField", "AXComboBox", "field", "combobox"}
 # Browser address bars, by their exact identifier or exact accessible name,
 # never by a word in a label ("Email address" and "Search notes" are form
-# fields): Safari's and Firefox's identifiers, the Chromium browsers' name,
-# and Firefox's placeholder. Compared lowercase.
+# fields): Safari's and Firefox's identifiers, the Chromium browsers' name
+# in English and in the French and German and Spanish interfaces Chromium
+# ships, and Firefox's placeholder. Compared lowercase with a straight
+# apostrophe, since a client may report the French name with a curly one.
 ADDRESS_BAR_IDS = frozenset({"web_browser_address_and_search_field", "urlbar-input"})
-ADDRESS_BAR_NAMES = frozenset({"address and search bar", "search or enter address"})
+ADDRESS_BAR_NAMES = frozenset(
+    {
+        "address and search bar",
+        "search or enter address",
+        "barre d'adresse et de recherche",
+        "adress- und suchleiste",
+        "barra de direcciones y de búsqueda",
+    }
+)
 
 
 def presses_return(cmd: Command) -> bool:
