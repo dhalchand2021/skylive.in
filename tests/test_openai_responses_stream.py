@@ -72,3 +72,28 @@ def test_a_completed_event_with_a_null_response_ends_the_turn_without_usage(monk
     only the usage block is missing."""
     provider_tokens = stream(NULL_RESPONSE, monkeypatch)
     assert provider_tokens == []
+
+
+# A nested usage value of a shape the schema does not describe. Reported on
+# the PR after the first head: `.get` on a list or a string raises where the
+# stream itself was fine, and the tokens had already been yielded.
+READY = b'data: {"type":"response.output_text.delta","delta":"ready"}\n\n'
+USAGE = 'data: {"type":"response.completed","response":{"status":"completed","usage":%s}}\n\n'
+
+
+@pytest.mark.parametrize("usage", ["[1]", '"unknown"', "true", "0", '"5"'])
+def test_a_usage_value_that_is_not_an_object_is_no_usage_report(usage, monkeypatch):
+    assert stream(READY + (USAGE % usage).encode(), monkeypatch) == ["ready"]
+
+
+def test_a_usage_object_is_still_read(monkeypatch):
+    # The control: real token counts come through unchanged.
+    body = READY + (USAGE % '{"input_tokens": 5, "output_tokens": 3}').encode()
+    provider_tokens = stream(body, monkeypatch)
+    assert provider_tokens == ["ready"]
+
+
+@pytest.mark.parametrize("usage", ["null", "{}"])
+def test_an_absent_usage_report_is_still_absent(usage, monkeypatch):
+    # The control: the two shapes that already worked.
+    assert stream(READY + (USAGE % usage).encode(), monkeypatch) == ["ready"]

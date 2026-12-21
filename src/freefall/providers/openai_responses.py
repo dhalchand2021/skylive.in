@@ -96,7 +96,14 @@ class OpenAIResponses:
                     elif kind == "response.completed":
                         self.timing.mark_done()
                         done = event.get("response")
-                        usage = (done.get("usage") or {}) if isinstance(done, dict) else {}
+                        # A nested value of any shape, as for the error field
+                        # below: usage has been seen as a list and as a string,
+                        # and `.get` on either raises where the stream was
+                        # otherwise fine. Anything that is not an object is no
+                        # usage report.
+                        usage = done.get("usage") if isinstance(done, dict) else None
+                        if not isinstance(usage, dict):
+                            usage = {}
                         self.timing.input_tokens = usage.get("input_tokens")
                         self.timing.output_tokens = usage.get("output_tokens")
                         return
