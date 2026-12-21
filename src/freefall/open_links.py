@@ -11,6 +11,8 @@ SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 # Never infer a web address from an absolute path or an application suffix.
 _DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", re.I | re.ASCII)
 REFUSED = "open_scheme_refused: use an HTTP or HTTPS link or a mailto draft"
+# Names for this computer, which a browser opens over http.
+_LOOPBACK = re.compile(r"^(?:localhost|127(?:\.[0-9]{1,3}){3}|\[::1\]|::1)$", re.I)
 INVALID = "open_invalid_url: check the address and encode spaces as %20"
 
 
@@ -22,13 +24,33 @@ def instant_link(name: str) -> str | None:
     names for the client to resolve as an app or folder.
     """
     host = re.split(r"[/#?]", name, maxsplit=1)[0]
-    domain, _, port = host.partition(":")
+    if host.startswith("[") and "]" in host:
+        # An IPv6 literal keeps its colons inside the brackets: [::1]:8000.
+        close = host.index("]")
+        domain, port = host[: close + 1], host[close + 1 :].removeprefix(":")
+    else:
+        domain, _, port = host.partition(":")
+    # A name a person dictates may be written the way it is spelled
+    # ("münchen.de"): the root zone holds its punycode form, and that is what
+    # the client opens.
+    ascii_domain = domain
+    if not domain.isascii():
+        try:
+            ascii_domain = domain.encode("idna").decode("ascii")
+        except UnicodeError:
+            ascii_domain = ""
+    rest = name[len(host) :]
+    ascii_host = ascii_domain + (f":{port}" if port else "")
+    # A server on this computer: http, because that is what a local dev
+    # server serves, and a bare "localhost" is still a web address.
+    if ascii_domain and _LOOPBACK.match(ascii_domain) and (not port or port.isdecimal()):
+        return "http://" + name
     # Preserve bundle identifiers and common local names such as Notes.app.
     local = domain.lower().startswith(("com.", "org.", "net.", "io.")) and domain.count(".") >= 2
     local |= domain.lower().endswith((".app", ".exe", ".txt", ".md", ".pdf", ".docx", ".xlsx"))
-    real = domain.rpartition(".")[2].lower() in TLDS
-    if not local and real and _DOMAIN.fullmatch(domain) and (not port or port.isdecimal()):
-        return "https://" + name
+    real = ascii_domain.rpartition(".")[2].lower() in TLDS
+    if not local and real and _DOMAIN.fullmatch(ascii_domain) and (not port or port.isdecimal()):
+        return "https://" + ascii_host + rest
     if SCHEME.match(name):
         return name
     return None
