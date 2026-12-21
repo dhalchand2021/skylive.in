@@ -33,7 +33,7 @@ param(
   [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
-  [string] $Version = "0.2.0",
+  [string] $Version = "0.3.0",
   [string] $WixVersion = "5.0.2"
 )
 
@@ -51,16 +51,22 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $
 Write-Host "1/4 client (release)"
 # No build-machine paths in the binary: panic locations name the checkout
 # and the cargo registry (which holds the user name); map both to neutral names.
+# The C runtime is linked in (crt-static): a clean Windows has no Visual C++
+# runtime, and the v0.2.0 client, which needed VCRUNTIME140.dll, could not
+# start there. The CI runners have it installed, so only the import check
+# below catches that.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $PreviousRustFlags = $env:RUSTFLAGS
 try {
-  $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
+  $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
   cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
 Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
+& $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\freefall-windows.exe")
+if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above)" }
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -69,43 +75,63 @@ Invoke-WebRequest -Uri $PythonUrl -OutFile $Archive -UseBasicParsing
 $Actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash
 if ($Actual -ne $PythonSha256.ToUpperInvariant()) { throw "Python archive SHA-256 is $Actual, expected $PythonSha256" }
 $PyDir = Join-Path $Stage "brain\python"
+# One spelling for a folder, whatever its slashes or a trailing separator, so
+# "is this file in the top folder" does not depend on how the path was built.
+function Get-FullDir([string] $Path) {
+  [IO.Path]::GetFullPath($Path).Replace('/', '\').TrimEnd('\')
+}
+$PyDirFull = Get-FullDir $PyDir
 Expand-Archive -LiteralPath $Archive -DestinationPath $PyDir
 $Python = Join-Path $PyDir "python.exe"
 if (-not (Test-Path -LiteralPath $Python)) { throw "the archive has no python.exe (use the embed-amd64 zip)" }
 # Every executable file python.org ships must carry a valid signature from an
 # exact, expected signer: that is what Smart App Control lets run. The two
-# Visual C++ runtime DLLs are Microsoft's (signed as "Microsoft Windows
-# Software Compatibility Publisher"); everything else is the Python Software
-# Foundation's, under one of the certificates python.org used for this
-# release. Signers are matched by certificate thumbprint (SHA-1, as Windows
-# reports it) and by exact common name, never by substring. A version bump can
-# change them: the error names the file, the signer and its thumbprint.
+# Visual C++ runtime DLLs are Microsoft's; everything else is the Python
+# Software Foundation's, under one of the certificates python.org used for
+# this release. Signers are matched by certificate thumbprint (SHA-1, as
+# Windows reports it) and by exact common name, never by substring. The
+# SHA-256 pin on the archive above is what fixes the files themselves.
+# A version bump can change the signers: the error names every file that did
+# not match, with its signer and thumbprint.
 $PsfName = "Python Software Foundation"
 $PsfThumbprints = @(
   "BC3C0F36FC89EE2CAB2F6A91C724C8C0DB625032",  # python.exe, the core DLLs and the .pyd files
   "D168B1A7474EF0190D23B7CABEB4482986ED73F6",  # libcrypto-3.dll, libssl-3.dll
   "36168EE17C1A240517388540C903BB6717DD2563"   # libffi-8.dll
 )
-$MsName = "Microsoft Windows Software Compatibility Publisher"
-$MsThumbprint = "2650247AC56048BC7928663C02733D25898A1D6E"
+# Microsoft's signer for the runtime DLLs, as exact (thumbprint, name) pairs.
+# The file's own signature is "Microsoft Windows Software Compatibility
+# Publisher". Windows ships the same runtime DLLs, and on a Windows runner
+# Get-AuthenticodeSignature reported the system catalog's "Microsoft Windows"
+# signature for vcruntime140_1.dll instead. Either one is accepted.
+$MsSigners = @{
+  "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded
+  "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog
+}
 $MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")
 $PeFilter = { $_.Extension -in @(".exe", ".dll", ".pyd") }
 $SimpleName = [System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName
 $PyBinaries = @(Get-ChildItem -LiteralPath $PyDir -Recurse -File | Where-Object $PeFilter)
 if ($PyBinaries.Count -lt 10) { throw "too few binaries in the embeddable Python ($($PyBinaries.Count))" }
+$Unexpected = @()
 foreach ($f in $PyBinaries) {
   $sig = Get-AuthenticodeSignature -LiteralPath $f.FullName
   $cert = $sig.SignerCertificate
   $cn = if ($cert) { $cert.GetNameInfo($SimpleName, $false) } else { "" }
   $thumb = if ($cert) { $cert.Thumbprint.ToUpperInvariant() } else { "" }
-  if ($MsFiles -ccontains $f.Name -and $f.DirectoryName -eq $PyDir) {
-    $ok = $sig.Status -eq "Valid" -and $cn -ceq $MsName -and $thumb -ceq $MsThumbprint
+  if ($MsFiles -ccontains $f.Name -and (Get-FullDir $f.DirectoryName) -eq $PyDirFull) {
+    $ok = $sig.Status -eq "Valid" -and $MsSigners.ContainsKey($thumb) -and $cn -ceq $MsSigners[$thumb]
   } else {
     $ok = $sig.Status -eq "Valid" -and $cn -ceq $PsfName -and $PsfThumbprints -ccontains $thumb
   }
   if (-not $ok) {
-    throw "$($f.Name) in the embeddable Python has an unexpected signature: status $($sig.Status), signer '$cn', thumbprint $thumb"
+    $Unexpected += "$($f.Name): status $($sig.Status), signer '$cn', thumbprint $thumb"
   }
+}
+if ($Unexpected.Count -gt 0) {
+  # Every file at once, so one run shows all of them.
+  foreach ($line in $Unexpected) { Write-Host "unexpected signature: $line" }
+  throw "$($Unexpected.Count) file(s) in the embeddable Python have an unexpected signature: $($Unexpected -join '; ')"
 }
 # The ._pth file is the whole sys.path of an embeddable Python (environment
 # variables and the registry are ignored). Add site-packages for the brain and
@@ -167,6 +193,34 @@ Remove-Item -LiteralPath $BuildVenv -Recurse -Force
 #   so the modules compileall and its workers import would be cached with full
 #   paths first and then skipped as up to date.
 Get-ChildItem -LiteralPath $SitePackages -Recurse -Filter "direct_url.json" | Remove-Item -Force
+# Leave out what the brain never runs, as PRUNE_SITE in scripts\dmg_brain.py
+# does for the DMG. setuptools only builds the brain above: its unsigned cli
+# and gui launchers would ship, and distutils-precedence.pth would run at every
+# brain start, even under -I. Of pywin32 the brain uses only what mcp imports
+# (mcp\os\win32\utilities.py: pywintypes, win32api, win32con, win32job), so
+# Pythonwin, COM, ISAPI, the service host, demos, tests, headers and the other
+# extension modules go. The import check below proves what stays still loads.
+$Pruned = @()
+foreach ($Pattern in @("setuptools", "setuptools-*.dist-info", "_distutils_hack", "distutils-precedence.pth",
+    "adodbapi", "isapi", "pythonwin", "win32com", "win32comext", "pythoncom.py",
+    "win32\Demos", "win32\test", "win32\scripts", "win32\include", "win32\libs")) {
+  foreach ($Item in @(Get-Item -Path (Join-Path $SitePackages $Pattern) -ErrorAction SilentlyContinue)) {
+    Remove-Item -LiteralPath $Item.FullName -Recurse -Force
+    $Pruned += $Item.Name
+  }
+}
+$Win32Keep = @("win32api.pyd", "win32job.pyd", "_win32sysloader.pyd")
+$Win32Dir = Join-Path $SitePackages "win32"
+if (-not (Test-Path -LiteralPath (Join-Path $Win32Dir "win32api.pyd"))) { throw "pywin32's win32\win32api.pyd is missing: its layout changed" }
+foreach ($Item in @(Get-ChildItem -LiteralPath $Win32Dir -File | Where-Object $PeFilter | Where-Object { $Win32Keep -notcontains $_.Name }) +
+    @(Get-ChildItem -LiteralPath (Join-Path $SitePackages "pywin32_system32") -File -Filter "pythoncom*.dll")) {
+  Remove-Item -LiteralPath $Item.FullName -Force
+  $Pruned += $Item.Name
+}
+if (-not ($Pruned -contains "setuptools" -and $Pruned -contains "pythonwin")) {
+  throw "setuptools or pywin32's pythonwin was not found to leave out: check the prune list ($($Pruned -join ', '))"
+}
+Write-Host "left out ($($Pruned.Count)): $($Pruned -join ', ')"
 # pip --target puts console-script launchers in site-packages\bin.
 foreach ($Scripts in @((Join-Path $SitePackages "bin"), (Join-Path $PyDir "Scripts"))) {
   if (Test-Path -LiteralPath $Scripts) { Remove-Item -LiteralPath $Scripts -Recurse -Force }
@@ -176,8 +230,28 @@ Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Re
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
 & $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
-Copy-Item -LiteralPath (Join-Path $Here "freefall-brain.cmd") -Destination $Stage
+# What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
+& $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
+if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
+# The launchers: freefall.cmd (the Start menu entry) starts the brain through
+# freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
+# from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
+# new program ships. Written with CRLF line ends: cmd can miss a `goto` label
+# in a file with LF only, whatever the checkout's line ends are.
+function Test-Ascii([string] $Text) { -not @($Text.ToCharArray() | Where-Object { [int] $_ -gt 127 }) }
+foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd")) {
+  $Text = [IO.File]::ReadAllText((Join-Path $Here $Launcher))
+  if (-not (Test-Ascii $Text)) { throw "$Launcher must be ASCII" }
+  [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
+}
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
+# The installer's license page needs RTF: the LICENSE text, escaped, one
+# paragraph per line.
+$LicenseText = [IO.File]::ReadAllText((Join-Path $Root "LICENSE"))
+if (-not (Test-Ascii $LicenseText)) { throw "LICENSE must be ASCII for the RTF license page" }
+$LicenseRtf = Join-Path $Out "license.rtf"
+$Body = $LicenseText.Replace('\', '\\').Replace('{', '\{').Replace('}', '\}') -replace "`r?`n", "\par`r`n"
+[IO.File]::WriteAllText($LicenseRtf, "{\rtf1\ansi\deff0{\fonttbl{\f0 Tahoma;}}\f0\fs16 " + $Body + "}", [Text.Encoding]::ASCII)
 
 # Nothing in the package may name the checkout or the stage folder: fail the
 # build if any file does. The cargo home (the build user's profile) is checked
@@ -217,9 +291,22 @@ if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
   dotnet tool install --tool-path $Tools wix --version $WixVersion
   if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
 }
+$Wix = Join-Path $Tools "wix.exe"
 $Msi = Join-Path $Out "Freefall-$Version-x64.msi"
-& (Join-Path $Tools "wix.exe") build (Join-Path $Here "Freefall.wxs") -arch x64 -d "Version=$Version" -d "StageDir=$Stage" -o $Msi
-if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
+# The UI extension (license, progress and last pages), pinned to the WiX
+# version, in a cache under out\ (wix reads .wix\extensions in the current
+# folder) so no extension from this machine's global cache is used.
+$UiExt = "WixToolset.UI.wixext/$WixVersion"
+Push-Location -LiteralPath $Out
+try {
+  & $Wix extension add $UiExt
+  if ($LASTEXITCODE -ne 0) { throw "cannot add $UiExt" }
+  & $Wix build (Join-Path $Here "Freefall.wxs") -arch x64 -ext $UiExt `
+    -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -o $Msi
+  if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
+} finally {
+  Pop-Location
+}
 
 $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Msi).Hash
 Write-Host "built $Msi"
