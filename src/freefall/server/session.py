@@ -22,9 +22,11 @@ from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, LocalURLError, MissingSTTKey, is_windows_speech, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.utterance import guard_transcript, heard_speech, is_stop
+from ..audio.vocab import apply_vocab, load_vocab
 from ..brain import BrainConfig
 from ..brain.prompt import background_hint
+from ..brain.qa import is_readonly_question
 from ..commands import PIXELS
 from ..config import ARK_SEED, split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -670,12 +672,18 @@ class Session:
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
                 text = await self.speech().transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
-            # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
-            # those are not a request, so nothing is planned for them.
-            text = clean_transcript(text)
+            # Drop noise tags, ASR silent-audio outro hallucinations, and decode loops
+            # so background chatter never launches a desktop task.
+            text, dropped = guard_transcript(text)
             if not text:
-                await self.emit("error", code="audio", message="No speech heard")
+                msg = (
+                    "Ignored background speech noise"
+                    if dropped in ("hallucination", "repetition")
+                    else "No speech heard"
+                )
+                await self.emit("error", code="audio", message=msg)
                 return
+            text = apply_vocab(text, load_vocab(getattr(self.cfg, "data_dir", None)))
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
@@ -995,6 +1003,7 @@ class Session:
                 adaptive_reasoning=getattr(cfg, "adaptive_reasoning", False),
                 reasoning_effort=getattr(cfg, "reasoning_effort", ""),
                 reasoning_effort_high=getattr(cfg, "reasoning_effort_high", "medium"),
+                ocr_assist=getattr(cfg, "ocr_assist", True),
             ),
         )
         b.task_mode = task_mode
@@ -1124,6 +1133,11 @@ class Session:
             )
             if intent is not None:
                 return self.start_instant(text, intent, task_mode, decider, user=user)
+            # Pure read-only screen or general questions run safely in Guide
+            # (read-only) mode when the client supports it, keeping self.mode
+            # unchanged so zero clicks or keystrokes can ever fire.
+            if mode is None and task_mode != "guide" and "guide" in self.modes and is_readonly_question(text):
+                task_mode = "guide"
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.

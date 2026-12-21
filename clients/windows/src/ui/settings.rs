@@ -11,6 +11,7 @@ use super::model::{self, Model, Status};
 use super::speech_models::{SpeechInstall, SpeechModelState};
 use super::store::{CaptureMode, CursorSpeed, PointerTolerance, Settings, VoiceEngine, VoiceSttProvider};
 use super::theme::{BuddyState, Font, Palette, Rgba, ThemeMode, hex, radius};
+use super::vocab::MicTestState;
 
 pub const WIDTH: f32 = 700.0;
 pub const HEIGHT: f32 = 520.0;
@@ -31,6 +32,9 @@ pub struct Facts<'a> {
     pub app_notes_error: Option<&'a str>,
     pub update_status: Option<&'a str>,
     pub shortcut_note: Option<&'a str>,
+    pub mic_test: &'a MicTestState,
+    pub vocab_entries: &'a [(String, String)],
+    pub vocab_error: Option<&'a str>,
     pub key_saved: &'a dyn Fn(&str) -> bool,
 }
 
@@ -57,6 +61,9 @@ pub struct View {
     pub custom_alias_draft: Option<String>,
     pub custom_model_draft: Option<String>,
     pub custom_url_error: Option<String>,
+    /// Settings > Voice > Custom vocabulary drafts.
+    pub vocab_spoken: String,
+    pub vocab_target: String,
 }
 
 fn tab_icon(p: &Palette, i: usize) -> (Glyph, Rgba) {
@@ -577,6 +584,23 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     }]),
                 );
             });
+            section!("Local tools", {
+                f.row(
+                    "File search tool",
+                    Some("Used for fast local file search commands without calling the model."),
+                    Trailing::Controls(vec![Ctl::Popup {
+                        text: settings.file_search.title(),
+                        w: 140.0,
+                        mono: false,
+                        hit: Hit::PickFileSearch,
+                    }]),
+                );
+                f.row(
+                    "Screen text assist (OCR)",
+                    Some("Uses Windows built-in offline OCR when an app has few accessibility labels."),
+                    Trailing::Switch(settings.ocr_assist, Some(Setting::OcrAssist)),
+                );
+            });
             section!("Startup", {
                 f.row(
                     "Open Freefall at sign-in",
@@ -640,6 +664,42 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         hit: Hit::PickLiveProvider,
                     }]),
                 );
+                f.row(
+                    "Filter speaker echo (AEC)",
+                    Some("Cancels PC audio during voice capture and lets you interrupt spoken replies by speaking."),
+                    Trailing::Switch(settings.echo_cancel, Some(Setting::EchoCancel)),
+                );
+                let mic_test_note = match facts.mic_test {
+                    MicTestState::Idle => {
+                        "Records up to 6 seconds and shows what was heard. Never clicks or types.".to_string()
+                    }
+                    MicTestState::Recording => {
+                        "Listening\u{2026} speak a short phrase, or click Stop test.".to_string()
+                    }
+                    MicTestState::Transcribing => "Transcribing microphone test\u{2026}".to_string(),
+                    MicTestState::Heard { text, ms } => format!("Heard: \u{201C}{text}\u{201D} ({ms} ms)"),
+                    MicTestState::Ignored { reason, ms } => {
+                        format!("Filtered ({reason}, {ms} ms) — no command triggered.")
+                    }
+                    MicTestState::Failed(err) => err.clone(),
+                };
+                let mut mic_ctls = vec![Ctl::Button {
+                    text: if facts.mic_test.is_recording() {
+                        "Stop test"
+                    } else {
+                        "Test mic"
+                    },
+                    hit: Hit::MicTestToggle,
+                    enabled: !matches!(facts.mic_test, MicTestState::Transcribing),
+                }];
+                if facts.mic_test.last_heard().is_some() {
+                    mic_ctls.push(Ctl::Button {
+                        text: "Use in vocab",
+                        hit: Hit::MicTestUseVocab,
+                        enabled: true,
+                    });
+                }
+                f.row("Microphone test", Some(&mic_test_note), Trailing::Controls(mic_ctls));
             });
             let lang_name = brain::VOICE_LANGUAGES
                 .iter()
@@ -983,6 +1043,51 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     Trailing::Button("Play a test reply", Hit::TestVoice),
                 );
             });
+            section!("Custom vocabulary", {
+                let can_add_vocab = !v.vocab_spoken.trim().is_empty() && !v.vocab_target.trim().is_empty();
+                f.row(
+                    "Accent rule",
+                    Some("Fixes recurring speech mishearings (saved in custom_vocab.json)."),
+                    Trailing::Controls(vec![
+                        Ctl::Field {
+                            id: FieldId::VocabSpoken,
+                            w: 112.0,
+                            secret: false,
+                            mono: false,
+                            placeholder: "Heard as",
+                            value: &v.vocab_spoken,
+                        },
+                        Ctl::Field {
+                            id: FieldId::VocabTarget,
+                            w: 112.0,
+                            secret: false,
+                            mono: false,
+                            placeholder: "Target text",
+                            value: &v.vocab_target,
+                        },
+                        Ctl::Button {
+                            text: "Add",
+                            hit: Hit::AddVocab,
+                            enabled: can_add_vocab,
+                        },
+                    ]),
+                );
+                if let Some(err) = facts.vocab_error {
+                    f.error_row(err);
+                }
+                if facts.vocab_entries.is_empty() {
+                    f.row(
+                        "No custom vocabulary rules yet",
+                        Some("Built-in accent rules are active automatically. Add your own above."),
+                        Trailing::None,
+                    );
+                } else {
+                    for (idx, (spoken, target)) in facts.vocab_entries.iter().enumerate() {
+                        let pair = format!("{spoken} \u{2192} {target}");
+                        f.row(&pair, None, Trailing::Button("Remove", Hit::RemoveVocab(idx)));
+                    }
+                }
+            });
         }
         // 2: Models
         2 => {
@@ -1213,6 +1318,24 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
             });
             f.y -= 8.0;
             f.note("Keys stay in Windows Credential Manager. Freefall hands the selected model's key (and the OpenAI key, for voice and the safety check) only to the brain it starts on this PC, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain.");
+            f.y += 12.0;
+            section!("Reasoning", {
+                f.row(
+                    "Reasoning effort",
+                    Some("Lower effort answers faster; Off skips extra thinking when supported."),
+                    Trailing::Controls(vec![Ctl::Popup {
+                        text: settings.reasoning_effort.title(),
+                        w: 140.0,
+                        mono: false,
+                        hit: Hit::PickReasoningEffort,
+                    }]),
+                );
+                f.row(
+                    "Adaptive reasoning",
+                    Some("Runs fast on routine steps and thinks harder only on risky or confirmed turns."),
+                    Trailing::Switch(settings.adaptive_reasoning, Some(Setting::AdaptiveReasoning)),
+                );
+            });
         }
         // 3: Safety
         3 => {
@@ -1559,6 +1682,8 @@ mod tests {
         static SP: std::sync::OnceLock<SpeechInstall> = std::sync::OnceLock::new();
         static MEM: std::sync::OnceLock<MemoryContents> = std::sync::OnceLock::new();
         static AN: std::sync::OnceLock<app_notes::Answer> = std::sync::OnceLock::new();
+        static MT: MicTestState = MicTestState::Idle;
+        static VC: [(String, String); 0] = [];
         Facts {
             open_at_sign_in: false,
             data_dir: "%APPDATA%\\Freefall",
@@ -1571,6 +1696,9 @@ mod tests {
             app_notes_error: None,
             update_status: None,
             shortcut_note: None,
+            mic_test: &MT,
+            vocab_entries: &VC,
+            vocab_error: None,
             key_saved: &|a| a == "OPENAI_API_KEY",
         }
     }
@@ -1663,7 +1791,7 @@ mod tests {
         };
         let v = View {
             tab: 1,
-            scroll: 350.0,
+            scroll: 490.0,
             ..View::default()
         };
         let settings = Settings {
@@ -1706,7 +1834,7 @@ mod tests {
 
         // Replacing a saved voice key shows Cancel + Save + secret field, and preserves scroll drafts & error.
         let mut v_rep = v.clone();
-        v_rep.scroll = 390.0;
+        v_rep.scroll = 530.0;
         v_rep.voice_key_draft.begin_replacement();
         v_rep.voice_key_draft.value = "sk-new".into();
         v_rep.voice_stt_url_draft = Some("http://bad-remote.example/v1".into());
@@ -1738,7 +1866,7 @@ mod tests {
         // Even with saved defaults, an uncommitted/invalid URL draft surfaces the Reset button.
         let v_err = View {
             tab: 1,
-            scroll: 180.0,
+            scroll: 320.0,
             voice_stt_url_draft: Some("http://bad".into()),
             voice_stt_url_error: Some(brain::STT_URL_TLS_RULE.into()),
             ..View::default()
@@ -1752,7 +1880,7 @@ mod tests {
         let m = Model::new("Ctrl+Space", true, Vec::new());
         let v = View {
             tab: 1,
-            scroll: 460.0,
+            scroll: 620.0,
             ..View::default()
         };
         let mut speech = SpeechInstall::new();
@@ -1784,7 +1912,7 @@ mod tests {
             .expect("windows:zh-CN in LOCAL_SPEECH_MODELS");
         let v_win = View {
             tab: 1,
-            scroll: (s2.content_height - HEIGHT - 260.0).max(0.0),
+            scroll: (s2.content_height - HEIGHT - 440.0).max(0.0),
             ..View::default()
         };
         let s3 = layout(&Settings::default(), &m, &f2, &v_win, &Palette::light(), &Estimate);
@@ -1927,7 +2055,7 @@ mod tests {
             &facts(),
             &View {
                 tab: 1,
-                scroll: 300.0,
+                scroll: 450.0,
                 ..View::default()
             },
             &Palette::light(),
@@ -1965,7 +2093,7 @@ mod tests {
             &facts(),
             &View {
                 tab: 1,
-                scroll: 180.0,
+                scroll: 320.0,
                 ..View::default()
             },
             &Palette::light(),
@@ -2122,7 +2250,7 @@ mod tests {
             ..facts()
         };
         let mut found_auto_setup = false;
-        for scroll in [400.0_f32, 650.0, 900.0] {
+        for scroll in [500.0_f32, 750.0, 1050.0, 1300.0] {
             let scene_314 = layout(
                 &st,
                 &m,
@@ -2145,6 +2273,112 @@ mod tests {
         assert!(
             found_auto_setup,
             "Auto setup hit missing under unavailable brain Python"
+        );
+    }
+
+    #[test]
+    fn general_voice_and_models_tabs_expose_new_tools_aec_mictest_vocab_and_reasoning() {
+        let m = Model::new("Ctrl+Space", true, Vec::new());
+        let st = Settings::default();
+
+        // Tab 0 (General): Local tools (File search tool + Screen text assist OCR).
+        let mut found_file_search = false;
+        let mut found_ocr = false;
+        for scroll in [200.0_f32, 350.0, 500.0] {
+            let s = layout(
+                &st,
+                &m,
+                &facts(),
+                &View {
+                    tab: 0,
+                    scroll,
+                    ..View::default()
+                },
+                &Palette::light(),
+                &Estimate,
+            );
+            found_file_search |= s.hits.iter().any(|(_, h)| *h == Hit::PickFileSearch);
+            found_ocr |= s.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::OcrAssist));
+        }
+        assert!(found_file_search, "missing File search tool popup in General tab");
+        assert!(found_ocr, "missing OCR assist switch in General tab");
+
+        // Tab 1 (Voice): AEC switch, Mic test + Use in vocab, and Custom vocabulary add/remove.
+        let heard = MicTestState::Heard {
+            text: "打开鹅捷浏览器".into(),
+            ms: 128,
+        };
+        let entries = vec![("鹅捷浏览器".to_string(), "Edge浏览器".to_string())];
+        let mut f = facts();
+        f.mic_test = &heard;
+        f.vocab_entries = &entries;
+
+        let sv_top = layout(
+            &st,
+            &m,
+            &f,
+            &View {
+                tab: 1,
+                scroll: 0.0,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        assert!(sv_top.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::EchoCancel)));
+        assert!(sv_top.hits.iter().any(|(_, h)| *h == Hit::MicTestToggle));
+        assert!(sv_top.hits.iter().any(|(_, h)| *h == Hit::MicTestUseVocab));
+        assert!(sv_top.texts().iter().any(|t| t.contains("128 ms")));
+
+        let sv_bot = layout(
+            &st,
+            &m,
+            &f,
+            &View {
+                tab: 1,
+                scroll: (sv_top.content_height - HEIGHT).max(0.0),
+                vocab_spoken: "比利比利".into(),
+                vocab_target: "bilibili".into(),
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        assert!(sv_bot.texts().contains(&"Custom vocabulary"));
+        assert!(sv_bot.hits.iter().any(|(_, h)| *h == Hit::AddVocab));
+        assert!(sv_bot.hits.iter().any(|(_, h)| *h == Hit::RemoveVocab(0)));
+
+        // Tab 2 (Models): Reasoning effort popup + Adaptive reasoning switch.
+        let sm_top = layout(
+            &st,
+            &m,
+            &facts(),
+            &View {
+                tab: 2,
+                scroll: 0.0,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        let sm_bot = layout(
+            &st,
+            &m,
+            &facts(),
+            &View {
+                tab: 2,
+                scroll: (sm_top.content_height - HEIGHT).max(0.0),
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        assert!(sm_bot.hits.iter().any(|(_, h)| *h == Hit::PickReasoningEffort));
+        assert!(
+            sm_bot
+                .hits
+                .iter()
+                .any(|(_, h)| *h == Hit::Toggle(Setting::AdaptiveReasoning))
         );
     }
 }

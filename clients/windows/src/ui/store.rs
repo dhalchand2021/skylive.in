@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use freefall_client_core::protocol::Mode;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::disclosure::Consent;
 use super::model::{HISTORY_LIMIT, Record};
@@ -84,6 +84,124 @@ impl VoiceSttProvider {
             VoiceSttProvider::Groq => "whisper-large-v3-turbo",
             VoiceSttProvider::Gemini => "gemini-3.5-flash-lite",
             VoiceSttProvider::Deepseek => "asr",
+        }
+    }
+}
+
+/// Local file search engine used by `open "findfile <query>"` fast paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileSearchEngine {
+    #[default]
+    Auto,
+    Everything,
+    Explorer,
+    BuiltIn,
+}
+
+impl<'de> Deserialize<'de> for FileSearchEngine {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        Ok(match raw.as_deref().map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("everything") => FileSearchEngine::Everything,
+            Some(s) if s.eq_ignore_ascii_case("explorer") => FileSearchEngine::Explorer,
+            Some(s) if s.eq_ignore_ascii_case("builtin") || s.eq_ignore_ascii_case("built-in") => {
+                FileSearchEngine::BuiltIn
+            }
+            _ => FileSearchEngine::Auto,
+        })
+    }
+}
+
+impl FileSearchEngine {
+    pub const ALL: [FileSearchEngine; 4] = [
+        FileSearchEngine::Auto,
+        FileSearchEngine::Everything,
+        FileSearchEngine::Explorer,
+        FileSearchEngine::BuiltIn,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            FileSearchEngine::Auto => "Auto",
+            FileSearchEngine::Everything => "Everything",
+            FileSearchEngine::Explorer => "Explorer",
+            FileSearchEngine::BuiltIn => "Built-in",
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            FileSearchEngine::Auto => 0,
+            FileSearchEngine::Everything => 1,
+            FileSearchEngine::Explorer => 2,
+            FileSearchEngine::BuiltIn => 3,
+        }
+    }
+
+    pub fn from_u8(n: u8) -> Self {
+        match n {
+            1 => FileSearchEngine::Everything,
+            2 => FileSearchEngine::Explorer,
+            3 => FileSearchEngine::BuiltIn,
+            _ => FileSearchEngine::Auto,
+        }
+    }
+}
+
+/// Planner reasoning effort handed to the local brain via `FREEFALL_REASONING_EFFORT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    /// Leave unset so each provider's own default applies.
+    #[default]
+    Auto,
+    /// Disable thinking for fastest planner replies (`reasoning_effort = "none"`).
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+impl<'de> Deserialize<'de> for ReasoningEffort {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        Ok(match raw.as_deref().map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("none") => ReasoningEffort::None,
+            Some(s) if s.eq_ignore_ascii_case("low") => ReasoningEffort::Low,
+            Some(s) if s.eq_ignore_ascii_case("medium") => ReasoningEffort::Medium,
+            Some(s) if s.eq_ignore_ascii_case("high") => ReasoningEffort::High,
+            _ => ReasoningEffort::Auto,
+        })
+    }
+}
+
+impl ReasoningEffort {
+    pub const ALL: [ReasoningEffort; 5] = [
+        ReasoningEffort::Auto,
+        ReasoningEffort::None,
+        ReasoningEffort::Low,
+        ReasoningEffort::Medium,
+        ReasoningEffort::High,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            ReasoningEffort::Auto => "Auto",
+            ReasoningEffort::None => "Off (Fast)",
+            ReasoningEffort::Low => "Low",
+            ReasoningEffort::Medium => "Medium",
+            ReasoningEffort::High => "High",
+        }
+    }
+
+    pub fn env_value(self) -> &'static str {
+        match self {
+            ReasoningEffort::Auto => "",
+            ReasoningEffort::None => "none",
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
         }
     }
 }
@@ -322,6 +440,8 @@ pub struct Settings {
     pub voice_stt_allow_http: bool,
     /// Selected microphone name (None = system default).
     pub microphone: Option<String>,
+    /// Cancel speaker playback echo (WASAPI loopback + NLMS AEC) and enable voice barge-in.
+    pub echo_cancel: bool,
     /// Speak replies out loud (opt-in, off by default).
     pub voice_on: bool,
     /// Spoken reply voice engine: on-device Windows SAPI or OpenAI cloud.
@@ -345,6 +465,14 @@ pub struct Settings {
     pub language: super::i18n::Lang,
     /// Interface theme mode: follow Windows, pure white (Light), or Dark.
     pub theme: super::theme::ThemeMode,
+    /// Local file search engine for fast-path file searches.
+    pub file_search: FileSearchEngine,
+    /// Windows built-in WinRT OCR grounding supplementing sparse UIA element tables.
+    pub ocr_assist: bool,
+    /// Model reasoning/thinking effort sent to the brain (`FREEFALL_REASONING_EFFORT`).
+    pub reasoning_effort: ReasoningEffort,
+    /// Adaptive reasoning: fast by default, escalates on risky/confirmed turns.
+    pub adaptive_reasoning: bool,
 }
 
 impl Default for Settings {
@@ -385,6 +513,7 @@ impl Default for Settings {
             voice_stt_model: String::new(),
             voice_stt_allow_http: false,
             microphone: None,
+            echo_cancel: true,
             voice_on: false,
             voice_engine: VoiceEngine::System,
             voice_name: String::new(),
@@ -398,6 +527,10 @@ impl Default for Settings {
             stop_shortcut: None,
             language: super::i18n::Lang::Zh,
             theme: super::theme::ThemeMode::System,
+            file_search: FileSearchEngine::Auto,
+            ocr_assist: true,
+            reasoning_effort: ReasoningEffort::Auto,
+            adaptive_reasoning: false,
         }
     }
 }
@@ -1072,5 +1205,60 @@ mod tests {
         let null_val: Settings = serde_json::from_str(r#"{"provider":"Anthropic","theme":null}"#).unwrap();
         assert_eq!(null_val.provider, "Anthropic");
         assert_eq!(null_val.theme, ThemeMode::System);
+    }
+
+    #[test]
+    fn aec_file_search_ocr_and_reasoning_settings_round_trip() {
+        // Legacy settings.json without new fields loads with safe defaults.
+        let legacy: Settings = serde_json::from_str(r#"{"provider":"OpenAI"}"#).unwrap();
+        assert!(legacy.echo_cancel);
+        assert!(legacy.ocr_assist);
+        assert_eq!(legacy.file_search, FileSearchEngine::Auto);
+        assert_eq!(legacy.reasoning_effort, ReasoningEffort::Auto);
+        assert!(!legacy.adaptive_reasoning);
+
+        let custom = Settings {
+            echo_cancel: false,
+            file_search: FileSearchEngine::Everything,
+            ocr_assist: false,
+            reasoning_effort: ReasoningEffort::None,
+            adaptive_reasoning: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert!(!back.echo_cancel);
+        assert_eq!(back.file_search, FileSearchEngine::Everything);
+        assert!(!back.ocr_assist);
+        assert_eq!(back.reasoning_effort, ReasoningEffort::None);
+        assert!(back.adaptive_reasoning);
+        assert_eq!(ReasoningEffort::None.env_value(), "none");
+        assert_eq!(ReasoningEffort::Auto.env_value(), "");
+        assert_eq!(
+            FileSearchEngine::from_u8(FileSearchEngine::BuiltIn.as_u8()),
+            FileSearchEngine::BuiltIn
+        );
+
+        // Resilient deserialization: uppercase, unknown, or null values fall back safely without losing other settings.
+        let mixed: Settings =
+            serde_json::from_str(r#"{"provider":"Anthropic","file_search":"EVERYTHING","reasoning_effort":"HIGH"}"#)
+                .unwrap();
+        assert_eq!(mixed.provider, "Anthropic");
+        assert_eq!(mixed.file_search, FileSearchEngine::Everything);
+        assert_eq!(mixed.reasoning_effort, ReasoningEffort::High);
+
+        let unknown: Settings = serde_json::from_str(
+            r#"{"provider":"Anthropic","file_search":"future-search","reasoning_effort":"ultra"}"#,
+        )
+        .unwrap();
+        assert_eq!(unknown.provider, "Anthropic");
+        assert_eq!(unknown.file_search, FileSearchEngine::Auto);
+        assert_eq!(unknown.reasoning_effort, ReasoningEffort::Auto);
+
+        let nulls: Settings =
+            serde_json::from_str(r#"{"provider":"Anthropic","file_search":null,"reasoning_effort":null}"#).unwrap();
+        assert_eq!(nulls.provider, "Anthropic");
+        assert_eq!(nulls.file_search, FileSearchEngine::Auto);
+        assert_eq!(nulls.reasoning_effort, ReasoningEffort::Auto);
     }
 }

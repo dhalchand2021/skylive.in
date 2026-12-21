@@ -1,22 +1,29 @@
 //! Windows audio I/O for Freefall: 24 kHz mono 16-bit LE PCM microphone
-//! capture (40 ms chunks + RMS level) and streaming 24 kHz mono 16-bit LE
-//! playback (`VoicePlayer`) using WinMM (`CALLBACK_EVENT`, never calling
-//! WinMM from a callback thread).
+//! capture (40 ms chunks + RMS level), optional WASAPI Loopback reference +
+//! NLMS Acoustic Echo Cancellation / voice barge-in, and streaming 24 kHz mono
+//! 16-bit LE playback (`VoicePlayer`) using WinMM (`CALLBACK_EVENT`, never
+//! calling WinMM from a callback thread).
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::Audio::{
-    CALLBACK_EVENT, HWAVEIN, HWAVEOUT, WAVE_FORMAT_PCM, WAVE_MAPPER, WAVEFORMATEX, WAVEHDR, WAVEINCAPSW, WHDR_DONE,
-    waveInAddBuffer, waveInClose, waveInGetDevCapsW, waveInGetNumDevs, waveInOpen, waveInPrepareHeader, waveInReset,
-    waveInStart, waveInStop, waveInUnprepareHeader, waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset,
-    waveOutUnprepareHeader, waveOutWrite,
+    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, CALLBACK_EVENT, HWAVEIN, HWAVEOUT, IAudioCaptureClient,
+    IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVE_MAPPER, WAVEFORMATEX, WAVEHDR,
+    WAVEINCAPSW, WHDR_DONE, eConsole, eRender, waveInAddBuffer, waveInClose, waveInGetDevCapsW, waveInGetNumDevs,
+    waveInOpen, waveInPrepareHeader, waveInReset, waveInStart, waveInStop, waveInUnprepareHeader, waveOutClose,
+    waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader, waveOutWrite,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+
+use crate::ui::aec::{AecFilter, resample_to_24k_mono};
 
 pub const SAMPLE_RATE: u32 = 24_000;
 /// 40 ms of 24 kHz mono 16-bit PCM = 960 samples = 1,920 bytes.
@@ -98,21 +105,259 @@ pub fn rms_level(pcm: &[u8]) -> f32 {
     ((db + 50.0) / 44.0).clamp(0.0, 1.0) as f32
 }
 
-/// Live microphone capture streaming 24 kHz mono PCM16LE chunks.
+/// Shared in-RAM acoustic echo canceller fed by WASAPI loopback and/or `VoicePlayer`.
+pub type SharedAec = Arc<Mutex<AecFilter>>;
+
+pub fn new_shared_aec() -> SharedAec {
+    Arc::new(Mutex::new(AecFilter::default()))
+}
+
+struct ComGuard(bool);
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: pairs strictly with a successful CoInitializeEx on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Optional Windows WASAPI loopback capture of system render output into `aec`
+/// strictly in RAM (never written to disk, never sent over the network).
+/// Fails silently if no audio output device exists or loopback is unavailable.
+struct LoopbackCapture {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl LoopbackCapture {
+    fn start(aec: SharedAec) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let thread = thread::spawn(move || {
+            // SAFETY: COM MTA lifecycle owned strictly by this background thread.
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let _com = ComGuard(hr.is_ok());
+            if hr.is_err() && hr.0 != -2147417850i32
+            /* RPC_E_CHANGED_MODE */
+            {
+                return;
+            }
+            // Reconnect up to 3 times if the active render endpoint is invalidated
+            // mid-session (for example, headset unplugged or default output changed).
+            // Exit immediately on initial setup failure (headless / no output device).
+            for attempt in 0..=3 {
+                match run_wasapi_loopback(&stop_bg, &aec) {
+                    Ok(()) | Err(LoopbackStop::InitFailed) => break,
+                    Err(LoopbackStop::StreamLost) => {
+                        if attempt == 3 || stop_bg.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if let Ok(mut g) = aec.lock() {
+                            g.reset();
+                        }
+                        for _ in 0..6 {
+                            if stop_bg.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                    }
+                }
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for LoopbackCapture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 0x0003;
+const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
+const SUBFORMAT_IEEE_FLOAT: [u8; 16] = [
+    0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+];
+const SUBFORMAT_PCM: [u8; 16] = [
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+];
+
+#[derive(Clone, Copy)]
+enum LoopbackFormat {
+    Float32,
+    Pcm16,
+}
+
+#[derive(Clone, Copy)]
+enum LoopbackStop {
+    InitFailed,
+    StreamLost,
+}
+
+fn run_wasapi_loopback(stop: &AtomicBool, aec: &SharedAec) -> Result<(), LoopbackStop> {
+    // SAFETY: WASAPI COM calls on initialized thread; mix format pointer freed via CoTaskMemFree.
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|_| LoopbackStop::InitFailed)?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .map_err(|_| LoopbackStop::InitFailed)?;
+        let client: IAudioClient = device
+            .Activate(CLSCTX_ALL, None)
+            .map_err(|_| LoopbackStop::InitFailed)?;
+        let fmt_ptr = client.GetMixFormat().map_err(|_| LoopbackStop::InitFailed)?;
+        if fmt_ptr.is_null() {
+            return Err(LoopbackStop::InitFailed);
+        }
+        struct MixFmtGuard(*mut WAVEFORMATEX);
+        impl Drop for MixFmtGuard {
+            fn drop(&mut self) {
+                unsafe { CoTaskMemFree(Some(self.0.cast())) };
+            }
+        }
+        let _fmt_guard = MixFmtGuard(fmt_ptr);
+
+        let fmt = *fmt_ptr;
+        let channels = fmt.nChannels;
+        let sample_rate = fmt.nSamplesPerSec;
+        let bits = fmt.wBitsPerSample;
+        let tag = fmt.wFormatTag;
+        let kind = if tag == WAVE_FORMAT_IEEE_FLOAT_TAG && bits == 32 {
+            LoopbackFormat::Float32
+        } else if tag == WAVE_FORMAT_PCM as u16 && bits == 16 {
+            LoopbackFormat::Pcm16
+        } else if tag == WAVE_FORMAT_EXTENSIBLE_TAG && fmt.cbSize >= 22 {
+            // SubFormat GUID sits at byte offset 24 inside WAVEFORMATEXTENSIBLE (18-byte WAVEFORMATEX + 6 bytes).
+            let sub = core::slice::from_raw_parts((fmt_ptr as *const u8).add(24), 16);
+            if sub == SUBFORMAT_IEEE_FLOAT && bits == 32 {
+                LoopbackFormat::Float32
+            } else if sub == SUBFORMAT_PCM && bits == 16 {
+                LoopbackFormat::Pcm16
+            } else {
+                return Err(LoopbackStop::InitFailed);
+            }
+        } else {
+            return Err(LoopbackStop::InitFailed);
+        };
+        if channels == 0 || sample_rate == 0 {
+            return Err(LoopbackStop::InitFailed);
+        }
+
+        // 100 ms buffer in 100-ns REFERENCE_TIME units.
+        client
+            .Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK,
+                1_000_000,
+                0,
+                fmt_ptr,
+                None,
+            )
+            .map_err(|_| LoopbackStop::InitFailed)?;
+        let capture: IAudioCaptureClient = client.GetService().map_err(|_| LoopbackStop::InitFailed)?;
+        client.Start().map_err(|_| LoopbackStop::InitFailed)?;
+
+        let mut scratch: Vec<f32> = Vec::new();
+        while !stop.load(Ordering::Relaxed) {
+            thread::sleep(std::time::Duration::from_millis(15));
+            loop {
+                let Ok(pkt_frames) = capture.GetNextPacketSize() else {
+                    let _ = client.Stop();
+                    return Err(LoopbackStop::StreamLost);
+                };
+                if pkt_frames == 0 {
+                    break;
+                }
+                let mut data_ptr: *mut u8 = core::ptr::null_mut();
+                let mut num_frames = 0u32;
+                let mut flags = 0u32;
+                if capture
+                    .GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)
+                    .is_err()
+                {
+                    let _ = client.Stop();
+                    return Err(LoopbackStop::StreamLost);
+                }
+                let n_samples = (num_frames as usize).saturating_mul(usize::from(channels));
+                scratch.clear();
+                // AUDCLNT_BUFFERFLAGS_SILENT = 0x2: treat as zeros without dereferencing garbage.
+                if (flags & 0x2) != 0 || data_ptr.is_null() {
+                    scratch.resize(n_samples, 0.0);
+                } else {
+                    match kind {
+                        LoopbackFormat::Float32 => {
+                            let bytes = core::slice::from_raw_parts(data_ptr, n_samples * 4);
+                            scratch.reserve(n_samples);
+                            for c in bytes.chunks_exact(4) {
+                                scratch.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+                            }
+                        }
+                        LoopbackFormat::Pcm16 => {
+                            let bytes = core::slice::from_raw_parts(data_ptr, n_samples * 2);
+                            scratch.reserve(n_samples);
+                            for c in bytes.chunks_exact(2) {
+                                scratch.push(i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0);
+                            }
+                        }
+                    }
+                }
+                let _ = capture.ReleaseBuffer(num_frames);
+                if !scratch.is_empty() {
+                    let resampled = resample_to_24k_mono(&scratch, sample_rate, channels);
+                    if let Ok(mut guard) = aec.lock() {
+                        guard.push_reference_f32(&resampled);
+                    }
+                }
+            }
+        }
+        let _ = client.Stop();
+        Ok(())
+    }
+}
+
+/// Live microphone capture streaming 24 kHz mono PCM16LE chunks with optional
+/// WASAPI loopback reference & NLMS acoustic echo cancellation / barge-in.
 pub struct MicCapture {
     stop: Arc<AtomicBool>,
     event: isize,
     thread: Option<JoinHandle<()>>,
+    _loopback: Option<LoopbackCapture>,
 }
 
 impl MicCapture {
-    pub fn start(preferred_device: &str, mut on_chunk: Box<dyn FnMut(Vec<u8>, f32) + Send>) -> Result<Self, String> {
+    pub fn start_with_aec(
+        preferred_device: &str,
+        echo_cancel: bool,
+        shared_aec: Option<SharedAec>,
+        mut on_barge_in: Option<Box<dyn FnMut() + Send>>,
+        mut on_chunk: Box<dyn FnMut(Vec<u8>, f32) + Send>,
+    ) -> Result<Self, String> {
         let dev_id = device_id_for(preferred_device);
         // SAFETY: manual-reset=false auto-reset event owned until thread exits.
         let event = unsafe { CreateEventW(None, false, false, None) }.map_err(|e| format!("mic event: {e}"))?;
         let ev_raw = event.0 as isize;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = stop.clone();
+
+        let (aec_for_thread, loopback) = if echo_cancel {
+            let aec = shared_aec.unwrap_or_else(new_shared_aec);
+            if let Ok(mut g) = aec.lock() {
+                g.reset();
+            }
+            let lb = LoopbackCapture::start(aec.clone());
+            (Some(aec), Some(lb))
+        } else {
+            (None, None)
+        };
 
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let thread = thread::spawn(move || {
@@ -180,7 +425,17 @@ impl MicCapture {
                         let got = (hdr.dwBytesRecorded as usize).min(bufs[i].len());
                         if got >= 2 && !stop_bg.load(Ordering::Relaxed) {
                             let even = got - (got % 2);
-                            let chunk = bufs[i][..even].to_vec();
+                            let raw_chunk = &bufs[i][..even];
+                            let (chunk, barge_in) = if let Some(ref aec) = aec_for_thread
+                                && let Ok(mut guard) = aec.lock()
+                            {
+                                guard.process_chunk(raw_chunk)
+                            } else {
+                                (raw_chunk.to_vec(), false)
+                            };
+                            if barge_in && let Some(ref mut cb) = on_barge_in {
+                                cb();
+                            }
                             let level = rms_level(&chunk);
                             on_chunk(chunk, level);
                         }
@@ -209,8 +464,10 @@ impl MicCapture {
                 stop,
                 event: ev_raw,
                 thread: Some(thread),
+                _loopback: loopback,
             }),
             Ok(Err(e)) => {
+                drop(loopback);
                 let _ = thread.join();
                 unsafe {
                     let _ = CloseHandle(HANDLE(ev_raw as *mut core::ffi::c_void));
@@ -218,6 +475,7 @@ impl MicCapture {
                 Err(e)
             }
             Err(_) => {
+                drop(loopback);
                 let _ = thread.join();
                 unsafe {
                     let _ = CloseHandle(HANDLE(ev_raw as *mut core::ffi::c_void));
@@ -229,6 +487,7 @@ impl MicCapture {
 
     fn stop_inner(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self._loopback = None;
         if let Some(t) = self.thread.take() {
             // SAFETY: event handle is owned by MicCapture and closed only after thread joins.
             let h = HANDLE(self.event as *mut core::ffi::c_void);

@@ -237,6 +237,8 @@ class BrainConfig:
     adaptive_reasoning: bool = False
     reasoning_effort: str = ""
     reasoning_effort_high: str = "medium"
+    # Windows built-in WinRT OCR grounding supplementing absent/sparse UIA tables.
+    ocr_assist: bool = True
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -2037,6 +2039,18 @@ class Brain:
             )
         saved_extra = list(self.extra_images)
         cursor_px = self._cursor_px(frame)
+        ocr_hint = ""
+        if self.cfg.ocr_assist and sys.platform == "win32":
+            from ..capture.ocr_win import SPARSE_ELEMENT_THRESHOLD, ocr_frame_hint
+
+            if table is None or len(table) < SPARSE_ELEMENT_THRESHOLD:
+                try:
+                    ocr_hint = await asyncio.to_thread(
+                        ocr_frame_hint, frame.jpeg, frame.width, frame.height, space=self.space
+                    )
+                except Exception:
+                    ocr_hint = ""
+        turn_hints = [*self.hints, ocr_hint] if ocr_hint else self.hints
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
@@ -2050,7 +2064,7 @@ class Brain:
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
-            hints=self.hints,
+            hints=turn_hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=table.lines(self.space) if table else None,
@@ -2061,7 +2075,8 @@ class Brain:
             else None,
         )
         context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+        # Private hints (the user's memory), per-app notes, and raw OCR screen snippets
+        # reach the model for this turn only and stay out of run logs.
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
@@ -2094,6 +2109,7 @@ class Brain:
             request_t=request_t,
             context=logged,
             elements=len(table) if table else 0,
+            ocr_lines=ocr_hint.count("\n") if ocr_hint else 0,
         )
 
         parser = LineParser(

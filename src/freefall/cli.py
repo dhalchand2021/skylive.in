@@ -1474,9 +1474,9 @@ def build_parser() -> argparse.ArgumentParser:
     from .audio import local_speech as _local_speech
 
     speech = sub.add_parser(
-        "speech-model", help="on-device speech-to-text: download, import, check or remove the model"
+        "speech-model", help="on-device speech-to-text: download, import, check, test or remove the model"
     )
-    speech.add_argument("action", choices=["install", "import", "status", "remove"])
+    speech.add_argument("action", choices=["install", "import", "status", "remove", "transcribe"])
     speech.add_argument(
         "model",
         nargs="?",
@@ -1487,8 +1487,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--from",
         dest="source",
         metavar="PATH",
-        help="local folder or .zip archive containing the model files (for `import`)",
+        help="local folder or .zip archive (for `import`), or PCM16 WAV file (for `transcribe`)",
     )
+    speech.add_argument(
+        "--stt",
+        help="speech-to-text spec for `transcribe` (default: configured stt)",
+    )
+    speech.add_argument("--config", help="TOML config path (for `transcribe`)")
     speech.add_argument(
         "--all-runtimes",
         action="store_true",
@@ -1514,6 +1519,19 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("app")
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
+
+    vocab = sub.add_parser("vocab", help="custom speech vocabulary / accent normalization rules")
+    vocab.add_argument("--config", help="TOML config path")
+    vocab.add_argument("--json", action="store_true", help="machine-readable JSON output")
+    vsub = vocab.add_subparsers(dest="vocab_cmd")
+    vsub.add_parser("list", help="show custom vocabulary rules (the default)")
+    va = vsub.add_parser("add", help='add a rule: freefall vocab add "误识别" "目标词"')
+    va.add_argument("spoken")
+    va.add_argument("target")
+    vr = vsub.add_parser("remove", help="remove one rule by spoken phrase")
+    vr.add_argument("spoken")
+    vsub.add_parser("clear", help="clear all custom vocabulary rules")
+    vocab.set_defaults(func=cmd_vocab)
     return p
 
 
@@ -1819,6 +1837,12 @@ def cmd_serve(args):
         return 0
     finally:
         local_speech.unload()
+        try:
+            from .capture import ocr_win
+
+            ocr_win.unload()
+        except Exception:
+            pass
 
 
 def cmd_speech_model(args):
@@ -1831,6 +1855,9 @@ def cmd_speech_model(args):
     import threading
 
     from .audio import local_speech
+
+    if args.action == "transcribe":
+        return _cmd_speech_transcribe(args)
 
     spec = local_speech.canonical_spec(args.model)
     if args.action == "remove":
@@ -1918,6 +1945,151 @@ def cmd_speech_model(args):
                 print(f"partial {spec} {max(0.01, frac):.2f}", flush=True)
         return 1
     print("ready", flush=True)
+    return 0
+
+
+def _cmd_speech_transcribe(args) -> int:
+    """Transcribe a short local PCM16 WAV file without running any desktop action.
+
+    Used by Settings > Voice's "Test mic" ("试音") button. Emits simple line-based
+    status (`ms <N>`, then `text <words>`, `ignored <reason>`, or `error <why>`).
+    """
+    import wave
+
+    from .audio.stt import make_stt
+    from .audio.utterance import guard_transcript, heard_speech
+    from .audio.vocab import apply_vocab, load_vocab
+
+    wav_arg = getattr(args, "source", None)
+    if not wav_arg:
+        print("error Provide --from PATH pointing to a 16-bit PCM WAV recording.", flush=True)
+        return 1
+    wav_path = Path(wav_arg)
+    if not wav_path.is_file():
+        print("error Audio recording file was not found.", flush=True)
+        return 1
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            channels = wf.getnchannels()
+            width = wf.getsampwidth()
+            rate = wf.getframerate()
+            frames = wf.getnframes()
+            if width != 2 or channels not in (1, 2) or not (8000 <= rate <= 96000):
+                print("error Mic test requires a 16-bit PCM mono or stereo WAV recording.", flush=True)
+                return 1
+            max_frames = rate * 30
+            if frames > max_frames:
+                print("error Mic test recording is longer than 30 seconds.", flush=True)
+                return 1
+            raw_pcm = wf.readframes(min(frames, max_frames))
+            if len(raw_pcm) > max_frames * channels * 2:
+                print("error Mic test recording is longer than 30 seconds.", flush=True)
+                return 1
+    except (OSError, wave.Error) as exc:
+        print(f"error Cannot read WAV file: {exc}", flush=True)
+        return 1
+
+    if channels == 2:
+        # Downmix interleaved stereo PCM16LE to mono without extra dependencies.
+        import struct
+
+        samples = struct.unpack(f"<{len(raw_pcm) // 2}h", raw_pcm)
+        mono = [((samples[i] + samples[i + 1]) // 2) for i in range(0, len(samples) - 1, 2)]
+        pcm = struct.pack(f"<{len(mono)}h", *mono)
+    else:
+        pcm = raw_pcm
+
+    if not pcm or not heard_speech(pcm, rate):
+        print("ms 0", flush=True)
+        print("ignored empty", flush=True)
+        return 0
+
+    try:
+        cfg = _config_from_args(args)
+        stt_spec = (getattr(args, "stt", None) or cfg.stt).strip()
+        stt = make_stt(stt_spec, cfg)
+        t0 = time.perf_counter()
+        raw_text = asyncio.run(stt.transcribe(pcm, rate))
+        elapsed_ms = max(0, round((time.perf_counter() - t0) * 1000))
+    except Exception as exc:
+        msg = " ".join(redact.redact(str(exc)).split())[:240]
+        print(f"error {msg or type(exc).__name__}", flush=True)
+        return 1
+
+    cleaned, dropped = guard_transcript(raw_text)
+    print(f"ms {elapsed_ms}", flush=True)
+    if not cleaned:
+        print(f"ignored {dropped or 'empty'}", flush=True)
+        return 0
+    normalized = apply_vocab(cleaned, load_vocab(cfg.data_dir))
+    one_line = " ".join(normalized.split())
+    print(f"text {one_line}", flush=True)
+    return 0
+
+
+def cmd_vocab(args) -> int:
+    from .audio.vocab import DEFAULT_VOCAB, load_vocab, save_vocab, vocab_path
+
+    cfg = _config_from_args(args)
+    action = getattr(args, "vocab_cmd", None) or "list"
+    rules = load_vocab(cfg.data_dir)
+    if action == "add":
+        spoken = " ".join(str(args.spoken).strip().split())
+        target = " ".join(str(args.target).strip().split())
+        if not spoken or not target:
+            print("error: both spoken phrase and target phrase must be non-empty", file=sys.stderr)
+            return 2
+        rules[spoken] = target
+        path = save_vocab(cfg.data_dir, rules)
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": True, "path": str(path), "rules": rules}, ensure_ascii=True))
+        else:
+            print(f"added: {spoken} -> {target} ({len(rules)} custom rules)")
+        return 0
+    if action == "remove":
+        spoken = " ".join(str(args.spoken).strip().split())
+        removed = False
+        for key in list(rules):
+            if key.casefold() == spoken.casefold():
+                del rules[key]
+                removed = True
+        if not removed:
+            if getattr(args, "json", False):
+                print(json.dumps({"ok": False, "error": f"no rule for {spoken!r}", "rules": rules}, ensure_ascii=True))
+            else:
+                print(f"no rule for {spoken}", file=sys.stderr)
+            return 1
+        path = save_vocab(cfg.data_dir, rules)
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": True, "path": str(path), "rules": rules}, ensure_ascii=True))
+        else:
+            print(f"removed: {spoken}")
+        return 0
+    if action == "clear":
+        path = save_vocab(cfg.data_dir, {})
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": True, "path": str(path), "rules": {}}, ensure_ascii=True))
+        else:
+            print("cleared all custom vocabulary rules")
+        return 0
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "path": str(vocab_path(cfg.data_dir)),
+                    "rules": rules,
+                    "defaults": DEFAULT_VOCAB,
+                },
+                ensure_ascii=True,
+            )
+        )
+        return 0
+    if not rules:
+        print(f"no custom rules yet ({vocab_path(cfg.data_dir)}); built-in defaults: {len(DEFAULT_VOCAB)}")
+    else:
+        for k, v in rules.items():
+            print(f"  {k} -> {v}")
     return 0
 
 

@@ -224,12 +224,18 @@ pub enum Hit {
     PickLanguage,
     /// Settings > General: theme mode segment (Light / Dark / Follow system).
     ThemeMode(ThemeMode),
+    /// Settings > General: local file search engine popup.
+    PickFileSearch,
     Speed(u8),
     CursorSpeed(u8),
     PointerTolerance(u8),
     CountdownStep(i8),
     /// Settings > Voice
     PickMicrophone,
+    MicTestToggle,
+    MicTestUseVocab,
+    AddVocab,
+    RemoveVocab(usize),
     PickVoiceLanguage,
     PickLiveProvider,
     PickVoiceSttProvider,
@@ -249,6 +255,8 @@ pub enum Hit {
     CancelSpeechDownload,
     RemoveSpeechModel(usize),
     SetupQwenAsrRuntime,
+    /// Settings > Models: reasoning effort popup.
+    PickReasoningEffort,
     /// Settings > Shortcuts
     RecordShortcut(u8),
     ClearShortcut(u8),
@@ -296,6 +304,8 @@ pub enum FieldId {
     VoiceSttKey,
     CustomModelUrl,
     CustomModelAlias,
+    VocabSpoken,
+    VocabTarget,
 }
 
 /// Where a native text field goes, and what it starts with.
@@ -333,6 +343,9 @@ pub enum Setting {
     UpdateDaily,
     CustomAllowHttp,
     VoiceSttAllowHttp,
+    EchoCancel,
+    OcrAssist,
+    AdaptiveReasoning,
 }
 
 /// Text sizes, from DirectWrite on Windows and an estimate in tests.

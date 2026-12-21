@@ -135,6 +135,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "reasoning_effort",
         "adaptive_reasoning",
         "reasoning_effort_high",
+        "ocr_assist",
     }
 )
 
@@ -261,6 +262,9 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    # Windows built-in WinRT OCR grounding: supplements sparse UIA element tables
+    # on already-captured (password-masked) frames. Ignored off Windows.
+    ocr_assist: bool = True
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation

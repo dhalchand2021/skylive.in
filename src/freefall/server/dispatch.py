@@ -248,7 +248,7 @@ class WireSink(Executor):
 
     @property
     def effective_mode(self):
-        return self.mode or self.s.mode
+        return getattr(self, "mode", None) or self.s.mode
 
     async def execute(self, cmd, frame):
         s = self.s

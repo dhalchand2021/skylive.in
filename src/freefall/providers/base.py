@@ -23,6 +23,7 @@ Adapter conventions (all providers, including the OpenAI ones):
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -133,7 +134,17 @@ def _network(e: BaseException) -> bool:
             or reason == "SSLV3_ALERT_BAD_RECORD_MAC"
             or (not reason and "[SSL: SSLV3_ALERT_BAD_RECORD_MAC]" in str(e))
         )
-    return isinstance(e, (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError))
+    return isinstance(
+        e,
+        (
+            TimeoutError,
+            httpx.TimeoutException,
+            httpx.ConnectError,
+            httpx.ReadError,
+            httpx.CloseError,
+            httpx.RemoteProtocolError,
+        ),
+    )
 
 
 # The message the Anthropic adapter raises for an SSE error event.
@@ -167,7 +178,9 @@ def blip_delay(exc: BaseException) -> float | None:
     for e in _chain(exc):
         if _status(e) in BLIP_STATUS:
             wait = getattr(e, "retry_after", None)
-            return min(BLIP_MAX_WAIT_S, wait) if wait is not None else BLIP_WAIT_S
+            if isinstance(wait, (int, float)) and not isinstance(wait, bool) and math.isfinite(wait) and wait >= 0:
+                return min(BLIP_MAX_WAIT_S, float(wait))
+            return BLIP_WAIT_S
         if _network(e) or _overloaded(e):
             return BLIP_WAIT_S
     return None

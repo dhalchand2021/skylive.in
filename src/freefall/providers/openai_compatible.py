@@ -62,6 +62,7 @@ class OpenAICompatibleProvider:
         # Config reasoning_effort, only from create() below: the OpenRouter,
         # DeepSeek and Vercel subclasses build their own and never send it.
         self.reasoning_effort = reasoning_effort.strip()
+        self._drop_reasoning = False
         self.model = model
         self.name = f"{self.vendor}:{model}"
         self._key = api_key
@@ -82,22 +83,48 @@ class OpenAICompatibleProvider:
         # Precedence: explicit per-call effort (adaptive reasoning) wins;
         # otherwise Ollama think-off wins over the instance config effort
         # (unchanged); otherwise the configured effort goes out.
-        if reasoning_effort is not None:
-            effort = reasoning_effort.strip()
-            if effort:
-                p["reasoning_effort"] = effort
-                if self.think_off:
-                    p["think"] = effort != "none"
+        if not self._drop_reasoning:
+            if reasoning_effort is not None:
+                effort = reasoning_effort.strip()
+                if effort:
+                    p["reasoning_effort"] = effort
+                    if self.think_off:
+                        p["think"] = effort != "none"
+                elif self.think_off:
+                    p.update(OLLAMA_THINK_OFF)
             elif self.think_off:
                 p.update(OLLAMA_THINK_OFF)
-        elif self.think_off:
-            p.update(OLLAMA_THINK_OFF)
-        elif self.reasoning_effort:
-            p["reasoning_effort"] = self.reasoning_effort
-        elif self.vendor == "qwen" and self.model.lower().rsplit("/", 1)[-1].startswith(("qwen3", "qwen4")):
-            # Hybrid Qwen3/Qwen4 models think by default, delaying the first command (#1811).
-            p["enable_thinking"] = False
+            elif self.reasoning_effort:
+                p["reasoning_effort"] = self.reasoning_effort
+            elif self.vendor == "qwen" and self.model.lower().rsplit("/", 1)[-1].startswith(("qwen3", "qwen4")):
+                # Hybrid Qwen3/Qwen4 models think by default, delaying the first command (#1811).
+                p["enable_thinking"] = False
         return p
+
+    @staticmethod
+    def _has_reasoning_fields(payload: dict) -> bool:
+        return any(k in payload for k in ("reasoning_effort", "think", "enable_thinking"))
+
+    @staticmethod
+    def _is_reasoning_rejection(exc: ProviderError) -> bool:
+        if exc.status not in (400, 422):
+            return False
+        low = str(exc).lower()
+        return any(
+            tok in low
+            for tok in (
+                "reasoning",
+                "enable_thinking",
+                "think",
+                "unknown field",
+                "unknown parameter",
+                "unrecognized",
+                "unexpected",
+                "extra_forbidden",
+                "not supported",
+                "unsupported",
+            )
+        )
 
     async def stream(
         self,
@@ -110,33 +137,51 @@ class OpenAICompatibleProvider:
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
-        self.timing = StreamTiming()
-        async for ev in sse_json(
-            f"{self.base_url}/chat/completions",
-            headers=self.headers(),
-            payload=self.payload(messages, images, max_tokens, reasoning_effort),
-            timing=self.timing,
-            base_url=self.base_url,
-        ):
-            if "error" in ev:
-                err = ev["error"]
-                msg = err.get("message", "") if isinstance(err, dict) else str(err)
-                raise ProviderError(
-                    f"{self.vendor} error: {redact_provider_text(msg)[:200]}",
-                    status=stream_status(err.get("code") if isinstance(err, dict) else None),
-                )
-            for choice in ev.get("choices") or []:
-                if choice.get("finish_reason") in ("length", "max_tokens"):
-                    self.timing.truncated = True
-                text = (choice.get("delta") or {}).get("content")
-                if text:
-                    self.timing.mark_token()
-                    yield text
-            usage = ev.get("usage")
-            if usage:
-                self.timing.input_tokens = usage.get("prompt_tokens")
-                self.timing.output_tokens = usage.get("completion_tokens")
-        self.timing.mark_done()
+        for attempt in range(2):
+            self.timing = StreamTiming()
+            body = self.payload(messages, images, max_tokens, reasoning_effort)
+            yielded = False
+            try:
+                async for ev in sse_json(
+                    f"{self.base_url}/chat/completions",
+                    headers=self.headers(),
+                    payload=body,
+                    timing=self.timing,
+                    base_url=self.base_url,
+                ):
+                    if "error" in ev:
+                        err = ev["error"]
+                        msg = err.get("message", "") if isinstance(err, dict) else str(err)
+                        raise ProviderError(
+                            f"{self.vendor} error: {redact_provider_text(msg)[:200]}",
+                            status=stream_status(err.get("code") if isinstance(err, dict) else None),
+                        )
+                    for choice in ev.get("choices") or []:
+                        if choice.get("finish_reason") in ("length", "max_tokens"):
+                            self.timing.truncated = True
+                        text = (choice.get("delta") or {}).get("content")
+                        if text:
+                            yielded = True
+                            self.timing.mark_token()
+                            yield text
+                    usage = ev.get("usage")
+                    if usage:
+                        self.timing.input_tokens = usage.get("prompt_tokens")
+                        self.timing.output_tokens = usage.get("completion_tokens")
+                self.timing.mark_done()
+                return
+            except ProviderError as exc:
+                if (
+                    attempt == 0
+                    and not yielded
+                    and self._has_reasoning_fields(body)
+                    and self._is_reasoning_rejection(exc)
+                ):
+                    # Gateway rejected reasoning/thinking parameters before any tokens
+                    # arrived: remember for this provider instance and retry once cleanly.
+                    self._drop_reasoning = True
+                    continue
+                raise
 
 
 def is_ollama(vendor: str, base_url: str) -> bool:

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import json
+import math
 import time
 from typing import Any, AsyncIterator
 
@@ -219,11 +222,21 @@ async def sse_json(
 def _parse_retry_after(value: str | None) -> float | None:
     if not value:
         return None
-    try:
-        secs = float(value.strip())
-    except ValueError:
+    raw = value.strip()
+    if not raw:
         return None
-    return secs if secs >= 0 else None
+    try:
+        secs = float(raw)
+    except ValueError:
+        try:
+            dt = parsedate_to_datetime(raw)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, delta) if math.isfinite(delta) else None
+    return secs if math.isfinite(secs) and secs >= 0 else None
 
 
 async def post_json(

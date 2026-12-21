@@ -7,7 +7,7 @@
 //! and released (`keys::drive`, `Input::release_all`).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Input, OpenOutcome};
@@ -38,11 +38,12 @@ use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
 use crate::winlist;
 
-/// Live Drive-mode motion & interruption controls shared with the GUI.
+/// Live Drive-mode motion, file-search & interruption controls shared with the GUI.
 #[derive(Clone)]
 pub struct DriveControls {
     pub smooth_pointer: Arc<AtomicBool>,
     pub cursor_speed_bits: Arc<AtomicU64>,
+    pub file_search: Arc<AtomicU8>,
     pub interrupt_on_input: bool,
     pub stop: Option<Arc<AtomicBool>>,
 }
@@ -52,6 +53,7 @@ impl Default for DriveControls {
         Self {
             smooth_pointer: Arc::new(AtomicBool::new(true)),
             cursor_speed_bits: Arc::new(AtomicU64::new(1.0f64.to_bits())),
+            file_search: Arc::new(AtomicU8::new(0)),
             interrupt_on_input: true,
             stop: None,
         }
@@ -710,10 +712,13 @@ impl Input for WinInput {
     }
 
     fn open(&mut self, target: &str, mode: Mode, private_target: Option<TargetBinding>) -> Result<OpenOutcome, String> {
+        let search_engine =
+            crate::ui::store::FileSearchEngine::from_u8(self.controls.file_search.load(Ordering::Relaxed));
         open_target_windows(
             target,
             mode,
             private_target,
+            search_engine,
             self.controls.stop.as_deref(),
             self.controls.interrupt_on_input,
         )
@@ -757,6 +762,7 @@ fn open_target_windows(
     name: &str,
     mode: Mode,
     private_target: Option<TargetBinding>,
+    search_engine: crate::ui::store::FileSearchEngine,
     stop: Option<&AtomicBool>,
     interrupt_on_input: bool,
 ) -> Result<OpenOutcome, String> {
@@ -839,7 +845,80 @@ fn open_target_windows(
                 opened_app: None,
             })
         }
-        OpenTarget::App(app) => {
+        OpenTarget::SystemUri(uri) => {
+            if private_target.is_some() {
+                return Err("off_target_app".into());
+            }
+            if !shell_open(w!("open"), &uri) {
+                return Err(format!("open_failed: could not open system settings {uri}"));
+            }
+            sleep_interruptible(Duration::from_millis(200), &abort)?;
+            Ok(OpenOutcome {
+                via: "shell",
+                kind: Some("app"),
+                opened_app: None,
+            })
+        }
+        OpenTarget::FileSearch(query) => {
+            if private_target.is_some() {
+                return Err("off_target_app".into());
+            }
+            use crate::ui::store::FileSearchEngine;
+            let try_everything = matches!(search_engine, FileSearchEngine::Auto | FileSearchEngine::Everything);
+            if try_everything
+                && let Some(exe) = find_everything_exe()
+                && std::process::Command::new(&exe).args(["-s", &query]).spawn().is_ok()
+            {
+                sleep_interruptible(Duration::from_millis(200), &abort)?;
+                return Ok(OpenOutcome {
+                    via: "shell",
+                    kind: Some("folder"),
+                    opened_app: Some("Everything".into()),
+                });
+            }
+            if search_engine == FileSearchEngine::BuiltIn {
+                let roots = [home.join("Desktop"), home.join("Documents"), home.join("Downloads")];
+                let matches = open_target::builtin_file_search(&query, &roots, 4, 2500, 10);
+                if let Some(first) = matches.first() {
+                    let explorer = std::env::var_os("SystemRoot")
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+                        .join("explorer.exe");
+                    let target = first.to_string_lossy();
+                    if std::process::Command::new(&explorer)
+                        .args(["/select,", target.as_ref()])
+                        .spawn()
+                        .is_ok()
+                    {
+                        sleep_interruptible(Duration::from_millis(200), &abort)?;
+                        return Ok(OpenOutcome {
+                            via: "shell",
+                            kind: Some("folder"),
+                            opened_app: Some("explorer".into()),
+                        });
+                    }
+                }
+            }
+            let uri = open_target::explorer_search_uri(&query, Some(&home));
+            if !shell_open(w!("open"), &uri) {
+                return Err(format!("open_failed: could not search files for {query:?}"));
+            }
+            sleep_interruptible(Duration::from_millis(200), &abort)?;
+            Ok(OpenOutcome {
+                via: "shell",
+                kind: Some("folder"),
+                opened_app: Some("explorer".into()),
+            })
+        }
+        OpenTarget::App(raw_app) => {
+            // Apply optional user aliases (`%APPDATA%\Freefall\app_aliases.json`) outside Private mode.
+            let app = if private_target.is_none() {
+                load_user_app_aliases()
+                    .and_then(|aliases| open_target::resolve_app_alias(&raw_app, &aliases))
+                    .unwrap_or(raw_app)
+            } else {
+                raw_app
+            };
             let start_memo = probe::memo_start_time();
             let pe_cache: std::cell::RefCell<std::collections::HashMap<String, Vec<String>>> =
                 std::cell::RefCell::new(std::collections::HashMap::new());
@@ -1121,6 +1200,36 @@ fn read_pe_version_names(path: &str) -> Vec<String> {
         return Vec::new();
     };
     crate::open_target::pe_version_names(&mut file)
+}
+
+fn find_everything_exe() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if let Some(p) = find_app_paths_exe("Everything.exe") {
+        return Some(p);
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Some(base) = std::env::var_os(env_key).map(PathBuf::from) {
+            candidates.push(base.join("Everything").join("Everything.exe"));
+            candidates.push(base.join("Everything 1.5a").join("Everything64.exe"));
+            candidates.push(base.join("Everything 1.5a").join("Everything.exe"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn load_user_app_aliases() -> Option<Vec<(String, String)>> {
+    let path = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)?
+        .join("Freefall")
+        .join("app_aliases.json");
+    let meta = std::fs::metadata(&path).ok()?;
+    if meta.len() > 64 * 1024 {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let parsed = crate::open_target::parse_app_aliases_json(&raw);
+    (!parsed.is_empty()).then_some(parsed)
 }
 
 fn read_reg_sz(root: windows::Win32::System::Registry::HKEY, subkey: &str, value_name: Option<&str>) -> Option<String> {

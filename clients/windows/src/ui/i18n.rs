@@ -333,6 +333,12 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("the speech server at {q}", "位于 {0} 的语音服务器"),
     ("the custom server at {q}", "位于 {0} 的自定义服务器"),
     ("Transcription failed ({q}).", "语音转写失败（{0}）。"),
+    ("Heard: \u{201C}{q}\u{201D} ({n} ms)", "识别结果：“{0}”（{1} ms）"),
+    (
+        "Filtered ({0}, {n} ms) — no command triggered.",
+        "已过滤（{0}，{1} ms）— 未触发任何操作。",
+    ),
+    ("Could not run microphone test: {q}", "无法运行试音：{0}"),
     (
         "No key for {0}. Set {q}, then restart the brain.",
         "缺少 {0} 密钥。请在“设置 > 模型”中添加，或设置环境变量 {1} 后重启大脑。",
@@ -1725,6 +1731,79 @@ const ZH: &[(&str, &str)] = &[
         "On-device speech needs the local-stt runtime (onnx-asr, onnxruntime). In a source install, run: uv sync --extra local-stt",
         "本机语音识别需要 local-stt 运行时（onnx-asr、onnxruntime）。源码环境请运行 uv sync 并加上 --extra local-stt 参数。",
     ),
+    // Local tools (File search + WinRT OCR), Reasoning effort, AEC, Mic test & Custom vocabulary
+    ("Local tools", "本地工具"),
+    ("File search tool", "文件搜索工具"),
+    (
+        "Used for fast local file search commands without calling the model.",
+        "用于免调用大模型的本地极速文件搜索指令。",
+    ),
+    ("Auto", "自动选择"),
+    ("Everything", "Everything（极速索引）"),
+    ("Explorer", "文件资源管理器"),
+    ("Screen text assist (OCR)", "屏幕文字辅助识别（OCR）"),
+    (
+        "Uses Windows built-in offline OCR when an app has few accessibility labels.",
+        "当应用缺少无障碍控件标签时，自动启用 Windows 内置离线 OCR 辅助定位。",
+    ),
+    ("Filter speaker echo (AEC)", "过滤电脑播放声音（回声消除）"),
+    (
+        "Cancels PC audio during voice capture and lets you interrupt spoken replies by speaking.",
+        "收音时自动消除扬声器回声，并支持开口说话直接打断语音播报。",
+    ),
+    ("Microphone test", "麦克风试音"),
+    ("Test mic", "试音"),
+    ("Stop test", "停止试音"),
+    ("Use in vocab", "填入纠偏"),
+    (
+        "Records up to 6 seconds and shows what was heard. Never clicks or types.",
+        "录制最多 6 秒并展示识别结果与耗时，绝不执行任何点击或输入。",
+    ),
+    (
+        "Listening\u{2026} speak a short phrase, or click Stop test.",
+        "正在录音\u{2026}请说一句短语，或点击“停止试音”。",
+    ),
+    ("Transcribing microphone test\u{2026}", "正在识别试音内容\u{2026}"),
+    ("Microphone test failed.", "麦克风试音失败。"),
+    ("Ignored background speech noise", "已过滤背景人声或静音误识别"),
+    (
+        "This input is a loopback device (Stereo Mix); choose a physical microphone to avoid echo.",
+        "当前输入设备为内录/立体声混音，请改选物理麦克风以避免回声循环。",
+    ),
+    ("Custom vocabulary", "自定义词汇与口音纠偏"),
+    ("Accent rule", "纠偏规则"),
+    (
+        "Fixes recurring speech mishearings (saved in custom_vocab.json).",
+        "自动将高频误识别口音纠正为目标词（保存在 custom_vocab.json）。",
+    ),
+    ("Heard as", "误识别词"),
+    ("Target text", "目标词"),
+    ("Add", "添加"),
+    ("Enter a spoken phrase.", "请输入误识别的口音词。"),
+    ("Enter the target text.", "请输入纠正后的目标词。"),
+    ("No custom vocabulary rules yet", "尚未添加自定义词汇规则"),
+    (
+        "Built-in accent rules are active automatically. Add your own above.",
+        "内置常用中文口音纠偏已自动生效，你可在上方添加专属规则。",
+    ),
+    ("Reasoning", "模型思考与推理"),
+    ("Reasoning effort", "思考强度"),
+    (
+        "Lower effort answers faster; Off skips extra thinking when supported.",
+        "思考强度越低响应越快；“关闭（极速）”在模型支持时跳过冗长推理。",
+    ),
+    ("Off (Fast)", "关闭（极速）"),
+    ("Low", "低"),
+    ("Medium", "中"),
+    ("High", "高"),
+    ("Adaptive reasoning", "智能动态思考"),
+    (
+        "Runs fast on routine steps and thinks harder only on risky or confirmed turns.",
+        "常规步骤默认极速执行，仅在涉及高风险或需确认的轮次自动提升思考深度。",
+    ),
+    ("empty", "未检测到语音"),
+    ("hallucination", "静音幻觉"),
+    ("repetition", "重复复读"),
 ];
 
 #[cfg(test)]
@@ -1934,5 +2013,23 @@ mod tests {
         assert_eq!(z("Qwen3-ASR runtime"), "Qwen3-ASR 运行环境");
         assert_eq!(z("Auto setup"), "一键配置");
         assert_eq!(z("Setting up\u{2026}"), "配置中\u{2026}");
+        // New 9-feature Chinese translations & templates.
+        assert_eq!(z("Local tools"), "本地工具");
+        assert_eq!(z("File search tool"), "文件搜索工具");
+        assert_eq!(z("Screen text assist (OCR)"), "屏幕文字辅助识别（OCR）");
+        assert_eq!(z("Filter speaker echo (AEC)"), "过滤电脑播放声音（回声消除）");
+        assert_eq!(z("Test mic"), "试音");
+        assert_eq!(z("Stop test"), "停止试音");
+        assert_eq!(z("Custom vocabulary"), "自定义词汇与口音纠偏");
+        assert_eq!(z("Reasoning effort"), "思考强度");
+        assert_eq!(z("Adaptive reasoning"), "智能动态思考");
+        assert_eq!(
+            z("Heard: \u{201C}打开记事本\u{201D} (128 ms)"),
+            "识别结果：“打开记事本”（128 ms）"
+        );
+        assert_eq!(
+            z("Filtered (hallucination, 35 ms) — no command triggered."),
+            "已过滤（静音幻觉，35 ms）— 未触发任何操作。"
+        );
     }
 }

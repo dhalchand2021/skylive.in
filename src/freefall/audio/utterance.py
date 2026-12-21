@@ -137,6 +137,139 @@ def is_stop(text: str) -> bool:
     s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
     if s in _STOP_WORDS:
         return True
-    # "stop, stop" / "arrête arrête"
+    # Repeated stop words ("stop, stop", "stop stop stop stop", "停停停停停")
+    # must always trigger the emergency stop instead of being dropped as loops.
     parts = s.split()
-    return len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _STOP_WORDS
+    if len(parts) >= 2 and len(set(parts)) == 1 and parts[0] in _STOP_WORDS:
+        return True
+    if len(s) >= 2 and len(set(s)) == 1 and s[0] in _STOP_WORDS:
+        return True
+    return False
+
+
+# High-precision Whisper / ASR silent-audio outro hallucinations (never
+# overlapping with real desktop commands or short acknowledgments).
+_HALLUCINATION_EXACT = {
+    _norm(p)
+    for p in (
+        # Chinese video/subtitle outros
+        "感谢观看",
+        "谢谢观看",
+        "感谢收看",
+        "谢谢收看",
+        "感谢聆听",
+        "谢谢聆听",
+        "请点赞订阅",
+        "点赞订阅",
+        "欢迎订阅",
+        "订阅我的频道",
+        "请订阅我的频道",
+        "请订阅频道",
+        "订阅频道",
+        "点赞关注",
+        "点赞收藏",
+        "一键三连",
+        "感谢您的观看",
+        "谢谢您的观看",
+        "感谢大家的观看",
+        "谢谢大家的观看",
+        "感谢收听",
+        "谢谢收听",
+        "下期再见",
+        "我们下期再见",
+        "字幕由社区提供",
+        # English video/subtitle outros
+        "thank you for watching",
+        "thanks for watching",
+        "thank you so much for watching",
+        "thanks for listening",
+        "thank you for listening",
+        "please subscribe",
+        "please like and subscribe",
+        "like and subscribe",
+        "subscribe to my channel",
+        "dont forget to subscribe",
+        "don't forget to subscribe",
+        "see you in the next video",
+        "subtitles by the amara org community",
+        "captions by the amara org community",
+        "amara org",
+    )
+}
+
+# Unambiguous subtitle/attribution hallucination substrings emitted on silence.
+_HALLUCINATION_ATTR = (
+    "请不吝点赞",
+    "订阅转发",
+    "打赏支持明镜",
+    "明镜与点点",
+    "字幕由",
+    "字幕制作",
+    "amara.org",
+    "amara org",
+    "subtitles by",
+    "captions by",
+    "transcribed by",
+)
+
+# Explicit dictation commands whose payload should never be dropped as a loop.
+_DICTATION_LEAD = re.compile(
+    r"^(?:type\s+|输入[\s，,：:]|在当前(?:界面|窗口|页面)输入|帮我输入)",
+    re.I,
+)
+
+# Non-digit 1..6 character unit repeated >= 5 consecutive times (ASR decode loop).
+_REPEAT_UNIT = re.compile(r"([^\d]{1,6})\1{4,}")
+
+
+def is_hallucination(text: str) -> bool:
+    """True when `text` is a known Whisper/ASR silent-audio outro hallucination."""
+    cleaned = clean_transcript(text)
+    if not cleaned:
+        return False
+    norm = _norm(cleaned)
+    if norm in _HALLUCINATION_EXACT:
+        return True
+    low = cleaned.casefold()
+    return any(marker in low for marker in _HALLUCINATION_ATTR)
+
+
+def is_repetition_loop(text: str) -> bool:
+    """True when `text` is an ASR decode repetition loop (e.g. '啊啊啊啊啊啊啊啊').
+
+    Never flags short utterances (< 8 non-punctuation chars), pure digit sequences
+    (PINs, phone numbers, counts), or explicit dictation prefixes.
+    """
+    cleaned = clean_transcript(text)
+    if not cleaned or _DICTATION_LEAD.match(cleaned.lstrip()):
+        return False
+    compact = "".join(ch for ch in cleaned.casefold() if unicodedata.category(ch)[0] in "LN")
+    if len(compact) < 8 or compact.isdigit():
+        return False
+    non_digits = [ch for ch in compact if not ch.isdigit()]
+    if len(non_digits) >= 8:
+        top = max(non_digits.count(ch) for ch in set(non_digits))
+        if top / len(compact) >= 0.75:
+            return True
+    return bool(_REPEAT_UNIT.search(compact))
+
+
+def guard_transcript(text: str) -> tuple[str, str | None]:
+    """Clean `text` and reject empty noise, ASR hallucinations, and decode loops.
+
+    Emergency stop utterances always bypass hallucination/repetition filtering so
+    a panicked user repeating "stop" or "停停停停停" always halts the agent.
+
+    Returns `(cleaned_text, None)` on pass, or `("", reason)` where `reason` is
+    `"empty"`, `"hallucination"`, or `"repetition"`.
+    """
+    cleaned = clean_transcript(text)
+    if not cleaned:
+        return "", "empty"
+    if is_stop(cleaned):
+        return cleaned, None
+    if is_hallucination(cleaned):
+        return "", "hallucination"
+    if is_repetition_loop(cleaned):
+        return "", "repetition"
+    return cleaned, None

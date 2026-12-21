@@ -25,6 +25,10 @@ use std::path::{Path, PathBuf};
 pub enum OpenTarget {
     Link(String),
     Folder(PathBuf),
+    /// Allowlisted Windows Settings URI (`ms-settings:*`, `windowsdefender:`, `shell:MyComputerFolder`, `shell:RecycleBinFolder`).
+    SystemUri(String),
+    /// Sanitized local file search query (`findfile <query>`).
+    FileSearch(String),
     App(String),
 }
 
@@ -202,16 +206,17 @@ pub fn shortcut_allowed(stem: &str, needle: &str) -> bool {
     !UNINSTALL_WORDS.iter().any(|w| stem.contains(w) && !needle.contains(w))
 }
 
-/// Spoken Windows folder names under `%USERPROFILE%`.
+/// Spoken Windows folder names under `%USERPROFILE%` (English and Chinese).
 pub fn known_folder(name: &str, home: &Path) -> Option<PathBuf> {
-    let sub = match name.trim().to_ascii_lowercase().as_str() {
-        "home" | "home folder" => "",
-        "desktop" => "Desktop",
-        "documents" => "Documents",
-        "downloads" => "Downloads",
-        "pictures" | "photos" => "Pictures",
-        "music" => "Music",
-        "videos" | "movies" => "Videos",
+    let low = name.trim().to_lowercase();
+    let sub = match low.as_str() {
+        "home" | "home folder" | "主目录" | "用户目录" => "",
+        "desktop" | "桌面" => "Desktop",
+        "documents" | "文档" | "我的文档" => "Documents",
+        "downloads" | "下载" | "下载文件夹" => "Downloads",
+        "pictures" | "photos" | "图片" => "Pictures",
+        "music" | "音乐" => "Music",
+        "videos" | "movies" | "视频" => "Videos",
         _ => return None,
     };
     Some(if sub.is_empty() {
@@ -219,6 +224,243 @@ pub fn known_folder(name: &str, home: &Path) -> Option<PathBuf> {
     } else {
         home.join(sub)
     })
+}
+
+/// Parse a drive-letter folder request (`"D drive"`, `"D:"`, `"D:\\"`, `"D:/"` -> `D:\`).
+pub fn drive_folder(name: &str) -> Option<PathBuf> {
+    let trimmed = name.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_uppercase();
+        return Some(PathBuf::from(format!("{drive}:\\")));
+    }
+    if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') {
+        let drive = (bytes[0] as char).to_ascii_uppercase();
+        return Some(PathBuf::from(format!("{drive}:\\")));
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if let Some(prefix) = low.strip_suffix(" drive") {
+        let p = prefix.trim();
+        if p.len() == 1 && p.as_bytes()[0].is_ascii_alphabetic() {
+            let drive = (p.as_bytes()[0] as char).to_ascii_uppercase();
+            return Some(PathBuf::from(format!("{drive}:\\")));
+        }
+    }
+    None
+}
+
+/// Allowlisted Windows Settings pages and shell views (40+ pages, all mapped
+/// from colon-free canonical names so arbitrary URI schemes remain blocked).
+pub fn builtin_windows_settings(name: &str) -> Option<&'static str> {
+    let key = name.trim().to_lowercase();
+    Some(match key.as_str() {
+        "this pc" | "my computer" | "此电脑" | "我的电脑" => "shell:MyComputerFolder",
+        "recycle bin" | "回收站" => "shell:RecycleBinFolder",
+        "bluetooth settings" | "蓝牙设置" => "ms-settings:bluetooth",
+        "wi-fi settings" | "wifi settings" | "wifi设置" | "wi-fi设置" | "无线网络设置" => {
+            "ms-settings:network-wifi"
+        }
+        "network settings" | "网络设置" => "ms-settings:network-status",
+        "sound settings" | "audio settings" | "声音设置" | "音频设置" => "ms-settings:sound",
+        "display settings" | "显示设置" | "屏幕设置" => "ms-settings:display",
+        "notifications settings" | "通知设置" => "ms-settings:notifications",
+        "power settings" | "battery settings" | "电源设置" | "电池设置" => "ms-settings:powersleep",
+        "storage settings" | "存储设置" | "磁盘空间" => "ms-settings:storagesense",
+        "windows update" | "系统更新" | "windows更新" => "ms-settings:windowsupdate",
+        "apps settings" | "installed apps" | "应用管理" | "已安装应用" => "ms-settings:appsfeatures",
+        "default apps" | "默认应用" => "ms-settings:defaultapps",
+        "startup apps" | "启动项" | "开机启动" => "ms-settings:startupapps",
+        "personalization settings" | "个性化设置" | "主题设置" => "ms-settings:personalization",
+        "background settings" | "壁纸设置" | "背景设置" => "ms-settings:personalization-background",
+        "colors settings" | "颜色设置" | "深色模式设置" => "ms-settings:colors",
+        "taskbar settings" | "任务栏设置" => "ms-settings:taskbar",
+        "lock screen settings" | "锁屏设置" => "ms-settings:lockscreen",
+        "date and time" | "日期和时间" | "时间设置" => "ms-settings:dateandtime",
+        "language settings" | "语言设置" | "区域和语言" => "ms-settings:regionlanguage",
+        "typing settings" | "输入法设置" | "键盘设置" => "ms-settings:typing",
+        "mouse settings" | "鼠标设置" => "ms-settings:mousetouchpad",
+        "touchpad settings" | "触摸板设置" => "ms-settings:devices-touchpad",
+        "printers settings" | "打印机设置" | "打印机和扫描仪" => "ms-settings:printers",
+        "privacy settings" | "隐私设置" => "ms-settings:privacy",
+        "microphone privacy" | "麦克风隐私" | "麦克风权限" => "ms-settings:privacy-microphone",
+        "camera privacy" | "摄像头隐私" | "相机权限" => "ms-settings:privacy-webcam",
+        "location privacy" | "定位设置" | "位置隐私" => "ms-settings:privacy-location",
+        "windows security" | "windows安全中心" | "安全中心" => "windowsdefender:",
+        "proxy settings" | "代理设置" => "ms-settings:network-proxy",
+        "vpn settings" | "vpn设置" => "ms-settings:network-vpn",
+        "mobile hotspot" | "热点设置" | "移动热点" => "ms-settings:network-mobilehotspot",
+        "airplane mode" | "飞行模式设置" | "飞行模式" => "ms-settings:network-airplanemode",
+        "accessibility settings" | "辅助功能" | "无障碍设置" => "ms-settings:easeofaccess",
+        "about pc" | "关于本机" => "ms-settings:about",
+        "account settings" | "账户设置" => "ms-settings:yourinfo",
+        "multitasking settings" | "多任务设置" => "ms-settings:multitasking",
+        "clipboard settings" | "剪贴板设置" => "ms-settings:clipboard",
+        "remote desktop settings" | "远程桌面设置" => "ms-settings:remotedesktop",
+        "developer settings" | "开发者选项" | "开发人员设置" => "ms-settings:developers",
+        "night light settings" | "夜间模式设置" => "ms-settings:nightlight",
+        _ => return None,
+    })
+}
+
+/// Parse a local file search wire target (`"findfile <query>"`), returning the
+/// sanitized search query or `None` when not a file-search target.
+pub fn parse_file_search_target(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    let rest = trimmed
+        .get(..9)
+        .filter(|p| p.eq_ignore_ascii_case("findfile "))
+        .map(|_| trimmed[9..].trim())?;
+    let clean: String = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.is_empty()
+        || clean.chars().count() > 80
+        || clean.chars().any(char::is_control)
+        || clean.contains([':', ';', '&', '|', '`', '$', '>', '<', '"', '\''])
+        || clean
+            .split_whitespace()
+            .any(|tok| tok.starts_with('-') || tok.starts_with('/'))
+    {
+        return None;
+    }
+    Some(clean)
+}
+
+/// Percent-encode `s` strictly for a Windows `search-ms:` URI query value.
+fn percent_encode_uri_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(*b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+/// Build a safe, percent-encoded Windows Explorer `search-ms:` URI for `query`.
+pub fn explorer_search_uri(query: &str, scope: Option<&Path>) -> String {
+    let q = percent_encode_uri_value(query.trim());
+    let mut uri = format!("search-ms:displayname=Search%20Results&crumb=System.Generic.String%3A{q}");
+    if let Some(dir) = scope {
+        let loc = percent_encode_uri_value(&dir.to_string_lossy());
+        uri.push_str("&crumb=location:");
+        uri.push_str(&loc);
+    }
+    uri
+}
+
+/// Bounded local filename search under `roots` (no symlink traversal, bounded
+/// depth and entry count so large drives never stall).
+pub fn builtin_file_search(
+    query: &str,
+    roots: &[PathBuf],
+    max_depth: usize,
+    max_entries: usize,
+    max_results: usize,
+) -> Vec<PathBuf> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() || max_results == 0 || max_entries == 0 {
+        return Vec::new();
+    }
+    let mut visited = 0usize;
+    let mut results = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = roots.iter().rev().cloned().map(|r| (r, 0)).collect();
+    while let Some((dir, depth)) = stack.pop() {
+        if visited >= max_entries || results.len() >= max_results {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > max_entries {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if let Some(name) = path.file_name().and_then(|s| s.to_str())
+                && name.to_lowercase().contains(&needle)
+            {
+                results.push(path.clone());
+                if results.len() >= max_results {
+                    break;
+                }
+            }
+            if ft.is_dir() && depth < max_depth {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    results
+}
+
+/// Parse user-configured `%APPDATA%\Freefall\app_aliases.json`.
+///
+/// Accepts either `{"TargetApp": ["alias1", "alias2"]}` or `{"alias": "TargetApp"}`
+/// (or a mix), sanitizing keys and targets so aliases can never smuggle URI schemes,
+/// shell metacharacters, or path traversal.
+pub fn parse_app_aliases_json(raw: &str) -> Vec<(String, String)> {
+    const MAX_ALIASES: usize = 256;
+    fn clean_name(s: &str) -> Option<String> {
+        let t = s.trim();
+        if t.is_empty()
+            || t.len() > 128
+            || t.chars().any(char::is_control)
+            || t.contains(['/', '\\', ':', ';', '&', '|', '`', '$', '%', '^', '>', '<', '"', '\''])
+            || t.contains("..")
+        {
+            return None;
+        }
+        Some(t.to_string())
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(obj) = val.as_object() else {
+        return Vec::new();
+    };
+    let mut pairs = Vec::new();
+    for (key, value) in obj {
+        if let Some(target_str) = value.as_str() {
+            if let (Some(alias), Some(target)) = (clean_name(key), clean_name(target_str)) {
+                pairs.push((alias, target));
+            }
+        } else if let Some(arr) = value.as_array()
+            && let Some(target) = clean_name(key)
+        {
+            for item in arr {
+                if let Some(alias) = item.as_str().and_then(clean_name) {
+                    pairs.push((alias, target.clone()));
+                    if pairs.len() >= MAX_ALIASES {
+                        return pairs;
+                    }
+                }
+            }
+        }
+        if pairs.len() >= MAX_ALIASES {
+            break;
+        }
+    }
+    pairs
+}
+
+/// Look up `name` in parsed user `app_aliases` (case-insensitive).
+pub fn resolve_app_alias(name: &str, aliases: &[(String, String)]) -> Option<String> {
+    let needle = name.trim().to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    aliases
+        .iter()
+        .find(|(alias, _)| alias.to_lowercase() == needle)
+        .map(|(_, target)| target.clone())
 }
 
 /// True when `name` asks for the user's default web browser generically rather
@@ -365,6 +607,13 @@ pub fn builtin_windows_app(name: &str) -> Option<&'static str> {
         "explorer" | "file explorer" | "files" | "文件资源管理器" => "explorer.exe",
         "terminal" | "windows terminal" | "wt" => "wt.exe",
         "settings" | "system settings" | "设置" => "ms-settings:",
+        "task manager" | "任务管理器" => "taskmgr.exe",
+        "control panel" | "控制面板" => "control.exe",
+        "device manager" | "设备管理器" => "devmgmt.msc",
+        "disk management" | "磁盘管理" => "diskmgmt.msc",
+        "services" | "服务管理" | "系统服务" => "services.msc",
+        "system information" | "系统信息" => "msinfo32.exe",
+        "snipping tool" | "截图工具" => "snippingtool.exe",
         "edge" | "microsoft edge" | "msedge" => "msedge.exe",
         "word" | "microsoft word" | "winword" => "winword.exe",
         "excel" | "microsoft excel" => "excel.exe",
@@ -388,6 +637,9 @@ pub fn running_process_names(name: &str) -> &'static [&'static str] {
         "explorer" | "file explorer" | "files" | "文件资源管理器" => &["explorer.exe"],
         "terminal" | "windows terminal" | "wt" => &["WindowsTerminal.exe", "wt.exe"],
         "settings" | "system settings" | "设置" => &["SystemSettings.exe"],
+        "task manager" | "任务管理器" => &["Taskmgr.exe"],
+        "system information" | "系统信息" => &["msinfo32.exe"],
+        "snipping tool" | "截图工具" => &["SnippingTool.exe", "ScreenClippingHost.exe"],
         "edge" | "microsoft edge" | "msedge" => &["msedge.exe"],
         "word" | "microsoft word" | "winword" => &["winword.exe"],
         "excel" | "microsoft excel" => &["excel.exe"],
@@ -1278,6 +1530,19 @@ pub fn resolve(name: &str, home: &Path, is_dir: &dyn Fn(&Path) -> bool) -> Resul
     if let Some(url) = validate_link(trimmed).map_err(str::to_string)? {
         return Ok(OpenTarget::Link(url));
     }
+    if trimmed.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("findfile ")) {
+        return parse_file_search_target(trimmed)
+            .map(OpenTarget::FileSearch)
+            .ok_or_else(|| "bad_command: invalid file search query".into());
+    }
+    if let Some(uri) = builtin_windows_settings(trimmed) {
+        return Ok(OpenTarget::SystemUri(uri.to_string()));
+    }
+    if let Some(drive) = drive_folder(trimmed)
+        && is_dir(&drive)
+    {
+        return Ok(OpenTarget::Folder(drive));
+    }
     if let Some(dir) = known_folder(trimmed, home)
         && is_dir(&dir)
     {
@@ -1839,5 +2104,90 @@ mod tests {
             display_name_match_kind("WPS Office", "WPS"),
             Some(DisplayNameMatch::Prefix)
         );
+    }
+
+    #[test]
+    fn windows_settings_allowlist_drives_file_search_and_app_aliases() {
+        let home = Path::new(r"C:\Profile");
+        // Allowlisted settings pages resolve to SystemUri without weakening raw URI blocking.
+        assert_eq!(
+            resolve("Bluetooth settings", home, &|_| false),
+            Ok(OpenTarget::SystemUri("ms-settings:bluetooth".into()))
+        );
+        assert_eq!(
+            resolve("Wi-Fi settings", home, &|_| false),
+            Ok(OpenTarget::SystemUri("ms-settings:network-wifi".into()))
+        );
+        assert_eq!(
+            resolve("This PC", home, &|_| false),
+            Ok(OpenTarget::SystemUri("shell:MyComputerFolder".into()))
+        );
+        assert_eq!(
+            resolve("Recycle Bin", home, &|_| false),
+            Ok(OpenTarget::SystemUri("shell:RecycleBinFolder".into()))
+        );
+        // Arbitrary URI schemes remain strictly blocked.
+        assert_eq!(
+            resolve("ms-msdt:evil", home, &|_| false),
+            Err("open_scheme_refused".into())
+        );
+        assert_eq!(
+            resolve("file:///C:/Windows", home, &|_| false),
+            Err("open_scheme_refused".into())
+        );
+
+        // Drive letters and Chinese known folders.
+        assert_eq!(
+            resolve("D drive", home, &|p| p == Path::new(r"D:\")),
+            Ok(OpenTarget::Folder(PathBuf::from(r"D:\")))
+        );
+        assert_eq!(
+            resolve("桌面", home, &|p| p == home.join("Desktop")),
+            Ok(OpenTarget::Folder(home.join("Desktop")))
+        );
+        assert_eq!(builtin_windows_app("Task Manager"), Some("taskmgr.exe"));
+        assert_eq!(builtin_windows_app("任务管理器"), Some("taskmgr.exe"));
+
+        // Local file search sanitization & percent-encoded Explorer search URI.
+        assert_eq!(
+            resolve("findfile 季度报告 2026", home, &|_| false),
+            Ok(OpenTarget::FileSearch("季度报告 2026".into()))
+        );
+        assert_eq!(
+            resolve("findfile Q4-report.pdf", home, &|_| false),
+            Ok(OpenTarget::FileSearch("Q4-report.pdf".into()))
+        );
+        assert!(resolve("findfile foo;whoami", home, &|_| false).is_err());
+        assert!(resolve("findfile foo|bar", home, &|_| false).is_err());
+        assert!(resolve("findfile -exit", home, &|_| false).is_err());
+        assert!(resolve("findfile /s", home, &|_| false).is_err());
+        assert!(resolve("findfile report -config evil.ini", home, &|_| false).is_err());
+        let uri = explorer_search_uri("Q4 report & notes", Some(home));
+        assert!(uri.starts_with("search-ms:"));
+        assert!(uri.contains("Q4%20report%20%26%20notes"));
+        assert!(!uri.contains(' '));
+
+        // Bounded built-in file search on a temp tree.
+        let tmp = std::env::temp_dir().join(format!("freefall-findfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("sub")).unwrap();
+        std::fs::write(tmp.join("sub").join("Budget_Q4.xlsx"), b"x").unwrap();
+        let hits = builtin_file_search("budget_q4", std::slice::from_ref(&tmp), 3, 200, 5);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].ends_with("Budget_Q4.xlsx"));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // User app_aliases.json parsing: supports both target->[aliases] and alias->target, blocks traversal/schemes.
+        let raw = r#"{
+            "WPS Office": ["wps文档", "金山文档"],
+            "威信": "WeChat",
+            "evil": "ms-msdt:id",
+            "bad": "..\\cmd.exe"
+        }"#;
+        let aliases = parse_app_aliases_json(raw);
+        assert_eq!(resolve_app_alias("wps文档", &aliases).as_deref(), Some("WPS Office"));
+        assert_eq!(resolve_app_alias("威信", &aliases).as_deref(), Some("WeChat"));
+        assert_eq!(resolve_app_alias("evil", &aliases), None);
+        assert_eq!(resolve_app_alias("bad", &aliases), None);
     }
 }

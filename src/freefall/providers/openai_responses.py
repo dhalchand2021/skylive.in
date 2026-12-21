@@ -46,92 +46,137 @@ class OpenAIResponses:
     supports_images = True
     supports_audio_in = False
 
-    def __init__(self, model="gpt-6-luna", *, api_key=None, base_url="https://api.openai.com/v1"):
+    def __init__(
+        self,
+        model="gpt-6-luna",
+        *,
+        api_key=None,
+        base_url="https://api.openai.com/v1",
+        reasoning_effort: str = "",
+    ):
         self.model = model
         self.name = f"openai:{model}"
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
+        self.reasoning_effort = (reasoning_effort or "").strip()
+        self._drop_reasoning = False
 
-    async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
-        self.timing = StreamTiming()
-        body = {
-            "model": self.model,
-            "input": inputs(messages, images),
-            "stream": True,
-            "store": False,
-            "max_output_tokens": max_tokens,
-        }
-        if tools:
-            body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
+    @staticmethod
+    def _is_reasoning_rejection(status: int, reason: str) -> bool:
+        if status not in (400, 422):
+            return False
+        low = reason.lower()
+        return any(
+            tok in low
+            for tok in (
+                "reasoning",
+                "unknown parameter",
+                "unknown field",
+                "unrecognized",
+                "unsupported",
+                "not supported",
+            )
+        )
+
+    async def stream(
+        self,
+        messages: list[Message],
+        *,
+        images=(),
+        tools=(),
+        max_tokens=800,
+        reasoning_effort: str | None = None,
+    ):
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
-        try:
-            async with client(self.base_url).stream(
-                "POST",
-                f"{self.base_url}/responses",
-                headers={"Authorization": f"Bearer {key}"},
-                json=body,
-                timeout=60,
-            ) as response:
-                self.timing.mark_headers()
-                host = httpx.URL(self.base_url).host
-                if not response.is_success:
-                    # The body says why (invalid_api_key, model_not_found,
-                    # rate_limit_exceeded); keys are scrubbed from it.
-                    reason = _safe_error_text(await response.aread(), limit=200)
-                    raise ProviderError(
-                        f"HTTP {response.status_code} from {host}" + (f": {reason}" if reason else ""),
-                        status=response.status_code,
-                        retry_after=_parse_retry_after(response.headers.get("retry-after")),
-                    )
-                saw_event = False
-                lines = response.aiter_lines()
-                async for line in lines:
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        self.timing.mark_done()
-                        return
-                    try:
-                        event = json.loads(data)
-                    except json.JSONDecodeError:
-                        raise ProviderError(f"{host} sent a reply that is not valid JSON") from None
-                    if not isinstance(event, dict) or not isinstance(event.get("type"), str):
-                        raise ProviderError("OpenAI Responses: malformed SSE event")
-                    saw_event = True
-                    kind = event["type"]
-                    if kind == "response.output_text.delta":
-                        delta = event.get("delta")
-                        if not isinstance(delta, str):
-                            raise ProviderError("OpenAI Responses: malformed text delta event")
-                        self.timing.mark_token()
-                        yield delta
-                    elif kind == "response.completed":
-                        resp = event.get("response")
-                        if not isinstance(resp, dict):
-                            raise ProviderError("OpenAI Responses: malformed completed event")
-                        self.timing.mark_done()
-                        usage = resp.get("usage")
-                        if isinstance(usage, dict):
-                            self.timing.input_tokens = usage.get("input_tokens")
-                            self.timing.output_tokens = usage.get("output_tokens")
-                        await _read_end(lines)
-                        return
-                    elif kind in (
-                        "error",
-                        "response.failed",
-                        "response.incomplete",
-                        "response.refusal.done",
-                    ):
-                        raise ProviderError(f"OpenAI Responses: {kind}" + _event_reason(event))
-                if not saw_event:
-                    kind = response.headers.get("content-type", "").split(";")[0] or "no content type"
-                    raise ProviderError(f"{host} sent no stream events (reply type {kind})")
-                raise ProviderError("Responses stream ended prematurely")
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"OpenAI Responses: {type(exc).__name__}") from exc
+        effort = (reasoning_effort if reasoning_effort is not None else self.reasoning_effort).strip()
+        for attempt in range(2):
+            self.timing = StreamTiming()
+            body = {
+                "model": self.model,
+                "input": inputs(messages, images),
+                "stream": True,
+                "store": False,
+                "max_output_tokens": max_tokens,
+            }
+            if tools:
+                body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
+            if effort and not self._drop_reasoning:
+                body["reasoning"] = {"effort": effort}
+            try:
+                async with client(self.base_url).stream(
+                    "POST",
+                    f"{self.base_url}/responses",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json=body,
+                    timeout=60,
+                ) as response:
+                    self.timing.mark_headers()
+                    host = httpx.URL(self.base_url).host
+                    if not response.is_success:
+                        # The body says why (invalid_api_key, model_not_found,
+                        # rate_limit_exceeded); keys are scrubbed from it.
+                        reason = _safe_error_text(await response.aread(), limit=200)
+                        if (
+                            attempt == 0
+                            and "reasoning" in body
+                            and self._is_reasoning_rejection(response.status_code, reason)
+                        ):
+                            self._drop_reasoning = True
+                            continue
+                        raise ProviderError(
+                            f"HTTP {response.status_code} from {host}" + (f": {reason}" if reason else ""),
+                            status=response.status_code,
+                            retry_after=_parse_retry_after(response.headers.get("retry-after")),
+                        )
+                    saw_event = False
+                    lines = response.aiter_lines()
+                    async for line in lines:
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            self.timing.mark_done()
+                            return
+                        try:
+                            event = json.loads(data)
+                        except json.JSONDecodeError:
+                            raise ProviderError(f"{host} sent a reply that is not valid JSON") from None
+                        if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                            raise ProviderError("OpenAI Responses: malformed SSE event")
+                        saw_event = True
+                        kind = event["type"]
+                        if kind == "response.output_text.delta":
+                            delta = event.get("delta")
+                            if not isinstance(delta, str):
+                                raise ProviderError("OpenAI Responses: malformed text delta event")
+                            self.timing.mark_token()
+                            yield delta
+                        elif kind == "response.completed":
+                            resp = event.get("response")
+                            if not isinstance(resp, dict):
+                                raise ProviderError("OpenAI Responses: malformed completed event")
+                            self.timing.mark_done()
+                            usage = resp.get("usage")
+                            if isinstance(usage, dict):
+                                self.timing.input_tokens = usage.get("input_tokens")
+                                self.timing.output_tokens = usage.get("output_tokens")
+                            await _read_end(lines)
+                            return
+                        elif kind in (
+                            "error",
+                            "response.failed",
+                            "response.incomplete",
+                            "response.refusal.done",
+                        ):
+                            raise ProviderError(f"OpenAI Responses: {kind}" + _event_reason(event))
+                    if not saw_event:
+                        kind = response.headers.get("content-type", "").split(";")[0] or "no content type"
+                        raise ProviderError(f"{host} sent no stream events (reply type {kind})")
+                    raise ProviderError("Responses stream ended prematurely")
+            except httpx.HTTPError as exc:
+                raise ProviderError(f"OpenAI Responses: {type(exc).__name__}") from exc
 
 
 def _event_reason(event: dict) -> str:
@@ -159,4 +204,5 @@ def create(model, config):
         model,
         api_key=config.api_key("openai"),
         base_url=config.base_url("openai") or "https://api.openai.com/v1",
+        reasoning_effort=getattr(config, "reasoning_effort", ""),
     )

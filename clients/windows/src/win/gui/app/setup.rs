@@ -109,7 +109,9 @@ fn field_id(n: usize) -> FieldId {
         6 => FieldId::VoiceSttModel,
         7 => FieldId::VoiceSttKey,
         8 => FieldId::CustomModelUrl,
-        _ => FieldId::CustomModelAlias,
+        9 => FieldId::CustomModelAlias,
+        10 => FieldId::VocabSpoken,
+        _ => FieldId::VocabTarget,
     }
 }
 
@@ -125,6 +127,8 @@ fn field_index(id: FieldId) -> usize {
         FieldId::VoiceSttKey => 7,
         FieldId::CustomModelUrl => 8,
         FieldId::CustomModelAlias => 9,
+        FieldId::VocabSpoken => 10,
+        FieldId::VocabTarget => 11,
     }
 }
 
@@ -364,6 +368,16 @@ impl App {
                 keys.push(("__custom_http".into(), "1".into()));
             }
         }
+        let effort = self.settings.reasoning_effort.env_value();
+        if !effort.is_empty() {
+            keys.push(("__reasoning_effort".into(), effort.into()));
+        }
+        if self.settings.adaptive_reasoning {
+            keys.push(("__adaptive_reasoning".into(), "1".into()));
+        }
+        if !self.settings.ocr_assist {
+            keys.push(("__ocr_assist".into(), "0".into()));
+        }
         brain::fingerprint(&brain::spec(&self.settings.provider, &self.settings.model), &keys)
     }
 
@@ -462,6 +476,17 @@ impl App {
         if allow_cleartext_env {
             cmd.env("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "1");
         }
+        let effort = self.settings.reasoning_effort.env_value();
+        if effort.is_empty() {
+            cmd.env_remove("FREEFALL_REASONING_EFFORT");
+        } else {
+            cmd.env("FREEFALL_REASONING_EFFORT", effort);
+        }
+        cmd.env(
+            "FREEFALL_ADAPTIVE_REASONING",
+            if self.settings.adaptive_reasoning { "1" } else { "0" },
+        );
+        cmd.env("FREEFALL_OCR_ASSIST", if self.settings.ocr_assist { "1" } else { "0" });
         if let Some(dir) = python.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
             // A checkout's root, so a relative config path works as from a terminal.
             if !bundled {
@@ -1675,6 +1700,32 @@ impl App {
                 self.pages[i].settings.note_draft = text;
                 self.layout_page(i);
             }
+            FieldId::VocabSpoken => {
+                if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::VocabSpoken) {
+                    f.pushed = text.clone();
+                }
+                let was_ready = !self.pages[i].settings.vocab_spoken.trim().is_empty()
+                    && !self.pages[i].settings.vocab_target.trim().is_empty();
+                self.pages[i].settings.vocab_spoken = text;
+                let now_ready = !self.pages[i].settings.vocab_spoken.trim().is_empty()
+                    && !self.pages[i].settings.vocab_target.trim().is_empty();
+                if was_ready != now_ready || self.vocab_error.take().is_some() {
+                    self.layout_page(i);
+                }
+            }
+            FieldId::VocabTarget => {
+                if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::VocabTarget) {
+                    f.pushed = text.clone();
+                }
+                let was_ready = !self.pages[i].settings.vocab_spoken.trim().is_empty()
+                    && !self.pages[i].settings.vocab_target.trim().is_empty();
+                self.pages[i].settings.vocab_target = text;
+                let now_ready = !self.pages[i].settings.vocab_spoken.trim().is_empty()
+                    && !self.pages[i].settings.vocab_target.trim().is_empty();
+                if was_ready != now_ready || self.vocab_error.take().is_some() {
+                    self.layout_page(i);
+                }
+            }
             FieldId::HistorySearch => {
                 if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::HistorySearch) {
                     f.pushed = text.clone();
@@ -1787,7 +1838,13 @@ impl App {
                 _ => self.save_settings_key(i),
             },
             FieldId::AppNote if enter => self.add_app_note(i),
-            FieldId::Key | FieldId::AppNote | FieldId::HistorySearch | FieldId::VoiceSttKey => {}
+            FieldId::VocabSpoken | FieldId::VocabTarget if enter => self.add_vocab_entry(i),
+            FieldId::Key
+            | FieldId::AppNote
+            | FieldId::HistorySearch
+            | FieldId::VoiceSttKey
+            | FieldId::VocabSpoken
+            | FieldId::VocabTarget => {}
         }
         self.relayout_pages();
         self.relayout();
@@ -2021,6 +2078,21 @@ impl App {
                 self.brain_settings_changed();
                 return;
             }
+            Setting::EchoCancel => {
+                self.settings.echo_cancel = !self.settings.echo_cancel;
+            }
+            Setting::OcrAssist => {
+                self.settings.ocr_assist = !self.settings.ocr_assist;
+                self.store.save_settings(&self.settings);
+                self.brain_settings_changed();
+                return;
+            }
+            Setting::AdaptiveReasoning => {
+                self.settings.adaptive_reasoning = !self.settings.adaptive_reasoning;
+                self.store.save_settings(&self.settings);
+                self.brain_settings_changed();
+                return;
+            }
             Setting::VoiceSttAllowHttp => {
                 self.settings.voice_stt_allow_http = !self.settings.voice_stt_allow_http;
                 if self.settings.voice_stt_allow_http {
@@ -2082,7 +2154,7 @@ fn field_max_chars(id: FieldId) -> usize {
     match id {
         FieldId::VoiceSttUrl | FieldId::CustomModelUrl | FieldId::BrainUrl => brain::MAX_URL_CHARS,
         FieldId::Key | FieldId::VoiceSttKey => 512,
-        FieldId::CustomModelAlias => 80,
+        FieldId::CustomModelAlias | FieldId::VocabSpoken | FieldId::VocabTarget => 80,
         FieldId::Model | FieldId::VoiceSttModel | FieldId::AppNote | FieldId::HistorySearch => 200,
     }
 }

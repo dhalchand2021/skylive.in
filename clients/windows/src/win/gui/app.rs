@@ -9,9 +9,9 @@ mod setup;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::process::Child;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use freefall_client_core::protocol::Mode;
@@ -67,6 +67,7 @@ use crate::ui::popover;
 use crate::ui::speech_models::SpeechInstall;
 use crate::ui::store::{CaptureMode, Settings, Store};
 use crate::ui::theme::{BuddyState, Palette, Rgba, ThemeMode};
+use crate::ui::vocab::{self, MicTestState};
 use crate::ui::worker::{self, WorkerCmd};
 use crate::ui::{history, settings};
 use crate::win;
@@ -214,12 +215,20 @@ struct App {
     draw_paused: Arc<AtomicBool>,
     smooth_pointer_flag: Arc<AtomicBool>,
     cursor_speed_bits: Arc<AtomicU64>,
+    file_search_mode: Arc<AtomicU8>,
+    barge_in_flag: Arc<AtomicBool>,
     draw_board: DrawBoard,
     draw_overlay: Option<DrawOverlay>,
     voice_player: VoicePlayer,
     speaker: Speaker,
     mic: Option<MicCapture>,
     mic_level_bits: Arc<AtomicU32>,
+    mic_test: MicTestState,
+    mic_test_pcm: Option<Arc<Mutex<Vec<u8>>>>,
+    mic_test_started: Option<Instant>,
+    mic_test_gen: u64,
+    vocab_entries: Vec<(String, String)>,
+    vocab_error: Option<String>,
     wants_live: bool,
     talk_held: bool,
     talk_vk: u16,
@@ -417,6 +426,9 @@ unsafe fn setup() -> Result<(), String> {
         draw_board.paused = !settings.drawing_on;
         let smooth_pointer_flag = Arc::new(AtomicBool::new(settings.smooth_pointer));
         let cursor_speed_bits = Arc::new(AtomicU64::new(settings.cursor_speed.factor().to_bits()));
+        let file_search_mode = Arc::new(AtomicU8::new(settings.file_search.as_u8()));
+        let barge_in_flag = Arc::new(AtomicBool::new(false));
+        let vocab_entries = vocab::load_entries(&vocab::brain_data_dir());
 
         let app = App {
             pages: Vec::new(),
@@ -477,6 +489,8 @@ unsafe fn setup() -> Result<(), String> {
             worker_mode: None,
             smooth_pointer_flag,
             cursor_speed_bits,
+            file_search_mode,
+            barge_in_flag,
             draw_paused,
             draw_board,
             draw_overlay,
@@ -484,6 +498,12 @@ unsafe fn setup() -> Result<(), String> {
             speaker,
             mic: None,
             mic_level_bits: Arc::new(AtomicU32::new(0)),
+            mic_test: MicTestState::Idle,
+            mic_test_pcm: None,
+            mic_test_started: None,
+            mic_test_gen: 0,
+            vocab_entries,
+            vocab_error: None,
             wants_live: false,
             talk_held: false,
             talk_vk: 0,
@@ -1580,6 +1600,9 @@ impl App {
             app_notes_error: self.app_notes_error.as_deref(),
             update_status: self.update_status.as_deref(),
             shortcut_note: self.hotkey_note.as_deref(),
+            mic_test: &self.mic_test,
+            vocab_entries: &self.vocab_entries,
+            vocab_error: self.vocab_error.as_deref(),
             key_saved: &key_saved,
         };
         let pg = &self.pages[i];
@@ -1790,6 +1813,9 @@ impl App {
 
     /// Forget a page whose window is going away.
     fn close_page(&mut self, i: usize) {
+        if self.pages[i].kind == PageKind::Settings && self.pages[i].settings.tab == 1 {
+            self.stop_mic_test_if_recording();
+        }
         let voice_changed = self.pages[i].kind == PageKind::Settings
             && self.pages[i].settings.tab == 1
             && self.flush_voice_stt_fields(i);
@@ -1927,6 +1953,7 @@ impl App {
 
     fn stop_everything(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.stop_mic_test_if_recording();
         self.stop_speech();
         self.mic = None;
         self.talk_held = false;
@@ -1946,6 +1973,7 @@ impl App {
 
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.stop_mic_test_if_recording();
         self.reset_session();
         self.mic = None;
         self.speaker.shutdown();
@@ -2001,6 +2029,7 @@ fn prepare_full(
     pointer_rule: freefall_client_core::safety::PointerRule,
     smooth_pointer: Arc<AtomicBool>,
     cursor_speed_bits: Arc<AtomicU64>,
+    file_search: Arc<AtomicU8>,
     stop: Arc<AtomicBool>,
 ) -> Result<
     (
@@ -2048,6 +2077,7 @@ fn prepare_full(
     let controls = win::input::DriveControls {
         smooth_pointer,
         cursor_speed_bits,
+        file_search,
         interrupt_on_input,
         stop: Some(stop.clone()),
     };

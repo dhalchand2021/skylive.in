@@ -29,7 +29,11 @@ use crate::ui::brain::{self, LOCAL_SPEECH_MODELS};
 use crate::ui::draw::{FieldId, Hit};
 use crate::ui::model::SessionEvent;
 use crate::ui::speech_models::CLOUD_VOICES;
-use crate::ui::store::{CaptureMode, CursorSpeed, PointerTolerance, ShortcutSpec, VoiceEngine, VoiceSttProvider};
+use crate::ui::store::{
+    CaptureMode, CursorSpeed, FileSearchEngine, PointerTolerance, ReasoningEffort, ShortcutSpec, VoiceEngine,
+    VoiceSttProvider,
+};
+use crate::ui::vocab::{self, MicTestState};
 use crate::ui::worker::{self, WorkerCmd};
 use crate::win::gui::audio::{self, MicCapture};
 use crate::win::gui::speech::{self, SpeakConfig};
@@ -63,6 +67,10 @@ pub(super) enum BgMsg {
     QwenSetupEnded {
         ok: bool,
         error: Option<String>,
+    },
+    MicTestDone {
+        epoch: u64,
+        state: MicTestState,
     },
     AppNotes(Result<app_notes::Answer, String>),
     UpdateChecked {
@@ -236,6 +244,7 @@ impl App {
         let pointer_rule = self.settings.pointer_tolerance.to_rule();
         let smooth_pointer_flag = self.smooth_pointer_flag.clone();
         let cursor_speed_bits = self.cursor_speed_bits.clone();
+        let file_search_mode = self.file_search_mode.clone();
         let initial_memory = self
             .settings
             .memory_enabled
@@ -293,6 +302,7 @@ impl App {
                     pointer_rule,
                     smooth_pointer_flag,
                     cursor_speed_bits,
+                    file_search_mode,
                     stop,
                 ) {
                     Ok((mut cfg, backends, monitor)) => {
@@ -413,9 +423,25 @@ impl App {
         }
     }
 
+    fn make_barge_in_callback(&self) -> Box<dyn FnMut() + Send> {
+        let flag = self.barge_in_flag.clone();
+        let hwnd = self.popover.0 as isize;
+        Box::new(move || {
+            if !flag.swap(true, Ordering::AcqRel) {
+                // SAFETY: wakes UI thread on our own window to halt TTS playback cleanly.
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+                }
+            }
+        })
+    }
+
     pub(super) fn start_listening(&mut self, hold_key: bool) {
         if self.model.listening || self.model.live {
             return;
+        }
+        if self.mic_test.is_recording() {
+            self.stop_mic_test_if_recording();
         }
         if !self.model.consent {
             self.model.notice = Some("Read what is sent and to whom, then press I understand.".into());
@@ -428,8 +454,12 @@ impl App {
         let Some(tx) = self.worker_tx.clone() else { return };
         let level_ref = self.mic_level_bits.clone();
         let pref = self.settings.microphone.as_deref().unwrap_or("");
-        match MicCapture::start(
+        let barge_cb = self.make_barge_in_callback();
+        match MicCapture::start_with_aec(
             pref,
+            self.settings.echo_cancel,
+            None,
+            Some(barge_cb),
             Box::new(move |pcm, lv| {
                 level_ref.store(lv.to_bits(), Ordering::Relaxed);
                 let _ = tx.send(WorkerCmd::AudioChunk(pcm));
@@ -484,13 +514,20 @@ impl App {
                 return;
             }
             self.wants_live = true;
+            if self.mic_test.is_recording() {
+                self.stop_mic_test_if_recording();
+            }
             self.stop_speech();
             self.ensure_session(None);
             let Some(tx) = self.worker_tx.clone() else { return };
             let level_ref = self.mic_level_bits.clone();
             let pref = self.settings.microphone.as_deref().unwrap_or("");
-            match MicCapture::start(
+            let barge_cb = self.make_barge_in_callback();
+            match MicCapture::start_with_aec(
                 pref,
+                self.settings.echo_cancel,
+                None,
+                Some(barge_cb),
                 Box::new(move |pcm, lv| {
                     level_ref.store(lv.to_bits(), Ordering::Relaxed);
                     let _ = tx.send(WorkerCmd::AudioChunk(pcm));
@@ -531,8 +568,19 @@ impl App {
     }
 
     pub(super) fn tick_voice(&mut self) {
+        if self.barge_in_flag.swap(false, Ordering::AcqRel) {
+            self.stop_speech();
+            self.voice_player.flush();
+        }
         let bits = self.mic_level_bits.load(Ordering::Relaxed);
         self.model.mic_level = f32::from_bits(bits);
+        if self.mic_test.is_recording()
+            && self
+                .mic_test_started
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(6))
+        {
+            self.finish_mic_test();
+        }
         // Release hold-to-talk when the user lets go of the talk key.
         if self.talk_held && self.talk_vk != 0 {
             // SAFETY: plain read of key state.
@@ -540,6 +588,249 @@ impl App {
             if !still_down {
                 self.stop_listening();
             }
+        }
+    }
+
+    // ---- Microphone test ("试音", transcribe-only, zero actions) & Custom vocabulary ----
+
+    pub(super) fn stop_mic_test_if_recording(&mut self) {
+        if self.mic_test.is_recording() {
+            self.mic_test_gen = self.mic_test_gen.wrapping_add(1);
+            self.mic = None;
+            self.mic_test_pcm = None;
+            self.mic_test_started = None;
+            self.mic_test = MicTestState::Idle;
+        }
+    }
+
+    pub(super) fn toggle_mic_test(&mut self) {
+        if self.mic_test.is_recording() {
+            self.finish_mic_test();
+            return;
+        }
+        if matches!(self.mic_test, MicTestState::Transcribing) || self.model.listening || self.model.live {
+            return;
+        }
+        self.stop_speech();
+        let buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::with_capacity(24_000 * 2 * 6)));
+        let buf_cb = buf.clone();
+        let pref = self.settings.microphone.as_deref().unwrap_or("");
+        match MicCapture::start_with_aec(
+            pref,
+            self.settings.echo_cancel,
+            None,
+            None,
+            Box::new(move |pcm, _lv| {
+                if let Ok(mut g) = buf_cb.lock() {
+                    const MAX_BYTES: usize = 24_000 * 2 * 6;
+                    let room = MAX_BYTES.saturating_sub(g.len());
+                    if room > 0 {
+                        g.extend_from_slice(&pcm[..pcm.len().min(room)]);
+                    }
+                }
+            }),
+        ) {
+            Ok(cap) => {
+                self.mic = Some(cap);
+                self.mic_test_pcm = Some(buf);
+                self.mic_test_started = Some(std::time::Instant::now());
+                self.mic_test = MicTestState::Recording;
+            }
+            Err(e) => {
+                self.mic_test = MicTestState::Failed(e);
+            }
+        }
+        self.relayout_pages();
+    }
+
+    pub(super) fn finish_mic_test(&mut self) {
+        if !self.mic_test.is_recording() {
+            return;
+        }
+        self.mic = None;
+        self.mic_test_started = None;
+        let pcm = self
+            .mic_test_pcm
+            .take()
+            .and_then(|arc| arc.lock().ok().map(|g| g.clone()))
+            .unwrap_or_default();
+        if pcm.len() < 480 {
+            self.mic_test = MicTestState::Ignored {
+                reason: "empty".into(),
+                ms: 0,
+            };
+            self.relayout_pages();
+            return;
+        }
+        let Some((py, flags)) = self.brain_python() else {
+            self.mic_test = MicTestState::Failed("Freefall brain runtime not found.".into());
+            self.relayout_pages();
+            return;
+        };
+        self.mic_test_gen = self.mic_test_gen.wrapping_add(1);
+        let epoch = self.mic_test_gen;
+        self.mic_test = MicTestState::Transcribing;
+        self.relayout_pages();
+
+        let has_voice_key = self.key_saved(brain::VOICE_STT_KEY_ACCOUNT);
+        let (stt_spec, stt_url) = self.settings.effective_stt(has_voice_key);
+        let voice_stays_local = self.settings.voice_stays_local();
+        let has_custom_cloud_stt = self.settings.has_custom_cloud_stt(has_voice_key);
+        let allow_http = self.settings.voice_stt_allow_http;
+        let voice_lang = self.settings.voice_language.clone();
+        // Least-privilege credentials: local speech passes ZERO cloud API keys;
+        // cloud speech passes only the single STT-relevant key account.
+        let stt_key_account: Option<&'static str> = if voice_stays_local {
+            None
+        } else if has_voice_key {
+            Some(brain::VOICE_STT_KEY_ACCOUNT)
+        } else {
+            match self.settings.voice_stt_provider {
+                VoiceSttProvider::Qwen => Some("DASHSCOPE_API_KEY"),
+                VoiceSttProvider::Doubao => Some("ARK_API_KEY"),
+                VoiceSttProvider::Groq => Some("GROQ_API_KEY"),
+                VoiceSttProvider::Gemini => Some("GEMINI_API_KEY"),
+                VoiceSttProvider::Deepseek => Some("DEEPSEEK_API_KEY"),
+                VoiceSttProvider::Default | VoiceSttProvider::OpenaiCompatible => Some("OPENAI_API_KEY"),
+            }
+        };
+        let env_keys: Vec<(String, String)> = stt_key_account
+            .into_iter()
+            .filter_map(|acc| keys::read(acc).filter(|v| !v.is_empty()).map(|v| (acc.to_string(), v)))
+            .collect();
+        let data_dir = system::data_dir();
+        let tx = self.bg_tx.clone();
+        let hwnd = self.popover.0 as isize;
+
+        std::thread::spawn(move || {
+            let _ = std::fs::create_dir_all(&data_dir);
+            let wav_path = data_dir.join(format!("mictest-{}-{epoch}.wav", std::process::id()));
+            let raw_state = match vocab::encode_wav_pcm16_mono(&pcm, audio::SAMPLE_RATE)
+                .and_then(|wav| std::fs::write(&wav_path, wav).map_err(|e| format!("write wav: {e}")))
+            {
+                Err(e) => {
+                    let _ = std::fs::remove_file(&wav_path);
+                    MicTestState::Failed(e)
+                }
+                Ok(()) => {
+                    let mut cmd = Command::new(&py);
+                    cmd.args(&flags)
+                        .args(["-m", "freefall.cli", "speech-model", "transcribe", "--from"])
+                        .arg(&wav_path)
+                        .creation_flags(CREATE_NO_WINDOW);
+                    if let Some(ref s) = stt_spec {
+                        cmd.args(["--stt", s]);
+                    }
+                    // Scrub inherited planner/owner credentials before injecting only the scoped STT key.
+                    for acc in brain::key_accounts() {
+                        cmd.env_remove(acc);
+                    }
+                    cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT);
+                    cmd.env_remove(freefall_client_core::owner::OWNER_TOKEN_ENV);
+                    cmd.env_remove("FREEFALL_APP_KEYS");
+                    for (k, v) in &env_keys {
+                        cmd.env(k, v);
+                    }
+                    if !voice_lang.is_empty() {
+                        cmd.env("FREEFALL_STT_LANGUAGE", &voice_lang);
+                    }
+                    if voice_stays_local {
+                        cmd.env_remove("FREEFALL_STT_BASE_URL");
+                        cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT);
+                    } else if has_custom_cloud_stt {
+                        if let Some(ref u) = stt_url {
+                            cmd.env("FREEFALL_STT_BASE_URL", u);
+                            if allow_http && brain::is_remote_cleartext_url(u) {
+                                cmd.env("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "1");
+                            }
+                        } else {
+                            cmd.env_remove("FREEFALL_STT_BASE_URL");
+                        }
+                        if !has_voice_key {
+                            cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT);
+                        }
+                    }
+                    let res = cmd.output();
+                    let _ = std::fs::remove_file(&wav_path);
+                    match res {
+                        Ok(o) => {
+                            MicTestState::parse_cli_output(&String::from_utf8_lossy(&o.stdout), o.status.success())
+                        }
+                        Err(e) => MicTestState::Failed(format!("Could not run microphone test: {e}")),
+                    }
+                }
+            };
+            let mut secret_vals: Vec<String> = env_keys.into_iter().map(|(_, v)| v).collect();
+            let state = match raw_state {
+                MicTestState::Failed(msg) => MicTestState::Failed(brain::redact(&msg, &secret_vals)),
+                other => other,
+            };
+            for v in &mut secret_vals {
+                // SAFETY: volatile zeroing of our own secret string buffer before drop.
+                unsafe {
+                    for b in v.as_bytes_mut() {
+                        std::ptr::write_volatile(b, 0);
+                    }
+                }
+                v.clear();
+            }
+            let _ = tx.send(BgMsg::MicTestDone { epoch, state });
+            // SAFETY: wakes UI thread on our own window.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    pub(super) fn refresh_vocab(&mut self) {
+        self.vocab_entries = vocab::load_entries(&vocab::brain_data_dir());
+        self.vocab_error = None;
+    }
+
+    pub(super) fn add_vocab_entry(&mut self, i: usize) {
+        let spoken = self
+            .field_text(i, FieldId::VocabSpoken)
+            .unwrap_or_else(|| self.pages[i].settings.vocab_spoken.clone());
+        let target = self
+            .field_text(i, FieldId::VocabTarget)
+            .unwrap_or_else(|| self.pages[i].settings.vocab_target.clone());
+        match vocab::add_entry(&vocab::brain_data_dir(), &spoken, &target) {
+            Ok(entries) => {
+                self.vocab_entries = entries;
+                self.vocab_error = None;
+                self.pages[i].settings.vocab_spoken.clear();
+                self.pages[i].settings.vocab_target.clear();
+                self.clear_field(i, FieldId::VocabSpoken);
+                self.clear_field(i, FieldId::VocabTarget);
+            }
+            Err(e) => {
+                self.vocab_error = Some(e);
+            }
+        }
+    }
+
+    pub(super) fn remove_vocab_entry(&mut self, idx: usize) {
+        match vocab::remove_entry(&vocab::brain_data_dir(), idx) {
+            Ok(entries) => {
+                self.vocab_entries = entries;
+                self.vocab_error = None;
+            }
+            Err(e) => {
+                self.vocab_error = Some(e);
+            }
+        }
+    }
+
+    pub(super) fn use_mic_test_in_vocab(&mut self, i: usize) {
+        if let Some(heard) = self.mic_test.last_heard().map(str::to_string)
+            && let Some(pg) = self.pages.get_mut(i)
+        {
+            pg.settings.vocab_spoken = heard;
+            // Scroll down so the Custom vocabulary fields mount inside the viewport before focusing Target.
+            pg.settings.scroll = pg.max_scroll;
+            self.vocab_error = None;
+            self.layout_page(i);
+            self.focus_field(i, FieldId::VocabTarget);
         }
     }
 
@@ -1073,6 +1364,11 @@ impl App {
                         self.brain_settings_changed();
                     }
                 }
+                BgMsg::MicTestDone { epoch, state } => {
+                    if epoch == self.mic_test_gen {
+                        self.mic_test = state;
+                    }
+                }
                 BgMsg::AppNotes(Ok(ans)) => {
                     self.app_notes = ans;
                     self.app_notes_error = None;
@@ -1146,6 +1442,38 @@ impl App {
                 self.model.confirm_countdown_s = next as f64;
                 self.store.save_settings(&self.settings);
             }
+            Hit::PickFileSearch => {
+                let names: Vec<&str> = FileSearchEngine::ALL.iter().map(|e| e.title()).collect();
+                let cur = FileSearchEngine::ALL
+                    .iter()
+                    .position(|e| *e == self.settings.file_search);
+                if let Some(sel) = self.popup(i, hit, &names, cur)
+                    && let Some(&engine) = FileSearchEngine::ALL.get(sel)
+                    && self.settings.file_search != engine
+                {
+                    self.settings.file_search = engine;
+                    self.file_search_mode.store(engine.as_u8(), Ordering::Relaxed);
+                    self.store.save_settings(&self.settings);
+                }
+            }
+            Hit::PickReasoningEffort => {
+                let names: Vec<&str> = ReasoningEffort::ALL.iter().map(|e| e.title()).collect();
+                let cur = ReasoningEffort::ALL
+                    .iter()
+                    .position(|e| *e == self.settings.reasoning_effort);
+                if let Some(sel) = self.popup(i, hit, &names, cur)
+                    && let Some(&effort) = ReasoningEffort::ALL.get(sel)
+                    && self.settings.reasoning_effort != effort
+                {
+                    self.settings.reasoning_effort = effort;
+                    self.store.save_settings(&self.settings);
+                    self.brain_settings_changed();
+                }
+            }
+            Hit::MicTestToggle => self.toggle_mic_test(),
+            Hit::MicTestUseVocab => self.use_mic_test_in_vocab(i),
+            Hit::AddVocab => self.add_vocab_entry(i),
+            Hit::RemoveVocab(idx) => self.remove_vocab_entry(idx),
             Hit::PickMicrophone => {
                 let mics = audio::list_microphones();
                 let mut items: Vec<&str> = vec!["System default"];
@@ -1157,14 +1485,29 @@ impl App {
                 if let Some(sel) = self.popup(i, hit, &items, cur) {
                     self.settings.microphone = if sel == 0 { None } else { mics.get(sel - 1).cloned() };
                     self.store.save_settings(&self.settings);
+                    if self
+                        .settings
+                        .microphone
+                        .as_deref()
+                        .is_some_and(crate::ui::aec::is_loopback_mic_name)
+                    {
+                        self.model.notice = Some(
+                            "This input is a loopback device (Stereo Mix); choose a physical microphone to avoid echo."
+                                .into(),
+                        );
+                    }
                     if self.model.live
                         && let Some(tx) = self.worker_tx.clone()
                     {
                         self.mic = None;
                         let level_ref = self.mic_level_bits.clone();
                         let pref = self.settings.microphone.as_deref().unwrap_or("");
-                        match MicCapture::start(
+                        let barge_cb = self.make_barge_in_callback();
+                        match MicCapture::start_with_aec(
                             pref,
+                            self.settings.echo_cancel,
+                            None,
+                            Some(barge_cb),
                             Box::new(move |pcm, lv| {
                                 level_ref.store(lv.to_bits(), Ordering::Relaxed);
                                 let _ = tx.send(WorkerCmd::AudioChunk(pcm));
@@ -1367,6 +1710,7 @@ impl App {
             Hit::CheckUpdates => self.check_updates(true),
             Hit::Tab(t) => {
                 if self.pages[i].settings.tab == 1 && t != 1 {
+                    self.stop_mic_test_if_recording();
                     let changed = self.flush_voice_stt_fields(i);
                     self.pages[i].settings.voice_key_draft.clear();
                     if changed {
@@ -1386,6 +1730,7 @@ impl App {
                 self.pages[i].settings.recording_shortcut = None;
                 if t == 1 {
                     self.refresh_speech_models();
+                    self.refresh_vocab();
                 } else if t == 2 {
                     if let Some(acc) = brain::provider(&self.settings.provider).key_account
                         && let Some(idx) = brain::key_accounts().iter().position(|a| *a == acc)
@@ -1408,6 +1753,7 @@ impl App {
     pub(super) fn on_page_opened(&mut self, kind: PageKind) {
         if kind == PageKind::Settings {
             self.refresh_speech_models();
+            self.refresh_vocab();
             self.refresh_app_notes();
         }
     }

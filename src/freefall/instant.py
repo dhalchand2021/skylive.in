@@ -75,16 +75,261 @@ _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s
 _ZH_COMMANDS = {
     "向下滚动": "scroll down",
     "向上滚动": "scroll up",
+    "往下滚": "scroll down",
+    "往上滚": "scroll up",
+    "往下划一点": "scroll down a little",
+    "往下滚一点": "scroll down a little",
+    "向下滚一点": "scroll down a little",
+    "往上划一点": "scroll up a little",
+    "往上滚一点": "scroll up a little",
+    "向上滚一点": "scroll up a little",
     "向下翻页": "page down",
     "向上翻页": "page up",
+    "往下翻页": "page down",
+    "往上翻页": "page up",
+    "往下翻一页": "page down",
+    "往上翻一页": "page up",
+    "再滚一次": "again",
+    "继续滚动": "again",
+    "继续滚": "again",
+    "再滚一点": "a little more",
     "下一个标签页": "next tab",
     "上一个标签页": "previous tab",
+    "关闭标签页": "close tab",
+    "关掉标签页": "close tab",
+    "聚焦地址栏": "focus address bar",
+    "定位地址栏": "focus address bar",
     "放大": "zoom in",
     "缩小": "zoom out",
     "在本页查找": "find",
+    "页面内查找": "find",
     "刷新页面": "reload",
+    "刷新": "reload",
+    "重新加载": "reload",
+    "后退": "go back",
+    "返回上一页": "go back",
+    "前进一页": "go forward",
     "新建标签页": "new tab",
     "撤销": "undo",
+    "复制": "copy",
+    "拷贝": "copy",
+    "粘贴": "paste",
+    "全选": "select all",
+    "保存": "save",
+    "切换窗口": "switch window",
+    "点击": "click",
+    "点一下": "click",
+    "双击": "double click",
+    "右键": "right click",
+    "右键点击": "right click",
+    "调大音量": "volume up",
+    "增大音量": "volume up",
+    "音量加大": "volume up",
+    "音量加": "volume up",
+    "声音大一点": "volume up",
+    "大声一点": "volume up",
+    "调小音量": "volume down",
+    "减小音量": "volume down",
+    "降低音量": "volume down",
+    "音量减小": "volume down",
+    "音量减": "volume down",
+    "声音小一点": "volume down",
+    "小声一点": "volume down",
+    "静音": "mute",
+    "取消静音": "mute",
+    "关闭声音": "mute",
+    "关掉声音": "mute",
+}
+_ZH_POLITE_LEAD = re.compile(r"^(?:请(?:帮我)?|帮我|麻烦(?:帮我)?|给我)")
+_ZH_TASKY = re.compile(
+    r"(?:然后|并且|并|再|接着|去|把|给|里|中|搜索|查找|找一下|输入|打字|写入|填写|发送|发给|点击|点开|"
+    r"看看|播放|登录|购买|下单|下载|安装|卸载|删除|修改|编辑|[，,；;？?！!：:])"
+)
+_ZH_OPEN = re.compile(r"^(?:打开|启动)\s*(.+)$")
+_ZH_DRIVE = re.compile(r"^(?:打开|进入)?\s*([a-zA-Z])\s*盘$")
+_EN_DRIVE = re.compile(r"^open\s+(?:(?:the\s+)?([a-zA-Z])\s+drive|drive\s+([a-zA-Z])|([a-zA-Z]):\\?)$", re.I)
+_ZH_FIND_FILE = re.compile(
+    r"^(?:用\s*everything\s*搜索|everything\s*搜索|搜索文件|查找文件|找文件|本地搜索(?:文件)?)\s*[:：]?\s*(.+)$",
+    re.I,
+)
+_EN_FIND_FILE = re.compile(
+    r"^(?:(?:find|search)\s+files?(?:\s+(?:named|for))?|search\s+everything\s+for|everything\s+search)\s+(.+)$",
+    re.I,
+)
+_FILE_SEARCH_UNSAFE = re.compile(r"[:;|&`$><\r\n\x00-\x1f]")
+
+# Canonical Windows / cross-platform target aliases (all colon-free so wire URI
+# scheme validation in open_links.py stays strictly intact).
+_OPEN_ALIASES: dict[str, str] = {
+    # Known folders & shell views
+    "桌面": "Desktop",
+    "下载": "Downloads",
+    "下载文件夹": "Downloads",
+    "文档": "Documents",
+    "我的文档": "Documents",
+    "图片": "Pictures",
+    "音乐": "Music",
+    "视频": "Videos",
+    "主目录": "Home",
+    "用户目录": "Home",
+    "此电脑": "This PC",
+    "我的电脑": "This PC",
+    "计算机": "This PC",
+    "this pc": "This PC",
+    "my computer": "This PC",
+    "回收站": "Recycle Bin",
+    "recycle bin": "Recycle Bin",
+    # Popular websites (HTTPS only)
+    "b站": "https://www.bilibili.com",
+    "哔哩哔哩": "https://www.bilibili.com",
+    "bilibili": "https://www.bilibili.com",
+    "百度": "https://www.baidu.com",
+    "baidu": "https://www.baidu.com",
+    "必应": "https://www.bing.com",
+    "bing": "https://www.bing.com",
+    "谷歌": "https://www.google.com",
+    "google": "https://www.google.com",
+    "github": "https://github.com",
+    "youtube": "https://www.youtube.com",
+    "油管": "https://www.youtube.com",
+    "知乎": "https://www.zhihu.com",
+    "zhihu": "https://www.zhihu.com",
+    "微博": "https://weibo.com",
+    "weibo": "https://weibo.com",
+    "抖音": "https://www.douyin.com",
+    "douyin": "https://www.douyin.com",
+    "淘宝": "https://www.taobao.com",
+    "taobao": "https://www.taobao.com",
+    "京东": "https://www.jd.com",
+    "jd": "https://www.jd.com",
+    "小红书": "https://www.xiaohongshu.com",
+    "xiaohongshu": "https://www.xiaohongshu.com",
+    # 40+ Windows Settings pages & safe system utilities (allowlisted in open_target.rs)
+    "蓝牙设置": "Bluetooth settings",
+    "蓝牙": "Bluetooth settings",
+    "bluetooth settings": "Bluetooth settings",
+    "wifi设置": "Wi-Fi settings",
+    "wi-fi设置": "Wi-Fi settings",
+    "无线网络设置": "Wi-Fi settings",
+    "wifi settings": "Wi-Fi settings",
+    "wi-fi settings": "Wi-Fi settings",
+    "网络设置": "Network settings",
+    "网络和internet": "Network settings",
+    "network settings": "Network settings",
+    "声音设置": "Sound settings",
+    "音频设置": "Sound settings",
+    "sound settings": "Sound settings",
+    "audio settings": "Sound settings",
+    "显示设置": "Display settings",
+    "屏幕设置": "Display settings",
+    "display settings": "Display settings",
+    "通知设置": "Notifications settings",
+    "notifications settings": "Notifications settings",
+    "电源设置": "Power settings",
+    "电池设置": "Power settings",
+    "电源和电池": "Power settings",
+    "power settings": "Power settings",
+    "battery settings": "Power settings",
+    "存储设置": "Storage settings",
+    "磁盘空间": "Storage settings",
+    "storage settings": "Storage settings",
+    "系统更新": "Windows Update",
+    "windows更新": "Windows Update",
+    "windows update": "Windows Update",
+    "应用管理": "Apps settings",
+    "已安装应用": "Apps settings",
+    "apps settings": "Apps settings",
+    "installed apps": "Apps settings",
+    "默认应用": "Default apps",
+    "default apps": "Default apps",
+    "启动项": "Startup apps",
+    "开机启动": "Startup apps",
+    "startup apps": "Startup apps",
+    "个性化设置": "Personalization settings",
+    "主题设置": "Personalization settings",
+    "personalization settings": "Personalization settings",
+    "壁纸设置": "Background settings",
+    "背景设置": "Background settings",
+    "background settings": "Background settings",
+    "颜色设置": "Colors settings",
+    "深色模式设置": "Colors settings",
+    "colors settings": "Colors settings",
+    "任务栏设置": "Taskbar settings",
+    "taskbar settings": "Taskbar settings",
+    "锁屏设置": "Lock screen settings",
+    "lock screen settings": "Lock screen settings",
+    "日期和时间": "Date and time",
+    "时间设置": "Date and time",
+    "date and time": "Date and time",
+    "语言设置": "Language settings",
+    "区域和语言": "Language settings",
+    "language settings": "Language settings",
+    "输入法设置": "Typing settings",
+    "键盘设置": "Typing settings",
+    "typing settings": "Typing settings",
+    "鼠标设置": "Mouse settings",
+    "mouse settings": "Mouse settings",
+    "触摸板设置": "Touchpad settings",
+    "touchpad settings": "Touchpad settings",
+    "打印机设置": "Printers settings",
+    "打印机和扫描仪": "Printers settings",
+    "printers settings": "Printers settings",
+    "隐私设置": "Privacy settings",
+    "privacy settings": "Privacy settings",
+    "麦克风隐私": "Microphone privacy",
+    "麦克风权限": "Microphone privacy",
+    "microphone privacy": "Microphone privacy",
+    "摄像头隐私": "Camera privacy",
+    "相机权限": "Camera privacy",
+    "camera privacy": "Camera privacy",
+    "定位设置": "Location privacy",
+    "位置隐私": "Location privacy",
+    "location privacy": "Location privacy",
+    "windows安全中心": "Windows Security",
+    "安全中心": "Windows Security",
+    "windows security": "Windows Security",
+    "代理设置": "Proxy settings",
+    "proxy settings": "Proxy settings",
+    "vpn设置": "VPN settings",
+    "vpn settings": "VPN settings",
+    "热点设置": "Mobile hotspot",
+    "移动热点": "Mobile hotspot",
+    "mobile hotspot": "Mobile hotspot",
+    "飞行模式设置": "Airplane mode",
+    "飞行模式": "Airplane mode",
+    "airplane mode": "Airplane mode",
+    "辅助功能": "Accessibility settings",
+    "无障碍设置": "Accessibility settings",
+    "accessibility settings": "Accessibility settings",
+    "关于本机": "About PC",
+    "about pc": "About PC",
+    "账户设置": "Account settings",
+    "account settings": "Account settings",
+    "多任务设置": "Multitasking settings",
+    "multitasking settings": "Multitasking settings",
+    "剪贴板设置": "Clipboard settings",
+    "clipboard settings": "Clipboard settings",
+    "远程桌面设置": "Remote desktop settings",
+    "remote desktop settings": "Remote desktop settings",
+    "开发者选项": "Developer settings",
+    "开发人员设置": "Developer settings",
+    "developer settings": "Developer settings",
+    "夜间模式设置": "Night light settings",
+    "night light settings": "Night light settings",
+    "任务管理器": "Task Manager",
+    "task manager": "Task Manager",
+    "控制面板": "Control Panel",
+    "control panel": "Control Panel",
+    "设备管理器": "Device Manager",
+    "device manager": "Device Manager",
+    "磁盘管理": "Disk Management",
+    "disk management": "Disk Management",
+    "服务管理": "Services",
+    "系统服务": "Services",
+    "系统信息": "System Information",
+    "system information": "System Information",
+    "截图工具": "Snipping Tool",
+    "snipping tool": "Snipping Tool",
 }
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
@@ -104,7 +349,17 @@ _SHORTCUT_PHRASES = {
         r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?"
     ),
     "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
+    "close_tab": r"close\s+(?:this\s+|the\s+)?tab",
+    "address_bar": r"(?:focus|select)\s+(?:the\s+)?address\s+bar",
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    "copy": r"copy(?:\s+(?:that|it|this))?",
+    "paste": r"paste(?:\s+(?:that|it|this))?",
+    "select_all": r"select\s+all",
+    "save": r"save(?:\s+(?:this|the\s+file))?",
+    "switch_window": r"switch\s+(?:window|windows|app|apps)",
+    "volume_up": r"(?:turn\s+up\s+(?:the\s+)?volume|turn\s+(?:the\s+)?volume\s+up|volume\s+up|louder)",
+    "volume_down": r"(?:turn\s+down\s+(?:the\s+)?volume|turn\s+(?:the\s+)?volume\s+down|volume\s+down|quieter)",
+    "mute": r"(?:mute(?:\s+(?:volume|audio|sound))?|unmute)",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
@@ -112,7 +367,7 @@ _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SH
 # in Mail, cmd+f finds in the source, not on a page. They run locally only
 # when the app input goes to is a known browser; anywhere else (or when the
 # brain does not know the app) the phrase goes to the model. Undo is global.
-BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab"})
+BROWSER_ONLY = frozenset({"find", "back", "forward", "reload", "new_tab", "close_tab", "address_bar"})
 # Browser app names as the clients report them (macOS localizedName, the
 # Windows and Linux target's name), lowercased, without ".exe".
 _BROWSER_NAMES = frozenset(
@@ -177,8 +432,50 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
         return ("cmd", "[") if mac else ("alt", "left")
     if name == "forward":
         return ("cmd", "]") if mac else ("alt", "right")
-    key = {"find": "f", "reload": "r", "new_tab": "t", "undo": "z"}[name]
+    if name == "switch_window":
+        return ("cmd", "tab") if mac else ("alt", "tab")
+    if name == "volume_up":
+        return ("volumeup",)
+    if name == "volume_down":
+        return ("volumedown",)
+    if name == "mute":
+        return ("mute",)
+    key = {
+        "find": "f",
+        "reload": "r",
+        "new_tab": "t",
+        "close_tab": "w",
+        "address_bar": "l",
+        "undo": "z",
+        "copy": "c",
+        "paste": "v",
+        "select_all": "a",
+        "save": "s",
+    }[name]
     return ("cmd" if mac else "control", key)
+
+
+def _clean_file_search_query(raw: str) -> str | None:
+    q = raw.strip().strip("。！!？?")
+    quoted = _quoted(q)
+    if quoted is not None:
+        q = quoted
+    q = " ".join(q.split())
+    if (
+        not q
+        or len(q) > 60
+        or _FILE_SEARCH_UNSAFE.search(q)
+        or not q.isprintable()
+        or any(tok.startswith(("-", "/")) for tok in q.split())
+        or any(w in q for w in ("然后", "并且", "并打开", "再打开", "并发送", "并删除"))
+    ):
+        return None
+    return q
+
+
+def _match_open_alias(name: str) -> str | None:
+    key = " ".join(name.strip().split()).lower()
+    return _OPEN_ALIASES.get(key)
 
 
 _REPEAT = re.compile(
@@ -271,8 +568,39 @@ def match(
             if link := instant_link(quoted or rest):
                 return Intent("open", text=link)
     s = request.replace("’", "'").rstrip(" .!").strip()
-    s = _ZH_COMMANDS.get(s.removesuffix("。"), s)
+    zh_clean = _ZH_POLITE_LEAD.sub("", s.rstrip("。！!").strip()).strip()
+    if zh_clean in _ZH_COMMANDS:
+        s = _ZH_COMMANDS[zh_clean]
+    else:
+        s = _ZH_COMMANDS.get(s.removesuffix("。"), s)
     if not s:
+        return None
+    # Deterministic local file search (routed through SafetyGate as `open "findfile <query>"`).
+    if m_find := (_ZH_FIND_FILE.match(zh_clean) or _EN_FIND_FILE.match(s)):
+        if query := _clean_file_search_query(m_find.group(1)):
+            return Intent("open", text=f"findfile {query}")
+        return None
+    # Drive letters: "打开D盘", "open D drive", "open drive D", "open D:" -> colon-free "D drive".
+    if m_drive := (_ZH_DRIVE.match(zh_clean) or _EN_DRIVE.match(s)):
+        letter = next(g for g in m_drive.groups() if g).upper()
+        return Intent("open", text=f"{letter} drive")
+    # Chinese single-target `打开 <target>` / `启动 <target>` (strict multi-clause guard).
+    if m_zh_open := _ZH_OPEN.match(zh_clean):
+        raw_target = m_zh_open.group(1).strip().removesuffix("一下").removesuffix("软件").removesuffix("应用").strip()
+        if raw_target:
+            if alias := _match_open_alias(raw_target):
+                return Intent("open", text=alias)
+            if not _ZH_TASKY.search(raw_target):
+                if link := instant_link(raw_target):
+                    return Intent("open", text=link)
+                if (
+                    len(raw_target) <= MAX_OPEN_CHARS
+                    and len(raw_target.split()) <= 3
+                    and _OPEN_NAME.match(raw_target)
+                    and raw_target not in {"它", "这个", "那个", "页面", "网页", "窗口", "标签页", "新标签页"}
+                    and not raw_target.startswith(("这", "那", "我的", "当前", "上面", "下面"))
+                ):
+                    return Intent("open", text=raw_target)
         return None
     low = s.lower()
     # Split the verb on any whitespace run, not just a literal space: pasted
@@ -312,6 +640,8 @@ def match(
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
+        if alias := _match_open_alias(name):
+            return Intent("open", text=alias)
         if (
             not name
             or len(name) > MAX_OPEN_CHARS
