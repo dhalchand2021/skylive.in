@@ -78,7 +78,8 @@ async def list_models(base_url: str = "https://openrouter.ai/api/v1") -> list[di
     """Public model list (no key needed)."""
     from ._http import client
 
-    resp = await client(base_url).get(f"{base_url}/models")
+    base = base_url.rstrip("/")
+    resp = await client(base).get(f"{base}/models")
     resp.raise_for_status()
     return resp.json().get("data", [])
 
