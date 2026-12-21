@@ -248,6 +248,7 @@ pub enum Hit {
     UseCloudSpeech,
     CancelSpeechDownload,
     RemoveSpeechModel(usize),
+    SetupQwenAsrRuntime,
     /// Settings > Shortcuts
     RecordShortcut(u8),
     ClearShortcut(u8),

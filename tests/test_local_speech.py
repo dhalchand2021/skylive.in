@@ -673,3 +673,50 @@ def test_round1_to_round4_hardening(files, monkeypatch, tmp_path):
     monkeypatch.setattr(local_speech.Qwen3ASRModelRunner, "LOAD_TIMEOUT_S", 0.2)
     with pytest.raises(local_speech.LocalSpeechError, match="timed out"):
         local_speech.Qwen3ASRModelRunner("qwen3-asr:0.6b")
+
+
+def test_qwen_asr_venv_readiness_status_and_setup_script(files, monkeypatch, tmp_path, capsys):
+    # Partial venv without ready marker or torch+qwen_asr must NOT report ready.
+    monkeypatch.delenv("FREEFALL_QWEN_ASR_PYTHON", raising=False)
+    monkeypatch.setattr(local_speech.importlib.util, "find_spec", lambda _: None)
+    venv_root = tmp_path / "qwen-asr-venv"
+    venv_py = venv_root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_bytes(b"")
+    site_pkgs = venv_root / ("Lib/site-packages" if os.name == "nt" else "lib/python3.12/site-packages")
+    site_pkgs.mkdir(parents=True)
+    assert local_speech.find_qwen_asr_python() is None
+
+    # Installing torch alone is still incomplete.
+    (site_pkgs / "torch").mkdir()
+    assert local_speech.find_qwen_asr_python() is None
+
+    # Installing both torch and qwen_asr marks the isolated venv ready.
+    (site_pkgs / "qwen_asr").mkdir()
+    assert local_speech.find_qwen_asr_python() == str(venv_py)
+
+    # Ready marker alone also works when site-packages exists (e.g. editable install).
+    (site_pkgs / "qwen_asr").rmdir()
+    assert local_speech.find_qwen_asr_python() is None
+    (venv_root / local_speech.QWEN_ASR_READY_MARKER).write_text("torch=2.6.0 cuda=False\n", encoding="ascii")
+    assert local_speech.find_qwen_asr_python() == str(venv_py)
+
+    # `speech-model status` reports `qwen-asr-runtime ready|missing`.
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+    assert main(["speech-model", "status"]) == 0
+    assert "qwen-asr-runtime ready\n" in capsys.readouterr().out
+
+    (venv_root / local_speech.QWEN_ASR_READY_MARKER).unlink()
+    assert main(["speech-model", "status"]) == 0
+    assert "qwen-asr-runtime missing\n" in capsys.readouterr().out
+
+    # Setup script exists, is pure ASCII (PowerShell 5.1 safe), and uses HTTPS official->CN mirrors only.
+    script = Path(__file__).parents[1] / "scripts" / "setup-qwen-asr.ps1"
+    raw = script.read_text(encoding="ascii")
+    assert "https://download.pytorch.org/whl/" in raw
+    assert "https://mirrors.aliyun.com/pytorch-wheels/" in raw
+    assert "https://pypi.org/simple" in raw
+    assert "https://pypi.tuna.tsinghua.edu.cn/simple" in raw
+    assert "http://" not in raw
+    assert local_speech.QWEN_ASR_READY_MARKER in raw

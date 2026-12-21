@@ -82,8 +82,9 @@ _QWEN_ASR_LANGUAGE = {
 }
 NO_QWEN_ASR_RUNTIME = (
     "Qwen3-ASR requires an optional Python environment with torch and qwen-asr. "
-    "Point FREEFALL_QWEN_ASR_PYTHON to that python executable or place the environment at ~/.freefall/qwen-asr-venv."
+    "Click Auto setup in Settings > Voice, run scripts/setup-qwen-asr.ps1, or set FREEFALL_QWEN_ASR_PYTHON."
 )
+QWEN_ASR_READY_MARKER = ".freefall-qwen-asr-ready"
 
 
 if sys.platform == "win32":
@@ -467,6 +468,24 @@ def model_dir(spec: str) -> Path:
     return models_root() / MODELS[canonical_spec(spec)].folder
 
 
+def _venv_has_qwen_asr(python_exe: Path) -> bool:
+    """Fast filesystem check that an isolated qwen-asr-venv completed setup."""
+    venv_root = python_exe.parent.parent
+    site_dirs = [venv_root / "Lib" / "site-packages"]
+    lib_dir = venv_root / "lib"
+    if lib_dir.is_dir():
+        site_dirs.extend(p / "site-packages" for p in lib_dir.glob("python*") if (p / "site-packages").is_dir())
+    existing_sites = [sp for sp in site_dirs if sp.is_dir()]
+    if (venv_root / QWEN_ASR_READY_MARKER).is_file() and existing_sites:
+        return True
+    for sp in existing_sites:
+        has_torch = (sp / "torch").is_dir()
+        has_qwen = (sp / "qwen_asr").is_dir() or (sp / "qwen_asr.py").is_file()
+        if has_torch and has_qwen:
+            return True
+    return False
+
+
 def find_qwen_asr_python() -> str | None:
     """Return a Python executable capable of running qwen_asr_worker, or None."""
     env_py = os.environ.get("FREEFALL_QWEN_ASR_PYTHON", "").strip()
@@ -481,7 +500,7 @@ def find_qwen_asr_python() -> str | None:
         Path.home() / ".freefall" / "qwen-asr-venv" / venv_bin,
     ]
     for cand in candidates:
-        if cand.is_file():
+        if cand.is_file() and _venv_has_qwen_asr(cand):
             return str(cand)
     try:
         if importlib.util.find_spec("qwen_asr") is not None and importlib.util.find_spec("torch") is not None:

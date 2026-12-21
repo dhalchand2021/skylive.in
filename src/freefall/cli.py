@@ -1850,6 +1850,11 @@ def cmd_speech_model(args):
             else:
                 ready = runtime and local_speech.installed(model_spec)
             print(model_spec, "ready" if ready else "missing", flush=True)
+        print(
+            "qwen-asr-runtime",
+            "ready" if local_speech.qwen_asr_runtime_available() else "missing",
+            flush=True,
+        )
         return 0
     # Cancel in the app is a SIGTERM (or SIGBREAK on Windows): exit through the
     # cleanup, which deletes the partial file.

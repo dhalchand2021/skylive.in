@@ -36,6 +36,7 @@ use crate::win::gui::speech::{self, SpeakConfig};
 use crate::win::gui::{keys, system};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
 /// Messages delivered from background helper threads to the UI thread.
 pub(super) enum BgMsg {
@@ -58,6 +59,10 @@ pub(super) enum BgMsg {
         id: String,
         error: Option<String>,
         restart_brain: bool,
+    },
+    QwenSetupEnded {
+        ok: bool,
+        error: Option<String>,
     },
     AppNotes(Result<app_notes::Answer, String>),
     UpdateChecked {
@@ -609,7 +614,10 @@ impl App {
         self.speech_install.begin_refresh();
         self.speech_status_gen = self.speech_status_gen.wrapping_add(1);
         let epoch = self.speech_status_gen;
-        let Some((py, flags)) = self.brain_python() else { return };
+        let Some((py, flags)) = self.brain_python() else {
+            self.speech_install.feed_status("unavailable");
+            return;
+        };
         let tx = self.bg_tx.clone();
         let hwnd = self.popover.0 as isize;
         std::thread::spawn(move || {
@@ -811,6 +819,61 @@ impl App {
         });
     }
 
+    pub(super) fn setup_qwen_asr_runtime(&mut self) {
+        if !self.speech_install.begin_qwen_setup() {
+            return;
+        }
+        let script = std::env::current_exe()
+            .ok()
+            .and_then(|e| system::qwen_asr_setup_script(&e));
+        let Some(script) = script else {
+            self.speech_install
+                .finish_qwen_setup(false, Some("Could not prepare the Qwen3-ASR setup script.".into()));
+            return;
+        };
+        let base_python = self.brain_python().map(|(py, _)| py);
+        let tx = self.bg_tx.clone();
+        let hwnd = self.popover.0 as isize;
+        std::thread::spawn(move || {
+            let ps_exe = std::env::var_os("SystemRoot")
+                .map(|r| {
+                    std::path::PathBuf::from(r)
+                        .join("System32")
+                        .join("WindowsPowerShell")
+                        .join("v1.0")
+                        .join("powershell.exe")
+                })
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| std::path::PathBuf::from("powershell.exe"));
+            let mut cmd = Command::new(&ps_exe);
+            cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&script)
+                .creation_flags(CREATE_NEW_CONSOLE);
+            if let Some(ref py) = base_python {
+                cmd.arg("-BasePython").arg(py);
+            }
+            // Never pass Freefall API keys or owner tokens into the external package installer window.
+            for account in brain::key_accounts() {
+                cmd.env_remove(account);
+            }
+            cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT)
+                .env_remove(freefall_client_core::owner::OWNER_TOKEN_ENV)
+                .env_remove("FREEFALL_APP_KEYS")
+                .env_remove("HF_TOKEN")
+                .env_remove("HUGGING_FACE_HUB_TOKEN");
+            let (ok, error) = match cmd.status() {
+                Ok(st) if st.success() => (true, None),
+                Ok(_) => (false, Some("Qwen3-ASR runtime setup did not finish.".into())),
+                Err(_) => (false, Some("Could not launch PowerShell for Qwen3-ASR setup.".into())),
+            };
+            let _ = tx.send(BgMsg::QwenSetupEnded { ok, error });
+            // SAFETY: wakes UI thread on our own window.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
     pub(super) fn refresh_app_notes(&mut self) {
         self.run_notes_cli(app_notes::list_args());
     }
@@ -999,6 +1062,14 @@ impl App {
                         if self.settings.start_brain {
                             self.check_brain();
                         }
+                    }
+                }
+                BgMsg::QwenSetupEnded { ok, error } => {
+                    self.speech_install.finish_qwen_setup(ok, error);
+                    self.refresh_speech_models();
+                    if ok && self.settings.speech_model.starts_with("qwen3-asr:") && self.brain.is_some() {
+                        self.brain_fingerprint = None;
+                        self.brain_settings_changed();
                     }
                 }
                 BgMsg::AppNotes(Ok(ans)) => {
@@ -1227,6 +1298,7 @@ impl App {
             }
             Hit::CancelSpeechDownload => self.cancel_speech_download(),
             Hit::RemoveSpeechModel(idx) => self.remove_speech_model(idx),
+            Hit::SetupQwenAsrRuntime => self.setup_qwen_asr_runtime(),
             Hit::CheckChatGpt => self.check_chatgpt_plan(),
             Hit::RecordShortcut(slot) => {
                 self.pages[i].settings.recording_shortcut = Some(slot);

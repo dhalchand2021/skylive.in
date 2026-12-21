@@ -869,6 +869,47 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     };
                     f.row(sm.name, Some(&note), trailing);
                 }
+                let (qwen_note, qwen_trailing) = if facts.speech.qwen_setup_running {
+                    (
+                        "Installing PyTorch and qwen-asr in a PowerShell window (official first, China mirror fallback).",
+                        Trailing::Controls(vec![Ctl::Status {
+                            text: "Setting up\u{2026}",
+                            dot: p.hold,
+                        }]),
+                    )
+                } else if facts.speech.qwen_runtime_ready == Some(true) {
+                    (
+                        "Isolated environment in ~/.freefall/qwen-asr-venv (PyTorch + qwen-asr).",
+                        Trailing::Controls(vec![Ctl::Status {
+                            text: "Ready",
+                            dot: p.landed,
+                        }]),
+                    )
+                } else if facts.speech.unavailable {
+                    (
+                        "On-device speech needs Python 3.12 or 3.13",
+                        Trailing::Text("Unavailable"),
+                    )
+                } else if facts.speech.qwen_runtime_ready == Some(false) {
+                    (
+                        facts
+                            .speech
+                            .qwen_setup_error
+                            .as_deref()
+                            .unwrap_or("Auto-detects NVIDIA GPU or CPU (official PyPI first, China mirror fallback)."),
+                        Trailing::Controls(vec![Ctl::Button {
+                            text: "Auto setup",
+                            hit: Hit::SetupQwenAsrRuntime,
+                            enabled: true,
+                        }]),
+                    )
+                } else {
+                    (
+                        "Optional isolated runtime for Qwen3-ASR models (PyTorch + qwen-asr).",
+                        Trailing::Text("Checking\u{2026}"),
+                    )
+                };
+                f.row("Qwen3-ASR runtime", Some(qwen_note), qwen_trailing);
             });
             f.y -= 8.0;
             f.note("Downloads try Hugging Face first and fall back to a China mirror automatically, with SHA-256 verification.");
@@ -1747,6 +1788,21 @@ mod tests {
         assert!(!s3.hits.iter().any(|(_, h)| *h == Hit::DownloadSpeechModel(win_idx)));
         assert!(!s3.hits.iter().any(|(_, h)| *h == Hit::RemoveSpeechModel(win_idx)));
         assert!(s3.texts().iter().any(|t| t.contains("China mirror")));
+
+        // Qwen3-ASR runtime row exposes Auto setup when missing and Ready once installed.
+        speech.feed_status("qwen-asr-runtime missing");
+        let mut f3 = facts();
+        f3.speech = &speech;
+        let s4 = layout(&Settings::default(), &m, &f3, &v_win, &Palette::light(), &Estimate);
+        assert!(s4.hits.iter().any(|(_, h)| *h == Hit::SetupQwenAsrRuntime));
+        assert!(s4.texts().contains(&"Auto setup"));
+
+        speech.feed_status("qwen-asr-runtime ready");
+        let mut f4 = facts();
+        f4.speech = &speech;
+        let s5 = layout(&Settings::default(), &m, &f4, &v_win, &Palette::light(), &Estimate);
+        assert!(!s5.hits.iter().any(|(_, h)| *h == Hit::SetupQwenAsrRuntime));
+        assert!(s5.texts().contains(&"Ready"));
     }
 
     #[test]

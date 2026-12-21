@@ -1442,6 +1442,37 @@ const ZH: &[(&str, &str)] = &[
         "Downloads try Hugging Face first and fall back to a China mirror automatically, with SHA-256 verification.",
         "下载时优先走 Hugging Face 官方源，失败自动切换国内镜像源兜底，并严格校验 SHA-256。",
     ),
+    ("Qwen3-ASR runtime", "Qwen3-ASR 运行环境"),
+    ("Auto setup", "一键配置"),
+    ("Setting up\u{2026}", "配置中\u{2026}"),
+    (
+        "Installing PyTorch and qwen-asr in a PowerShell window (official first, China mirror fallback).",
+        "正在 PowerShell 窗口中自动安装 PyTorch 与 qwen-asr（官方源优先，国内镜像兜底）。",
+    ),
+    (
+        "Isolated environment in ~/.freefall/qwen-asr-venv (PyTorch + qwen-asr).",
+        "独立隔离环境已就绪：~/.freefall/qwen-asr-venv（PyTorch + qwen-asr）。",
+    ),
+    (
+        "Auto-detects NVIDIA GPU or CPU (official PyPI first, China mirror fallback).",
+        "自动识别 NVIDIA 显卡或 CPU 并创建独立环境（官方源优先，国内镜像兜底）。",
+    ),
+    (
+        "Optional isolated runtime for Qwen3-ASR models (PyTorch + qwen-asr).",
+        "Qwen3-ASR 可选独立运行环境（PyTorch + qwen-asr）。",
+    ),
+    (
+        "Qwen3-ASR runtime setup did not finish.",
+        "Qwen3-ASR 运行环境配置未完成，请重试。",
+    ),
+    (
+        "Could not prepare the Qwen3-ASR setup script.",
+        "无法准备 Qwen3-ASR 自动配置脚本。",
+    ),
+    (
+        "Could not launch PowerShell for Qwen3-ASR setup.",
+        "无法启动 PowerShell 执行 Qwen3-ASR 自动配置。",
+    ),
     ("Download failed", "下载失败"),
     ("Not available on this PC", "此电脑暂不支持"),
     ("The download stopped. Try again.", "下载已中断，请重试。"),
@@ -1847,5 +1878,8 @@ mod tests {
             z("Downloads try Hugging Face first and fall back to a China mirror automatically, with SHA-256 verification.")
                 .contains("国内镜像源兜底")
         );
+        assert_eq!(z("Qwen3-ASR runtime"), "Qwen3-ASR 运行环境");
+        assert_eq!(z("Auto setup"), "一键配置");
+        assert_eq!(z("Setting up\u{2026}"), "配置中\u{2026}");
     }
 }

@@ -80,6 +80,12 @@ pub struct SpeechInstall {
     pub needs_runtime: bool,
     /// True when `speech-model status` reported `unavailable` (unsupported Python version).
     pub unavailable: bool,
+    /// Whether the isolated Qwen3-ASR runtime (`torch` + `qwen-asr`) is ready (`None` = checking).
+    pub qwen_runtime_ready: Option<bool>,
+    /// True while the user-triggered Qwen3-ASR PowerShell setup window is running.
+    pub qwen_setup_running: bool,
+    /// Error note from the last Qwen3-ASR setup attempt, if it failed.
+    pub qwen_setup_error: Option<String>,
 }
 
 impl SpeechInstall {
@@ -90,6 +96,26 @@ impl SpeechInstall {
     pub fn begin_refresh(&mut self) {
         self.needs_runtime = false;
         self.unavailable = false;
+        self.qwen_runtime_ready = None;
+    }
+
+    pub fn begin_qwen_setup(&mut self) -> bool {
+        if self.qwen_setup_running || self.qwen_runtime_ready == Some(true) {
+            return false;
+        }
+        self.qwen_setup_running = true;
+        self.qwen_setup_error = None;
+        true
+    }
+
+    pub fn finish_qwen_setup(&mut self, ok: bool, error: Option<String>) {
+        self.qwen_setup_running = false;
+        if ok {
+            self.qwen_runtime_ready = Some(true);
+            self.qwen_setup_error = None;
+        } else {
+            self.qwen_setup_error = error.or_else(|| Some("Qwen3-ASR runtime setup did not finish.".into()));
+        }
     }
 
     pub fn state(&self, id: &str) -> SpeechModelState {
@@ -133,6 +159,9 @@ impl SpeechInstall {
         let trimmed = line.trim();
         if trimmed == "unavailable" {
             self.unavailable = true;
+            if self.qwen_runtime_ready.is_none() {
+                self.qwen_runtime_ready = Some(false);
+            }
             for m in LOCAL_SPEECH_MODELS {
                 if !m.is_built_in() && self.working.as_deref() != Some(m.id) {
                     self.states.insert(
@@ -160,6 +189,19 @@ impl SpeechInstall {
         let mut parts = trimmed.splitn(2, char::is_whitespace);
         let Some(id) = parts.next() else { return };
         let Some(rest) = parts.next() else { return };
+        if id == "qwen-asr-runtime" {
+            match rest.trim() {
+                "ready" => {
+                    self.qwen_runtime_ready = Some(true);
+                    self.qwen_setup_error = None;
+                }
+                "missing" => {
+                    self.qwen_runtime_ready = Some(false);
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.working.as_deref() == Some(id) {
             return;
         }
@@ -546,6 +588,22 @@ mod tests {
             sm2.state("whisper:medium"),
             SpeechModelState::Failed(m) if m.contains("in use")
         ));
+
+        // Qwen3-ASR runtime status and one-click setup lifecycle.
+        sm2.begin_refresh();
+        assert_eq!(sm2.qwen_runtime_ready, None);
+        sm2.feed_status("qwen-asr-runtime missing");
+        assert_eq!(sm2.qwen_runtime_ready, Some(false));
+        assert!(sm2.begin_qwen_setup());
+        assert!(!sm2.begin_qwen_setup()); // prevents duplicate console launches
+        sm2.finish_qwen_setup(false, Some("Setup cancelled".into()));
+        assert!(!sm2.qwen_setup_running);
+        assert_eq!(sm2.qwen_setup_error.as_deref(), Some("Setup cancelled"));
+        assert!(sm2.begin_qwen_setup());
+        sm2.finish_qwen_setup(true, None);
+        assert_eq!(sm2.qwen_runtime_ready, Some(true));
+        assert_eq!(sm2.qwen_setup_error, None);
+        assert!(!sm2.begin_qwen_setup()); // already ready
     }
 
     #[test]
