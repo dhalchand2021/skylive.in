@@ -570,7 +570,10 @@ final class AppState: ObservableObject {
             }
             return "Cloud speech is off. Default transcription needs an OpenAI API key separate from your ChatGPT plan. You can also choose a model on this Mac."
         }
-        guard autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil, !keyIsSaved("OPENAI_API_KEY") else { return nil }
+        guard autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else { return nil }
+        // The startup worker may still be waiting on the Keychain.
+        if status == .connecting, session == nil { return "Checking cloud transcription settings…" }
+        guard !keyIsSaved("OPENAI_API_KEY") else { return nil }
         return "Default cloud transcription needs an OpenAI API key separate from your ChatGPT plan. You can also choose a model on this Mac."
     }
 

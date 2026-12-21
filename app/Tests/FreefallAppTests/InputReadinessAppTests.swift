@@ -117,6 +117,15 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     s.voiceLocal = false
     s.autoStartBrain = true
     #expect(s.cloudTranscriptionHint?.contains("OpenAI API") == true)
+    var lookups = 0
+    s.keyIsSaved = { _ in
+        lookups += 1
+        return false
+    }
+    s.status = .connecting
+    #expect(s.cloudTranscriptionHint == "Checking cloud transcription settings…")
+    #expect(lookups == 0)
+    s.status = .off
     s.keyIsSaved = { $0 == "OPENAI_API_KEY" }
     #expect(s.cloudTranscriptionHint == nil)
     s.keyIsSaved = { _ in false }
