@@ -308,6 +308,7 @@ class Session:
         self.typed_line = TypedLine()
         self.status = "Listening"
         self.fresh_after = None
+        self._history_after: float | None = None
         self.capture = None
         self.transcription = None
         # Transcribes push to talk in the pause before the keys are released
@@ -585,6 +586,17 @@ class Session:
             self._validated_jpeg = (payload, w, h)
         prev = self.ring.newest()
         meta = {"client_ts": ts, "display": self.display}
+        if self.target_app:
+            if prev and self._planner_frame_ready(prev):
+                meta["tables_from"] = prev.meta.get("tables_from", 0)
+            else:
+                # An AX update may arrive before its JPEG. At a capture
+                # boundary it cannot prove anything about the resumed image.
+                meta["tables_from"] = seq
+                invalidated = self.frame_hold(prev) is not None or self.fresh_after is not None
+                table = self.elements.latest
+                if invalidated and table is not None and table.frame_seq >= seq:
+                    self.elements.clear()
         if self._frame_generation:
             meta["hold_generation"] = self._frame_generation if self.frames_held is None else -1
         self.ring.push(
@@ -1009,7 +1021,7 @@ class Session:
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
-            frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
+            frame_ready=self._planner_frame_ready,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -1162,6 +1174,10 @@ class Session:
         self._frame_hold = self.frames_held
         self.ring.notify()
 
+    def _planner_frame_ready(self, frame):
+        after = self.fresh_after if self.fresh_after is not None else self._history_after
+        return self.frame_hold(frame) is None and (after is None or frame.t > after)
+
     def frame_hold(self, frame=None):
         """A hold includes recovery until a frame accepted after clear arrives.
 
@@ -1209,6 +1225,9 @@ class Session:
             # Another hold or Stop can land while this wait is pending.
             if self.frames_held is not None or self._frame_generation != generation or self.fresh_after != after:
                 continue
+            # Stop's wait is satisfied, but pre-Stop history is still in the ring.
+            if after is not None:
+                self._history_after = after
             self.fresh_after = None
             return
 
