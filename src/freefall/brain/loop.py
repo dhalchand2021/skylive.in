@@ -477,12 +477,14 @@ class Brain:
         app_notes=None,
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
+        frame_ready: Callable[[Frame], bool] | None = None,
     ):
         self.provider = provider
         # (reason, brain time the hold was reported) while the client holds
         # screen frames, else None (server/session.py). No turn plans on, and
         # no done is judged from, a frame that arrived before the hold.
         self.frames_held = frames_held
+        self.frame_ready = frame_ready or (lambda _frame: True)
         self._verify_held: str | None = None  # why the last done check was not judged
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.

@@ -302,7 +302,8 @@ class Session:
         # Unlike held, Paused and Listening keep it: the terminal keeps the line.
         self.typed_line = TypedLine()
         self.status = "Listening"
-        self.fresh_after = None
+        self._fresh_cutoff: tuple[float, int] | None = None
+        self._job_started = False
         self.capture = None
         self.transcription = None
         # Transcribes push to talk in the pause before the keys are released
@@ -972,6 +973,7 @@ class Session:
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
+            frame_ready=lambda f: self._frame_ready(f, self._fresh_cutoff),
             config=BrainConfig(
                 dry_run=task_mode == "dry-run",
                 max_turns=cfg.turns_for(task_mode),
@@ -1118,7 +1120,7 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+        self._start_job(self.plan, b, t, routine)
         return self.describe(t)
 
     def note_frames_held(self, reason):
@@ -1135,23 +1137,75 @@ class Session:
     def held_message(self):
         return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
 
-    async def fresh(self):
-        if self.fresh_after is not None:
-            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
-                raise ValueError("waiting for a fresh frame")
-            self.fresh_after = None
+    @property
+    def fresh_after(self) -> float | None:
+        """Keep the timestamp interface for Stop and direct Live interruptions."""
+        return self._fresh_cutoff[0] if self._fresh_cutoff is not None else None
 
-    async def _cancelled_job(self, t):
-        # Closing Live can cancel a job through its delegate watcher.
-        # Explicit Stop and session shutdown already finish it in stop().
-        if self.stopping or self.job is not asyncio.current_task() or self.current != t.id:
+    @fresh_after.setter
+    def fresh_after(self, stamp: float | None) -> None:
+        if stamp is None:
+            self._fresh_cutoff = None
             return
-        self.stopped.add(t.id)
-        self.tasks.done(t.id)
+        latest = self.ring.newest()
+        self._fresh_cutoff = (stamp, latest.seq if latest is not None else -1)
+
+    def _frame_ready(self, frame, after):
+        if self.frames_held is not None:
+            return False
+        if after is None:
+            return True
+        # A heartbeat can share Stop's clock tick. Its sequence must still
+        # be newer than the last frame in the ring when Stop ran.
+        stamp, seq = after
+        return frame.t >= stamp and frame.seq > seq
+
+    async def fresh(self):
+        while True:
+            after = self._fresh_cutoff
+            if after is None:
+                return
+            if not await self.ring.wait_for(lambda f, after=after: self._frame_ready(f, after), 5):
+                raise ValueError("waiting for a fresh frame")
+            # Another Stop can land while this wait is pending.
+            if self._fresh_cutoff != after:
+                continue
+            self.fresh_after = None
+            return
+
+    def _start_job(self, run, *args, **kwargs):
+        async def job():
+            self._job_started = True
+            try:
+                await run(*args, **kwargs)
+            except asyncio.CancelledError:
+                # Live can close while an error handler is still sending its reply.
+                await self._cancelled_job(asyncio.current_task())
+                raise
+
+        self._job_started = False
+        self.job = asyncio.create_task(job())
+
+    async def cancel_delegate(self, job: asyncio.Task) -> None:
+        """A running job may need replies from the receive loop closing Live."""
+        if self.stopping or self.job is not job:
+            return
+        if job.cancel() and not self._job_started:  # no coroutine to handle cancellation yet
+            await self._cancelled_job(job)
+
+    async def _cancelled_job(self, job: asyncio.Task | None) -> None:
+        if self.stopping or self.job is not job or self.current is None:
+            return
+        self.stopped.add(self.current)
+        self.tasks.done(self.current)
         self.current = None
+        # The task update first, as at a normal end, so a client waiting for
+        # its run sees "stopped" before the idle label. The label still goes
+        # out when publishing fails: clients release held input on it.
         with suppress(Exception):  # a disconnected client must not mask cancellation
-            await self.label("Listening")
             await self.publish_tasks()
+        with suppress(Exception):
+            await self.label("Listening")
 
     async def plan(self, b, t, routine=None):
         candidate = None
@@ -1209,9 +1263,6 @@ class Session:
             self.tasks.note(message, t.id)
             log(f"task {t.id} timeout: {message}")
             await self.emit("error", code="timeout", message=message)
-        except asyncio.CancelledError:
-            await self._cancelled_job(t)
-            raise
         except AgentActing as exc:
             # Another run acts on this computer (safety/acting.py).
             self.stopped.add(t.id)
@@ -1255,7 +1306,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=task_mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider, mode=task_mode))
+        self._start_job(self.run_instant, t, intent, decider, mode=task_mode)
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -1316,9 +1367,6 @@ class Session:
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
-        except asyncio.CancelledError:
-            await self._cancelled_job(t)
-            raise
         except Exception as exc:
             status = "error"
             await self.task_crashed(t, exc)
@@ -1600,8 +1648,12 @@ class Session:
             # cancelled while waiting.
             self.stopping = False
         if notify:
-            await self.label("Paused")
-            await self.publish_tasks()
+            # As in _cancelled_job: "stopped" first, and Paused even when
+            # publishing fails.
+            try:
+                await self.publish_tasks()
+            finally:
+                await self.label("Paused")
 
     async def close(self):
         async with AsyncExitStack() as cleanup:

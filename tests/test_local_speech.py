@@ -90,6 +90,29 @@ def test_install_reuses_a_verified_copy(files, tmp_path):
     assert local_speech.installed(SPEC) and [u.rsplit("/", 1)[-1] for u in seen] == ["vocab.txt"]
 
 
+def test_install_downloads_when_an_optional_local_copy_cannot_be_read(files, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    locked = other / "tiny/onnx/a.onnx"
+    locked.parent.mkdir(parents=True)
+    locked.write_bytes(files["a.onnx"])
+    (other / "tiny/vocab.txt").write_bytes(files["vocab.txt"])
+    old_open = Path.open
+
+    def open_path(path, *args, **kwargs):
+        if path == locked:
+            raise PermissionError("unreadable copy")
+        return old_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_path)
+    seen = []
+    with web(files, seen) as client:
+        local_speech.install(SPEC, copies=[other], http=client)
+
+    assert local_speech.installed(SPEC)
+    assert [url.rsplit("/", 1)[-1] for url in seen] == ["a.onnx"]
+    assert not list(local_speech.model_dir(SPEC).glob("*.part"))
+
+
 def test_speech_model_command(files, monkeypatch, capsys):
     monkeypatch.setattr(local_speech, "python_supported", lambda: True)
     monkeypatch.setattr(local_speech, "runtime_available", lambda: True)

@@ -28,6 +28,7 @@ from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line, quote
 from ..decide.base import Question
 from ..platforms import resolve_platform
+from ..redact import redact
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
@@ -76,6 +77,101 @@ If a tool fails, fix it or tell the user in a few words. If the user corrects yo
 
 LIVE_PROMPT = live_prompt()
 ACT_LINE_LIMIT = 12
+
+_WIKI_FILLER = {
+    "go",
+    "to",
+    "on",
+    "the",
+    "die",
+    "der",
+    "das",
+    "ein",
+    "eine",
+    "einen",
+    "zur",
+    "zu",
+    "auf",
+    "aufmachen",
+    "oeffne",
+    "öffne",
+    "geh",
+    "gehe",
+    "open",
+    "please",
+}
+
+
+def wikipedia_url_hint(text: str) -> str:
+    """A direct article URL for a spoken Wikipedia request, or "" if none.
+
+    The planner used to open the Wikipedia home page and report done, because
+    it navigated by clicks. Handing it the exact article URL lets it open the
+    page the user named in one step.
+    """
+    if "http" in text.lower() or "wikipedia" not in text.lower():
+        return ""
+    clean = text.split("\n")[0].strip().rstrip(".!?")
+    words = clean.replace("-", " ").replace("–", " ").split()
+    idx = next((i for i, w in enumerate(words) if w.lower().strip(".,!?") == "wikipedia"), -1)
+    if idx < 0:
+        return ""
+    after = [w.strip(".,!?") for w in words[idx + 1 :]]
+    while after and after[0].lower() in {"seite", "page", "von", "of", "zu", "about"}:
+        after = after[1:]
+    # "... von One Piece im Safari-Browser": the article ends where the
+    # words about the browser or the place begin.
+    for i, w in enumerate(after):
+        if w.lower() in {"im", "in", "auf", "mit", "bei", "on", "with", "using", "bitte", "please"}:
+            after = after[:i]
+            break
+    # Speech can put the verb last ("... von One Piece. gehe").
+    while after and after[-1].lower() in _WIKI_FILLER:
+        after = after[:-1]
+    article_words = after
+    if not article_words:
+        before = [w.strip(".,!?") for w in words[:idx]]
+        while before and before[0].lower() in _WIKI_FILLER:
+            before = before[1:]
+        article_words = before[-4:] if before else []
+    article = " ".join(article_words).strip()
+    if not article or article.lower() in {"seite", "page", "wikipedia"} or len(article) > 80:
+        return ""
+    lang = "en" if "page" in [w.lower() for w in words] else "de"
+    from urllib.parse import quote as url_quote
+
+    slug = "_".join(article.split())
+    return f"https://{lang}.wikipedia.org/wiki/{url_quote(slug, safe='_-')}"
+
+
+def full_delegate_text(delegated: str, heard: str) -> str:
+    """The user's full utterance when the delegation is only a fragment of it.
+
+    The voice model sometimes delegates a clipped tail of what was said
+    ("…ikipedia-Seite.") while the final transcript on the agent holds the
+    whole sentence. The planner can only do what it receives, so prefer the
+    heard words whenever the delegation sits inside them.
+    """
+    text = " ".join(str(delegated or "").split())
+    heard = " ".join(str(heard or "").split())
+    if not text:
+        return heard
+    # Only a clipped delegation ("ikipedia-Seite.") is replaced. A clean
+    # request the voice model wrote itself stays as it is: the transcript can
+    # hold several things the user said, and gluing them together gave the
+    # planner requests like "how are you ... open the page".
+    if not heard or not text[0].islower():
+        return text
+    low_text = text.lower()
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", heard) if p.strip()]
+    for part in reversed(parts):
+        low_part = part.lower()
+        for drop in range(0, 4):
+            core = low_text[drop:].rstrip(".!?")
+            if core and core in low_part and len(part) > len(text):
+                return part
+    return text
+
 
 TOOLS = [
     ToolSpec(
@@ -170,24 +266,36 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
     return math.sqrt(sum(x * x for x in a[::4]) / len(a[::4])) / 32768 > threshold
 
 
+def _thumbnail(img: Image.Image) -> Image.Image:
+    return img.convert("L").resize((160, max(1, round(img.height * 160 / img.width))))
+
+
 def diff_box(
     prev: Image.Image | None, cur: Image.Image, threshold: int = 24
 ) -> tuple[float, tuple[int, int, int, int] | None]:
     """(changed fraction 0..1, bounding box in `cur` pixels) between frames."""
     if prev is None or prev.size != cur.size:
         return 1.0, (0, 0, cur.width, cur.height)
-    w = 160
-    h = max(1, round(cur.height * w / cur.width))
-    a = prev.convert("L").resize((w, h))
-    b = cur.convert("L").resize((w, h))
+    return _diff_thumbs(_thumbnail(prev), _thumbnail(cur), cur.size, threshold)
+
+
+def _diff_thumbs(a: Image.Image, b: Image.Image, size: tuple[int, int], threshold: int = 24):
+    w, h = b.size
     d = ImageChops.difference(a, b).point(lambda v: 255 if v > threshold else 0)
     box = d.getbbox()
     if box is None:
         return 0.0, None
-    sx, sy = cur.width / w, cur.height / h
+    sx, sy = size[0] / w, size[1] / h
     full = (int(box[0] * sx), int(box[1] * sy), int(box[2] * sx) + 1, int(box[3] * sy) + 1)
     frac = (box[2] - box[0]) * (box[3] - box[1]) / (w * h)
     return frac, full
+
+
+@dataclass
+class _SentScreen:
+    jpeg: bytes
+    view: tuple
+    thumb: Image.Image
 
 
 QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
@@ -264,6 +372,19 @@ def act_failed(status: str) -> bool:
     return outcome.startswith(_ACT_FAIL)
 
 
+# How long Live's close waits for its pumps to finish a send and stop. A
+# backend whose send ignores the cancellation is left behind: holding the
+# session's stop is worse (session.py waits the same brief time for Live tools).
+PUMP_CLOSE_WAIT_S = 2.0
+
+
+def _consume_result(task: asyncio.Task) -> None:
+    """Retrieve a pump's result: its failure is already in metrics.errors, and
+    an unretrieved task exception is noise in brain.log."""
+    if not task.cancelled():
+        task.exception()
+
+
 class LiveAgent:
     def __init__(
         self,
@@ -277,6 +398,10 @@ class LiveAgent:
         idle_gap_s: float = 3.0,
         busy_hold_s: float = 4.0,
         speak: bool = False,
+        # No new screen frame for this long ends Live: a client keeps a frame
+        # at least every `heartbeat_s` (2 s by default), so silence this long
+        # means its capture stopped (see `_watch_screen`).
+        stall_s: float = 30.0,
     ):
         self.s = session
         self.backend = backend
@@ -284,6 +409,7 @@ class LiveAgent:
         self.decider = decider
         self.crop_below = crop_below
         self.keepalive_s = keepalive_s
+        self.stall_s = stall_s
         # Frame pacing (LiveKit-style): the backend's max fps while the user
         # speaks or the agent acts, one frame per `idle_gap_s` otherwise.
         self.idle_gap_s = idle_gap_s
@@ -297,6 +423,7 @@ class LiveAgent:
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
         self.tasks: set[asyncio.Task] = set()
+        self._delegate: asyncio.Task | None = None
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
         # Answers to finished calls by id (the newest 64): a call the
@@ -327,7 +454,22 @@ class LiveAgent:
             asyncio.create_task(self._events()),
             asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
+            asyncio.create_task(self._watch_screen()),
         ]
+        for task in self.loops:
+            task.add_done_callback(self._pump_done)
+
+    def _pump_done(self, task: asyncio.Task) -> None:
+        """A pump that dies on an error must end Live, not leave it half-running
+        (the session would stay "on" while nothing is heard or seen any more)."""
+        if task.cancelled() or self.closed:
+            return
+        exc = task.exception()
+        if exc is None:
+            return
+        self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+        if self.s.live is self:
+            asyncio.create_task(self.s.live_stop(disconnected=True))
 
     async def close(self) -> None:
         self.closed = True
@@ -336,8 +478,41 @@ class LiveAgent:
         others = [t for t in self.loops if t is not asyncio.current_task()]
         for t in others:
             t.cancel()
-        await asyncio.gather(*others, return_exceptions=True)
-        await self.backend.close()
+            t.add_done_callback(_consume_result)
+        if self._delegate is not None:
+            await self.s.cancel_delegate(self._delegate)
+        if others:
+            # Bounded: a send that never comes back must not hold the stop.
+            await asyncio.wait(others, timeout=PUMP_CLOSE_WAIT_S)
+        # The provider's own close gets the same bounded wait as the pumps, and
+        # for the same reason: it runs as its own task, and the stop waits on it
+        # for PUMP_CLOSE_WAIT_S rather than waiting for its cancellation to
+        # finish. `wait_for` would not bound a cleanup that swallows the
+        # cancellation (a socket retrying, a library that will not let go): it
+        # waits for that cancellation to complete, which is the hang itself.
+        closing = asyncio.create_task(self.backend.close())
+        try:
+            done, _ = await asyncio.wait({closing}, timeout=PUMP_CLOSE_WAIT_S)
+        except asyncio.CancelledError:
+            # The stop's caller was cancelled while the provider was closing:
+            # the close is not abandoned with its outcome unread.
+            closing.add_done_callback(self._note_close_failure)
+            raise
+        if closing in done:
+            closing.result()  # a provider close that failed still surfaces here
+        else:
+            closing.cancel()
+            closing.add_done_callback(_consume_result)
+            self.metrics.errors.append(f"close: the provider did not close in {PUMP_CLOSE_WAIT_S:g} s")
+
+    def _note_close_failure(self, task: asyncio.Task) -> None:
+        """A provider close left running by a cancelled stop: its failure is
+        still this run's, so it goes where the other close failures go."""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            self.metrics.errors.append(f"close: the provider close failed ({exc!r})")
 
     def cancel_tools(self) -> list[asyncio.Task]:
         """Cancel the running tool calls and return them, so a caller can wait
@@ -363,7 +538,7 @@ class LiveAgent:
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
-        while True:
+        while not self.closed:
             pcm = await self.audio_q.get()
             if pcm is None:
                 return
@@ -384,27 +559,26 @@ class LiveAgent:
         hold = getattr(self.s, "frame_hold", None)
         if callable(hold) and type(hold).__module__ != "unittest.mock":
             return bool(hold(frame))
-        return isinstance(getattr(self.s, "frames_held", None), tuple)
+        held = getattr(self.s, "frames_held", None)
+        if callable(held) and type(held).__module__ != "unittest.mock":
+            return held() is not None
+        return isinstance(held, tuple)
 
     async def _frames(self) -> None:
         """Change-gated frames at <= the backend's fps (paced by activity);
         crops of small changes for backends that bill each image separately."""
         ring = self.s.ring
         last_seq, last_sent, prev = 0, -1e9, None
-        while True:
+        while not self.closed:
             f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
-            if f is None:
-                f = ring.newest()
-                idle = getattr(self.backend, "idle_s", 0.0)
-                # While the client holds frames the newest one may be stale:
-                # never resend it as if it were the screen now.
-                if f is not None and prev is not None and idle > self.keepalive_s and not self.frame_held(f):
-                    await self.backend.send_frame(f)  # keeps the 120 s idle timer away
+            if f is None and (prev is None or getattr(self.backend, "idle_s", 0.0) <= self.keepalive_s):
                 continue
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
                 await asyncio.sleep(min(wait, 0.1))
             f = ring.newest()
+            if f is None:
+                continue
             last_seq = f.seq
             # A headless Qwen session never gets audio. Avoid decoding every
             # frame when the provider already knows it cannot send it (#1254).
@@ -412,30 +586,117 @@ class LiveAgent:
             if self.frame_held(f) or (can_send is not None and not can_send(f)):
                 self.metrics.frames_skipped += 1
                 continue
+            # A steady stream of identical captures can keep wait_for from ever
+            # timing out even while the backend has received nothing for a minute.
+            keepalive = prev is not None and getattr(self.backend, "idle_s", 0.0) > self.keepalive_s
+            send_screen = getattr(self.backend, "send_screen", None)
             try:
-                with Image.open(BytesIO(f.jpeg)) as im:
-                    img = im.convert("RGB")
-            except Exception:
+                update = self._frame_update(f, prev, keepalive, with_image=send_screen is not None)
+            except (OSError, ValueError, Image.DecompressionBombError):
                 continue
-            frac, box = diff_box(prev, img)
-            if box is None:
+            if update is None:
                 self.metrics.frames_skipped += 1
                 continue
-            send_screen = getattr(self.backend, "send_screen", None)
+            send, note, screen, img = update
             if send_screen is not None:
                 sent = await send_screen(f, img, self.frame_held)
             else:
-                send, note = f, ""
-                if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
-                    send, note = self._crop(f, img, box)
-                    self.metrics.crops_sent += 1
                 sent = await self.backend.send_frame(send, note)
             if sent:
                 self.metrics.frames_sent += 1
+                if send_screen is None and send is not f:
+                    self.metrics.crops_sent += 1
                 last_sent = time.monotonic()
-                prev = img
+                prev = screen  # the full source of an accepted crop, never a rejected or gated frame
             elif send_screen is not None:
                 self.metrics.frames_skipped += 1
+
+    def _frame_update(
+        self, f: Frame, prev: _SentScreen | None, keepalive: bool, *, with_image: bool = False
+    ) -> tuple[Frame, str, _SentScreen, Image.Image | None] | None:
+        # Sequence and capture times advance even for identical pixels. A new
+        # display, coordinate space or connection needs a fresh full screen.
+        view = (
+            f.width,
+            f.height,
+            f.display,
+            f.meta.get("display"),
+            f.meta.get("region"),
+            f.meta.get("scale"),
+            getattr(self.backend, "reconnects", 0),
+        )
+        if prev is not None and prev.view != view:
+            prev = None
+        if prev is not None and f.jpeg == prev.jpeg:
+            if not keepalive:
+                return None
+            if not with_image:
+                return f, "", prev, None
+            with Image.open(BytesIO(f.jpeg)) as im:
+                return f, "", prev, im.convert("RGB")
+
+        with Image.open(BytesIO(f.jpeg)) as im:
+            img = im.convert("RGB") if with_image else (im if im.mode == "RGB" else im.convert("RGB"))
+            screen = _SentScreen(f.jpeg, view, _thumbnail(img))
+            if prev is not None and not keepalive:
+                frac, box = _diff_thumbs(prev.thumb, screen.thumb, img.size)
+                if box is None:
+                    return None
+                if not with_image and self.backend.prefers_crops and frac < self.crop_below:
+                    crop, note = self._crop(f, img, box)
+                    return crop, note, screen, None
+            return f, "", screen, (img if with_image else None)
+
+    async def _watch_screen(self) -> None:
+        """End Live when the client stops sending new screen frames.
+
+        A client keeps a frame at least every `heartbeat_s`, so a ring that
+        gets no new frame for `stall_s` means its capture stopped: the display
+        went away, the capture permission was taken back, or the client is
+        wedged. Without this, the frame pump reads that as "nothing changed"
+        for ever, and once nothing has been sent for `keepalive_s` it resends
+        the last frame to keep the provider's idle timer away, so Live stays on
+        with a screen it can no longer see.
+
+        A hold is not a stall: the client keeps the newest frame on purpose,
+        and the wait starts again when the hold clears.
+        """
+        newest = self.s.ring.newest()
+        last_seq = newest.seq if newest is not None else 0
+        fresh_t = self.s.clock.now()
+        while not self.closed:
+            await asyncio.sleep(max(0.05, min(1.0, self.stall_s / 2)))
+            if getattr(self.s, "frames_held", None) is not None:
+                fresh_t = self.s.clock.now()
+                continue
+            newest = self.s.ring.newest()
+            if newest is not None and newest.seq > last_seq:
+                last_seq, fresh_t = newest.seq, self.s.clock.now()
+                continue
+            if self.s.clock.now() - fresh_t >= self.stall_s:
+                await self._screen_stalled()
+                return
+
+    async def _screen_stalled(self) -> None:
+        """End Live because the client stopped sending screen frames.
+
+        The reason names the provider and goes through `redact` like every
+        other one that reaches a client (proxy passwords and URL credentials
+        are scrubbed), and it is emitted before the session lets go, so the
+        client is told why Live ended instead of keeping a session that cannot
+        see anything.
+
+        Only the session's own agent may do this: one that was replaced while
+        it was ending must not stop the replacement or report it closed."""
+        if self.s.live is not self:
+            return
+        reason = redact(f"Live screen stopped: no screen frame for {self.stall_s:.0f} s from {self.backend.name}")[:300]
+        self.metrics.errors.append(reason)
+        try:
+            await self.s.emit("live.state", on=False, provider=redact(self.backend.name), error=reason)
+        finally:
+            if self.s.live is self:
+                await self.s.live_stop(notify=False)
 
     def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box
@@ -457,8 +718,8 @@ class LiveAgent:
                 raise
             except Exception as exc:
                 self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
-            if ev.kind == "closed":
-                if self.s.live is self:
+            if ev.kind == "closed" or self.closed:
+                if self.s.live is self and not self.closed:
                     await self.s.live_stop(disconnected=True)
                 return
 
@@ -711,9 +972,14 @@ class LiveAgent:
         return {"ok": not failed, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
-        if self.last_act_t is not None:
-            # look at a frame taken after the last action
-            await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
+        if self.act_lock.locked() or self.last_act_t is not None:
+            # A backend can send act and check together. Wait for the action
+            # to finish without holding the action lock while the screen catches up.
+            def ready(f: Frame) -> bool:
+                return not self.act_lock.locked() and (self.last_act_t is None or f.t > self.last_act_t + 0.15)
+
+            if await self.s.ring.wait_for(ready, timeout=1.2) is None:
+                return {"ok": False, "error": "no fresh screen frame after the action"}
         frame = self.s.ring.newest()
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
@@ -735,12 +1001,35 @@ class LiveAgent:
         if op == "delegate":
             if not text.strip():
                 return {"ok": False, "error": "delegate needs text"}
+            text = full_delegate_text(text, getattr(self, "user_text", ""))
+            url = wikipedia_url_hint(text)
+            if url:
+                text = f"{text}\nOpen this exact URL directly first: {url}"
             try:
                 # The live model wrote this text: never a user task for memory.
                 t = await s.start(text, user=False)
             except ValueError as exc:
-                return {"ok": False, "error": str(exc)}
-            watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
+                # A planner job already holds the turn ("open Safari" still
+                # looping, say): the new request used to die here as a bare
+                # "busy" error the voice model could only apologise for, and
+                # no task was ever created for it. Queue it behind the job
+                # instead. A busy Live act batch is short and stays a refusal.
+                job = getattr(s, "job", None)
+                if not (job is not None and not job.done() and not getattr(s, "acting", False)):
+                    return {"ok": False, "error": str(exc)}
+                watcher = asyncio.create_task(self._queued_delegate(text.strip()))
+                self.tasks.add(watcher)
+                watcher.add_done_callback(self.tasks.discard)
+                return {
+                    "ok": True,
+                    "queued": True,
+                    "note": (
+                        "another task is still running; this one is queued and will start "
+                        "when it ends. Tell the user it is queued, not started yet."
+                    ),
+                }
+            self._delegate = s.job
+            watcher = asyncio.create_task(self._watch_delegate(t["task_id"], s.job))
             self.tasks.add(watcher)
             watcher.add_done_callback(self.tasks.discard)
             return {
@@ -758,10 +1047,30 @@ class LiveAgent:
             return {"ok": True}
         return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
 
-    async def _watch_delegate(self, task_id: int) -> None:
-        job = self.s.job
+    async def _queued_delegate(self, text: str) -> None:
+        """Start a delegation that arrived while a planner job held the turn,
+        then report its end like a delegate that started right away."""
+        s = self.s
+        while not self.closed:
+            job = getattr(s, "job", None)
+            if job is None or job.done():
+                break
+            await asyncio.sleep(0.25)
+        if self.closed:
+            return
+        try:
+            t = await s.start(text, user=False)
+        except Exception:
+            return
+        self._delegate = getattr(s, "job", None)
+        await self._watch_delegate(t["task_id"], self._delegate)
+
+    async def _watch_delegate(self, task_id: int, job: asyncio.Task | None = None) -> None:
+        if job is None:
+            job = self.s.job
         if job is not None:
-            await asyncio.gather(job, return_exceptions=True)
+            # Only the session should cancel the job, not the watcher.
+            await asyncio.shield(asyncio.gather(job, return_exceptions=True))
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
         await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])

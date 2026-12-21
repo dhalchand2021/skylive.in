@@ -408,7 +408,8 @@ def test_provider_disconnect_releases_live_session_for_restart():
 
 @pytest.mark.parametrize("text", ["draft notes", "scroll down"])
 @pytest.mark.parametrize("disconnect", [False, True])
-def test_live_close_finishes_cancelled_delegate(monkeypatch, text, disconnect):
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_live_close_finishes_cancelled_delegate(monkeypatch, text, disconnect, in_flight):
     from freefall.providers.fake import FakeProvider
 
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider(script="wait 100\n"))
@@ -430,22 +431,96 @@ def test_live_close_finishes_cancelled_delegate(monkeypatch, text, disconnect):
         try:
             await s.live_start()
             agent = s.live
-            await agent.tool_task("delegate", text)
-            await sent.wait()
+            assert (await agent.tool_task("delegate", text))["ok"]
+            # Without this wait, close runs before the job or its watcher gets a turn.
+            if in_flight:
+                await sent.wait()
             if disconnect:
                 await agent.backend.q.put(LiveEvent("closed"))
                 await agent.loops[0]
             else:
                 await s.live_stop()
             await asyncio.wait({s.job})
+            assert sent.is_set() == in_flight
             assert s.job.cancelled() and s.tasks.active() is None
-            assert states == ["active", "stopped"]
+            assert states == (["active", "stopped"] if in_flight else ["stopped"])
             assert s.current is None and not s.turn_busy() and not s.pending
             assert s.status == "Listening"
         finally:
             await s.close()
 
     asyncio.run(asyncio.wait_for(run(), 2))
+
+
+@pytest.mark.parametrize(("text", "code"), [("draft notes", "timeout"), ("click", "instant")])
+def test_live_close_while_reporting_delegate_error(text, code):
+    async def run():
+        s, _ = local_session()
+        if code == "timeout":
+            s.fresh_after = s.ring.newest().t  # Time out waiting for a newer frame.
+            s.cfg.max_seconds = 0
+        # A click without a pointer fails before the first task update.
+        sending = asyncio.Event()
+        updates = []
+
+        async def emit(kind, **data):
+            if kind == "error" and data["code"] == code:
+                sending.set()
+                await asyncio.Event().wait()
+            elif kind == "task.updated":
+                updates.append(data)
+
+        s.local, s.ws, s.emit = False, object(), emit
+        try:
+            await s.live_start()
+            assert (await s.live.tool_task("delegate", text))["ok"]
+            await sending.wait()
+            await s.live_stop()
+            await asyncio.wait({s.job})
+            assert s.job.cancelled()
+            assert s.current is None and s.tasks.active() is None
+            assert [u["state"] for u in updates] == (["active", "stopped"] if code == "timeout" else ["stopped"])
+            assert updates[-1]["notes"] and s.status == "Listening"
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
+def test_live_stop_leaves_the_receive_loop_free_for_delegate_cleanup(monkeypatch):
+    from freefall.providers.fake import FakeProvider
+
+    planner = FakeProvider(script="move 10 72\nhold mouse\nmove 70 74\n")
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        s, _ = local_session()
+        commands = asyncio.Queue()
+
+        async def emit(kind, **data):
+            if kind == "computer.commands":
+                commands.put_nowait(data["cmds"][0])
+
+        s.local, s.emit = False, emit
+        try:
+            await s.live_start()
+            await s.live.tool_task("delegate", "tidy up")
+            for line in ("move 10 72", "hold mouse", "move 70 74", "move 10 72", "release mouse"):
+                cmd = await commands.get()
+                assert cmd["line"] == line
+                if line == "move 70 74":
+                    # The receive loop cannot acknowledge the move back until live.stop returns.
+                    await s.receive(json.dumps(dict(type="live.stop", data={})))
+                    assert not s.job.done()
+                else:
+                    ack = dict(cmd_id=cmd["cmd_id"], at=1, ok=True)
+                    await s.receive(json.dumps(dict(type="computer.command.results", data=dict(results=[ack]))))
+            await asyncio.wait({s.job})
+            assert s.job.cancelled() and not s.pending and s.status == "Listening"
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 5))
 
 
 def test_live_ignores_unchanged_and_unrelated_tables(monkeypatch):
@@ -537,6 +612,68 @@ def test_live_agent_end_to_end_with_fake_backend():
     assert acts[0]["done"][0].startswith("click 1036 568")  # search field center
     assert acts[1]["done"][0].startswith("click 952 640")  # second result center
     assert seen and any(t.get("vad") == "end" for t in trace)
+
+
+@pytest.fixture
+def check_agent():
+    from freefall.decide import Answer
+
+    session = Session(Config(provider="fake:scripted", decider="fake"))
+    session.clock.now = lambda: 1.0
+    verifier = Mock(decide=AsyncMock(return_value=[Answer("check", "predicate", probability=0.9)]))
+    yield LiveAgent(session, FakeLiveBackend(), None, verifier)
+    session.tasks.close()
+
+
+@pytest.mark.parametrize("frame_t", [0.5, 1.1, 1.15])
+def test_live_check_does_not_verify_a_stale_frame_on_timeout(check_agent, frame_t):
+    async def run():
+        agent = check_agent
+        ring = agent.s.ring
+        ring.push(Frame(jpeg(16, 16), 16, 16, frame_t))
+        agent.last_act_t = 1.0
+        # Exercise the real predicate without waiting through the timeout.
+        wait_for = ring.wait_for
+        ring.wait_for = lambda predicate, timeout: wait_for(predicate, timeout=0)
+        result = await agent.tool_check()
+        assert not result["ok"] and "answer" not in result
+        agent.decider.decide.assert_not_awaited()
+        assert agent.metrics.decisions == 0
+
+        fresh = ring.push(Frame(jpeg(16, 16), 16, 16, 1.25, changed=False))
+        assert (await agent.tool_check())["answer"] == "yes"
+        assert agent.decider.decide.await_args.kwargs["images"] == [fresh]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("check_first", [False, True])
+def test_live_check_uses_the_newest_frame_when_it_overlaps_an_action(check_agent, check_first):
+    async def run():
+        agent = check_agent
+        ring = agent.s.ring
+        ring.push(Frame(jpeg(16, 16), 16, 16, 0.5))
+
+        async def act(lines):
+            await asyncio.sleep(0)  # Let the paired check start before the acknowledgement.
+            return ["press enter (ok)"]
+
+        agent.s.live_act = act
+
+        async def press():
+            assert (await agent.tool_act(["press enter"]))["ok"]
+            ring.push(Frame(jpeg(16, 16), 16, 16, 1.2))
+            return ring.push(Frame(jpeg(16, 16), 16, 16, 1.3))
+
+        if check_first:
+            agent.last_act_t = 0.5  # A check waiting on a prior action must not block the next one.
+            result, newest = await asyncio.gather(agent.tool_check(), press())
+        else:
+            newest, result = await asyncio.gather(press(), agent.tool_check())
+        assert result["answer"] == "yes"
+        assert agent.decider.decide.await_args.kwargs["images"] == [newest]
+
+    asyncio.run(run())
 
 
 def test_live_prompt_path_survives_json_and_command_escapes():
@@ -995,6 +1132,78 @@ def test_live_batch_holds_the_turn_between_lines():
     asyncio.run(run())
 
 
+def test_delegate_while_a_planner_job_runs_is_queued_not_dropped():
+    """A second spoken request while a delegated job holds the turn used to
+    die as a bare busy error: the voice model apologised and no task was
+    ever created for it. It now queues behind the running job."""
+
+    async def run():
+        s, _ = local_session()
+        started = []
+        try:
+            await s.live_start()
+
+            async def fake_start(text, user=False):
+                started.append(text)
+                if len(started) == 1:
+                    raise ValueError("busy, stop the active task first")
+                s.job = asyncio.create_task(asyncio.sleep(0))
+                return {"task_id": 99, "state": "active"}
+
+            s.start = fake_start
+            s.describe = lambda t: {"state": "done", "notes": ["page open"]}
+            s.job = asyncio.create_task(asyncio.sleep(0.2))
+            out = await s.live.tool_task("delegate", "go to the One Piece Wikipedia page")
+            assert out["ok"] and out.get("queued"), out
+            async with asyncio.timeout(3):
+                while len(started) < 2:
+                    await asyncio.sleep(0.02)
+            assert len(started) == 2 and started[0] == started[1]
+            assert started[0].startswith("go to the One Piece Wikipedia page")
+            assert "https://en.wikipedia.org/wiki/One_Piece" in started[0]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_delegate_fragment_uses_the_full_heard_sentence_and_url():
+    """A clipped delegation tail ("...ikipedia-Seite.") must not starve the
+    planner of the article name. The full heard sentence wins, and a spoken
+    Wikipedia request carries the exact article URL so the planner opens it
+    directly instead of the home page."""
+    from freefall.live.agent import full_delegate_text
+
+    # A clean request is never glued to other things the user said.
+    heard = "Bro, hörst du mich? Wie sieht die Arbeit aus. Öffne die One-Piece-Seite in Safari."
+    assert full_delegate_text("Öffne die One-Piece-Seite in Safari", heard) == "Öffne die One-Piece-Seite in Safari"
+    # A clipped one takes only the sentence it was cut from.
+    assert full_delegate_text("ne-Piece-Seite in Safari.", heard) == "Öffne die One-Piece-Seite in Safari."
+
+    async def run():
+        s, _ = local_session()
+        started = []
+        try:
+            await s.live_start()
+
+            async def fake_start(text, user=False):
+                started.append(text)
+                s.job = asyncio.create_task(asyncio.sleep(0))
+                return {"task_id": 7, "state": "active"}
+
+            s.start = fake_start
+            s.describe = lambda t: {"state": "done", "notes": ["page open"]}
+            s.live.user_text = "Geh auf die Wikipedia-Seite von One Piece."
+            out = await s.live.tool_task("delegate", "ikipedia-Seite.")
+            assert out["ok"], out
+            assert started and started[0].startswith("Geh auf die Wikipedia-Seite von One Piece.")
+            assert "https://de.wikipedia.org/wiki/One_Piece" in started[0]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def live_confirm_session(monkeypatch):
     """A Background session bound to FixtureApp whose gate asks about every
     line, with a fake client that records what it is sent."""
@@ -1106,9 +1315,10 @@ def test_live_stop_tool_cancels_delegated_job_and_allows_followup():
 
                 # The next action needs a frame strictly newer than the stop.
                 s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now() + 0.1))
-                await s.start("scroll up")
+                await s.start("scroll up", user=True)
                 second = await commands.get()
                 assert second["cmd_id"] != first["cmd_id"]
+                await s.live_stop()  # The replacement belongs to the user.
                 ack = dict(cmd_id=second["cmd_id"], at=1, ok=True)
                 await s.receive(json.dumps(dict(type="computer.command.results", data=dict(results=[ack]))))
                 await s.job
@@ -1460,7 +1670,7 @@ def test_openai_live_defers_response_create_while_response_active():
             try:
                 return json.dumps(next(self._frames))
             except StopIteration:
-                raise ConnectionClosedOK(None, None)
+                raise ConnectionClosedOK(None, None) from None
 
     async def run():
         live = OpenAIRealtimeBackend(api_key="sk-test")
