@@ -281,6 +281,7 @@ def test_action_to_lines_supported_actions(action, args, expected):
         ("scroll", {"x": 500, "y": 500, "direction": "down", "magnitude_in_pixels": "300"}),
         ("scroll", {"x": 500, "y": 500, "direction": "down", "magnitude_in_pixels": None}),
         ("scroll", {"x": 500, "y": 500, "direction": "down", "magnitude": float("nan")}),
+        ("scroll", {"x": 500, "y": 500, "direction": "down", "magnitude": None}),
         ("scroll", {"x": 500, "y": 500, "direction": "down", "magnitude_in_pixels": 10**400}),
         ("scroll", {"x": 500, "y": 500, "direction": "up", "magnitude_in_pixels": -(10**400)}),
         ("scroll_document", {"direction": "down", "magnitude": 10**400}),

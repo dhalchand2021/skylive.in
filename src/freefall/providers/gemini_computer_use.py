@@ -279,7 +279,9 @@ def action_to_lines(
             documented default is 300 pixels."""
             if "magnitude_in_pixels" in data:
                 return scroll_pixels(data["magnitude_in_pixels"], axis_size)
-            if data.get("magnitude") is not None:
+            # Presence, not value: an explicit null is not a distance, and the
+            # grid reader refuses it rather than falling back to the default.
+            if "magnitude" in data:
                 return denormalize_magnitude(data["magnitude"], axis_size)
             return scroll_pixels(DEFAULT_SCROLL_PIXELS, axis_size)
 
