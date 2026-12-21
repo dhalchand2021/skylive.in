@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import ssl
 from dataclasses import asdict
 from urllib.parse import urlencode
@@ -36,7 +37,7 @@ class OpenAIRealtime:
         """Supply a finite async iterable of PCM chunks via audio to stream an utterance."""
         self.timing = StreamTiming()
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
-        if not key:
+        if not isinstance(key, str) or not key.strip():
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
         url = self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
         async with connect(
@@ -110,9 +111,10 @@ class OpenAIRealtime:
                     event = json.loads(raw)
                 except ValueError:
                     raise ProviderError("Realtime sent a message that is not JSON") from None
-                if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                kind = event.get("type") if isinstance(event, dict) else None
+                if not isinstance(kind, str) or not kind.strip():
                     raise ProviderError("Realtime sent an event without a type")
-                if event["type"] == "response.output_text.delta":
+                if kind == "response.output_text.delta":
                     delta = event.get("delta")
                     if not isinstance(delta, str):
                         raise ProviderError("Realtime sent a text delta without text")
@@ -120,20 +122,24 @@ class OpenAIRealtime:
                         continue  # a blank delta carries no text; keep reading
                     self.timing.mark_token()
                     yield delta
-                elif event["type"] == "error":
-                    # The error field is an object in the documented events, but
-                    # a string has been seen from the API; name whichever came.
+                elif kind == "error":
+                    # Free text can contain private data or an old HTTP status that
+                    # the planner would treat as a reason to retry this request.
                     err = event.get("error")
-                    detail = err.get("code") if isinstance(err, dict) else str(err)
-                    raise ProviderError(f"Realtime error: {detail}")
-                elif event["type"] == "response.done":
+                    code = err.get("code") if isinstance(err, dict) else None
+                    if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+                        raise ProviderError(f"Realtime error: {code}")
+                    raise ProviderError("Realtime returned an error")
+                elif kind == "response.done":
                     response = event.get("response")
                     status = response.get("status") if isinstance(response, dict) else None
-                    if not isinstance(status, str) or not status:
+                    if not isinstance(status, str) or not status.strip():
                         raise ProviderError("Realtime sent a done event without a status")
                     self.timing.mark_done()
                     if status != "completed":
-                        raise ProviderError(f"Realtime response: {status}")
+                        if status in ("cancelled", "failed", "incomplete"):
+                            raise ProviderError(f"Realtime response: {status}")
+                        raise ProviderError("Realtime response did not complete")
                     return
 
 
