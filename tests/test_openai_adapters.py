@@ -304,6 +304,28 @@ class AdapterTests(IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ProviderError, "HTTP 503"):
                 await anext(stream)
 
+    async def test_responses_uses_shared_loopback_http_policy(self):
+        from freefall.providers._http import LOCAL_TIMEOUT
+
+        client = httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200,
+                    content=b'data: {"type":"response.completed","response":{}}\n\n',
+                )
+            )
+        )
+        with patch("httpx.AsyncClient", return_value=client) as factory:
+            stream = OpenAIResponses(
+                api_key="test", base_url="http://127.0.0.1:18088/v1"
+            ).stream([Message("user", "Hello")])
+            self.assertEqual([part async for part in stream], [])
+
+        kwargs = factory.call_args.kwargs
+        self.assertEqual(kwargs["timeout"], LOCAL_TIMEOUT)
+        self.assertFalse(kwargs["trust_env"])
+        await client.aclose()
+
     async def test_responses_malformed_events_are_provider_errors(self):
         payloads = (
             b"data: {not-json}\n\n",

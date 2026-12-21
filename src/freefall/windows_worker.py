@@ -110,7 +110,7 @@ async def run_request(request: dict, source: TextIO, events: Events) -> int:
                     continue
                 if isinstance(message, dict):
                     loop.call_soon_threadsafe(messages.put_nowait, message)
-        except (OSError, ValueError):
+        except (OSError, RuntimeError, ValueError):
             pass
         finally:
             try:

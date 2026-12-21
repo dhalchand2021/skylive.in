@@ -751,6 +751,47 @@ def test_stop_releases_held_input_and_rejects_queued_old_epoch(tmp_path):
     asyncio.run(run())
 
 
+def test_rearm_refresh_task_is_cancelled_and_joined_on_close(tmp_path):
+    async def run():
+        c = make_client(tmp_path)
+        entered = asyncio.Event()
+        refreshes = []
+
+        async def blocked_capture():
+            refreshes.append(asyncio.current_task())
+            entered.set()
+            await asyncio.Future()
+
+        try:
+            await c.open(dict(mode="dry-run", speech=False), control=False)
+            c.capture_once = blocked_capture
+            c.session.fresh_after = c.session.clock.now()
+            c.rearm()
+            await entered.wait()
+            c.session.fresh_after = c.session.clock.now()
+            c.rearm()
+            for _ in range(10):
+                if len(refreshes) == 2:
+                    break
+                await asyncio.sleep(0)
+            assert len(refreshes) == 2
+            await entered.wait()
+
+            await c.close()
+
+            assert all(task.done() and task.cancelled() for task in refreshes)
+        finally:
+            if not c.closed:
+                await c.close()
+            pending = [task for task in refreshes if not task.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 def test_mcp_uses_the_same_session_and_confirm_id_is_not_interchangeable(tmp_path):
     async def run():
         c = make_client(tmp_path)

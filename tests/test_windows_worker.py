@@ -3,6 +3,7 @@ import asyncio
 import io
 import json
 import queue
+import threading
 
 import pytest
 
@@ -99,6 +100,46 @@ def test_stop_and_parent_disconnect_cancel_and_release(monkeypatch, source):
     result = asyncio.run(worker.run_request(dict(type="start", text="hi"), io.StringIO(source), worker.Events(output)))
     assert result == 130 and released == [True]
     assert "resources released" in output.getvalue()
+
+
+def test_stdin_reader_drops_late_messages_after_event_loop_closes(monkeypatch):
+    source = ControlPipe()
+    reader_threads = []
+    thread_errors = []
+    original_start = threading.Thread.start
+
+    def capture_reader(thread):
+        if thread.name == "desktop-control":
+            reader_threads.append(thread)
+        return original_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", capture_reader)
+    monkeypatch.setattr(
+        threading, "excepthook", lambda args: thread_errors.append(args.exc_value)
+    )
+
+    class FastClient(LegacyTestClient):
+        async def open(self, _options):
+            self.session.job = asyncio.create_task(asyncio.sleep(0))
+
+        async def handle(self, _message):
+            pass
+
+    monkeypatch.setattr(worker, "WindowsSession", lambda cfg, events: FastClient(cfg, events))
+    result = asyncio.run(
+        worker.run_request(
+            dict(type="start", voice=True), source, worker.Events(io.StringIO())
+        )
+    )
+    assert result == 0
+    assert len(reader_threads) == 1
+
+    source.lines.put('{"type":"shutdown"}\n')
+    source.lines.put(None)
+    reader_threads[0].join(timeout=2)
+
+    assert not reader_threads[0].is_alive()
+    assert thread_errors == []
 
 
 class ControlPipe:

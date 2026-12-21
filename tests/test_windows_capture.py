@@ -230,6 +230,7 @@ def test_display_selection_prefers_exact_id_then_uses_one_based_ordinal():
         ({"private": True}, "bound Target"),
         ({"private": True, "target": "notepad"}, "Target"),
         ({"private": True, "target": 42}, "Target"),
+        ({"private": True, "target": SimpleNamespace(pid=42)}, "creation"),
         ({"display_index": 0}, "display_index"),
         ({"max_edge": 0}, "max_edge"),
         ({"jpeg_quality": 0}, "jpeg_quality"),
@@ -492,6 +493,29 @@ def test_private_skips_foreign_windows_returned_by_a_buggy_or_raced_api():
     image = decode(frame)
     assert_rgb(image.getpixel((image.width // 2, image.height // 2)), (0, 200, 0))
     assert not any_pixel(image, lambda r, g, b: r > 180 and g < 80)
+    session.close()
+
+
+def test_private_capture_rejects_window_record_without_owner_pid():
+    api = FakeApi(displays=[display(1, 0, 0, 240, 180)])
+    api.windows = [window(hwnd=8, pid=None, creation=None, rect=(20, 20, 80, 50))]
+    api.default_window_result = Image.new("RGB", (80, 50), (10, 100, 200))
+    session = CaptureSession(target=target(), private=True, window_api=api)
+
+    assert session.frame() is None
+    assert api.window_calls == []
+    session.close()
+
+
+def test_private_capture_without_native_owner_verifier_requires_record_creation_time():
+    api = FakeApi(displays=[display(1, 0, 0, 240, 180)])
+    api.verify_window_owner = None
+    api.windows = [window(hwnd=8, pid=42, creation=None, rect=(20, 20, 80, 50))]
+    api.default_window_result = Image.new("RGB", (80, 50), (10, 100, 200))
+    session = CaptureSession(target=target(), private=True, window_api=api)
+
+    assert session.frame() is None
+    assert api.window_calls == []
     session.close()
 
 

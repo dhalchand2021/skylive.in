@@ -959,9 +959,10 @@ class CaptureSession:
                     "private capture requires a WindowsAccessibility Target (pid + creation), "
                     "not an application name or bare pid"
                 )
-            if _binding_parts(target).pid is None:
-                raise ValueError("private capture target must expose a pid")
-            self._snapshot = _binding_parts(target)
+            binding = _binding_parts(target)
+            if binding.pid is None or binding.creation is None:
+                raise ValueError("private capture target must expose a pid and process creation time")
+            self._snapshot = binding
         else:
             self._snapshot = _Binding(None, None)
 
@@ -1313,14 +1314,21 @@ class CaptureSession:
             if snapshot.creation is not None and view.direct_creation is not None:
                 return snapshot.creation == view.direct_creation
             return True
-        return True
+        return False
 
-    def _verify_window(self, api: Any, hwnd: int) -> bool:
+    def _verify_window(self, api: Any, view: _WindowView) -> bool:
         verify = getattr(api, "verify_window_owner", None)
         if not callable(verify):
-            return True
+            snapshot = self._snapshot
+            return snapshot.creation is not None and any(
+                pid == snapshot.pid and creation == snapshot.creation
+                for pid, creation in (
+                    (view.owner_pid, view.owner_creation),
+                    (view.direct_pid, view.direct_creation),
+                )
+            )
         try:
-            result = _call_compatible(verify, ((hwnd, self.target), (hwnd,)))
+            result = _call_compatible(verify, ((view.hwnd, self.target), (view.hwnd,)))
         except Exception as exc:
             self.last_error = f"window owner verification failed: {exc}"
             return False
@@ -1462,7 +1470,7 @@ class CaptureSession:
             if not self._validate_target():
                 self._latch_target_lost()
                 return None
-            if not self._verify_window(api, view.hwnd):
+            if not self._verify_window(api, view):
                 continue
             try:
                 raw_capture = self._call_capture_window(api, view)
@@ -1475,7 +1483,7 @@ class CaptureSession:
             if not self._validate_target():
                 self._latch_target_lost()
                 return None
-            if not self._verify_window(api, view.hwnd):
+            if not self._verify_window(api, view):
                 continue
             normalized = self._normalize_capture_result(raw_capture, view.bounds)
             if normalized is None:

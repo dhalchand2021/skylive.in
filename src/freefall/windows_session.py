@@ -202,7 +202,9 @@ class WindowsSession:
         self.capture_lane = NativeLane("freefall-windows-capture")
         self.ax_lane = NativeLane("freefall-windows-uia")
         self.target = self.capture = self.audio = self.monitor = self.executor = None
-        self.control = self.capture_task = self.dispatch_task = self.action_task = None
+        self.control = self.capture_task = None
+        self.capture_refresh_tasks = set()
+        self.dispatch_task = self.action_task = None
         self.hooks_available = False
         self.killswitch = KillSwitch()
         self.action_gate = ActionGate()
@@ -325,7 +327,8 @@ class WindowsSession:
 
     async def _rollback_open(self):
         """Release resources acquired before session.create or capture validation."""
-        if self.closed and self.capture is None and self.monitor is None and self.control is None:
+        if (self.closed and self.capture is None and self.monitor is None and self.control is None
+                and not self.capture_refresh_tasks):
             self.capture_lane.close()
             self.ax_lane.close()
             return
@@ -338,8 +341,9 @@ class WindowsSession:
                 await control.__aexit__(None, None, None)
             except BaseException:
                 pass
-        jobs = [task for task in (self.capture_task, self.dispatch_task, self.action_task)
-                if task is not None]
+        jobs = [task for task in (
+            self.capture_task, *self.capture_refresh_tasks, self.dispatch_task, self.action_task
+        ) if task is not None]
         for task in jobs:
             task.cancel()
         if jobs:
@@ -347,6 +351,7 @@ class WindowsSession:
                 await asyncio.gather(*jobs, return_exceptions=True)
             except BaseException:
                 pass
+        self.capture_refresh_tasks.clear()
         try:
             await self.session.close()
         except BaseException:
@@ -465,8 +470,11 @@ class WindowsSession:
             self.executor.killswitch = self.killswitch
         # Session.stop() leaves a freshness barrier. Capture the next frame
         # immediately instead of waiting for a potentially slow FPS tick.
-        if self.session.fresh_after is not None and self.capture is not None and self.loop is not None:
-            self.loop.create_task(self.capture_once())
+        if (self.session.fresh_after is not None and self.capture is not None
+                and self.loop is not None and not self.closed):
+            task = self.loop.create_task(self.capture_once())
+            self.capture_refresh_tasks.add(task)
+            task.add_done_callback(self.capture_refresh_tasks.discard)
 
     async def interrupt(self, scope="user"):
         released = self.invalidate_input(scope)
