@@ -12,6 +12,8 @@
 use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 
+use freefall_client_core::privacy::{TargetBinding, WindowInfo};
+
 use crate::keys::{self, Vk};
 use crate::winlist;
 
@@ -64,6 +66,39 @@ pub fn is_guarded_app(image_path: &str, guard_terminals: bool, extra_apps: &[Str
         || extra_apps.iter().any(|a| winlist::exe_matches(image_path, a))
 }
 
+/// Whether the guard covers the target, from the raw env values. `image` (the
+/// target's image path) is only asked for when the guard is on; a path that
+/// cannot be read counts as guarded.
+pub fn guard_applies(terminals: Option<&str>, apps: Option<&str>, image: impl FnOnce() -> Option<String>) -> bool {
+    let (terminals, apps) = (parse_guard_flag(terminals), parse_guard_apps(apps));
+    (terminals || !apps.is_empty()) && image().is_none_or(|p| is_guarded_app(&p, terminals, &apps))
+}
+
+/// Whether the foreground window `front` is the target's, and whether the
+/// target has a window on screen. `windows` comes with owners resolved
+/// (`winlist::owner`), so a Store app's frame counts as the app's.
+pub fn front_and_visible(windows: &[(isize, WindowInfo)], front: isize, target: TargetBinding) -> (bool, bool) {
+    let mine = || windows.iter().filter(|(_, w)| w.owner == target);
+    (mine().any(|(h, _)| *h == front), mine().any(|(_, w)| w.on_screen))
+}
+
+/// The window a mouse message goes to. `under` is the target's window under
+/// the point, if any; `pressed` is the window that took the last button down,
+/// and where. An up at that same point still goes to that window when another
+/// app covers it or it was minimized, so the button is not left held (#2234).
+pub fn mouse_window(
+    msg: u32,
+    at: (f64, f64),
+    under: Option<isize>,
+    pressed: Option<(isize, (f64, f64))>,
+) -> Option<isize> {
+    under.or_else(|| {
+        pressed
+            .filter(|(_, p)| mouse_button_up(msg).is_some() && *p == at)
+            .map(|(h, _)| h)
+    })
+}
+
 /// Checks whether Background mode may post to a target without stealing focus
 /// (#2234). Unguarded apps always pass; guarded apps must be both frontmost
 /// and have an on-screen window.
@@ -78,7 +113,7 @@ pub fn guard_frontmost_visible(guarded: bool, is_frontmost: bool, has_on_screen_
     )
 }
 
-fn mouse_button_down(msg: u32) -> Option<(u32, usize)> {
+pub fn mouse_button_down(msg: u32) -> Option<(u32, usize)> {
     match msg {
         WM_LBUTTONDOWN => Some((WM_LBUTTONUP, MK_LBUTTON)),
         WM_RBUTTONDOWN => Some((WM_RBUTTONUP, MK_RBUTTON)),
@@ -144,8 +179,9 @@ where
                     Msg::Key { msg: WM_KEYUP, vk } => held_keys.contains(&vk),
                     _ => false,
                 };
-                if matching_up {
-                    let _ = post_one(m);
+                // An up that could not be posted (a drag's end off the target)
+                // stays held, so the flush lets go where it went down.
+                if matching_up && post_one(m).is_ok() {
                     match *m {
                         Msg::Mouse { msg, .. } => {
                             if let Some(mk) = mouse_button_up(msg) {
@@ -160,7 +196,12 @@ where
                 return Err(err);
             }
         }
-        post_one(m)?;
+        if let Err(err) = post_one(m) {
+            if guarded {
+                flush_held_inputs(&mut held_buttons, &mut held_keys, &mut post_one);
+            }
+            return Err(err);
+        }
         match *m {
             Msg::Mouse { msg, x, y, .. } => {
                 if let Some((up_msg, mk)) = mouse_button_down(msg) {
@@ -676,5 +717,76 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn an_enabled_guard_covers_a_target_whose_image_cannot_be_read() {
+        let path = |p: &str| Some(p.to_string());
+        assert!(guard_applies(Some("1"), None, || path(r"C:\Windows\System32\cmd.exe")));
+        assert!(!guard_applies(Some("1"), None, || path(r"C:\x\notepad.exe")));
+        assert!(guard_applies(Some("1"), None, || None));
+        assert!(guard_applies(None, Some("code"), || None));
+        // Off (the default): the image is not even read.
+        assert!(!guard_applies(None, Some(" , "), || panic!("the guard is off")));
+    }
+
+    #[test]
+    fn frontmost_is_judged_by_the_windows_owner() {
+        let app = TargetBinding { pid: 7, start_time: 70 };
+        let other = TargetBinding { pid: 8, start_time: 80 };
+        let w = |owner, on_screen| WindowInfo {
+            owner,
+            rect: [0.0, 0.0, 10.0, 10.0],
+            on_screen,
+        };
+        // A Store app's frame (window 1) belongs to the app here, though
+        // Windows names ApplicationFrameHost as the window's process.
+        let windows = [(1, w(app, true)), (2, w(other, true))];
+        assert_eq!(front_and_visible(&windows, 1, app), (true, true));
+        assert_eq!(front_and_visible(&windows, 2, app), (false, true));
+        assert_eq!(front_and_visible(&windows, 0, app), (false, true));
+        // Minimized but still foreground, and a reused pid.
+        assert_eq!(front_and_visible(&[(1, w(app, false))], 1, app), (true, false));
+        let reused = TargetBinding { pid: 7, start_time: 71 };
+        assert_eq!(front_and_visible(&windows, 1, reused), (false, false));
+    }
+
+    #[test]
+    fn an_up_goes_to_the_window_that_took_the_down_when_it_is_covered() {
+        let pressed = Some((1, (5.0, 6.0)));
+        // Another app came to the front over the point, or the target was minimized.
+        assert_eq!(mouse_window(WM_LBUTTONUP, (5.0, 6.0), None, pressed), Some(1));
+        // The target's own window under the point still comes first.
+        assert_eq!(mouse_window(WM_LBUTTONUP, (5.0, 6.0), Some(2), pressed), Some(2));
+        // A drag that ends outside the target, a new press and an up without a down stay refused.
+        assert_eq!(mouse_window(WM_LBUTTONUP, (500.0, 6.0), None, pressed), None);
+        assert_eq!(mouse_window(WM_LBUTTONDOWN, (5.0, 6.0), None, pressed), None);
+        assert_eq!(mouse_window(WM_LBUTTONUP, (5.0, 6.0), None, None), None);
+    }
+
+    #[test]
+    fn a_drag_whose_end_is_refused_still_lets_go_of_the_button() {
+        let mouse = |msg, x, wparam| Msg::Mouse { msg, x, y: 6.0, wparam };
+        let drag = [mouse(WM_LBUTTONDOWN, 5.0, MK_LBUTTON), mouse(WM_LBUTTONUP, 500.0, 0)];
+        // The drop point is not on the target: in front all along, or focus lost before the up.
+        for second in [(true, true), (false, true)] {
+            let mut checks = [(true, true), second].into_iter();
+            let mut posted = Vec::new();
+            let err = post_with_guard(
+                &drag,
+                true,
+                || checks.next().unwrap(),
+                |m| {
+                    if matches!(m, Msg::Mouse { x, .. } if *x == 500.0) {
+                        return Err("off_target_window".into());
+                    }
+                    posted.push(m.clone());
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert!(err.starts_with("off_target_window"));
+            assert_eq!(posted, [drag[0].clone(), mouse(WM_LBUTTONUP, 5.0, 0)], "{second:?}");
+        }
     }
 }

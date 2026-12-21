@@ -83,21 +83,31 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
 }
 
+/// The opt-in Background guard (#2234) covers this target.
+pub(super) fn guarded(target: TargetBinding) -> bool {
+    let var = |name| std::env::var(name).ok();
+    background::guard_applies(
+        var(background::GUARD_TERMINALS_ENV).as_deref(),
+        var(background::GUARD_APPS_ENV).as_deref(),
+        || probe::image_path(target.pid),
+    )
+}
+
+/// The target is in front, and has a window on screen, right now.
+pub(super) fn front_and_visible(target: TargetBinding) -> (bool, bool) {
+    // SAFETY: plain read of the foreground window.
+    let front = unsafe { GetForegroundWindow() }.0 as isize;
+    background::front_and_visible(&probe::windows(), front, target)
+}
+
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
-    let guard_terminals = background::parse_guard_flag(std::env::var(background::GUARD_TERMINALS_ENV).ok().as_deref());
-    let guard_apps = background::parse_guard_apps(std::env::var(background::GUARD_APPS_ENV).ok().as_deref());
-    let guarded = (guard_terminals || !guard_apps.is_empty())
-        && probe::image_path(target.pid).is_some_and(|p| background::is_guarded_app(&p, guard_terminals, &guard_apps));
+    let guarded = guarded(target);
     let mut focus: Option<HWND> = None;
-    let check_guard = || {
-        // SAFETY: plain read of the foreground window.
-        let front = unsafe { GetForegroundWindow() };
-        let is_front = owned_by(front, target);
-        let visible = probe::windows().iter().any(|(_, w)| w.owner == target && w.on_screen);
-        (is_front, visible)
-    };
-    background::post_with_guard(&msgs, guarded, check_guard, |m| {
+    // The window that took the last button down, and where (guarded only).
+    let mut pressed: Option<(isize, (f64, f64))> = None;
+    let check = || front_and_visible(target);
+    background::post_with_guard(&msgs, guarded, check, |m| {
         match *m {
             Msg::Mouse { msg, x, y, wparam } => {
                 let screen = POINT {
@@ -105,9 +115,14 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     y: y.floor() as i32,
                 };
                 // SAFETY: plain queries; the result is checked before use.
-                let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target) {
-                    return Err("off_target_window".into());
+                let under = unsafe { WindowFromPoint(screen) };
+                let under = owned_by(under, target).then_some(under.0 as isize);
+                let h = background::mouse_window(msg, (x, y), under, pressed)
+                    .map(probe::hwnd)
+                    .filter(|h| owned_by(*h, target))
+                    .ok_or("off_target_window")?;
+                if guarded && background::mouse_button_down(msg).is_some() {
+                    pressed = Some((h.0 as isize, (x, y)));
                 }
                 let mut client = screen;
                 // SAFETY: valid window and out pointer.

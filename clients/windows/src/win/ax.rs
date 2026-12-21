@@ -29,7 +29,8 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::core::BSTR;
 
-use super::probe;
+use super::{input, probe};
+use crate::background;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
 
@@ -231,6 +232,10 @@ impl Accessibility for WinAx {
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+        if self.background && input::guarded(target) {
+            let (front, on_screen) = input::front_and_visible(target);
+            background::guard_frontmost_visible(true, front, on_screen)?;
+        }
         let start = probe::memo_start_time();
         let found = uia::locate(&self.last, element, &start, target)
             .ok_or("stale_target")?
@@ -283,5 +288,52 @@ impl Accessibility for WinAx {
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+    #[test]
+    fn element_actions_obey_the_background_guard() {
+        // A console program with no window, waiting on its stdin.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut child = std::process::Command::new("cmd")
+            .args(["/D", "/Q", "/K"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let target = TargetBinding {
+            pid: child.id(),
+            start_time: probe::start_time(child.id()).unwrap(),
+        };
+        // SAFETY: COM for this test's thread; set_var is safe on Windows.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            std::env::set_var(background::GUARD_TERMINALS_ENV, "1");
+        }
+        // No element is ever found, so nothing can be acted on either way.
+        let element = AxElement::default();
+        let act = |background| {
+            let action = AxAction::Insert("dir".into());
+            WinAx::new(background).unwrap().act(target, &element, &action)
+        };
+        let (guarded, drive) = (act(true), act(false));
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(background::GUARD_TERMINALS_ENV) };
+        let off = act(true);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(
+            guarded.as_ref().unwrap_err().starts_with("off_target_window"),
+            "{guarded:?}"
+        );
+        assert_eq!(drive.unwrap_err(), "stale_target");
+        assert_eq!(off.unwrap_err(), "stale_target");
     }
 }
