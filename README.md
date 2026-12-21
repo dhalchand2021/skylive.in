@@ -203,6 +203,7 @@ Talk instead of typing:
 
 ```bash
 freefall run --voice --provider gemini:gemini-3.1-flash-lite           # microphone
+freefall transcribe hello.wav --model parakeet:v3 --json              # local transcript only, no task
 freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voice stays on this Mac (below)
 freefall replay runs/                                                  # timing table of the last run
@@ -399,6 +400,12 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
 With `run --voice`, Freefall keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
+
+To check recognition without starting an agent, install a local speech model first.
+`freefall transcribe hello.wav --model parakeet:v3` reads one short PCM16 WAV
+(up to 30 seconds and 32 MiB) and writes only the transcript to stdout.
+`--json` adds model and duration. Treat the output as private.
+A missing runtime or model fails locally without a download or hosted fallback.
 
 With `run --voice-file`, the decision model checks whether you were addressing Freefall. If the model gives no answer, Freefall skips that utterance and keeps listening. When the file ends without an accepted request, the command exits with code 3 if transcription or a decision failed, or code 1 for silence or background speech alone.
 
