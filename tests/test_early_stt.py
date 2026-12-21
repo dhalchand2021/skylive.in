@@ -120,6 +120,28 @@ def test_the_fan_alone_after_the_pause_keeps_the_early_transcript():
     asyncio.run(run())
 
 
+def test_short_pre_speech_laptop_fan_calibrates_fast_and_avoids_double_transcribe():
+    """Users speak ~150 ms after clicking Mic, not after 1 s of silence. Fast
+    pre-speech floor calibration prevents steady laptop fan noise (-47 dBFS)
+    from discarding the completed early transcript while still rejecting a
+    mouse-click transient on window 1."""
+
+    async def run():
+        stt = CountingSTT()
+        early = EarlyTranscriber(stt, RATE)
+        fan = lambda ms: tone(ms, -47, hz=120)  # noqa: E731
+        feed_all(early, fan(150), tone(800, -28), fan(800))
+        assert await early.take() == "search for jev"
+        assert len(stt.calls) == 1
+
+        # Mouse click on window 1 (-46 dBFS) followed by quiet room must NOT lock floor high.
+        early_quiet = EarlyTranscriber(CountingSTT(), RATE)
+        feed_all(early_quiet, tone(30, -46), quiet(120), tone(600, -28), quiet(350), tone(300, -50), quiet(200))
+        assert await early_quiet.take() is None
+
+    asyncio.run(run())
+
+
 def test_a_soft_last_word_in_a_quiet_room_drops_the_early_transcript():
     async def run():
         early = EarlyTranscriber(CountingSTT(), RATE)

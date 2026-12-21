@@ -324,7 +324,7 @@ impl ClickToTalkVad {
     /// Cumulative voice duration required before silence can auto-end the utterance.
     pub const MIN_SPEECH_MS: u64 = 160;
     /// Continuous quiet time after speech before ending the utterance.
-    pub const SILENCE_HANGOVER_MS: u64 = 1_100;
+    pub const SILENCE_HANGOVER_MS: u64 = 800;
     /// Stop automatically if the user clicked Mic and never spoke.
     pub const NO_SPEECH_TIMEOUT_MS: u64 = 10_000;
     /// Absolute voice onset floor (dBFS) and margin above adaptive room noise.
@@ -617,15 +617,15 @@ mod tests {
             assert_eq!(vad.feed_pcm16(&speech, SAMPLE_RATE), VadDecision::Continue);
         }
 
-        // Trailing silence reaches SILENCE_HANGOVER_MS (~1100 ms = 28 chunks of 40 ms).
+        // Trailing silence reaches SILENCE_HANGOVER_MS (800 ms = 20 chunks of 40 ms).
         let mut ended_at = None;
-        for idx in 1..=35 {
+        for idx in 1..=30 {
             if vad.feed_pcm16(&quiet, SAMPLE_RATE) == VadDecision::EndOfSpeech {
                 ended_at = Some(idx * 40);
                 break;
             }
         }
-        assert_eq!(ended_at, Some(1_120));
+        assert_eq!(ended_at, Some(800));
         // Latches finished so duplicate stop signals are never emitted.
         assert_eq!(vad.feed_pcm16(&quiet, SAMPLE_RATE), VadDecision::Continue);
     }

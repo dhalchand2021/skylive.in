@@ -99,6 +99,7 @@ class EarlyTranscriber:
     after_min_db: float = SILENCE_DBFS + 3.0  # ... or at most this loud
     noise_db: float = -60.0
     stats: EarlyStats = field(default_factory=EarlyStats)
+    _seed_windows: int = 0  # initial pre-speech windows used for fast room-noise calibration
     _heard: bool = False
     _silent: int = 0  # samples of quiet since the last voiced window
     _snap_len: int | None = None  # bytes of the recording the running transcription covers
@@ -119,9 +120,16 @@ class EarlyTranscriber:
         sound = db > max(self.after_min_db, self.noise_db + self.after_margin_db)
         # Before any voice the floor follows the room freely (a fan that was
         # already on); after it, only quiet moves it, so a soft last word
-        # cannot lift the floor over itself.
+        # cannot lift the floor over itself. Calibrate quickly across the first
+        # four pre-speech windows (~120 ms) using their minimum so steady laptop
+        # fan noise converges immediately without a transient click raising it.
         if not self._heard or not sound:
-            self.noise_db = 0.95 * self.noise_db + 0.05 * db
+            if not self._heard and self._seed_windows < 4:
+                seeded = max(-60.0, min(db, self.min_db))
+                self.noise_db = seeded if self._seed_windows == 0 else min(self.noise_db, seeded)
+                self._seed_windows += 1
+            else:
+                self.noise_db = 0.95 * self.noise_db + 0.05 * db
         return "sound" if sound else "quiet"
 
     def feed(self, chunk: bytes, audio: bytes | bytearray | Callable[[], bytes]) -> None:
