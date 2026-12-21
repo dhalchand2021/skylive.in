@@ -35,7 +35,8 @@ class DesktopLayout:
         style.configure("Title.TLabel", font=("Segoe UI", 26, "bold"), foreground="#14233b")
         style.configure("Section.TLabel", font=("Segoe UI", 12, "bold"), foreground="#1b2a41")
         style.configure("Hint.TLabel", foreground="#64748b", font=("Segoe UI", 9))
-        style.configure("Treeview", font=("Segoe UI", 10), rowheight=32, borderwidth=0)
+        tk_scale = float(self.root.tk.call("tk", "scaling"))
+        style.configure("Treeview", font=("Segoe UI", 10), rowheight=max(32, round(24 * tk_scale)), borderwidth=0)
         style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
         style.configure("Card.TFrame", background="#ffffff", relief="solid", borderwidth=1)
         style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"), padding=(14, 8))
@@ -79,7 +80,7 @@ class DesktopLayout:
         content = ttk.Frame(canvas, padding=20)
         window = canvas.create_window((0, 0), window=content, anchor="nw")
         content.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
+        canvas.bind("<Configure>", lambda event: self._settings_canvas_resized(event, window))
         self.settings_canvas = canvas
         self.settings_content = content
         self.settings_scrollbar = scrollbar
@@ -87,6 +88,12 @@ class DesktopLayout:
         for widget in (page, canvas, scrollbar):
             widget.bind("<MouseWheel>", self._settings_mousewheel, add="+")
         self._bind_settings_mousewheel(content)
+
+    def _settings_canvas_resized(self, event, window: int) -> None:
+        self.settings_canvas.itemconfigure(window, width=event.width)
+        wraplength = max(280, event.width - 48)
+        self.profile_intro_label.configure(wraplength=wraplength)
+        self.profile_status_label.configure(wraplength=wraplength)
 
     def _bind_settings_mousewheel(self, widget: tk.Widget) -> None:
         widget.bind("<MouseWheel>", self._settings_mousewheel, add="+")
@@ -180,8 +187,13 @@ class DesktopLayout:
     def _build_settings(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(1, weight=1)
         ttk.Label(parent, text="Model profiles", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
-        ttk.Label(parent, text="Profiles store provider names and model IDs. API keys remain in Windows Credential Manager.",
-                  style="Hint.TLabel", wraplength=850).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        self.profile_intro_label = ttk.Label(
+            parent,
+            text="Profiles store provider names and model IDs. API keys remain in Windows Credential Manager.",
+            style="Hint.TLabel",
+            wraplength=850,
+        )
+        self.profile_intro_label.grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 10))
         profile_box = ttk.Frame(parent, style="Card.TFrame", padding=10)
         profile_box.grid(row=2, column=0, columnspan=2, sticky="ew")
         profile_box.columnconfigure(0, weight=1)
@@ -199,19 +211,26 @@ class DesktopLayout:
         self.profile_tree.configure(yscrollcommand=profile_scroll.set)
         self.profile_tree.bind("<<TreeviewSelect>>", self._profile_selected)
         self.profile_tree.bind("<Double-1>", self._profile_edit)
+        self.profile_tree.bind("<Return>", self._profile_edit)
+        self.profile_tree.bind("<F2>", self._profile_edit)
         profile_actions = ttk.Frame(profile_box)
-        profile_actions.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        profile_actions.grid(row=1, column=0, sticky="ew", pady=(8, 0))
         self.profile_action_buttons = {}
-        for key, label, callback in (("add", "Add profile", self._profile_add), ("edit", "Edit", self._profile_edit),
-                                     ("test", "Test connection", self._profile_test), ("default", "Set default", self._profile_default),
-                                     ("toggle", "Disable", self._profile_toggle), ("delete", "Delete", self._profile_delete)):
+        action_specs = (("add", "Add profile", self._profile_add), ("edit", "Edit", self._profile_edit),
+                        ("test", "Test connection", self._profile_test), ("default", "Set default", self._profile_default),
+                        ("toggle", "Disable", self._profile_toggle), ("delete", "Delete", self._profile_delete))
+        for column in range(3):
+            profile_actions.columnconfigure(column, weight=1)
+        for index, (key, label, callback) in enumerate(action_specs):
             button = ttk.Button(profile_actions, text=label, command=callback,
                                 style="Destructive.TButton" if key == "delete" else "TButton")
-            button.pack(side="left", padx=(0, 5))
+            button.grid(row=index // 3, column=index % 3, sticky="ew", padx=(0, 5), pady=2)
             self.profile_action_buttons[key] = button
         self.profile_test_button = self.profile_action_buttons["test"]
         self.profile_status = tk.StringVar(self.root, "Select a profile to manage it.")
-        ttk.Label(profile_box, textvariable=self.profile_status, style="Hint.TLabel").grid(
+        self.profile_status_label = ttk.Label(profile_box, textvariable=self.profile_status,
+                                              style="Hint.TLabel", wraplength=850)
+        self.profile_status_label.grid(
             row=2, column=0, columnspan=2, sticky="w", pady=(7, 0))
         ttk.Label(parent, text="Session models", style="Section.TLabel").grid(row=3, column=0, columnspan=2, sticky="w", pady=(18, 8))
         for row, label, variable, values in (
@@ -300,6 +319,7 @@ class DesktopLayout:
         from .windows_model_profiles import save_profiles
 
         self._model_profiles = save_profiles(self._app.model_profiles_path(), value)
+        self._model_profiles_error = None
         self._refresh_profile_views()
 
     def _refresh_profile_views(self) -> None:
@@ -342,8 +362,8 @@ class DesktopLayout:
             self.profile_action_buttons[key].configure(state="normal" if profile else "disabled")
         if profile:
             self.profile_action_buttons["toggle"].configure(text="Disable" if profile["enabled"] else "Enable")
-            if not profile["enabled"] or profile["name"] == self._model_profiles["default"]:
-                self.profile_action_buttons["default"].configure(state="disabled")
+            can_set_default = profile["enabled"] and profile["name"] != self._model_profiles["default"]
+            self.profile_action_buttons["default"].configure(state="normal" if can_set_default else "disabled")
             self.profile_status.set(
                 f"{profile['name']} · {profile['spec']} · "
                 f"{'Enabled' if profile['enabled'] else 'Disabled'}"
@@ -353,6 +373,7 @@ class DesktopLayout:
         elif not self._model_profiles["profiles"] and not getattr(self, "_model_profiles_error", None):
             self.profile_status.set("No profiles yet. Add a profile to enable quick switching.")
         else:
+            self.profile_action_buttons["default"].configure(state="disabled")
             self.profile_status.set("Select a profile to manage it.")
         if getattr(self, "_profile_test_inflight", None):
             self.profile_action_buttons["test"].configure(state="disabled", text="Testing…")
@@ -382,35 +403,63 @@ class DesktopLayout:
         self._profile_dialog(profile)
 
     def _profile_dialog(self, profile: dict | None = None) -> None:
+        from .windows_model_profiles import PROFILE_VENDORS, replace_profile, upsert
+
         dialog = tk.Toplevel(self.root)
         dialog.title("Edit model profile" if profile else "Add model profile")
         dialog.transient(self.root)
-        dialog.grab_set()
-        dialog.resizable(False, False)
+        dialog.resizable(True, False)
+        dialog.minsize(480, 205)
         body = ttk.Frame(dialog, padding=20)
         body.pack(fill="both", expand=True)
-        name, spec = tk.StringVar(dialog, profile["name"] if profile else ""), tk.StringVar(dialog, profile["spec"] if profile else "")
-        ttk.Label(body, text="Profile name").grid(row=0, column=0, sticky="w", pady=5)
-        ttk.Entry(body, textvariable=name, width=48).grid(row=0, column=1, sticky="ew", pady=5)
-        ttk.Label(body, text="Provider spec").grid(row=1, column=0, sticky="w", pady=5)
-        ttk.Entry(body, textvariable=spec, width=48).grid(row=1, column=1, sticky="ew", pady=5)
-        ttk.Label(body, text="Examples: openai:model | openrouter:model | ollama:model | fake:demo | chatgpt:",
-                  style="Hint.TLabel").grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 12))
+        body.columnconfigure(1, weight=1)
+        initial_spec = profile["spec"] if profile else self.provider.get()
+        initial_vendor, initial_model = split_spec(initial_spec)
+        if initial_vendor not in PROFILE_VENDORS:
+            initial_vendor, initial_model = "openai", ""
+        name = tk.StringVar(dialog, profile["name"] if profile else "")
+        provider = tk.StringVar(dialog, initial_vendor)
+        model_id = tk.StringVar(dialog, initial_model)
+        ttk.Label(body, text="Profile name", underline=8).grid(row=0, column=0, sticky="w", padx=(0, 18), pady=5)
+        name_entry = ttk.Entry(body, textvariable=name, width=38)
+        name_entry.grid(row=0, column=1, sticky="ew", pady=5)
+        ttk.Label(body, text="Provider", underline=3).grid(row=1, column=0, sticky="w", padx=(0, 18), pady=5)
+        provider_choice = ttk.Combobox(body, textvariable=provider, state="readonly",
+                                       values=tuple(sorted(PROFILE_VENDORS)), width=22)
+        provider_choice.grid(row=1, column=1, sticky="ew", pady=5)
+        ttk.Label(body, text="Model ID", underline=0).grid(row=2, column=0, sticky="w", padx=(0, 18), pady=5)
+        model_entry = ttk.Entry(body, textvariable=model_id, width=38)
+        model_entry.grid(row=2, column=1, sticky="ew", pady=5)
+        help_label = ttk.Label(
+            body,
+            text=("Enter the model ID shown by the provider. Use demo for the offline fake provider. "
+                  "ChatGPT and Codex can leave this blank."),
+            style="Hint.TLabel",
+            wraplength=560,
+        )
+        help_label.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 12))
+
+        def focus(widget: tk.Widget) -> str:
+            widget.focus_set()
+            return "break"
+
+        for sequence, widget in (("<Alt-KeyPress-n>", name_entry), ("<Alt-KeyPress-v>", provider_choice),
+                                 ("<Alt-KeyPress-m>", model_entry)):
+            dialog.bind(sequence, lambda _event, target=widget: focus(target))
 
         def save() -> None:
             try:
-                from .windows_model_profiles import replace_profile, upsert
-
+                spec = f"{provider.get()}:{model_id.get().strip()}"
                 previous = next((item for item in self._model_profiles["profiles"]
                                  if profile and item["name"] == profile["name"]), None)
                 if profile:
-                    updated = replace_profile(self._model_profiles, profile["name"], name.get(), spec.get())
+                    updated = replace_profile(self._model_profiles, profile["name"], name.get(), spec)
                 else:
-                    updated = upsert(self._model_profiles, name.get(), spec.get())
+                    updated = upsert(self._model_profiles, name.get(), spec)
                 active = bool(previous and previous["enabled"] and self.provider.get() == previous["spec"])
                 self._store_profiles(updated)
                 if active:
-                    self.provider.set(spec.get().strip())
+                    self.provider.set(spec)
                     self._persist_model_selection()
                 self._refresh_profile_views()
                 self.profile_tree.selection_set(name.get().strip())
@@ -424,10 +473,25 @@ class DesktopLayout:
             dialog.destroy()
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=3, column=0, columnspan=2, sticky="e")
+        buttons.grid(row=4, column=0, columnspan=2, sticky="e")
         ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right")
         ttk.Button(buttons, text="Save profile", style="Accent.TButton", command=save).pack(side="right", padx=8)
-        dialog.bind("<Return>", lambda _event: save())
+        name_entry.bind("<Return>", lambda _event: save())
+        model_entry.bind("<Return>", lambda _event: save())
+
+        def focus_and_close() -> str:
+            dialog.destroy()
+            return "break"
+
+        dialog.bind("<Escape>", lambda _event: focus_and_close())
+
+        def resize_help(event) -> None:
+            if event.widget is dialog:
+                help_label.configure(wraplength=max(260, event.width - 40))
+
+        dialog.bind("<Configure>", resize_help, add="+")
+        dialog.grab_set()
+        dialog.after_idle(name_entry.focus_set)
 
     def _quick_profile_selected(self, _event=None) -> None:
         selected = self.quick_profile.get()
@@ -654,7 +718,7 @@ class DesktopController(DesktopLayout):
         self._app, self.root = app, root
         root.title("Freefall")
         root.geometry("1080x850")
-        root.minsize(900, 720)
+        root.minsize(760, 640)
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.process: subprocess.Popen[str] | None = None
         self._write_lock = threading.Lock()

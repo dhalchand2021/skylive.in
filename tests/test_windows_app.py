@@ -287,6 +287,184 @@ def test_profile_manager_actions_follow_selection_and_show_active_default(deskto
     assert "Default" in desktop.profile_status.get()
 
 
+def test_default_action_reenables_for_another_enabled_profile(desktop):
+    from freefall.windows_model_profiles import set_default, upsert
+
+    profiles = upsert(desktop._model_profiles, "Primary", "openai:primary")
+    profiles = upsert(profiles, "Secondary", "ollama:secondary")
+    desktop._store_profiles(set_default(profiles, "Primary"))
+
+    desktop.profile_tree.selection_set("Primary")
+    desktop._profile_selected()
+    assert str(desktop.profile_action_buttons["default"]["state"]) == "disabled"
+
+    desktop.profile_tree.selection_set("Secondary")
+    desktop._profile_selected()
+    assert str(desktop.profile_action_buttons["default"]["state"]) == "normal"
+
+
+def test_profile_editor_uses_separate_provider_and_model_fields(desktop):
+    from tkinter import ttk
+
+    desktop._profile_dialog()
+    dialog = next(widget for widget in desktop.root.winfo_children() if isinstance(widget, ui.tk.Toplevel))
+    body = dialog.winfo_children()[0]
+    fields = {
+        int(widget.grid_info()["row"]): widget
+        for widget in body.winfo_children()
+        if widget.winfo_class() in {"TEntry", "TCombobox"}
+    }
+    name_field, provider_field, model_field = fields[0], fields[1], fields[2]
+    name_field.insert(0, "OpenRouter sample")
+    provider_field.set("openrouter")
+    model_field.delete(0, "end")
+    model_field.insert(0, "anthropic/claude-example")
+
+    button_frame = next(widget for widget in body.winfo_children() if isinstance(widget, ttk.Frame))
+    save_button = next(widget for widget in button_frame.winfo_children() if widget.cget("text") == "Save profile")
+    save_button.invoke()
+
+    saved = next(item for item in desktop._model_profiles["profiles"] if item["name"] == "OpenRouter sample")
+    assert saved["spec"] == "openrouter:anthropic/claude-example"
+    assert not dialog.winfo_exists()
+
+
+def test_editing_active_default_profile_keeps_state_and_updates_selection(desktop):
+    from tkinter import ttk
+
+    from freefall.windows_model_profiles import set_default, upsert
+
+    profiles = upsert(desktop._model_profiles, "Cloud", "openai:old-model")
+    desktop._store_profiles(set_default(profiles, "Cloud"))
+    desktop.provider.set("openai:old-model")
+    desktop.profile_tree.selection_set("Cloud")
+    desktop._profile_selected()
+    desktop._profile_dialog(desktop._selected_profile())
+
+    dialog = next(widget for widget in desktop.root.winfo_children() if isinstance(widget, ui.tk.Toplevel))
+    body = dialog.winfo_children()[0]
+    fields = {
+        int(widget.grid_info()["row"]): widget
+        for widget in body.winfo_children()
+        if widget.winfo_class() in {"TEntry", "TCombobox"}
+    }
+    fields[0].delete(0, "end")
+    fields[0].insert(0, "Cloud renamed")
+    fields[1].set("openrouter")
+    fields[2].delete(0, "end")
+    fields[2].insert(0, "google/gemini-example")
+    button_frame = next(widget for widget in body.winfo_children() if isinstance(widget, ttk.Frame))
+    next(widget for widget in button_frame.winfo_children() if widget.cget("text") == "Save profile").invoke()
+
+    profile = desktop._model_profiles["profiles"][0]
+    assert profile == {"name": "Cloud renamed", "spec": "openrouter:google/gemini-example", "enabled": True}
+    assert desktop._model_profiles["default"] == "Cloud renamed"
+    assert desktop.provider.get() == profile["spec"]
+    assert json.loads((desktop._app.settings_path()).read_text(encoding="utf-8"))["provider"] == profile["spec"]
+    assert not dialog.winfo_exists()
+
+
+def test_saving_a_profile_clears_a_recovered_file_error(desktop, monkeypatch, tmp_path):
+    from tkinter import ttk
+
+    path = tmp_path / "desktop-models.json"
+    path.write_text("{broken", encoding="utf-8")
+    monkeypatch.setattr(desktop._app, "model_profiles_path", lambda: path)
+    desktop._model_profiles = desktop._profile_data()
+    assert desktop._model_profiles_error
+    desktop._refresh_profile_views()
+    assert "could not be loaded" in desktop.profile_status.get()
+
+    desktop._profile_dialog()
+    dialog = next(widget for widget in desktop.root.winfo_children() if isinstance(widget, ui.tk.Toplevel))
+    body = dialog.winfo_children()[0]
+    name_field = next(widget for widget in body.winfo_children() if widget.winfo_class() == "TEntry")
+    name_field.insert(0, "Recovered")
+    button_frame = next(widget for widget in body.winfo_children() if isinstance(widget, ttk.Frame))
+    save_button = next(widget for widget in button_frame.winfo_children() if widget.cget("text") == "Save profile")
+    save_button.invoke()
+
+    assert desktop._model_profiles_error is None
+    assert json.loads(path.read_text(encoding="utf-8"))["profiles"][0]["name"] == "Recovered"
+    desktop._refresh_profile_views()
+    assert "could not be loaded" not in desktop.profile_status.get()
+
+
+def test_profile_editor_has_keyboard_close_and_focus_bindings(desktop):
+    desktop._profile_dialog()
+    dialog = next(widget for widget in desktop.root.winfo_children() if isinstance(widget, ui.tk.Toplevel))
+    body = dialog.winfo_children()[0]
+    fields = {
+        int(widget.grid_info()["row"]): widget
+        for widget in body.winfo_children()
+        if widget.winfo_class() in {"TEntry", "TCombobox"}
+    }
+
+    assert dialog.bind("<Escape>")
+    assert fields[0].bind("<Return>")
+    assert fields[2].bind("<Return>")
+    assert not fields[1].bind("<Return>")
+    assert dialog.bind("<Alt-KeyPress-n>")
+    assert dialog.bind("<Alt-KeyPress-v>")
+    assert dialog.bind("<Alt-KeyPress-m>")
+    assert dialog.resizable() == (1, 0)
+
+
+def test_profile_actions_reflow_and_status_wrap_at_narrow_width(desktop):
+    from types import SimpleNamespace
+
+    positions = [button.grid_info() for button in desktop.profile_action_buttons.values()]
+    assert [(position["row"], position["column"]) for position in positions] == [
+        (0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)
+    ]
+    assert all(position["sticky"] == "ew" for position in positions)
+
+    canvas_window = desktop.settings_canvas.find_all()[0]
+    desktop._settings_canvas_resized(SimpleNamespace(width=420), canvas_window)
+    assert int(desktop.profile_intro_label.cget("wraplength")) == 372
+    assert int(desktop.profile_status_label.cget("wraplength")) == 372
+    assert desktop.root.minsize() == (760, 640)
+    assert desktop.profile_tree.bind("<Return>")
+    assert desktop.profile_tree.bind("<F2>")
+
+
+def test_tree_rows_scale_with_tk_display_density(tk_root):
+    class MinimalLayout(ui.DesktopLayout):
+        def _close(self):
+            return None
+
+        def _show_settings(self):
+            return None
+
+        def _quick_profile_selected(self, _event=None):
+            return None
+
+        def _build_workspace(self, _parent):
+            return None
+
+        def _build_settings_page(self, _page, _style):
+            return None
+
+        def _refresh_profile_views(self):
+            return None
+
+    root = app.tk.Toplevel(tk_root)
+    root.withdraw()
+    previous_scale = float(root.tk.call("tk", "scaling"))
+    try:
+        root.tk.call("tk", "scaling", 2.0)
+        layout = MinimalLayout()
+        layout.root = root
+        layout.session_clock = app.tk.StringVar(root, "No session")
+        layout.status = app.tk.StringVar(root, "Ready")
+        layout._build_ui()
+        style = ui.ttk.Style(root)
+        assert int(style.lookup("Treeview", "rowheight")) == 48
+    finally:
+        root.destroy()
+        tk_root.tk.call("tk", "scaling", previous_scale)
+
+
 def test_profile_quick_switch_persists_selected_provider(desktop):
     from freefall.windows_model_profiles import upsert
 
@@ -425,7 +603,12 @@ def desktop(monkeypatch, tmp_path, tk_root):
     monkeypatch.setattr(ui.DesktopController, "refresh_targets", lambda self: None)
     monkeypatch.setattr(ui.DesktopController, "refresh_displays", lambda self: None)
     monkeypatch.setattr(app, "credential_environment", lambda *args, **kwargs: {})
-    monkeypatch.setattr(ui.threading, "Thread", lambda *args, **kwargs: SimpleNamespace(start=lambda: None))
+    real_threading = ui.threading
+    monkeypatch.setattr(
+        ui,
+        "threading",
+        SimpleNamespace(Thread=lambda *args, **kwargs: SimpleNamespace(start=lambda: None), Lock=real_threading.Lock),
+    )
     monkeypatch.setattr(ui.messagebox, "showerror", lambda *args, **kwargs: pytest.fail(str(args)))
     value = app.FreefallDesktop(root)
     root.update_idletasks()
