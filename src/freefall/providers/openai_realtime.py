@@ -116,6 +116,8 @@ class OpenAIRealtime:
                     delta = event.get("delta")
                     if not isinstance(delta, str):
                         raise ProviderError("Realtime sent a text delta without text")
+                    if not delta:
+                        continue  # a blank delta carries no text; keep reading
                     self.timing.mark_token()
                     yield delta
                 elif event["type"] == "error":
@@ -126,10 +128,10 @@ class OpenAIRealtime:
                     raise ProviderError(f"Realtime error: {detail}")
                 elif event["type"] == "response.done":
                     response = event.get("response")
-                    if not isinstance(response, dict) or not isinstance(response.get("status"), str):
+                    status = response.get("status") if isinstance(response, dict) else None
+                    if not isinstance(status, str) or not status:
                         raise ProviderError("Realtime sent a done event without a status")
                     self.timing.mark_done()
-                    status = response["status"]
                     if status != "completed":
                         raise ProviderError(f"Realtime response: {status}")
                     return
