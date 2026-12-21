@@ -9,6 +9,12 @@ import Testing
 @Suite struct KeyCheckTests {
     @Test func everyKeyProviderHasAFreeCheckWithTheKeyInAHeader() throws {
         for p in BrainLaunch.providers where p.keyAccount != nil {
+            guard KeyCheck.hasFreeCheck(provider: p.name) else {
+                // No free request proves this key (Kilo Code): the key is
+                // saved unverified and nothing is sent.
+                #expect(KeyCheck.request(provider: p.name, key: "sk-test") == nil, "\(p.name): a request was built")
+                continue
+            }
             let r = try #require(KeyCheck.request(provider: p.name, key: " sk-test \n"), "\(p.name) has no check")
             #expect(r.httpMethod == "GET")
             #expect(r.url?.scheme == "https")
@@ -43,6 +49,20 @@ import Testing
         var sent = 0
         let v = await KeyCheck.check(provider: "Demo", key: "k") { _ in sent += 1; return 200 }
         #expect(v == .unreachable && sent == 0)
+    }
+
+    @Test func aProviderWithNoFreeCheckSavesTheKeyUnverifiedAndSendsNothing() async {
+        // Kilo Code lists its models with no key, so GET /models would say
+        // "valid" for any string; only a billed chat request could tell.
+        #expect(!KeyCheck.hasFreeCheck(provider: "Kilo"))
+        #expect(KeyCheck.vendor(provider: "Kilo") == "kilo")
+        #expect(KeyCheck.Plan.noFreeCheck == KeyCheck.plan(provider: "Kilo", key: "k"))
+        #expect(KeyCheck.Plan.none == KeyCheck.plan(provider: "Kilo", key: "   "))  // no key: nothing to do
+        var sent = 0
+        let v = await KeyCheck.check(provider: "Kilo", key: "k") { _ in sent += 1; return 200 }
+        #expect(v == .noFreeCheck && sent == 0)
+        #expect(v.saves && v.message.contains("not verified"))
+        #expect(KeyCheck.hasFreeCheck(provider: "OpenRouter"))
     }
 
     // MARK: A custom base URL (a gateway): the key goes where the brain sends it.

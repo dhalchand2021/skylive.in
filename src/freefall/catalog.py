@@ -1,5 +1,5 @@
-"""Live model catalogs (OpenRouter, Vercel AI Gateway) filtered to models that
-can drive Freefall: they take images and call tools.
+"""Live model catalogs (OpenRouter, Vercel AI Gateway, Kilo Code) filtered to
+models that can drive Freefall: they take images and call tools.
 
 The catalog request is a plain GET of the public model list: no key, no
 cookie, no prompt, no screen. It goes to the same host as the provider
@@ -29,7 +29,7 @@ import httpx
 
 from .config import Config
 
-CATALOG_VENDORS = ("openrouter", "vercel")
+CATALOG_VENDORS = ("openrouter", "vercel", "kilo")
 TTL_S = 24 * 3600
 TIMEOUT = httpx.Timeout(15.0)
 USER_AGENT = "freefall-catalog/1"
@@ -102,7 +102,13 @@ def _vercel(entry: dict[str, Any]) -> Model | None:
     )
 
 
-PARSERS: dict[str, Callable[[dict[str, Any]], Model | None]] = {"openrouter": _openrouter, "vercel": _vercel}
+PARSERS: dict[str, Callable[[dict[str, Any]], Model | None]] = {
+    "openrouter": _openrouter,
+    "vercel": _vercel,
+    # Kilo Code lists its models in the OpenRouter shape (id, architecture,
+    # supported_parameters, context_length), kilo-auto/* routes included.
+    "kilo": _openrouter,
+}
 
 
 def parse(vendor: str, body: Any) -> list[Model]:
