@@ -222,3 +222,26 @@ def test_decomposed_accents_match_like_composed(text):
 def test_typed_text_keeps_its_accents_as_sent():
     body = unicodedata.normalize("NFD", "olá mundo")
     assert instant.match(f"digite {body}") == Intent("type", text=body)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://example.org/a.",
+        "https://example.org/a!",
+        '"https://example.org/a."',
+        "https://example.org/a’b",
+        unicodedata.normalize("NFD", "https://example.org/é"),
+        unicodedata.normalize("NFD", '"https://example.org/é"'),
+        "google.com.",
+    ],
+)
+def test_open_keeps_the_address_as_sent_like_english(address):
+    english = instant.match(f"open {address}")
+    assert english is not None
+    assert instant.match(f"abra {address}") == english
+    assert instant.match(f"por favor, abra {address}") == english
+
+
+def test_open_keeps_a_final_dot_in_a_path():
+    assert instant.match("abra https://example.org/a.") == Intent("open", text="https://example.org/a.")

@@ -351,11 +351,12 @@ def _from_portuguese(request: str):
         if _ES_OBJECT.match(rest):
             return request
         if _quoted(rest) is not None:
-            return "open " + rest
+            return "open " + _PT_OPEN.match(text.strip().rstrip(" .!"))[1].strip()
         if not any(c.isspace() for c in rest):  # one word: a link or an app
             if _PT_ARTICLE.fullmatch(rest) or rest.lower() in _PT_NOT_A_NAME:
                 return _NOT_INSTANT
-            return "open " + rest
+            # As sent: a final dot, an accent or a ’ may belong to the address.
+            return "open " + text.split(maxsplit=1)[1].strip()
         name = _PT_OPEN_PREFIX.sub("", rest, count=1).strip()
         if not name or name.lower() in _PT_NOT_A_NAME or _PT_ARTICLE.match(name) or _PT_TASKY.search(name):
             return _NOT_INSTANT
