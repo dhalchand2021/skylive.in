@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
@@ -657,10 +658,19 @@ class SessionBrain(Brain):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
-        # The table read for this frame, as a planner turn waits for it
-        # (BrainLoop._turn): the client sends it just after the frame.
-        table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
-        commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
+
+        def parse(table=None):
+            return [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
+
+        # A batch of spoken text has no element references or input targets.
+        # Keep the initial table and each per-line refresh for mixed batches.
+        table = None
+        commands = parse()
+        spoken = all(isinstance(cmd, Command) and cmd.verb == "say" for cmd in commands)
+        if self.elements and not spoken:
+            table = await self.elements.wait_for(frame.seq, frame.width, frame.height)
+            if table is not None:
+                commands = parse(table)
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
@@ -669,7 +679,10 @@ class SessionBrain(Brain):
         with self.acting():
             try:
                 for i, cmd in enumerate(commands, 1):
-                    if self.elements:
+                    if self.elements and spoken:
+                        # Let a queued Stop run before the next line is announced.
+                        await asyncio.sleep(0)
+                    elif self.elements:
                         # The gate names what a pixel click lands on from this
                         # table (`_plan`, then the name and dialog floors). A
                         # direct command has no task words for the offline
