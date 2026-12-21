@@ -176,6 +176,31 @@ def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypat
 
 
 @posix_only
+@pytest.mark.parametrize("usual", [True, False])
+def test_codex_stops_resolving_path_after_the_first_trusted_match(monkeypatch, tmp_path, usual):
+    home = tmp_path / "home"
+    installed = make_exe(home / ".local/bin/codex" if usual else tmp_path / "tools/codex")
+    unused = str(tmp_path / "unused")
+    fallback = make_exe(Path(unused) / "codex")
+    resolved = []
+    realpath = os.path.realpath
+
+    def record(path, *args, **kwargs):
+        if path == unused:
+            resolved.append(path)
+        return realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", record)
+    env = {"PATH": unused if usual else os.pathsep.join([str(installed.parent), unused])}
+    assert chatgpt.find_codex(env=env, home=home) == str(installed)
+    assert not resolved
+    # A new request must check again if the first choice disappeared.
+    installed.unlink()
+    assert chatgpt.find_codex(env=env, home=home) == str(fallback)
+    assert resolved
+
+
+@posix_only
 def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
     home = tmp_path / "home"
     installed = make_exe(home / ".local/bin/codex")
