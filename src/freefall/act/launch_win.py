@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from contextlib import contextmanager
 from typing import Callable, Iterator
 
 from ..open_links import SCHEME, link_error
 
 NOT_FOUND = "open_not_found: no app or folder by that name"
+NOT_IN_FRONT = "open_not_in_front: it did not come to the front, so keys could reach another window"
+IN_FRONT_S = 10.0  # a cold start on a slow disk takes seconds
 # Shell names, not paths: they are the same in every display language and
 # follow folders the user or OneDrive moved.
 FOLDERS = {
@@ -60,6 +63,32 @@ def _start(target: str) -> None:
         os.startfile(target)  # type: ignore[attr-defined]  # Windows only
 
 
+def _front() -> tuple[int, str]:
+    """The foreground window and its title; (0, "") between two windows."""
+    import win32gui
+
+    hwnd = win32gui.GetForegroundWindow()
+    return hwnd, win32gui.GetWindowText(hwnd) if hwnd else ""
+
+
+def _wait_in_front(kind: str, name: str, before: tuple[int, str], stopped: Callable[[], bool]) -> None:
+    """Return once what was opened is in front: Windows starts an app and
+    returns before its window exists, and a `type` line may come next.
+    In front is another window than `before`, or the same one when it is
+    titled as the app ("Untitled - Notepad") or, for a link, retitled."""
+    titled = re.compile(rf"(?:^|[-–—] ){re.escape(name)}(?:$| [-–—])", re.IGNORECASE)
+    end = time.monotonic() + IN_FRONT_S
+    while True:
+        if stopped():
+            raise ValueError("stopped by kill switch")
+        hwnd, title = _front()
+        if hwnd and (hwnd != before[0] or titled.search(title) or (kind == "url" and title != before[1])):
+            return
+        if time.monotonic() >= end:
+            raise ValueError(NOT_IN_FRONT)
+        time.sleep(0.05)
+
+
 def _windows_name(app_id: str) -> str | None:
     """The untranslated name of an app that comes with Windows, from its id:
     `Microsoft.WindowsNotepad_8wekyb3d8bbwe!App` and `{...}\\notepad.exe` are
@@ -90,8 +119,9 @@ def find_app(name: str, apps: list[tuple[str, str]]) -> tuple[str, str] | None:
 
 
 def open_target(name: str, stopped: Callable[[], bool] = lambda: False) -> tuple[str, str]:
-    """Open it and return (kind, name). Raises ValueError or OSError with the
-    error the model reads; nothing opens then, nor once `stopped()` is true."""
+    """Open it, wait until it is in front and return (kind, name). Raises
+    ValueError or OSError with the error the model reads. Nothing opens once
+    `stopped()` is true."""
     text = name.strip()
     if SCHEME.match(text):
         if error := link_error(text):
@@ -106,5 +136,7 @@ def open_target(name: str, stopped: Callable[[], bool] = lambda: False) -> tuple
         kind, text, target = "app", app[0], f"shell:AppsFolder\\{app[1]}"
     if stopped():
         raise ValueError("stopped by kill switch")
+    before = _front()
     _start(target)
+    _wait_in_front(kind, text, before, stopped)
     return kind, text

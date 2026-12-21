@@ -1,6 +1,7 @@
 """`open "Name"` in the Windows CLI (act/launch_win.py). It used to fail with
 "open needs the Freefall app client". Nothing is opened here and this
-machine's Start menu is not read: both calls to Windows are replaced."""
+machine's Start menu and windows are not read: the calls to Windows are
+replaced."""
 
 import asyncio
 import sys
@@ -9,7 +10,7 @@ import pytest
 
 from freefall.act import launch_win
 from freefall.act.executor import Executor
-from freefall.act.launch_win import NOT_FOUND, find_app, open_target
+from freefall.act.launch_win import NOT_FOUND, NOT_IN_FRONT, find_app, open_target
 from freefall.act.quartz import DryRunBackend
 from freefall.brain.prompt import system_prompt
 from freefall.clock import SessionClock
@@ -46,6 +47,7 @@ def started(monkeypatch):
     calls = []
     monkeypatch.setattr(launch_win, "start_apps", lambda: ENGLISH_11)
     monkeypatch.setattr(launch_win, "_start", calls.append)
+    monkeypatch.setattr(launch_win, "_front", lambda: (2 if calls else 1, "a window"))
     return calls
 
 
@@ -112,6 +114,42 @@ def test_a_stop_while_the_start_menu_is_read_opens_nothing(started):
     with pytest.raises(ValueError, match="stopped"):
         open_target("chrome", stopped=lambda: True)
     assert started == []
+
+
+TERMINAL = (1, 'freefall run --text "open Notepad"')
+
+
+@pytest.mark.parametrize(
+    "name, fronts, in_front",
+    [
+        # The window comes up a moment later, with no window in front between.
+        ("Notepad", [TERMINAL, TERMINAL, (0, ""), (2, "Untitled - Notepad")], True),
+        ("Notepad", [TERMINAL], False),  # opened behind: its name in another title is not enough
+        ("Notepad", [(1, "a.txt - Notepad")], True),  # already in front
+        ("Downloads", [(1, "Downloads - File Explorer")], True),
+        ("https://example.com", [(1, "Mail - Chrome"), (1, "Example Domain - Chrome")], True),
+        ("https://example.com", [(1, "Mail - Chrome")], False),
+    ],
+)
+def test_open_returns_only_when_it_is_in_front(started, monkeypatch, name, fronts, in_front):
+    """Else a `type` line right after it goes to the window that was in front."""
+    left = list(fronts)
+    monkeypatch.setattr(launch_win, "_front", lambda: left.pop(0) if len(left) > 1 else left[0])
+    monkeypatch.setattr(launch_win, "IN_FRONT_S", 0.3)
+    if in_front:
+        open_target(name)
+        assert len(left) == 1  # it waited for the last one
+    else:
+        with pytest.raises(ValueError) as refused:
+            open_target(name)
+        assert str(refused.value) == NOT_IN_FRONT
+    assert len(started) == 1
+
+
+def test_a_stop_while_it_waits_ends_the_wait(started, monkeypatch):
+    monkeypatch.setattr(launch_win, "_front", lambda: TERMINAL)
+    with pytest.raises(ValueError, match="stopped"):
+        open_target("chrome", stopped=lambda: bool(started))
 
 
 def test_the_prompt_offers_open_only_where_it_works():
