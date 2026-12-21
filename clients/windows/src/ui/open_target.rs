@@ -114,9 +114,9 @@ pub fn builtin_windows_app(name: &str) -> Option<&'static str> {
         "explorer" | "file explorer" | "files" | "文件资源管理器" => "explorer.exe",
         "terminal" | "windows terminal" | "wt" => "wt.exe",
         "settings" | "system settings" | "设置" => "ms-settings:",
-        "edge" | "microsoft edge" | "msedge" => "msedge.exe",
-        "chrome" | "google chrome" => "chrome.exe",
-        "firefox" | "mozilla firefox" => "firefox.exe",
+        "edge" | "microsoft edge" | "msedge" | "微软浏览器" | "edge浏览器" => "msedge.exe",
+        "chrome" | "google chrome" | "谷歌浏览器" => "chrome.exe",
+        "firefox" | "mozilla firefox" | "火狐浏览器" => "firefox.exe",
         "brave" | "brave browser" => "brave.exe",
         "word" | "microsoft word" | "winword" => "winword.exe",
         "excel" | "microsoft excel" => "excel.exe",
@@ -140,9 +140,9 @@ pub fn running_process_names(name: &str) -> &'static [&'static str] {
         "explorer" | "file explorer" | "files" | "文件资源管理器" => &["explorer.exe"],
         "terminal" | "windows terminal" | "wt" => &["WindowsTerminal.exe", "wt.exe"],
         "settings" | "system settings" | "设置" => &["SystemSettings.exe"],
-        "edge" | "microsoft edge" | "msedge" => &["msedge.exe"],
-        "chrome" | "google chrome" => &["chrome.exe"],
-        "firefox" | "mozilla firefox" => &["firefox.exe"],
+        "edge" | "microsoft edge" | "msedge" | "微软浏览器" | "edge浏览器" => &["msedge.exe"],
+        "chrome" | "google chrome" | "谷歌浏览器" => &["chrome.exe"],
+        "firefox" | "mozilla firefox" | "火狐浏览器" => &["firefox.exe"],
         "brave" | "brave browser" => &["brave.exe"],
         "opera" => &["opera.exe"],
         "vivaldi" => &["vivaldi.exe"],
@@ -204,8 +204,10 @@ pub fn running_exe_candidates(app: &str, shortcut_target: Option<&str>) -> Vec<S
 
 /// Extract the target path from a Windows Shell Link (`.lnk`, MS-SHLLINK) file
 /// without COM or Win32 dependencies: reads `LinkInfo` (`LocalBasePathUnicode`
-/// or `LocalBasePath`) and falls back to `EnvironmentVariableDataBlock`
-/// (`0xA0000001`, common for `%ProgramFiles%\...\app.exe` shortcuts).
+/// with `CommonPathSuffixUnicode`, or ANSI `LocalBasePath` with
+/// `CommonPathSuffix`), falls back to `EnvironmentVariableDataBlock`
+/// (`0xA0000001`, common for `%ProgramFiles%\...\app.exe` shortcuts) and
+/// `StringData.RELATIVE_PATH`.
 pub fn parse_lnk_target(bytes: &[u8]) -> Option<String> {
     const HEADER_SIZE: usize = 0x4C;
     const HAS_LINK_TARGET_ID_LIST: u32 = 1 << 0;
@@ -244,6 +246,18 @@ pub fn parse_lnk_target(bytes: &[u8]) -> Option<String> {
         let s = String::from_utf16_lossy(&units).trim().to_string();
         (!s.is_empty()).then_some(s)
     };
+    let join_local_and_suffix = |base: String, suffix: Option<String>| -> String {
+        match suffix {
+            Some(suf) if !suf.is_empty() => {
+                if base.ends_with(['\\', '/']) || suf.starts_with(['\\', '/']) {
+                    format!("{base}{suf}")
+                } else {
+                    format!("{base}\\{suf}")
+                }
+            }
+            _ => base,
+        }
+    };
 
     if bytes.len() < HEADER_SIZE || read_u32(0)? != HEADER_SIZE as u32 {
         return None;
@@ -261,6 +275,9 @@ pub fn parse_lnk_target(bytes: &[u8]) -> Option<String> {
 
     if flags & HAS_LINK_INFO != 0 {
         let info_size = read_u32(pos)? as usize;
+        if info_size < 4 {
+            return None;
+        }
         let info = bytes.get(pos..pos.checked_add(info_size)?)?;
         if info.len() >= 28 {
             let hdr_size = u32::from_le_bytes(info[4..8].try_into().ok()?) as usize;
@@ -272,25 +289,38 @@ pub fn parse_lnk_target(bytes: &[u8]) -> Option<String> {
                     let off = u32::from_le_bytes(off_bytes.try_into().ok()?) as usize;
                     if off >= hdr_size
                         && let Some(slice) = info.get(off..)
-                        && let Some(s) = read_utf16_cstr(slice)
+                        && let Some(base) = read_utf16_cstr(slice)
                     {
-                        return Some(s);
+                        let suffix = info
+                            .get(32..36)
+                            .and_then(|b| b.try_into().ok())
+                            .map(|b| u32::from_le_bytes(b) as usize)
+                            .filter(|&o| o >= hdr_size)
+                            .and_then(|o| info.get(o..))
+                            .and_then(read_utf16_cstr);
+                        return Some(join_local_and_suffix(base, suffix));
                     }
                 }
                 let off = u32::from_le_bytes(info[16..20].try_into().ok()?) as usize;
                 if off >= hdr_size
                     && let Some(slice) = info.get(off..)
-                    && let Some(s) = read_cstr(slice)
+                    && let Some(base) = read_cstr(slice)
                 {
-                    return Some(s);
+                    let suffix_off = u32::from_le_bytes(info[24..28].try_into().ok()?) as usize;
+                    let suffix = (suffix_off >= hdr_size)
+                        .then(|| info.get(suffix_off..).and_then(read_cstr))
+                        .flatten();
+                    return Some(join_local_and_suffix(base, suffix));
                 }
             }
         }
         pos = pos.checked_add(info_size)?;
     }
 
-    // Skip StringData sections (each is u16 char count + chars) to reach ExtraData blocks.
+    // Read StringData sections (each is u16 char count + chars); retain
+    // RELATIVE_PATH as a fallback if ExtraData has no EnvironmentVariableDataBlock.
     let unicode = flags & IS_UNICODE != 0;
+    let mut relative_path: Option<String> = None;
     for flag in [
         HAS_NAME,
         HAS_RELATIVE_PATH,
@@ -301,20 +331,41 @@ pub fn parse_lnk_target(bytes: &[u8]) -> Option<String> {
         if flags & flag != 0 {
             let count = read_u16(pos)? as usize;
             let byte_len = count.checked_mul(if unicode { 2 } else { 1 })?;
-            pos = pos.checked_add(2)?.checked_add(byte_len)?;
-            if pos > bytes.len() {
+            let data_start = pos.checked_add(2)?;
+            let data_end = data_start.checked_add(byte_len)?;
+            if data_end > bytes.len() {
                 return None;
             }
+            if flag == HAS_RELATIVE_PATH {
+                let raw = &bytes[data_start..data_end];
+                let s = if unicode {
+                    let units: Vec<u16> = raw.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+                    String::from_utf16_lossy(&units).trim().to_string()
+                } else {
+                    String::from_utf8_lossy(raw).trim().to_string()
+                };
+                if !s.is_empty() {
+                    relative_path = Some(s);
+                }
+            }
+            pos = data_end;
         }
     }
 
     // Scan ExtraData blocks for EnvironmentVariableDataBlock (788 bytes: 8 header + 260 ANSI + 520 UTF-16).
     while pos + 4 <= bytes.len() {
-        let block_size = read_u32(pos)? as usize;
+        let Some(block_size) = read_u32(pos).map(|v| v as usize) else {
+            break;
+        };
         if block_size < 4 {
             break;
         }
-        let block = bytes.get(pos..pos.checked_add(block_size)?)?;
+        let Some(end) = pos.checked_add(block_size) else {
+            break;
+        };
+        let Some(block) = bytes.get(pos..end) else {
+            break;
+        };
         if block.len() >= 8 {
             let sig = u32::from_le_bytes(block[4..8].try_into().ok()?);
             if sig == ENV_VAR_BLOCK_SIG && block.len() >= 8 + 260 {
@@ -328,9 +379,9 @@ pub fn parse_lnk_target(bytes: &[u8]) -> Option<String> {
                 }
             }
         }
-        pos = pos.checked_add(block_size)?;
+        pos = end;
     }
-    None
+    relative_path
 }
 
 /// Resolve `name` into a safe `OpenTarget` using an injected `is_dir` check.
@@ -499,5 +550,62 @@ mod tests {
 
         // Truncated or non-lnk bytes safely return None.
         assert_eq!(parse_lnk_target(b"not a shortcut"), None);
+
+        // LinkInfo with LocalBasePath + CommonPathSuffix concatenated cleanly.
+        let base = b"C:\\Program Files\\MyApp\0";
+        let suffix = b"bin\\myapp.exe\0";
+        let mut split_lnk = vec![0u8; 0x4C];
+        split_lnk[0..4].copy_from_slice(&0x4Cu32.to_le_bytes());
+        split_lnk[0x14..0x18].copy_from_slice(&(1u32 << 1).to_le_bytes());
+        let info_hdr = 0x1Cu32;
+        let info_size = info_hdr + base.len() as u32 + suffix.len() as u32;
+        split_lnk.extend_from_slice(&info_size.to_le_bytes());
+        split_lnk.extend_from_slice(&info_hdr.to_le_bytes());
+        split_lnk.extend_from_slice(&1u32.to_le_bytes());
+        split_lnk.extend_from_slice(&0u32.to_le_bytes());
+        split_lnk.extend_from_slice(&info_hdr.to_le_bytes());
+        split_lnk.extend_from_slice(&0u32.to_le_bytes());
+        split_lnk.extend_from_slice(&(info_hdr + base.len() as u32).to_le_bytes());
+        split_lnk.extend_from_slice(base);
+        split_lnk.extend_from_slice(suffix);
+        assert_eq!(
+            parse_lnk_target(&split_lnk).as_deref(),
+            Some(r"C:\Program Files\MyApp\bin\myapp.exe")
+        );
+
+        // StringData RelativePath fallback (UTF-16) when LinkInfo and ExtraData are absent,
+        // including when a corrupt/truncated trailing ExtraData block follows.
+        let mut rel_lnk = vec![0u8; 0x4C];
+        rel_lnk[0..4].copy_from_slice(&0x4Cu32.to_le_bytes());
+        // HAS_RELATIVE_PATH (1<<3) | IS_UNICODE (1<<7)
+        rel_lnk[0x14..0x18].copy_from_slice(&((1u32 << 3) | (1u32 << 7)).to_le_bytes());
+        let rel_wide: Vec<u16> = r"..\..\Apps\WeChat\WeChat.exe".encode_utf16().collect();
+        rel_lnk.extend_from_slice(&(rel_wide.len() as u16).to_le_bytes());
+        for u in rel_wide {
+            rel_lnk.extend_from_slice(&u.to_le_bytes());
+        }
+        // Append a truncated trailing ExtraData block header claiming 9999 bytes.
+        rel_lnk.extend_from_slice(&9999u32.to_le_bytes());
+        assert_eq!(
+            parse_lnk_target(&rel_lnk).as_deref(),
+            Some(r"..\..\Apps\WeChat\WeChat.exe")
+        );
+
+        // Malformed LinkInfoSize < 4 fails cleanly instead of misaligning StringData.
+        let mut bad_info = vec![0u8; 0x4C];
+        bad_info[0..4].copy_from_slice(&0x4Cu32.to_le_bytes());
+        bad_info[0x14..0x18].copy_from_slice(&(1u32 << 1).to_le_bytes());
+        bad_info.extend_from_slice(&2u32.to_le_bytes());
+        assert_eq!(parse_lnk_target(&bad_info), None);
+
+        // Chinese browser aliases resolve to the right executable candidates.
+        assert_eq!(builtin_windows_app("微软浏览器"), Some("msedge.exe"));
+        assert_eq!(builtin_windows_app("谷歌浏览器"), Some("chrome.exe"));
+        assert_eq!(builtin_windows_app("火狐浏览器"), Some("firefox.exe"));
+        assert!(
+            running_exe_candidates("谷歌浏览器", None)
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case("chrome.exe"))
+        );
     }
 }

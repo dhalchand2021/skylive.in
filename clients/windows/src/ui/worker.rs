@@ -24,6 +24,38 @@ use crate::hooks;
 /// How long a task may run before the app gives up on it.
 pub const TASK_SECONDS: u64 = 180;
 
+/// Allow one repaint at the 4 fps cadence after an acting command (#549),
+/// matching `clients/core/src/runner.rs` so the brain sees post-action pixels
+/// promptly instead of waiting up to 1 second (or capturing mid-paint).
+const REPAINT: Duration = Duration::from_millis(250);
+const FRAME_PERIOD: Duration = Duration::from_secs(1);
+
+/// Next capture deadline given the last capture time, the regular periodic
+/// refresh deadline, and an optional post-action repaint deadline.
+/// Coalesces bursts, lets a regular capture yield by at most one repaint so an
+/// action gets time to paint, and never captures two frames back-to-back.
+pub(crate) fn next_capture_due(last_frame: Duration, regular: Duration, response: Option<Duration>) -> Duration {
+    response
+        .unwrap_or(regular)
+        .min(regular.saturating_add(REPAINT))
+        .max(last_frame.saturating_add(REPAINT))
+}
+
+/// Schedule a post-action repaint deadline after `actions` mutating commands.
+/// A burst of multiple actions gets two repaint intervals so the final command's
+/// effect settles before capture.
+pub(crate) fn schedule_repaint(now: Duration, actions: u8, current: Option<Duration>) -> Option<Duration> {
+    if actions == 0 {
+        return current;
+    }
+    let delay = if actions > 1 || current.is_some() {
+        REPAINT * 2
+    } else {
+        REPAINT
+    };
+    Some(now.saturating_add(delay))
+}
+
 /// Commands sent from the UI thread to an interactive session worker.
 #[derive(Debug)]
 pub enum WorkerCmd {
@@ -242,7 +274,10 @@ pub fn run_persistent<T: Transport>(
     let mut task_active = false;
     let mut live_on = false;
     let mut listening_voice = false;
-    let mut last_frame = Instant::now() - Duration::from_secs(10);
+    let origin = Instant::now();
+    let mut last_frame = Duration::ZERO;
+    let mut regular = FRAME_PERIOD;
+    let mut response: Option<Duration> = None;
 
     loop {
         let mut drained = 0usize;
@@ -256,7 +291,10 @@ pub fn run_persistent<T: Transport>(
                     task_active = true;
                     push_state(&mut c);
                     let _ = c.capture_once();
-                    last_frame = Instant::now();
+                    last_frame = origin.elapsed();
+                    regular = last_frame.saturating_add(FRAME_PERIOD);
+                    response = None;
+                    let _ = c.take_actions();
                     if let Err(e) = c.send_text_ex(&text, replay) {
                         task_active = false;
                         emit(SessionEvent::Ended {
@@ -272,7 +310,10 @@ pub fn run_persistent<T: Transport>(
                     task_active = true;
                     push_state(&mut c);
                     let _ = c.capture_once();
-                    last_frame = Instant::now();
+                    last_frame = origin.elapsed();
+                    regular = last_frame.saturating_add(FRAME_PERIOD);
+                    response = None;
+                    let _ = c.take_actions();
                     if let Err(e) = c.send_answer_insert(&text) {
                         task_active = false;
                         emit(SessionEvent::Ended {
@@ -286,7 +327,9 @@ pub fn run_persistent<T: Transport>(
                         listening_voice = true;
                         push_state(&mut c);
                         let _ = c.capture_once();
-                        last_frame = Instant::now();
+                        last_frame = origin.elapsed();
+                        regular = last_frame.saturating_add(FRAME_PERIOD);
+                        response = None;
                     }
                     let _ = c.send_audio(&pcm);
                 }
@@ -295,7 +338,10 @@ pub fn run_persistent<T: Transport>(
                     task_active = true;
                     push_state(&mut c);
                     let _ = c.capture_once();
-                    last_frame = Instant::now();
+                    last_frame = origin.elapsed();
+                    regular = last_frame.saturating_add(FRAME_PERIOD);
+                    response = None;
+                    let _ = c.take_actions();
                     if let Err(e) = c.send_audio_end() {
                         task_active = false;
                         emit(SessionEvent::Ended {
@@ -308,11 +354,18 @@ pub fn run_persistent<T: Transport>(
                     live_on = true;
                     push_state(&mut c);
                     let _ = c.capture_once();
-                    last_frame = Instant::now();
+                    last_frame = origin.elapsed();
+                    regular = last_frame.saturating_add(FRAME_PERIOD);
+                    response = None;
+                    let _ = c.take_actions();
                     let _ = c.send_live_start(provider, speak);
                 }
                 WorkerCmd::LiveStop => {
                     live_on = false;
+                    if !task_active {
+                        response = None;
+                        let _ = c.take_actions();
+                    }
                     let _ = c.send_live_stop();
                 }
                 WorkerCmd::MemorySet(mem) => {
@@ -386,7 +439,15 @@ pub fn run_persistent<T: Transport>(
             }
             return;
         }
-        let event = match c.pump(Duration::from_millis(50)) {
+        let now = origin.elapsed();
+        let pump_wait = if task_active || live_on {
+            next_capture_due(last_frame, regular, response)
+                .saturating_sub(now)
+                .min(Duration::from_millis(50))
+        } else {
+            Duration::from_millis(50)
+        };
+        let event = match c.pump(pump_wait) {
             Ok(ev) => ev,
             Err(e) => {
                 c.deny_pending_confirm();
@@ -420,6 +481,8 @@ pub fn run_persistent<T: Transport>(
                 BrainEvent::Error(err) if task_active => {
                     // Brain failed before/during a task (e.g. missing STT key): ensure UI does not stay stuck.
                     task_active = false;
+                    response = None;
+                    let _ = c.take_actions();
                     let _ = emit_brain_event(&c, ev, emit);
                     let ended_err = (err.code != "insert").then(|| err.message.clone());
                     emit(SessionEvent::Ended {
@@ -436,6 +499,8 @@ pub fn run_persistent<T: Transport>(
             if let Some(res) = emit_brain_event(&c, ev, emit) {
                 if task_active {
                     task_active = false;
+                    response = None;
+                    let _ = c.take_actions();
                     emit(SessionEvent::Ended {
                         error: res.err(),
                         stopped: false,
@@ -464,10 +529,54 @@ pub fn run_persistent<T: Transport>(
             }
             return;
         }
-        if (task_active || live_on) && last_frame.elapsed() >= Duration::from_secs(1) {
+        let actions = c.take_actions();
+        let now = origin.elapsed();
+        if actions != 0 {
+            response = schedule_repaint(now, actions, response);
+        }
+        if (task_active || live_on) && now >= next_capture_due(last_frame, regular, response) {
+            if let Err(e) = c.poll_user() {
+                c.deny_pending_confirm();
+                if live_on {
+                    emit(SessionEvent::LiveState {
+                        on: false,
+                        provider: None,
+                        error: None,
+                    });
+                }
+                if task_active {
+                    emit(SessionEvent::Ended {
+                        error: Some(e),
+                        stopped: false,
+                    });
+                }
+                return;
+            }
+            if c.stopped() {
+                c.deny_pending_confirm();
+                if live_on {
+                    let _ = c.send_live_stop();
+                    emit(SessionEvent::LiveState {
+                        on: false,
+                        provider: None,
+                        error: None,
+                    });
+                }
+                if task_active {
+                    emit(SessionEvent::Ended {
+                        error: None,
+                        stopped: true,
+                    });
+                }
+                return;
+            }
             push_state(&mut c);
             let _ = c.capture_once();
-            last_frame = Instant::now();
+            response = response.filter(|at| *at > now);
+            last_frame = origin.elapsed();
+            if now >= regular {
+                regular = last_frame.saturating_add(FRAME_PERIOD);
+            }
         }
     }
 }
@@ -663,8 +772,11 @@ fn follow<T: Transport>(
 ) -> Result<(), String> {
     let start = Instant::now();
     let mut last_frame = Duration::ZERO;
+    let mut regular = FRAME_PERIOD;
+    let mut response: Option<Duration> = None;
     let mut reported = c.results.len();
     let mut said = c.said.len();
+    let _ = c.take_actions();
     loop {
         while let Ok(cmd) = cmds.try_recv() {
             match cmd {
@@ -683,7 +795,8 @@ fn follow<T: Transport>(
                 _ => {}
             }
         }
-        let remaining = budget.saturating_sub(start.elapsed());
+        let now = start.elapsed();
+        let remaining = budget.saturating_sub(now);
         if remaining.is_zero() {
             return Err("timed out before the task ended".into());
         }
@@ -691,7 +804,10 @@ fn follow<T: Transport>(
         if c.stopped() {
             return Ok(());
         }
-        let event = c.pump(remaining.min(Duration::from_millis(60)))?;
+        let wait = remaining
+            .min(next_capture_due(last_frame, regular, response).saturating_sub(now))
+            .min(Duration::from_millis(60));
+        let event = c.pump(wait)?;
         let ended = event.as_ref().and_then(|ev| emit_brain_event(c, ev, emit));
         flush_draws(draw_queue, emit);
         flush_pointers(pointer_queue, emit);
@@ -703,9 +819,21 @@ fn follow<T: Transport>(
             return r;
         }
         let now = start.elapsed();
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+        let actions = c.take_actions();
+        if actions != 0 {
+            response = schedule_repaint(now, actions, response);
+        }
+        if now >= next_capture_due(last_frame, regular, response) {
+            c.poll_user()?;
+            if c.stopped() {
+                return Ok(());
+            }
             c.capture_once()?;
+            response = response.filter(|at| *at > now);
             last_frame = start.elapsed();
+            if now >= regular {
+                regular = last_frame.saturating_add(FRAME_PERIOD);
+            }
         }
     }
 }
@@ -982,5 +1110,96 @@ mod tests {
             }
         }
         assert!(saw_state, "expected client.state with frontmost_app for Private mode");
+    }
+
+    #[test]
+    fn repaint_scheduler_captures_promptly_after_actions_and_coalesces_bursts() {
+        let last = Duration::ZERO;
+        let regular = Duration::from_secs(1);
+        // Without actions, waits for the regular 1 s refresh.
+        assert_eq!(next_capture_due(last, regular, None), Duration::from_secs(1));
+
+        // Single action at t=100ms schedules one repaint (250ms -> 350ms), well before 1 s.
+        let r1 = schedule_repaint(Duration::from_millis(100), 1, None);
+        assert_eq!(r1, Some(Duration::from_millis(350)));
+        assert_eq!(next_capture_due(last, regular, r1), Duration::from_millis(350));
+
+        // A burst of actions or a second action before capture coalesces to 2x repaint (500ms).
+        let r2 = schedule_repaint(Duration::from_millis(200), 1, r1);
+        assert_eq!(r2, Some(Duration::from_millis(700)));
+        let r_burst = schedule_repaint(Duration::from_millis(100), 2, None);
+        assert_eq!(r_burst, Some(Duration::from_millis(600)));
+
+        // Action right before regular 1 s refresh defers capture by at most one repaint so it paints first.
+        let r_late = schedule_repaint(Duration::from_millis(950), 1, None);
+        assert_eq!(next_capture_due(last, regular, r_late), Duration::from_millis(1200));
+
+        // Never captures two frames back-to-back within one REPAINT interval.
+        assert_eq!(
+            next_capture_due(Duration::from_millis(900), regular, Some(Duration::from_millis(950))),
+            Duration::from_millis(1150)
+        );
+    }
+
+    #[test]
+    fn persistent_worker_captures_promptly_after_drive_action() {
+        let (transport, mut brain) = mem_pair();
+        brain_script(
+            &mut brain,
+            &[
+                (ev::SESSION_CREATED, json!({"session": "s_3", "brain": "test"})),
+                (
+                    ev::COMMANDS,
+                    json!({"cmds": [{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "drive"}]}),
+                ),
+            ],
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(WorkerCmd::Submit {
+            text: "open edge".into(),
+            replay: false,
+        })
+        .unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
+        let mut cfg = ClientConfig::new("freefall-windows/0.1");
+        cfg.mode = freefall_client_core::protocol::Mode::Drive;
+        cfg.drive_consent = true;
+
+        let handle = std::thread::spawn(move || {
+            let (backends, _) = fakes::backends(None);
+            let mut events = Vec::new();
+            run_persistent(
+                cfg,
+                || Ok(transport),
+                backends,
+                with_stop(Box::new(Vec::new), stop),
+                None,
+                rx,
+                None,
+                None,
+                paused,
+                None,
+                &mut |e| events.push(e),
+            );
+            events
+        });
+
+        // Count binary screen frames arriving within 600ms (must see initial + post-action repaint < 1s).
+        let deadline = Instant::now() + Duration::from_millis(650);
+        let mut frames = 0usize;
+        while Instant::now() < deadline && frames < 2 {
+            if let Ok(Some(freefall_client_core::transport::Incoming::Binary(_))) =
+                brain.recv(Duration::from_millis(50))
+            {
+                frames += 1;
+            }
+        }
+        let _ = tx.send(WorkerCmd::Shutdown);
+        let _ = handle.join().unwrap();
+        assert!(
+            frames >= 2,
+            "expected initial frame plus post-action repaint frame within 650ms, got {frames}"
+        );
     }
 }

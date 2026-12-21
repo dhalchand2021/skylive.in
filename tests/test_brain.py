@@ -279,6 +279,151 @@ def test_repeated_open_stops_even_when_screen_changes():
     assert opens == 2, f"repeated open ran {opens} times instead of stopping after 2"
 
 
+def test_repeated_open_aliases_and_same_turn_duplicates_are_blocked():
+    # Different spellings of the same browser ("Microsoft Edge", "Edge", "msedge")
+    # collapse to one canonical repeat key even when each open changes pixels.
+    brain, _, _, _ = _live(
+        ['open "Microsoft Edge"\n', 'open "Edge"\n', 'open "msedge"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.0}),
+        max_turns=5,
+        early_done_threshold=None,
+    )
+    orig_execute = brain.executor.execute
+    opens = 0
+
+    async def execute_and_change(cmd, frame):
+        nonlocal opens
+        res = await orig_execute(cmd, frame)
+        if cmd.verb == "open":
+            opens += 1
+            f = brain.ring.newest()
+            brain.ring.push(Frame(f.jpeg, f.width, f.height, f.t + 0.2, changed=True))
+        return res
+
+    brain.executor.execute = execute_and_change
+    result = asyncio.run(brain.run("打开浏览器"))
+    assert result.status == "stuck"
+    assert opens == 2
+
+    # Duplicate open within the same turn only runs once.
+    brain2, _, _, _ = _live(
+        ['open "Microsoft Edge"\nopen "Edge"\ndone "opened"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        max_turns=2,
+        early_done_threshold=None,
+    )
+    orig2 = brain2.executor.execute
+    same_turn_opens = 0
+
+    async def count_same_turn(cmd, frame):
+        nonlocal same_turn_opens
+        res = await orig2(cmd, frame)
+        if cmd.verb == "open":
+            same_turn_opens += 1
+            f = brain2.ring.newest()
+            brain2.ring.push(Frame(f.jpeg, f.width, f.height, f.t + 0.2, changed=True))
+        return res
+
+    brain2.executor.execute = count_same_turn
+    result2 = asyncio.run(brain2.run("open edge"))
+    assert result2.status == "done"
+    assert same_turn_opens == 1
+
+    # URL normalization collapses host case / trailing slash while preserving case-sensitive paths.
+    from freefall.brain.loop import _canonical_open_target
+
+    assert _canonical_open_target("https://Example.COM/Wiki/One_Piece/") == "https://example.com/Wiki/One_Piece"
+    assert _canonical_open_target("https://example.com/Wiki/One_Piece") != _canonical_open_target(
+        "https://example.com/Wiki/one_piece"
+    )
+    assert _canonical_open_target("微软浏览器") == _canonical_open_target("Microsoft Edge")
+
+
+def test_repeated_type_stops_even_when_screen_changes():
+    # Typing into a box always shifts pixels; repeating the exact same text
+    # (including verb aliases like `write "..."`) turn after turn must still
+    # trigger the repeat guard instead of looping.
+    brain, _, backend, _ = _live(
+        ['type "weather"\n', 'write "weather"\n', 'type "weather"\n', 'type "weather"\n'],
+        decider=FakeDecider({"risk": 0, "step_done": 0.0}),
+        max_turns=5,
+        early_done_threshold=None,
+    )
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("type weather"))
+    assert result.status == "stuck" and result.turns == 3
+    typed = [e for e in backend.posted if e.kind == "unicode"]
+    assert len(typed) == 2
+
+
+def test_early_done_failure_disables_further_early_checks_in_run():
+    class CountingFailDecider(FakeDecider):
+        def __init__(self):
+            super().__init__({"risk": 0})
+            self.step_done_calls = 0
+
+        async def decide(self, questions, **kwargs):
+            if questions[0].name == "step_done":
+                self.step_done_calls += 1
+                raise TimeoutError("unreachable")
+            return await super().decide(questions, **kwargs)
+
+    decider = CountingFailDecider()
+    brain, _, _, _ = _live(
+        ["click 10 10\n", "click 20 20\n", "click 30 30\n", 'done "ok"\n'],
+        decider=decider,
+        max_turns=4,
+        early_done_threshold=0.8,
+        early_done_timeout_s=0.05,
+        verify_done=False,
+    )
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("three clicks"))
+    assert result.status == "done"
+    # Turn 2 tried _early_done and failed; turns 3 and 4 skipped it instead of stalling again.
+    assert decider.step_done_calls == 1
+
+
+def test_safety_gate_pauses_failing_remote_decider_but_keeps_local_checks():
+    from freefall.commands import parse_line
+    from freefall.decide.base import MalformedDecision
+    from freefall.safety.gate import SafetyGate
+
+    class FlakyDecider:
+        name = "remote:test"
+
+        def __init__(self, exc):
+            self.exc = exc
+            self.calls = 0
+
+        async def decide(self, questions, **kwargs):
+            self.calls += 1
+            raise self.exc
+
+    failing = FlakyDecider(TimeoutError("network blocked"))
+    gate = SafetyGate(failing, live=False, timeout_s=0.05)
+    cmd = parse_line("click 100 100")
+
+    v1 = asyncio.run(gate.assess(cmd, None, "Task: open browser"))
+    v2 = asyncio.run(gate.assess(cmd, None, "Task: open browser"))
+    v3 = asyncio.run(gate.assess(cmd, None, "Task: delete account"))
+    assert failing.calls == 2
+    assert v1.backend == "local (decider failed: TimeoutError)"
+    assert v2.backend == "local (decider failed: TimeoutError)"
+    # During cooldown, local heuristic still catches risky tasks without calling dead remote.
+    assert v3.action == "confirm"
+    assert "decider paused" in v3.backend
+
+    # MalformedDecision must still fail closed and never enter local fallback.
+    malformed = FlakyDecider(MalformedDecision("bad json"))
+    gate2 = SafetyGate(malformed, live=False, timeout_s=0.05)
+    vm1 = asyncio.run(gate2.assess(cmd, None, "Task: open browser"))
+    vm2 = asyncio.run(gate2.assess(cmd, None, "Task: open browser"))
+    vm3 = asyncio.run(gate2.assess(cmd, None, "Task: open browser"))
+    assert malformed.calls == 3
+    assert all(v.action == "confirm" and "malformed" in v.backend for v in (vm1, vm2, vm3))
+
+
 def test_note_and_task_commands_update_store():
     brain, provider, backend, _ = make(['note "the button is blue"\ntask add "second job"\ndone "ok"\n'])
     asyncio.run(brain.run("first job"))

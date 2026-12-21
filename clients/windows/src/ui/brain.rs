@@ -787,6 +787,20 @@ pub fn serve_arguments(host: &str, port: u16, provider_spec: &str) -> Vec<String
     serve_arguments_with_voice(host, port, provider_spec, None, None)
 }
 
+/// Default decider override for a provider spec when the app launches its own
+/// brain. Private/self-hosted Custom servers (`openai-compatible:`) and local
+/// Ollama (`ollama:`) use the offline `local` checker so screenshots are not
+/// sent to OpenAI's Decisions endpoint (and never stall on unreachable networks)
+/// merely because an `OPENAI_API_KEY` happens to be saved for another provider.
+pub fn default_decider_for_spec(provider_spec: &str) -> Option<&'static str> {
+    let vendor = provider_spec.split(':').next().unwrap_or("").trim();
+    if vendor.eq_ignore_ascii_case("openai-compatible") || vendor.eq_ignore_ascii_case("ollama") {
+        Some("local")
+    } else {
+        None
+    }
+}
+
 /// `serve` arguments including optional STT spec (`whisper-local` or on-device
 /// speech model id) and ISO 639-1 speech language.
 pub fn serve_arguments_with_voice(
@@ -810,6 +824,10 @@ pub fn serve_arguments_with_voice(
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if let Some(decider) = default_decider_for_spec(provider_spec) {
+        args.push("--decider".into());
+        args.push(decider.into());
+    }
     if let Some(s) = stt.map(str::trim).filter(|s| !s.is_empty()) {
         args.push("--stt".into());
         args.push(s.into());
@@ -971,6 +989,32 @@ mod tests {
         assert_eq!(
             serve_arguments("127.0.0.1", 8765, "fake:demo")[3..],
             ["--host", "127.0.0.1", "--port", "8765", "--provider", "fake:demo"]
+        );
+        assert_eq!(
+            serve_arguments("127.0.0.1", 8765, "openai-compatible:qwen3-vl-plus")[3..],
+            [
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8765",
+                "--provider",
+                "openai-compatible:qwen3-vl-plus",
+                "--decider",
+                "local",
+            ]
+        );
+        assert_eq!(
+            serve_arguments("127.0.0.1", 8765, "ollama:qwen2.5vl:7b")[3..],
+            [
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8765",
+                "--provider",
+                "ollama:qwen2.5vl:7b",
+                "--decider",
+                "local",
+            ]
         );
     }
 

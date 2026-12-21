@@ -67,6 +67,7 @@ done "summary"            (the whole task is complete)
 How to work:
 - Start with the single most useful command immediately; speed matters.
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
+- Check Confirmed commands and the latest screenshot: do not repeat actions that already took effect; once the screenshot shows the task is complete, write done "summary" immediately.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
 - To open a specific web page or article, open its exact URL directly (for example open "https://de.wikipedia.org/wiki/One_Piece"). Never open a site home page or use its search box when the user named a specific page or article, and only write done once the screenshot shows that page loaded.
 {shortcuts}

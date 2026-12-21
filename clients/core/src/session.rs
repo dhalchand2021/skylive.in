@@ -132,6 +132,7 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     background_actions: u8,
+    actions: u8,
     seq: u32,
     audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
@@ -181,6 +182,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             background_actions: 0,
+            actions: 0,
             seq: 0,
             audio_seq: 0,
             frames: VecDeque::new(),
@@ -222,6 +224,9 @@ impl<T: Transport> Client<T> {
     }
 
     fn record_action(&mut self) {
+        if !self.cfg.mode.posts_nothing() {
+            self.actions = self.actions.saturating_add(1);
+        }
         if self.cfg.mode == Mode::Background {
             self.background_actions = self.background_actions.saturating_add(1);
         }
@@ -230,6 +235,12 @@ impl<T: Transport> Client<T> {
     /// Successful Background actions in the batch, including those before a refusal (#549).
     pub(crate) fn take_background_actions(&mut self) -> u8 {
         std::mem::take(&mut self.background_actions)
+    }
+
+    /// Successful acting commands (Drive or Background) since the last read,
+    /// used by GUI workers to schedule a prompt post-action repaint frame.
+    pub fn take_actions(&mut self) -> u8 {
+        std::mem::take(&mut self.actions)
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -725,8 +736,14 @@ impl<T: Transport> Client<T> {
     }
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
-        let outcome = self.run(c);
+        // Stamp `at` when the command begins executing rather than after `run()`
+        // finishes: input is posted during `run()`, while post-input checks
+        // (Drive typing UIA readback, `open` window settle) run afterwards.
+        // Recording `at` afterwards made buffered capture frames that already
+        // showed the input's repaint appear earlier than `at`, causing brain
+        // `_settle()` to falsely report "No visible screen change".
         let at = self.now();
+        let outcome = self.run(c);
         match outcome {
             Ok(observed) => CommandResult {
                 cmd_id: c.cmd_id.clone(),
@@ -932,6 +949,7 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
         let via = self.b.input.open(name)?;
+        self.record_action();
         Ok(json!({ "via": via }))
     }
 

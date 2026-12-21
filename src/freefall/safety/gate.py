@@ -979,6 +979,12 @@ def risk_answer(answers, name: str) -> Answer | None:
 
 
 class SafetyGate:
+    # Pause remote decider calls briefly after repeated transport/timeout errors
+    # so an unreachable decider does not stall every command for `timeout_s`;
+    # the conservative offline `LocalDecider` + name floor still checks every line.
+    DECIDER_FAILURE_THRESHOLD = 2
+    DECIDER_COOLDOWN_S = 30.0
+
     def __init__(
         self,
         decider: Decider | None = None,
@@ -998,6 +1004,9 @@ class SafetyGate:
         self.platform = resolve_platform(platform)
         self.decider = decider
         self.fallback = LocalDecider()
+        self._decider_failures = 0
+        self._decider_cooldown_until = 0.0
+        self._decider_last_error = ""
         self.threshold = threshold
         self.timeout_s = timeout_s
         self.mode = mode
@@ -1233,19 +1242,29 @@ class SafetyGate:
         answers = None
         backend = ""
         if self.decider is not None:
-            try:
-                # asyncio.timeout, not wait_for: a turn the brain cancels must
-                # stay cancelled on Python 3.11 (tests/test_no_wait_for.py).
-                async with asyncio.timeout(self.timeout_s):
-                    answers = await self.decider.decide([question], text=text, images=images)
-                backend = getattr(self.decider, "name", "decider")
-            except MalformedDecision:
-                # It answered, with nothing usable (decide/nemotron.py): like
-                # an answer without a risk score below, the gate asks.
-                answers = []
-                backend = f"{getattr(self.decider, 'name', 'decider')} (malformed reply)"
-            except Exception as exc:
-                backend = f"local (decider failed: {type(exc).__name__})"
+            now = time.monotonic()
+            if self._decider_cooldown_until > now:
+                backend = f"local (decider paused after repeated failures: {self._decider_last_error})"
+            else:
+                try:
+                    # asyncio.timeout, not wait_for: a turn the brain cancels must
+                    # stay cancelled on Python 3.11 (tests/test_no_wait_for.py).
+                    async with asyncio.timeout(self.timeout_s):
+                        answers = await self.decider.decide([question], text=text, images=images)
+                    self._decider_failures = 0
+                    self._decider_cooldown_until = 0.0
+                    backend = getattr(self.decider, "name", "decider")
+                except MalformedDecision:
+                    # It answered, with nothing usable (decide/nemotron.py): like
+                    # an answer without a risk score below, the gate asks.
+                    answers = []
+                    backend = f"{getattr(self.decider, 'name', 'decider')} (malformed reply)"
+                except Exception as exc:
+                    self._decider_failures += 1
+                    self._decider_last_error = type(exc).__name__
+                    if self._decider_failures >= self.DECIDER_FAILURE_THRESHOLD:
+                        self._decider_cooldown_until = time.monotonic() + self.DECIDER_COOLDOWN_S
+                    backend = f"local (decider failed: {type(exc).__name__})"
         if answers is not None:
             # The decider answered. A missing risk answer or an unusable score
             # (NaN, infinity, out of range, a boolean) means it is broken: no

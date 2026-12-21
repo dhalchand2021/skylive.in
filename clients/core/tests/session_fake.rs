@@ -1312,3 +1312,102 @@ fn no_frame_is_sent_while_the_focused_field_cannot_be_checked() {
     *h.secure_fail.borrow_mut() = None;
     assert!(c.capture_once().unwrap());
 }
+
+#[test]
+fn post_input_frame_captured_during_command_settle_counts_as_after_at() {
+    use freefall_client_core::backend::{Capture, Frame as BackendFrame, Input};
+    use freefall_client_core::plan::PlannedEvent;
+    use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
+    use freefall_client_core::protocol::DisplayInfo;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    // Simulate a command whose OS input causes a repaint mid-command before a
+    // trailing readback/settle sleep returns (like Windows Drive typing UIA
+    // readback or `open` window settle): `captured` of that repaint must stay
+    // strictly after `CommandResult.at`.
+    let repaint_at = Rc::new(Cell::new(None::<Instant>));
+
+    struct SlowOpenInput {
+        repaint_at: Rc<Cell<Option<Instant>>>,
+    }
+    impl Input for SlowOpenInput {
+        fn name(&self) -> &'static str {
+            "slow-open"
+        }
+        fn post(&mut self, _: &[PlannedEvent], _: Mode, _: Option<TargetBinding>) -> Result<&'static str, String> {
+            Ok("noop")
+        }
+        fn held(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn release_all(&mut self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn open(&mut self, _: &str) -> Result<&'static str, String> {
+            std::thread::sleep(Duration::from_millis(8));
+            self.repaint_at.set(Some(Instant::now()));
+            std::thread::sleep(Duration::from_millis(12));
+            Ok("noop")
+        }
+    }
+
+    struct BufferedCapture {
+        inner: fakes::FakeCapture,
+        repaint_at: Rc<Cell<Option<Instant>>>,
+    }
+    impl Capture for BufferedCapture {
+        fn displays(&self) -> Vec<DisplayInfo> {
+            self.inner.displays()
+        }
+        fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+            self.inner.display_bounds(display)
+        }
+        fn windows(&self) -> Vec<WindowInfo> {
+            self.inner.windows()
+        }
+        fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<BackendFrame, String> {
+            let mut f = self.inner.grab(display, plan)?;
+            f.captured_at = self.repaint_at.get();
+            Ok(f)
+        }
+    }
+
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_slow", "brain": "freefall/0.2"}));
+    let (mut backends, _) = fakes::backends(None);
+    backends.capture = Box::new(BufferedCapture {
+        inner: fakes::FakeCapture::default(),
+        repaint_at: repaint_at.clone(),
+    });
+    backends.input = Box::new(SlowOpenInput {
+        repaint_at: repaint_at.clone(),
+    });
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [{"cmd_id": "c_open", "line": "open \"Edge\"", "frame_seq": 1, "mode": "drive"}]}),
+    );
+    c.pump(T).unwrap();
+    let results = brain.expect("computer.command.results");
+    let open_at = results["results"][0]["at"].as_f64().unwrap();
+    assert_eq!(c.take_actions(), 1);
+
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    let captured = brain.expect("media.frame.meta")["captured"].as_f64().unwrap();
+    assert!(
+        captured > open_at,
+        "repaint during command ({captured}) must stay strictly after command at ({open_at})"
+    );
+}

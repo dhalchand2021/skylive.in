@@ -234,15 +234,22 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
 }
 
+/// Minimum width and height (physical pixels) for a visible window to be
+/// treated as a primary app window over tiny Chromium/Electron helper surfaces.
+const MIN_MAIN_WINDOW_PX: i32 = 64;
+
 /// Find the topmost existing window of an app named by any executable in
 /// `candidates` (for `open "App"`), including minimized (`iconic`) windows so
 /// an already-running browser or editor is restored and focused instead of
 /// launching a duplicate instance.
 ///
-/// Returns `Some((hwnd, is_iconic))`, preferring an on-screen window over a
-/// minimized one (topmost first within each group). Desktop/taskbar shell
-/// windows are excluded, and `explorer.exe` only matches actual folder
-/// windows (`CabinetWClass` / `ExploreWClass`).
+/// Returns `Some((hwnd, is_iconic))`, preferring a normal-sized on-screen
+/// window (>= 64x64 px) over a minimized window (topmost first within each
+/// group). Tiny non-iconic surfaces (< 64x64 px, such as Edge Startup Boost or
+/// Chromium/Electron 1x1 background helper windows) are ignored so `open`
+/// launches a real browser window instead of focusing an invisible helper.
+/// Desktop/taskbar shell windows are excluded, and `explorer.exe` only matches
+/// actual folder windows (`CabinetWClass` / `ExploreWClass`).
 pub fn find_app_window(
     raws: &[RawWindow],
     candidates: &[String],
@@ -257,7 +264,9 @@ pub fn find_app_window(
         if !w.visible || w.cloaked || w.tool || is_shell_window(&w.class) {
             continue;
         }
-        if !w.iconic && (w.bounds[2] <= w.bounds[0] || w.bounds[3] <= w.bounds[1]) {
+        let width = w.bounds[2].saturating_sub(w.bounds[0]);
+        let height = w.bounds[3].saturating_sub(w.bounds[1]);
+        if !w.iconic && (width < MIN_MAIN_WINDOW_PX || height < MIN_MAIN_WINDOW_PX) {
             continue;
         }
         let (pid, _) = owner(w);
@@ -1471,5 +1480,50 @@ mod key_target_tests {
         assert_eq!(key_target(0, 0, 1, 1, 42, &reversed), 42);
         // Caret still overrides Z-order on equal-area ties.
         assert_eq!(key_target(10, 42, 1, 1, 42, &forward), 42);
+    }
+
+    #[test]
+    fn find_app_window_prefers_main_window_over_tiny_helper_surfaces() {
+        use super::{RawWindow, find_app_window};
+        let tiny_helper = RawWindow {
+            hwnd: 10,
+            pid: 500,
+            class: "Chrome_WidgetWin_0".into(),
+            visible: true,
+            bounds: [0, 0, 1, 1],
+            ..Default::default()
+        };
+        let main_browser = RawWindow {
+            hwnd: 20,
+            pid: 500,
+            class: "Chrome_WidgetWin_1".into(),
+            visible: true,
+            bounds: [100, 100, 1200, 800],
+            ..Default::default()
+        };
+        let minimized_main = RawWindow {
+            hwnd: 30,
+            pid: 500,
+            class: "Chrome_WidgetWin_1".into(),
+            visible: true,
+            iconic: true,
+            bounds: [-32000, -32000, -31840, -31972],
+            ..Default::default()
+        };
+        let image = |pid: u32| (pid == 500).then(|| r"C:\Program Files\Edge\msedge.exe".to_string());
+        let cands = vec!["msedge.exe".to_string()];
+
+        // Normal-sized visible window beats an earlier 1x1 Chromium helper window.
+        assert_eq!(
+            find_app_window(&[tiny_helper.clone(), main_browser], &cands, &image),
+            Some((20, false))
+        );
+        // Minimized main window beats a 1x1 visible helper window.
+        assert_eq!(
+            find_app_window(&[tiny_helper.clone(), minimized_main], &cands, &image),
+            Some((30, true))
+        );
+        // A solitary 1x1 Chromium/Edge Startup Boost helper window is ignored so `open` launches a real browser.
+        assert_eq!(find_app_window(&[tiny_helper], &cands, &image), None);
     }
 }

@@ -186,6 +186,9 @@ class BrainConfig:
     # whole task while the next planner turn starts; at or above this the task
     # ends verified and that turn's commands never run. None disables it.
     early_done_threshold: float | None = 0.8
+    # Bounded wait for the speculative early step_done check so a slow or
+    # unreachable remote decider never freezes already-planned commands for 8 s.
+    early_done_timeout_s: float = 2.5
     replan_check: bool | None = None  # default: on in live mode only
     replan_min_area: float = 0.02  # changes smaller than this share of the frame never trigger needs_replan
     show_events: bool = True
@@ -382,18 +385,51 @@ def global_shortcut(cmd: Command, platform: str | None = None, held: Iterable[st
 
 
 _APP_ALIASES: tuple[frozenset[str], ...] = (
-    frozenset({"microsoft edge", "edge", "msedge"}),
-    frozenset({"google chrome", "chrome"}),
-    frozenset({"mozilla firefox", "firefox"}),
+    frozenset({"microsoft edge", "edge", "msedge", "微软浏览器", "edge浏览器"}),
+    frozenset({"google chrome", "chrome", "谷歌浏览器"}),
+    frozenset({"mozilla firefox", "firefox", "火狐浏览器"}),
     frozenset({"brave", "brave browser"}),
     frozenset({"visual studio code", "vscode", "code"}),
     frozenset({"windows terminal", "windowsterminal", "terminal", "wt"}),
-    frozenset({"calculator", "calc", "calculatorapp"}),
+    frozenset({"calculator", "calc", "calculatorapp", "计算器"}),
+    frozenset({"notepad", "记事本"}),
+    frozenset({"paint", "mspaint", "画图"}),
+    frozenset({"explorer", "file explorer", "files", "文件资源管理器"}),
     frozenset({"word", "microsoft word", "winword"}),
+    frozenset({"excel", "microsoft excel"}),
     frozenset({"powerpoint", "microsoft powerpoint", "powerpnt"}),
     frozenset({"outlook", "microsoft outlook", "olk"}),
-    frozenset({"settings", "system settings", "systemsettings"}),
+    frozenset({"settings", "system settings", "systemsettings", "设置"}),
 )
+
+
+def _canonical_open_target(raw: str) -> str:
+    """Normalize an `open` target so aliases ("Microsoft Edge", "Edge", "msedge")
+    collapse to one repeat-guard key while URLs keep case-sensitive paths."""
+    stripped = raw.strip()
+    if SCHEME.match(stripped):
+        scheme, sep, rest = stripped.partition("://")
+        if sep:
+            authority, slash, path = rest.partition("/")
+            norm_path = path.rstrip("/")
+            return f"{scheme.lower()}://{authority.lower()}" + (f"/{norm_path}" if norm_path else "")
+        return stripped.lower()
+    base = stripped.lower().removesuffix(".app").removesuffix(".exe").strip()
+    for group in _APP_ALIASES:
+        if base in group:
+            return min(group)
+    return base
+
+
+def _repeat_key(cmd: Command) -> str:
+    """Normalized repeat-guard key for a mutating command."""
+    if cmd.verb == "open":
+        return f"open:{_canonical_open_target(cmd.args['text'])}"
+    if cmd.verb == "type":
+        return f"type:{cmd.args['text']}"
+    if cmd.verb == "el_type":
+        return f"el_type:{cmd.args.get('el')}:{cmd.args['text']}"
+    return cmd.as_written
 
 
 def same_app(opened: str, front: str) -> bool:
@@ -625,10 +661,15 @@ class Brain:
         self._turn_verbs: set[str] = set()
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
-        # turn that acted, and how many turns in a row repeated them.
+        # turn that acted, their canonical keys (normalizing app aliases), and
+        # how many turns in a row repeated them.
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
+        self._turn_keys: list[str] = []
+        self._prev_keys: list[str] = []
+        self._turn_opened: set[str] = set()
         self._repeat_streak = 0
+        self._early_done_failed = False
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
         # right after an action: a video, a ticker, an animated ad.
@@ -702,19 +743,23 @@ class Brain:
             return None
         return Mapping.for_frame(frame).to_shot(gx, gy)
 
-    async def _decide(self, questions, *, text: str, images=()) -> list | None:
+    async def _decide_checked(
+        self, questions, *, text: str, images=(), timeout_s: float = 8.0
+    ) -> tuple[list | None, bool]:
+        """Run the decider and return `(answers, failed)` without shared state so
+        concurrent `_early_done` and `_replan_watch` calls never clobber each other."""
         if self.decider is None:
-            return None
+            return None, False
         t0 = time.perf_counter()
         try:
             # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops a
             # cancel that lands as the answer arrives (tests/test_no_wait_for.py).
-            async with asyncio.timeout(8.0):
+            async with asyncio.timeout(timeout_s):
                 answers = await self.decider.decide(questions, text=text, images=list(images))
         except Exception as exc:
             self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {str(exc)[:120]}")
             self._log("decision_error", questions=[q.name for q in questions], error=str(exc)[:300])
-            return None
+            return None, True
         ms = (time.perf_counter() - t0) * 1000
         self._log(
             "decision",
@@ -722,6 +767,10 @@ class Brain:
             ms=round(ms, 1),
             answers=[{k: v for k, v in a.__dict__.items() if v is not None} for a in answers],
         )
+        return answers, False
+
+    async def _decide(self, questions, *, text: str, images=(), timeout_s: float = 8.0) -> list | None:
+        answers, _ = await self._decide_checked(questions, text=text, images=images, timeout_s=timeout_s)
         return answers
 
     # --------------------------------------------------------------- grounding
@@ -1267,6 +1316,8 @@ class Brain:
             self.gate.held.update(held)
         if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
             self._turn_actions.pop()  # _repeats recorded a line that never ran
+            if len(self._turn_keys) == len(self._turn_actions) + 1:
+                self._turn_keys.pop()
         if cmd.verb in draw.ALL_DRAW_VERBS:
             self.draw_budget.release(cmd)
         if cmd.verb == "hold" and cmd.args.get("key") == "mouse":
@@ -1508,6 +1559,21 @@ class Brain:
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
             return
+        if not self._releasing and cmd.verb == "open":
+            open_key = _repeat_key(cmd)
+            if open_key in self._turn_opened:
+                self._not_run(cmd)
+                if assessment is not None:
+                    assessment.cancel()
+                await self.gate.finalize(cmd, Verdict("deny", "duplicate open in same turn"))
+                timing.dispatched_t = self.clock.now()
+                timing.extra["verdict"] = "deny"
+                timing.extra["repeat_skipped"] = True
+                self.confirmed.append(f"{cmd.as_written} (skipped: already opened in this turn)")
+                self.print(f"  SKIPPED {cmd.raw}: duplicate open in same turn")
+                self._log("repeat_skipped", line=cmd.raw, reason="duplicate_open_same_turn")
+                self._finish_timing(timing)
+                return
         if not self._releasing and cmd.verb in MUTATING and self._repeats(cmd):
             self._not_run(cmd)
             if assessment is not None:
@@ -1700,6 +1766,7 @@ class Brain:
         if cmd.verb in ("answer", "el_answer") and res.error is None:
             self._answered = True
         if cmd.verb == "open" and res.error is None:
+            self._turn_opened.add(_repeat_key(cmd))
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
                 self._opened = None
@@ -2262,30 +2329,38 @@ class Brain:
         """Record an action line; True when it should not run: the last two
         turns ran these same actions and this turn is starting a third copy."""
         i = len(self._turn_actions)
+        key = _repeat_key(cmd)
         self._turn_actions.append(cmd.as_written)
-        return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+        self._turn_keys.append(key)
+        prev_keys = self._prev_keys if len(self._prev_keys) == len(self._prev_actions) else self._prev_actions
+        cur_keys = self._turn_keys if len(self._prev_keys) == len(self._prev_actions) else self._turn_actions
+        return self._repeat_streak >= 1 and cur_keys == prev_keys[: i + 1]
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
         """After a turn: update the repeat streak, warn on the first repeat.
         True when the turn only tried to repeat itself again (every action
-        was skipped): the run is stuck. A repeat counts only when the screen
-        did not change during the turn: the same click on a wizard's Next, or
-        the same scroll down a page, that keeps changing the screen is making
-        progress, not stuck."""
+        was skipped): the run is stuck. A repeat counts when the screen did not
+        change during the turn, or when the turn repeats non-repeatable actions
+        (identical `open` targets or verbatim `type` strings) that always shift
+        pixels when re-executed."""
         acts = self._turn_actions
         if not acts:
             return False  # a turn without actions (say, wait) neither repeats nor resets
+        keys = self._turn_keys if len(self._turn_keys) == len(acts) else list(acts)
+        prev_keys = self._prev_keys if len(self._prev_keys) == len(self._prev_actions) else self._prev_actions
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
-        # Repeating the exact same `open "..."` turn after turn is never forward
-        # progress, even if refocusing or launching another window changed pixels.
-        same_open = all(a.startswith("open ") for a in acts)
-        if acts == self._prev_actions and (not moved or same_open):
+        # Repeating the exact same `open "..."` (including aliases like Edge/msedge)
+        # or verbatim `type "..."` / `write "..."` turn after turn is never forward
+        # progress, even when launching a window or typing duplicate characters changes pixels.
+        non_repeatable = any(k.startswith(("open:", "type:", "el_type:")) for k in keys)
+        if keys == prev_keys and (not moved or non_repeatable):
             self._repeat_streak += 1
         else:
             self._repeat_streak = 0
         self._prev_actions = list(acts)
+        self._prev_keys = list(keys)
         if len(self._repeat_blocked) == len(acts):
             result.status = "stuck"
             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
@@ -2325,7 +2400,10 @@ class Brain:
                 continue
             plan = "; ".join(self.confirmed[-6:]) or self.task
             answers = await self._decide(
-                [dq.needs_replan()], text=f"Task: {self.task}\nPlan so far: {plan}", images=[f]
+                [dq.needs_replan()],
+                text=f"Task: {self.task}\nPlan so far: {plan}",
+                images=[f],
+                timeout_s=self.cfg.early_done_timeout_s,
             )
             if answers and (answers[0].probability or 0) >= 0.6:
                 self.print(f"needs_replan p={answers[0].probability:.2f}: stopping this turn")
@@ -2485,12 +2563,15 @@ class Brain:
             return None
         if self._app_check():
             return 0.0
-        answers = await self._decide(
+        answers, failed = await self._decide_checked(
             [dq.step_done()],
             text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
             + await self._app_state(frame),
             images=[frame],
+            timeout_s=self.cfg.early_done_timeout_s,
         )
+        if failed:
+            self._early_done_failed = True
         if not answers or answers[0].probability is None:
             return None
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
@@ -2640,6 +2721,7 @@ class Brain:
                 self._turn_mutated
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
+                and not self._early_done_failed  # do not keep stalling turns on a dead/unreachable remote decider
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
                 and not self.cfg.dry_run
@@ -2654,7 +2736,8 @@ class Brain:
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
-            self._turn_actions, self._repeat_blocked = [], []
+            self._turn_actions, self._turn_keys, self._repeat_blocked = [], [], []
+            self._turn_opened = set()
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0

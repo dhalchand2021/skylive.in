@@ -749,6 +749,11 @@ fn open_target_windows(name: &str, stop: Option<&AtomicBool>) -> Result<(), Stri
 
     use crate::ui::open_target::{self, OpenTarget};
 
+    let (stops_at_start, _) = monitor::signals();
+    if stops_at_start == u64::MAX || stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+        return Err(INTERRUPTED.into());
+    }
+
     let home = std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\"));
@@ -772,6 +777,9 @@ fn open_target_windows(name: &str, stop: Option<&AtomicBool>) -> Result<(), Stri
             if res.0 as isize <= 32 {
                 return Err(format!("open_failed: could not open link {url}"));
             }
+            if !sleep_interruptible(Duration::from_millis(200), stop, stops_at_start) {
+                return Err(INTERRUPTED.into());
+            }
             Ok(())
         }
         OpenTarget::Folder(dir) => {
@@ -791,20 +799,38 @@ fn open_target_windows(name: &str, stop: Option<&AtomicBool>) -> Result<(), Stri
             if res.0 as isize <= 32 {
                 return Err(format!("open_failed: could not open folder {s}"));
             }
+            if !sleep_interruptible(Duration::from_millis(200), stop, stops_at_start) {
+                return Err(INTERRUPTED.into());
+            }
             Ok(())
         }
         OpenTarget::App(app) => {
+            // 1. Fast path: focus or restore an already-running window using direct
+            //    name and built-in aliases ("Microsoft Edge" -> msedge.exe) without
+            //    scanning Start Menu directories on disk.
+            let base_candidates = open_target::running_exe_candidates(&app, None);
+            let raws = probe::raw_windows();
+            if let Some((hwnd_raw, iconic)) = winlist::find_app_window(&raws, &base_candidates, &probe::image_path) {
+                bring_window_to_front(probe::hwnd(hwnd_raw), iconic);
+                if !sleep_interruptible(Duration::from_millis(120), stop, stops_at_start) {
+                    return Err(INTERRUPTED.into());
+                }
+                return Ok(());
+            }
+
+            // 1b. Resolve Start Menu `.lnk` target once; if it names another real
+            //     GUI executable (e.g. a third-party app whose shortcut label differs
+            //     from its `.exe`), check the already-captured window list before launching.
             let shortcut = find_start_menu_shortcut(&app);
             let shortcut_target = shortcut.as_deref().and_then(resolve_shortcut_target);
             let candidates = open_target::running_exe_candidates(&app, shortcut_target.as_deref());
-
-            // 1. Focus or restore an already-running window of this app (including
-            //    display-name aliases like "Microsoft Edge" -> msedge.exe and
-            //    minimized windows) so we never spawn duplicate browser windows.
-            let raws = probe::raw_windows();
-            if let Some((hwnd_raw, iconic)) = winlist::find_app_window(&raws, &candidates, &probe::image_path) {
+            if candidates.len() > base_candidates.len()
+                && let Some((hwnd_raw, iconic)) = winlist::find_app_window(&raws, &candidates, &probe::image_path)
+            {
                 bring_window_to_front(probe::hwnd(hwnd_raw), iconic);
-                sleep_interruptible(Duration::from_millis(120), stop);
+                if !sleep_interruptible(Duration::from_millis(120), stop, stops_at_start) {
+                    return Err(INTERRUPTED.into());
+                }
                 return Ok(());
             }
 
@@ -855,16 +881,22 @@ fn open_target_windows(name: &str, stop: Option<&AtomicBool>) -> Result<(), Stri
             // ShellExecuteW returns asynchronously before heavy apps (Edge, Chrome,
             // VS Code) create their first window. Wait briefly so the next turn's
             // screenshot sees the launched window instead of re-issuing `open`.
-            wait_for_launched_window(&candidates, before_fg, stop);
+            if !wait_for_launched_window(&candidates, before_fg, stop, stops_at_start) {
+                return Err(INTERRUPTED.into());
+            }
             Ok(())
         }
     }
 }
 
-fn sleep_interruptible(duration: Duration, stop: Option<&AtomicBool>) -> bool {
+fn sleep_interruptible(duration: Duration, stop: Option<&AtomicBool>, stops_at_start: u64) -> bool {
     let deadline = Instant::now() + duration;
     loop {
         if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+            return false;
+        }
+        let (stops, _) = monitor::signals();
+        if stops == u64::MAX || stops != stops_at_start {
             return false;
         }
         let now = Instant::now();
@@ -878,8 +910,8 @@ fn sleep_interruptible(duration: Duration, stop: Option<&AtomicBool>) -> bool {
 fn bring_window_to_front(h: windows::Win32::Foundation::HWND, iconic: bool) {
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::{
-        ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-        SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId,
+        IsHungAppWindow, IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
     };
 
     // SAFETY: Win32 window activation calls on a live HWND from EnumWindows.
@@ -896,14 +928,14 @@ fn bring_window_to_front(h: windows::Win32::Foundation::HWND, iconic: bool) {
             return;
         }
         // Windows' foreground lock may hold back SetForegroundWindow when the
-        // current process is not foreground. Briefly attach to the foreground
-        // window's input queue to hand focus cleanly, then always detach.
+        // current process is not foreground. Briefly attach to a responsive
+        // foreground window's input queue (never a hung window) to hand focus
+        // cleanly, then always detach.
         let fg = GetForegroundWindow();
-        let fg_tid = if !fg.is_invalid() {
-            GetWindowThreadProcessId(fg, None)
-        } else {
-            0
-        };
+        if fg.is_invalid() || IsHungAppWindow(fg).as_bool() || IsHungAppWindow(h).as_bool() {
+            return;
+        }
+        let fg_tid = GetWindowThreadProcessId(fg, None);
         let cur_tid = GetCurrentThreadId();
         let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
         let _ = BringWindowToTop(h);
@@ -914,35 +946,47 @@ fn bring_window_to_front(h: windows::Win32::Foundation::HWND, iconic: bool) {
     }
 }
 
-fn wait_for_launched_window(candidates: &[String], before_fg: isize, stop: Option<&AtomicBool>) {
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+fn wait_for_launched_window(
+    candidates: &[String],
+    before_fg: isize,
+    stop: Option<&AtomicBool>,
+    stops_at_start: u64,
+) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, WS_EX_TOOLWINDOW,
+    };
 
     let self_pid = std::process::id();
     let deadline = Instant::now() + Duration::from_millis(2500);
     while Instant::now() < deadline {
         if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
-            return;
+            return false;
+        }
+        let (stops, _) = monitor::signals();
+        if stops == u64::MAX || stops != stops_at_start {
+            return false;
         }
         let raws = probe::raw_windows();
-        if let Some((hwnd_raw, false)) = winlist::find_app_window(&raws, candidates, &probe::image_path) {
-            bring_window_to_front(probe::hwnd(hwnd_raw), false);
-            sleep_interruptible(Duration::from_millis(180), stop);
-            return;
+        if let Some((hwnd_raw, iconic)) = winlist::find_app_window(&raws, candidates, &probe::image_path) {
+            bring_window_to_front(probe::hwnd(hwnd_raw), iconic);
+            return sleep_interruptible(Duration::from_millis(180), stop, stops_at_start);
         }
-        // SAFETY: read-only foreground query.
+        // SAFETY: read-only foreground & style queries.
         let fg = unsafe { GetForegroundWindow() };
         let fg_raw = fg.0 as isize;
         if fg_raw != 0 && fg_raw != before_fg {
             let (fg_pid, _) = probe::owner_of(fg);
-            if fg_pid != 0 && fg_pid != self_pid {
-                sleep_interruptible(Duration::from_millis(180), stop);
-                return;
+            let ex = unsafe { GetWindowLongPtrW(fg, GWL_EXSTYLE) } as u32;
+            let is_tool = ex & WS_EX_TOOLWINDOW.0 != 0;
+            if fg_pid != 0 && fg_pid != self_pid && !is_tool && !winlist::is_shell_window(&probe::class_name(fg)) {
+                return sleep_interruptible(Duration::from_millis(180), stop, stops_at_start);
             }
         }
-        if !sleep_interruptible(Duration::from_millis(50), stop) {
-            return;
+        if !sleep_interruptible(Duration::from_millis(50), stop, stops_at_start) {
+            return false;
         }
     }
+    true
 }
 
 fn resolve_shortcut_target(lnk: &std::path::Path) -> Option<String> {
