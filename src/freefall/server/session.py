@@ -1490,7 +1490,7 @@ class Session:
         for n, candidate in enumerate(candidates):
             backend = None
             try:
-                backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
+                backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms, speak=speak)
                 grounder = None
                 if cfg.grounder:
                     try:

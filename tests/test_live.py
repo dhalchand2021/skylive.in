@@ -350,6 +350,117 @@ def test_qwen_events_parse_text_audio_asr_and_usage():
     assert (fallback.in_text, fallback.out_text) == (5, 2)
 
 
+@pytest.mark.parametrize("prefix", ["response.", "response.output_"])
+def test_qwen_ignores_late_output_from_cancelled_responses(prefix):
+    async def run():
+        b = QwenOmniBackend(api_key="fixture")
+        b._ws = Wire(
+            [
+                {"type": "response.done", "response": {"id": "a", "status": "cancelled"}},
+                {"type": "response.done", "response": {"id": "b", "status": "cancelled"}},
+                {"type": prefix + "text.delta", "response_id": "current", "delta": "new "},
+                {"type": prefix + "text.delta", "response_id": "a", "delta": "old "},
+                {"type": prefix + "audio_transcript.delta", "response_id": "b", "delta": "old "},
+                {"type": prefix + "audio.delta", "response_id": "a", "delta": "CQA="},
+                {"type": prefix + "audio.delta", "response_id": "current", "delta": "AgA="},
+                {"type": prefix + "audio_transcript.delta", "delta": "reply"},
+                qwen_done(),
+            ]
+        )
+        events = []
+        async for event in b.events():
+            events.append(event)
+            if not b._ws.incoming:
+                break
+        return events
+
+    assert asyncio.run(run()) == [
+        LiveEvent("interrupted"),
+        LiveEvent("turn_complete"),
+        LiveEvent("interrupted"),
+        LiveEvent("turn_complete"),
+        LiveEvent("transcript_out", text="new "),
+        LiveEvent("audio_out", audio=b"\x02\x00"),
+        LiveEvent("transcript_out", text="reply"),
+        LiveEvent("turn_complete"),
+    ]
+
+
+def test_qwen_cancelled_response_does_not_dispatch_completed_call():
+    cancelled = {
+        "type": "response.done",
+        "response": {
+            "id": "old",
+            "status": "cancelled",
+            "output": [
+                {
+                    "type": "function_call",
+                    "call_id": "stale",
+                    "name": "say",
+                    "status": "completed",
+                    "arguments": '{"text":"old"}',
+                }
+            ],
+        },
+    }
+    messages = [cancelled, qwen_done([("fresh", "say", {"text": "new"})])]
+
+    async def run():
+        b = QwenOmniBackend(api_key="fixture")
+        b._ws = Wire(messages)
+        events = []
+        async for event in b.events():
+            events.append(event)
+            if sum(e.kind == "turn_complete" for e in events) == 2:
+                break
+        return events
+
+    events = asyncio.run(run())
+    assert [(e.kind, e.call_id, e.text) for e in events] == [
+        ("interrupted", "", ""),
+        ("turn_complete", "", ""),
+        ("tool_call", "fresh", ""),
+        ("turn_complete", "", ""),
+    ]
+
+
+def test_qwen_replayed_cancellation_is_ignored():
+    cancelled = {
+        "type": "response.done",
+        "event_id": "e1",
+        "response": {"id": "A", "status": "cancelled", "usage": {"input_tokens": 3}},
+    }
+    messages = [
+        cancelled,
+        {"type": "response.text.delta", "response_id": "B", "delta": "new "},
+        {"type": "response.audio.delta", "response_id": "B", "delta": "AgA="},
+        cancelled,
+        {"type": "response.text.delta", "response_id": "B", "delta": "reply"},
+        {"type": "response.done", "response": {"id": "B", "status": "completed", "usage": {"input_tokens": 5}}},
+    ]
+
+    async def run():
+        b = QwenOmniBackend(api_key="fixture")
+        b._ws = Wire(messages)
+        events = []
+        async for event in b.events():
+            events.append(event)
+            if sum(e.kind == "turn_complete" for e in events) == 2:
+                break
+        return events
+
+    assert asyncio.run(run()) == [
+        LiveEvent("interrupted"),
+        LiveEvent("usage", usage=Usage(in_text=3)),
+        LiveEvent("turn_complete"),
+        LiveEvent("transcript_out", text="new "),
+        LiveEvent("audio_out", audio=b"\x02\x00"),
+        LiveEvent("transcript_out", text="reply"),
+        LiveEvent("usage", usage=Usage(in_text=5)),
+        LiveEvent("turn_complete"),
+    ]
+
+
 def test_qwen_events_dispatch_tools_only_from_response_done():
     messages = [
         {"type": "response.audio_transcript.delta", "delta": "Hello"},
@@ -544,6 +655,79 @@ def test_qwen_unacknowledged_commit_restores_vad(monkeypatch):
         await b.close()
 
     asyncio.run(run())
+
+
+def test_qwen_repeated_tool_call_while_commit_pending_coalesces(monkeypatch):
+    monkeypatch.setattr("freefall.live.qwen.COMMIT_ACK_TIMEOUT_S", 0.05)
+
+    class LiveWire:
+        def __init__(self):
+            self.sent = []
+            self.incoming = asyncio.Queue()
+            self.committed = asyncio.Event()
+
+        async def send(self, message):
+            msg = json.loads(message)
+            self.sent.append(msg)
+            if msg["type"] == "input_audio_buffer.commit":
+                self.committed.set()
+
+        async def put(self, message):
+            await self.incoming.put(json.dumps(message))
+
+        async def recv(self):
+            return await self.incoming.get()
+
+    async def run():
+        s, _ = local_session()
+        backend = QwenOmniBackend(api_key="k", silence_ms=400)
+        wire = LiveWire()
+        backend._ws = wire
+        agent = LiveAgent(s, backend, None, None)
+        say = AsyncMock(return_value={"ok": True})
+        agent.tool_say = say
+        events = asyncio.create_task(agent._events())
+        try:
+            await wire.put(qwen_done([("A", "say", {"text": "hi"})]))
+            await asyncio.wait_for(wire.committed.wait(), 1.0)
+            await wire.put(qwen_done([("A", "say", {"text": "hi"})]))
+            await wire.put({"type": "input_audio_buffer.committed"})
+            for _ in range(200):
+                if any(m["type"] == "response.create" for m in wire.sent):
+                    break
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.1)  # no timeout fallback or duplicate commit may surface here
+            first = list(wire.sent)
+            before = len(wire.sent)
+            await backend.send_tool_result("A", "say", {"ok": True})
+            assert len(wire.sent) == before
+
+            wire.committed.clear()
+            await backend.send_tool_result("B", "say", {"ok": True})
+            await asyncio.wait_for(wire.committed.wait(), 1.0)
+            await wire.put({"type": "input_audio_buffer.committed"})
+            for _ in range(200):
+                if sum(m["type"] == "response.create" for m in wire.sent) >= 2:
+                    break
+                await asyncio.sleep(0.01)
+            return first, list(wire.sent), say.await_count, not backend._pending
+        finally:
+            events.cancel()
+            await asyncio.gather(events, return_exceptions=True)
+            await backend.close()
+            await s.close()
+
+    first, sent, calls, resumed = asyncio.run(run())
+    assert calls == 1
+    outputs = [m["item"] for m in first if m["type"] == "conversation.item.create"]
+    assert [o["call_id"] for o in outputs] == ["A"]
+    assert sum(m["type"] == "input_image_buffer.append" for m in first) == 1
+    assert sum(m["type"] == "input_audio_buffer.commit" for m in first) == 1
+    assert sum(m["type"] == "response.create" for m in first) == 1
+    assert [m["type"] for m in first[-3:]] == ["input_audio_buffer.clear", "response.create", "session.update"]
+    assert [m["item"]["call_id"] for m in sent if m["type"] == "conversation.item.create"] == ["A", "B"]
+    assert sum(m["type"] == "input_image_buffer.append" for m in sent) == 2
+    assert resumed
 
 
 def test_live_agent_stages_a_fresh_frame_before_a_qwen_tool_reply():
@@ -1011,6 +1195,42 @@ def test_live_voice_reaches_the_client_only_when_it_asked_for_it(data, voiced):
     voice, sent = asyncio.run(run())
     assert any(isinstance(m, str) and json.loads(m)["type"] == "live.transcript" for m in sent)
     assert voice == ([3] if voiced else [])
+
+
+@pytest.mark.parametrize(("speak", "expected"), [(True, ["text", "audio"]), (False, ["text"])])
+def test_live_start_passes_speak_to_qwen_backend(monkeypatch, speak, expected):
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "test-key")
+
+    async def fake_connect(self, system, tools):
+        return None
+
+    async def fake_events(self):
+        await asyncio.Event().wait()
+        yield LiveEvent("closed")
+
+    monkeypatch.setattr(QwenOmniBackend, "connect", fake_connect)
+    monkeypatch.setattr(QwenOmniBackend, "events", fake_events)
+
+    async def run():
+        cfg = Config(
+            provider="fake:scripted",
+            decider="local",
+            live_provider="qwen:qwen3.8-omni-flash-realtime",
+            grounder="",
+        )
+        s = Session(cfg, ws=AsyncMock())
+        s.owner = True
+        try:
+            await s.receive(json.dumps({"type": "live.start", "data": {"speak": speak}}))
+            assert s.live is not None
+            backend = s.live.backend
+            return backend.speak, backend.session_update("sys", [])["session"]["modalities"]
+        finally:
+            await s.close()
+
+    got_speak, modalities = asyncio.run(run())
+    assert got_speak is speak
+    assert modalities == expected
 
 
 @pytest.mark.parametrize("complete_after_interrupt", [False, True])
@@ -1562,6 +1782,23 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_make_backend_accepts_speak(monkeypatch):
+    for name in ("GEMINI_API_KEY", "OPENAI_API_KEY", "DASHSCOPE_API_KEY"):
+        monkeypatch.setenv(name, "test-key")
+    cfg = Config()
+    for spec in (
+        "fake:fixture",
+        "gemini-live:gemini-4-live",
+        "openai-realtime:gpt-realtime-2.1",
+        "qwen:qwen3.8-omni-flash-realtime",
+    ):
+        assert make_backend(spec, cfg, speak=True).speak is True
+        assert make_backend(spec, cfg, speak=False).speak is False
+    assert make_backend("gemini-duplex:gemini-live-duplex-1", cfg, speak=True).name == (
+        "gemini-duplex:gemini-live-duplex-1"
+    )
 
 
 def test_gemini_events_respects_interaction_status_and_tool_cancel():

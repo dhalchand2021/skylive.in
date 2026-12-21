@@ -24,6 +24,7 @@ import asyncio
 import base64
 import json
 import ssl
+from collections import deque
 from contextlib import suppress
 from io import BytesIO
 from typing import Any, AsyncIterator, Sequence
@@ -42,6 +43,13 @@ from .base import LiveEvent, Usage, resample_pcm16
 DEFAULT_MODEL = "qwen3.8-omni-flash-realtime"
 DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/api-ws/v1"
 OUT_RATE = 24_000
+_TEXT_DELTAS = (
+    "response.text.delta",
+    "response.output_text.delta",
+    "response.audio_transcript.delta",
+    "response.output_audio_transcript.delta",
+)
+_AUDIO_DELTAS = ("response.audio.delta", "response.output_audio.delta")
 # Docs: JPEG base64 at most 256 KB; keep a margin below the hard cap.
 MAX_IMAGE_B64 = 250 * 1024
 # A manual commit is acknowledged with input_audio_buffer.committed; if the
@@ -142,6 +150,8 @@ class QwenOmniBackend:
         self._buffer_has_audio = False
         self._batch_ids: list[str] = []
         self._batch_outputs: dict[str, dict] = {}
+        self._pending_calls: set[str] = set()
+        self._answered_calls: set[str] = set()
         self._asr_preview = ""
         self.frames_sent = 0
         self.reconnects = 0
@@ -201,6 +211,7 @@ class QwenOmniBackend:
             self._last_image = None
             self._batch_ids = []
             self._batch_outputs = {}
+            self._answered_calls = set()
             self._asr_preview = ""
             await self._wire_send_locked(self.session_update(system, tools))
 
@@ -209,6 +220,7 @@ class QwenOmniBackend:
         if timer is not None and timer is not asyncio.current_task():
             timer.cancel()
         self._pending = False
+        self._pending_calls.clear()
         self._buffer_has_audio = False
         self._resumed.set()
 
@@ -238,13 +250,15 @@ class QwenOmniBackend:
             *after_commit,
         ]
 
-    async def _start_manual_locked(self, msgs: Sequence[dict]) -> None:
+    async def _start_manual_locked(self, msgs: Sequence[dict], call_ids: Sequence[str] = ()) -> None:
         self._pending = True
+        self._pending_calls = set(call_ids)
         self._resumed.clear()
         try:
             await self._send_msgs_locked(msgs)
         except BaseException:
             self._pending = False
+            self._pending_calls.clear()
             self._resumed.set()
             raise
         timer, self._pending_timer = self._pending_timer, None
@@ -262,6 +276,7 @@ class QwenOmniBackend:
                 return
             self._pending = False
             self._pending_timer = None
+            self._pending_calls.clear()
             self._buffer_has_audio = False
             try:
                 await self._send_msgs_locked([_CLEAR, _RESPONSE_CREATE, self._vad_update()])
@@ -277,6 +292,9 @@ class QwenOmniBackend:
         timer, self._pending_timer = self._pending_timer, None
         if timer is not None and timer is not asyncio.current_task():
             timer.cancel()
+        if with_response and self._pending_calls:
+            self._answered_calls.update(self._pending_calls)
+        self._pending_calls.clear()
         self._buffer_has_audio = False
         msgs = [_CLEAR]
         if with_response:
@@ -348,31 +366,39 @@ class QwenOmniBackend:
             "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(result)},
         }
         msgs: list[dict] | None = None
+        call_ids: list[str] = []
         while True:
             async with self._lock:
                 if msgs is None:
+                    if call_id in self._pending_calls or call_id in self._answered_calls:
+                        return
                     if self._batch_ids and call_id in self._batch_ids:
                         if call_id in self._batch_outputs:
                             return
                         self._batch_outputs[call_id] = output
                         if any(cid not in self._batch_outputs for cid in self._batch_ids):
                             return
+                        call_ids = list(self._batch_ids)
                         msgs = [self._batch_outputs[cid] for cid in self._batch_ids]
                         self._batch_ids = []
                         self._batch_outputs = {}
                     else:
+                        call_ids = [call_id]
                         msgs = [output]
                 if not self._pending:
                     if self._last_image:
                         batch = self._manual_msgs(self._last_image, msgs)
-                        await self._start_manual_locked(batch)
+                        await self._start_manual_locked(batch, call_ids)
                     else:
                         await self._send_msgs_locked([*msgs, _RESPONSE_CREATE])
+                        self._answered_calls.update(call_ids)
                     return
                 ev = self._resumed
             await ev.wait()
 
     async def events(self) -> AsyncIterator[LiveEvent]:
+        cancelled: set[str] = set()
+        recent_cancellations: deque[tuple[str, str]] = deque(maxlen=64)
         while True:
             try:
                 raw = await self._ws.recv()
@@ -398,15 +424,14 @@ class QwenOmniBackend:
                         yield LiveEvent("error", text=f"resume failed: {type(exc).__name__}")
                 else:
                     self._buffer_has_audio = False
-            elif kind in (
-                "response.text.delta",
-                "response.output_text.delta",
-                "response.audio_transcript.delta",
-                "response.output_audio_transcript.delta",
-            ):
-                yield LiveEvent("transcript_out", text=ev.get("delta", ""))
-            elif kind in ("response.audio.delta", "response.output_audio.delta"):
-                yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
+            elif kind in _TEXT_DELTAS or kind in _AUDIO_DELTAS:
+                response_id = ev.get("response_id")
+                if isinstance(response_id, str) and response_id in cancelled:
+                    continue
+                if kind in _TEXT_DELTAS:
+                    yield LiveEvent("transcript_out", text=ev.get("delta", ""))
+                else:
+                    yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
             elif kind == "conversation.item.input_audio_transcription.delta":
                 preview = (ev.get("text") or "") + (ev.get("stash") or "")
                 prev = self._asr_preview
@@ -432,13 +457,25 @@ class QwenOmniBackend:
             elif kind == "response.done":
                 resp = ev.get("response") or {}
                 status = resp.get("status")
+                response_id = resp.get("id")
                 if status == "cancelled":
+                    if isinstance(response_id, str) and response_id:
+                        event_id = ev.get("event_id")
+                        if isinstance(event_id, str) and event_id:
+                            key = (response_id, event_id)
+                            if key in recent_cancellations:
+                                continue
+                            recent_cancellations.append(key)
+                        cancelled.add(response_id)
                     yield LiveEvent("interrupted")
                 elif status not in (None, "completed"):
                     detail = resp.get("status_details") or resp.get("error") or status
                     yield LiveEvent("error", text=f"response {status}: {str(detail)[:160]}")
                 calls: list[tuple[str, str, dict]] = []
-                for item in resp.get("output") or []:
+                response_cancelled = status == "cancelled" or (
+                    isinstance(response_id, str) and response_id in cancelled
+                )
+                for item in [] if response_cancelled else resp.get("output") or []:
                     if item.get("type") != "function_call":
                         continue
                     if item.get("status") not in (None, "", "completed"):
