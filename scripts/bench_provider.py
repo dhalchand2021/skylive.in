@@ -69,6 +69,7 @@ def events(wire: str, scenario: str) -> list[dict]:
         else:
             parts = [{"text": x} for x in pieces]
         result = [{"candidates": [{"content": {"parts": [part]}}]} for part in parts]
+        result.append({"candidates": [{"finishReason": "STOP"}]})
         if usage:
             result.append({"usageMetadata": {"promptTokenCount": 17, "candidatesTokenCount": 5}})
         return result
@@ -81,6 +82,8 @@ def events(wire: str, scenario: str) -> list[dict]:
     else:
         deltas = [{"content": s} for s in pieces]
     result = [{"choices": [{"delta": delta}]} for delta in deltas]
+    reason = "tool_calls" if any("tool_calls" in delta for delta in deltas) else "stop"
+    result.append({"choices": [{"delta": {}, "finish_reason": reason}]})
     if usage:
         result.append({"choices": [], "usage": {"prompt_tokens": 17, "completion_tokens": 5}})
     return result
