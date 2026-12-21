@@ -134,6 +134,31 @@ import FreefallCore
         #expect(session.captureRestart == nil && session.captureRestarts == 1)
     }
 
+    /// A last picture of the stopped stream (a snapshot, or a frame already on
+    /// its way) can arrive while the restart waits. Counting it as a recovery
+    /// made the restart, when it failed, look like a first start: reported at
+    /// once and never tried again.
+    @Test func aLateFrameOfTheStoppedStreamIsNotARecovery() {
+        let session = ClientSession(config: SessionConfig())
+        let c = session.newCapturer()
+        session.capturer = c
+        var errors: [String] = []
+        session.events.error = { errors.append($0.code) }
+
+        session.captureStopped(c)
+        session.captureRecovered()
+        #expect(session.captureRestarts == 1)
+
+        session.cancelCaptureRestart()  // the restart ran, and failed
+        session.captureStartFailed(c, error: Self.gone, permitted: true)
+        #expect(session.captureRestart != nil && session.captureRestarts == 2 && errors.isEmpty)
+
+        session.cancelCaptureRestart()  // the next one ran, and a frame came
+        session.captureRecovered()
+        #expect(session.captureRestarts == 0)
+        session.close()
+    }
+
     @Test func ownStopIsNotRestarted() {
         let session = ClientSession(config: SessionConfig())
         let c = session.newCapturer()

@@ -332,8 +332,7 @@ public final class ClientSession {
         appObservers.removeAll()
         screenObservers.removeAll()
         capturing = true  // no more retries
-        captureRestart?.cancel()
-        captureRestart = nil
+        cancelCaptureRestart()
         capturer?.stop()
         // Electron apps and browsers asked for their accessibility tree go
         // back as they were: here, not on a capture restart inside the session.
@@ -437,6 +436,7 @@ public final class ClientSession {
                 self.captureStopped(c)
             }
         }
+        cancelCaptureRestart()  // this start replaces it (Private mode's own retry)
         capturer = c
         capturing = true
         Task {
@@ -480,12 +480,27 @@ public final class ClientSession {
         !closed && capturer === source
     }
 
+    func cancelCaptureRestart() {
+        captureRestart?.cancel()
+        captureRestart = nil
+    }
+
+    /// A frame got through: the last interruption is over, and the next one
+    /// starts from the shortest wait and may report its failure again. Not
+    /// while a restart waits: that frame is the stopped stream's last one,
+    /// and forgetting the stop would make a failed restart give up.
+    func captureRecovered() {
+        guard captureRestart == nil else { return }
+        captureRestarts = 0
+        lastCaptureFailure = nil
+    }
+
     /// Start capture again once the display system has settled, on the display
     /// the user is on then. Each try in a row waits longer, unless `delay`
     /// says otherwise; a newer schedule replaces a waiting one.
     func scheduleCaptureRestart(of source: ScreenCapturer, after delay: TimeInterval? = nil, why: String) {
         guard !closed else { return }
-        captureRestart?.cancel()
+        cancelCaptureRestart()
         let wait = delay ?? Self.captureRestartDelay(after: captureRestarts)
         captureRestarts += 1
         events.log("\(why); restarting in \(Int(wait)) s")
@@ -799,13 +814,12 @@ public final class ClientSession {
 
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen, mayTalk else { return }
-        lastCaptureFailure = nil
+        captureRecovered()
         lastFrameSeq = max(lastFrameSeq, f.seq)
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.
         if framesHeld != nil { heldFrames(nil, since: 0) }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
-        captureRestarts = 0
         send(EventType.mediaFrameMeta, f.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping

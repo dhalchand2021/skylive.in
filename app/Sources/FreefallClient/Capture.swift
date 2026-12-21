@@ -458,10 +458,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         stopLock.lock()
         _stopped = true
         stopLock.unlock()
-        queue.async { [self] in
-            watchdog?.cancel()
-            watchdog = nil
-        }
+        stopWatchdog()
         let s = stream
         stream = nil
         Task { try? await s?.stopCapture() }
@@ -516,7 +513,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    public func stream(_ stream: SCStream, didStopWithError error: Error) {
+    public func stream(_ stream: SCStream, didStopWithError error: Error) { streamStopped(error) }
+
+    /// The system stopped the stream. The session starts a new capture; until
+    /// then the watchdog must not take the dead stream's silence for a quiet
+    /// screen and send pictures of its old display.
+    func streamStopped(_ error: Error) {
+        stopWatchdog()
         onError?("capture stopped: \(error.localizedDescription)")
         onStop?(error)
     }
@@ -582,6 +585,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         t.setEventHandler { [weak self] in self?.quietTick() }
         t.resume()
         watchdog = t
+    }
+
+    func stopWatchdog() {
+        queue.async { [self] in
+            watchdog?.cancel()
+            watchdog = nil
+        }
     }
 
     /// One picture from the stream or a quiet-stream snapshot. `status` nil:
