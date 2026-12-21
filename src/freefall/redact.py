@@ -107,6 +107,31 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK),
+    # GitHub tokens: classic (ghp_ personal, gho_ OAuth, ghu_ user-to-server,
+    # ghs_ server-to-server, ghr_ refresh) carry 36 base62 characters; a
+    # fine-grained token is github_pat_ then two base62 runs joined by "_".
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36}\b"), MARK),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9]{20,40}_[A-Za-z0-9]{40,90}\b"), MARK),
+    # GitLab personal and project access tokens: glpat- and 20 base64url
+    # characters (27 since the 2024 format change).
+    (re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"), MARK),
+    # AWS access key ids: four fixed prefixes and 16 upper-case base32
+    # characters. The 40-character secret key beside one is base64 and is
+    # scrubbed by scrub_long_tokens, which reads it as a base64 secret.
+    (re.compile(r"\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b"), MARK),
+    # Hugging Face user tokens: hf_ and 34 base62 characters.
+    (re.compile(r"\bhf_[A-Za-z0-9]{34}\b"), MARK),
+    # npm automation and publish tokens: npm_ and 36 base62 characters.
+    (re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"), MARK),
+    # Stripe secret and restricted keys, live and test: sk_/rk_ then the mode
+    # then 24 base62 characters or more (an _test_ key is not a live secret,
+    # but it names the account and is never something to log).
+    (re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{24,}\b"), MARK),
+    # SendGrid API keys: SG. then 22 and 43 base64url characters.
+    (re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b"), MARK),
+    # Twilio API keys: SK and 32 lower-case hex characters (the account SID
+    # is AC and is not a secret, so it is not matched here).
+    (re.compile(r"\bSK[0-9a-f]{32}\b"), MARK),
 ]
 
 
