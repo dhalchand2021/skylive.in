@@ -222,6 +222,14 @@ impl WinAx {
             uia2.SetTransactionTimeout(LIMIT.as_millis() as u32)
                 .map_err(err("time limit"))?;
             let _ = uia2.SetConnectionTimeout(LIMIT.as_millis() as u32);
+            // UIA normally focuses the element before actions such as SetValue and Invoke.
+            // Opt out in Background mode so pattern actions do not steal foreground focus (#2584).
+            if background {
+                uia2.SetAutoSetFocus(false).map_err(err("disable UIA auto-focus"))?;
+                if uia2.AutoSetFocus().map_err(err("read UIA auto-focus"))?.as_bool() {
+                    return Err("uia: automatic focus is still enabled in background mode".into());
+                }
+            }
             let uia: IUIAutomation = uia2.cast().map_err(err("IUIAutomation"))?;
             let walker = uia.ControlViewWalker().map_err(err("control view walker"))?;
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
@@ -695,5 +703,28 @@ impl WinAx {
         };
         rects.extend(self.scan_secure(targets)?);
         Ok(rects)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WinAx;
+    use freefall_client_core::offthread::Permit;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Accessibility::IUIAutomation2;
+    use windows::core::Interface;
+
+    #[test]
+    fn background_disables_automatic_focus_before_pattern_actions() {
+        // SAFETY: initialize COM on this test thread and release the client before teardown.
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            let ax = WinAx::new(true, Permit::default()).unwrap();
+            let client = ax.uia.cast::<IUIAutomation2>().unwrap();
+            assert!(!client.AutoSetFocus().unwrap().as_bool());
+            drop(client);
+            drop(ax);
+            CoUninitialize();
+        }
     }
 }

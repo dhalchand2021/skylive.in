@@ -178,7 +178,8 @@ def test_unicode_types_utf16_code_units_without_layout(backend):
 
     b, sent = backend
     b.post(OSEvent("unicode", text="a\U0001f600"))
-    inputs = sent[-1]
+    assert [len(batch) for batch in sent[-2:]] == [2, 4]
+    inputs = [i for batch in sent[-2:] for i in batch]
     assert len(inputs) == 6
     assert [i.ki.wScan for i in inputs] == [0x61, 0x61, 0xD83D, 0xD83D, 0xDE00, 0xDE00]
     assert [i.ki.dwFlags for i in inputs] == [
@@ -271,3 +272,38 @@ def test_unicode_newlines_and_tabs_use_virtual_keys(monkeypatch):
     assert dispatched[7].ki.wVk == W.VK_NAMES["tab"] and dispatched[7].ki.dwFlags == W.KEYEVENTF_KEYUP
     assert dispatched[8].ki.wScan == ord("c") and dispatched[8].ki.dwFlags == W.KEYEVENTF_UNICODE
     assert [d.ki.wScan for d in dispatched[10:]] == [0xD83D, 0xD83D, 0xDE00, 0xDE00]
+
+
+def test_unicode_prefers_vkkeyscan_for_bmp_and_falls_back_for_emoji(monkeypatch):
+    from freefall.act import windows as W
+    from freefall.act.events import OSEvent
+
+    dispatched = []
+    scanned = []
+
+    def fake_vk_scan(ch, hkl):
+        scanned.append((ch, hkl))
+        if ch == "a":
+            return 0x41  # plain 'A' VK
+        if ch == "A":
+            return 0x0141  # Shift + 'A' VK
+        return -1
+
+    b = W.WindowsBackend.__new__(W.WindowsBackend)
+    b._user32 = SimpleNamespace(
+        GetForegroundWindow=lambda: 123,
+        GetWindowThreadProcessId=lambda hwnd, pid: 456,
+        GetKeyboardLayout=lambda tid: 0x040A,
+        VkKeyScanExW=fake_vk_scan,
+        MapVirtualKeyW=lambda vk, mode: 0x1E,
+    )
+    b._dispatch = dispatched.extend
+    monkeypatch.setattr(W.time, "sleep", lambda _: None)
+
+    b.post(OSEvent("unicode", text="aA😀"))
+
+    assert scanned == [("a", 0x040A), ("A", 0x040A)]
+    assert len(dispatched) == 10
+    assert [d.ki.wVk for d in dispatched[:2]] == [0x41, 0x41]
+    assert [d.ki.wVk for d in dispatched[2:6]] == [W.VK_NAMES["shift"], 0x41, 0x41, W.VK_NAMES["shift"]]
+    assert [d.ki.wScan for d in dispatched[6:]] == [0xD83D, 0xD83D, 0xDE00, 0xDE00]

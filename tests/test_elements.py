@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
+from freefall.brain.loop import windows_button_press
 from freefall.brain.prompt import build_context, system_prompt
 from freefall.commands import Command, LineParser, Rejected, describe_command, parse_line
 from freefall.config import Config
@@ -21,7 +22,7 @@ from freefall.server import Hub
 from freefall.server.session import ACTION_TIMES_KEPT
 from freefall.types import Frame
 
-from test_server import frame, send, until
+from test_server import ack, frame, send, until
 from ws_test_server import socket_dir, ws_connection
 from brain_host import as_brain_host
 
@@ -437,6 +438,175 @@ def test_stale_element_result_replans_on_a_newer_frame(monkeypatch):
             await until(ws, "task.updated", state="done")
             # The replanned turn saw the stale_target feedback.
             assert "stale_target" in planner.calls[1]["messages"][1].content
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "error", ["bad_command: element takes no text", "uia: act: 0x80131509", "bad_command: the field is read-only"]
+)
+def test_windows_background_replans_only_a_refused_insert(monkeypatch, error):
+    as_brain_host(monkeypatch, "windows")
+    planner = FakeProvider(script=['type #1 "hello"\npress enter\n', 'type #2 "hello"\ndone "filled"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(platform="windows", decider="fake") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD))
+            await send(ws, "input.text.append", text="fill the search field")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == 'type #1 "hello"'
+            await send(
+                ws, "computer.command.results", results=[dict(cmd_id=first["cmd_id"], at=1, ok=False, error=error)]
+            )
+            await ws.send(frame(18, "red"))
+            await send(ws, "ax.elements", **payload(dict(FIELD, n=2, placeholder="New field"), seq=18, table="t2"))
+            if error != "bad_command: element takes no text":
+                await until(ws, "task.updated", state="stopped")
+                assert len(planner.calls) == 1
+                return
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == 'type #2 "hello"' and second["element"]["table"] == "t2"
+            feedback = planner.calls[1]["messages"][1].content
+            assert "New field" in feedback and "editable field" in feedback
+            await ack(ws, second)
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "filled"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_windows_refused_insert_needs_a_current_table(monkeypatch, confirmed):
+    as_brain_host(monkeypatch, "windows")
+    planner = FakeProvider(script=['type #1 "hello"\n', 'done "checked"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(platform="windows", decider="fake") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD))
+            await send(ws, "input.text.append", text="fill the search field")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["element"]["table"] == "t1"
+            await ws.send(frame(18, "red"))
+            if confirmed:
+                await send(ws, "ax.elements", table="t1", frame_seq=18, frame=[W, H], unchanged=True)
+            else:
+                wait = s.elements.wait_for
+
+                async def expired(seq, width, height, timeout=0.3):
+                    return await wait(seq, width, height, timeout=0)
+
+                monkeypatch.setattr(s.elements, "wait_for", expired)
+            error = "bad_command: element takes no text"
+            await send(
+                ws, "computer.command.results", results=[dict(cmd_id=first["cmd_id"], at=1, ok=False, error=error)]
+            )
+            if confirmed:
+                last = (await until(ws, "computer.commands"))["cmds"][0]
+                assert last["line"] == 'done "checked"' and last["seq"] == 18
+                await ack(ws, last)
+                await until(ws, "task.updated", state="done")
+            else:
+                await until(ws, "task.updated", state="stopped")
+                assert len(planner.calls) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("table_seq, same_size", [(19, True), (19, False), (18, True), (20, True)])
+def test_windows_refused_insert_checks_the_resized_frame_and_its_table(monkeypatch, table_seq, same_size):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from test_server import HEADER
+
+    as_brain_host(monkeypatch, "windows")
+    planner = FakeProvider(script=['type #1 "hello"\n', 'done "checked"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(platform="windows", decider="fake") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD))
+            await send(ws, "input.text.append", text="fill the search field")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            waiting = asyncio.Event()
+            wait = s.elements.wait_for
+
+            async def observed(seq, width, height, timeout=0.3):
+                if seq == 18:
+                    waiting.set()
+                return await wait(seq, width, height, timeout=timeout)
+
+            monkeypatch.setattr(s.elements, "wait_for", observed)
+            error = "bad_command: element takes no text"
+            await send(
+                ws, "computer.command.results", results=[dict(cmd_id=first["cmd_id"], at=1, ok=False, error=error)]
+            )
+            await ws.send(frame(18, "red"))
+            async with asyncio.timeout(3):
+                await waiting.wait()
+            size = (W + 32, H)
+            buf = BytesIO()
+            Image.new("RGB", size, "blue").save(buf, "JPEG")
+            await ws.send(HEADER.pack(1, 0.6, 19) + buf.getvalue())
+            table_size = size if same_size else (W, H)
+            await send(
+                ws,
+                "ax.elements",
+                **payload(dict(FIELD, placeholder="Resized"), seq=table_seq, table="t3", size=table_size),
+            )
+            if not same_size or table_seq != 19:
+                await until(ws, "task.updated", state="stopped")
+                assert len(planner.calls) == 1
+                return
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "checked"' and last["seq"] == 19
+            assert "Resized" in planner.calls[1]["messages"][1].content
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+
+
+def test_windows_button_routing_before_dispatch():
+    button = dict(SEARCH, role="button")
+    t = table(button)
+    click = parse_line("click 105 18", index=3)
+    press = windows_button_press(click, t)
+    assert press.verb == "el_press" and press.raw == "press #2"
+    assert press.args["table"] == "t1" and press.index == 3 and press.as_written == click.raw
+    for other in (None, table(FIELD), table(button, dict(button, n=4)), table(dict(button, enabled=False))):
+        assert windows_button_press(click, other) is click
+    for line in ("click 90 11", "click 105 18 right", "click 105 18 x2", "double 105 18", "press #2"):
+        original = parse_line(line, elements=t)
+        assert windows_button_press(original, t) is original
+
+
+@pytest.mark.parametrize("platform,expected", [("windows", "press #2"), ("macos", "click 105 18")])
+def test_button_route_reaches_client_once(monkeypatch, platform, expected):
+    as_brain_host(monkeypatch, platform)
+    planner = FakeProvider(script=['click 105 18\ndone "searched"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="fake", platform=platform) as (ws, session):
+            await send(ws, "ax.elements", **payload(dict(SEARCH, role="button")))
+            await session.elements.wait_for(17, W, H, timeout=2)
+            await send(ws, "input.text.append", text="search for Jev")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == expected
+            if platform == "windows":
+                assert first["element"]["table"] == "t1"
+            await ws.send(frame(18, "red"))
+            await send(ws, "computer.command.results", results=[dict(cmd_id=first["cmd_id"], at=1, ok=True)])
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "searched"'
+            await send(ws, "computer.command.results", results=[dict(cmd_id=last["cmd_id"], at=1, ok=True)])
+            await until(ws, "task.updated", state="done")
 
     asyncio.run(run())
 

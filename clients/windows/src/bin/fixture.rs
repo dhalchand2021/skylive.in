@@ -32,8 +32,8 @@ mod app {
         BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD,
         GetDlgItem, GetMessageW, GetWindowTextW, HMENU, IDC_ARROW, KillTimer, LoadCursorW, MSG, PostMessageW,
         PostQuitMessage, RegisterClassW, SW_SHOW, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_APP, WM_COMMAND, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_POPUP, WS_TABSTOP,
-        WS_VISIBLE,
+        WINDOW_STYLE, WM_APP, WM_COMMAND, WM_DESTROY, WM_MOUSEWHEEL, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD,
+        WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
     use windows::core::{PCWSTR, w};
 
@@ -62,6 +62,12 @@ mod app {
                 if (wparam.0 & 0xFFFF) as i32 == BUTTON_ID && ((wparam.0 >> 16) & 0xFFFF) as u32 == BN_CLICKED =>
             {
                 println!("pressed name={}", text(hwnd, NAME_ID));
+                let _ = std::io::stdout().flush();
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) as u16) as i16;
+                println!("wheel delta={delta}");
                 let _ = std::io::stdout().flush();
                 LRESULT(0)
             }

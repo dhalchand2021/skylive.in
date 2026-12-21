@@ -5,7 +5,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::safety::{Decision, InputArbiter, PointerRule, UserEvent};
@@ -13,21 +14,24 @@ use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, KillTimer, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
 };
 
 use crate::hooks::{self, Pumped};
 
+// Reserve the process-wide sink until both the monitor and its hook thread
+// are gone. A delayed worker must never deliver input to a replacement (#803).
+static OWNER: Mutex<Weak<()>> = Mutex::new(Weak::new());
 /// The session's channel, and a second judge of the same events by the same
 /// rules, for while the session waits for another program (#1782).
 type Sink = Option<(Sender<UserEvent>, InputArbiter)>;
 static SINK: OnceLock<Mutex<Sink>> = OnceLock::new();
-/// Set when GetMessageW fails on the active hook thread (the hooks are gone).
-static LOST: AtomicBool = AtomicBool::new(false);
-/// Monotonic monitor generation so an exiting thread from a previous session
-/// cannot poison `LOST` on a freshly started session.
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Mirrors whether the active monitor lost its hooks unexpectedly, so
+/// `user_input_count()` and `signals()` can stop Drive/UIA without locking.
+/// Reset on `Monitor::start_with_rule()` and after joining the hook thread in `Drop` (#803).
+static ACTIVE_LOST: AtomicBool = AtomicBool::new(false);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
 fn now() -> f64 {
@@ -43,7 +47,7 @@ static USER_INPUT: AtomicU64 = AtomicU64::new(0);
 /// The user-input count; `u64::MAX` once the hooks are lost (Esc twice can
 /// no longer be seen, so typing stops).
 pub fn user_input_count() -> u64 {
-    if LOST.load(Ordering::SeqCst) {
+    if ACTIVE_LOST.load(Ordering::SeqCst) {
         return u64::MAX;
     }
     USER_INPUT.load(Ordering::SeqCst)
@@ -55,10 +59,18 @@ static TAKEOVERS: AtomicU64 = AtomicU64::new(0);
 /// How often the user pressed Esc twice, and how often they took over. Both
 /// change once the hooks are lost.
 pub fn signals() -> (u64, u64) {
-    if LOST.load(Ordering::SeqCst) {
+    if ACTIVE_LOST.load(Ordering::SeqCst) {
         return (u64::MAX, u64::MAX);
     }
     (STOPS.load(Ordering::SeqCst), TAKEOVERS.load(Ordering::SeqCst))
+}
+
+fn clear_sink() {
+    if let Some(sink) = SINK.get()
+        && let Ok(mut g) = sink.lock()
+    {
+        *g = None;
+    }
 }
 
 fn forward(e: Option<UserEvent>) {
@@ -102,8 +114,14 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
 }
 
 pub struct Monitor {
+    _owner: Arc<()>,
+    post_quit: fn(u32) -> bool,
     rx: Receiver<UserEvent>,
     thread: u32,
+    stopping: Arc<AtomicBool>,
+    /// Set when the hook loop exits without `Drop` requesting shutdown (hooks are gone).
+    lost: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
 }
 
 impl Monitor {
@@ -114,21 +132,35 @@ impl Monitor {
 
     /// Install both hooks with the given pointer takeover tolerance rule.
     pub fn start_with_rule(rule: PointerRule) -> Result<Monitor, String> {
+        let owner = Arc::new(());
+        {
+            let mut current = OWNER.lock().map_err(|_| "monitor: poisoned")?;
+            if current.upgrade().is_some() {
+                return Err("monitor: already running or still shutting down".into());
+            }
+            *current = Arc::downgrade(&owner);
+        }
+        let worker_owner = owner.clone();
         let (tx, rx) = channel();
         let sink = SINK.get_or_init(|| Mutex::new(None));
         *sink.lock().map_err(|_| "monitor: poisoned")? = Some((tx, InputArbiter::with_rule(rule)));
-        // Advance generation and clear any hook-loss flag from a previous
-        // session in this process before installing fresh hooks.
-        let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-        LOST.store(false, Ordering::SeqCst);
+        ACTIVE_LOST.store(false, Ordering::SeqCst);
         now();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let lost = Arc::new(AtomicBool::new(false));
+        let thread_stopping = stopping.clone();
+        let thread_lost = lost.clone();
         let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
-        let spawned = std::thread::Builder::new()
+        let handle = match std::thread::Builder::new()
             .name("freefall-input-monitor".into())
             .spawn(move || {
+                let _owner = worker_owner;
                 // SAFETY: hooks are installed and removed on this thread, which
                 // runs the message loop they need.
                 unsafe {
+                    let mut msg = MSG::default();
+                    // Create this thread's message queue before another thread can post WM_QUIT.
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
                     let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
                     let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), module, 0);
                     let ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), module, 0);
@@ -145,57 +177,74 @@ impl Monitor {
                             return;
                         }
                     };
-                    let _ = ready_tx.send(Ok(GetCurrentThreadId()));
-                    let mut msg = MSG::default();
-                    loop {
-                        match hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0) {
+                    // Wake an idle GetMessageW even if posting WM_QUIT fails (#803).
+                    let timer = SetTimer(None, 0, 100, None);
+                    if timer == 0 {
+                        let _ = UnhookWindowsHookEx(kb);
+                        let _ = UnhookWindowsHookEx(ms);
+                        let _ = ready_tx.send(Err("monitor: cannot create shutdown timer".into()));
+                        return;
+                    }
+                    let started = ready_tx.send(Ok(GetCurrentThreadId())).is_ok();
+                    while started && !thread_stopping.load(Ordering::SeqCst) {
+                        let step = hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0);
+                        match step {
                             Pumped::Message => {
                                 let _ = TranslateMessage(&msg);
                                 DispatchMessageW(&msg);
                             }
-                            Pumped::Quit => break,
-                            Pumped::Failed => {
-                                // Never spin on -1: end the loop and stop the session
-                                // (only if this thread still owns the active generation).
-                                if GENERATION.load(Ordering::SeqCst) == generation {
-                                    LOST.store(true, Ordering::SeqCst);
+                            Pumped::Quit | Pumped::Failed => {
+                                // Never spin on -1, and fail safe if the loop ends
+                                // without Monitor::drop requesting shutdown (#803).
+                                if hooks::loop_lost(step, thread_stopping.load(Ordering::SeqCst)) {
+                                    ACTIVE_LOST.store(true, Ordering::SeqCst);
+                                    thread_lost.store(true, Ordering::SeqCst);
                                 }
                                 break;
                             }
                         }
                     }
+                    let _ = KillTimer(None, timer);
                     let _ = UnhookWindowsHookEx(kb);
                     let _ = UnhookWindowsHookEx(ms);
                 }
-            });
-        let clear_sink = || {
-            if let Ok(mut g) = sink.lock() {
-                *g = None;
+            }) {
+            Ok(handle) => handle,
+            Err(e) => {
+                clear_sink();
+                return Err(format!("monitor: {e}"));
             }
         };
-        if let Err(e) = spawned {
-            clear_sink();
-            return Err(format!("monitor: {e}"));
-        }
         let thread = match ready_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(id)) => id,
             Ok(Err(e)) => {
                 clear_sink();
+                let _ = handle.join();
                 return Err(e);
             }
             Err(_) => {
+                stopping.store(true, Ordering::SeqCst);
                 clear_sink();
                 return Err("monitor: hook thread did not start".into());
             }
         };
-        Ok(Monitor { rx, thread })
+        Ok(Monitor {
+            _owner: owner,
+            // SAFETY: wake the monitor's own message queue for prompt shutdown.
+            post_quit: |thread| unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)).is_ok() },
+            rx,
+            thread,
+            stopping,
+            lost,
+            handle: Some(handle),
+        })
     }
 
     /// Everything the user did since the last call. If the hook thread died,
     /// Esc twice can no longer be seen: report it as pressed (fail-safe).
     pub fn drain(&self) -> Vec<UserEvent> {
         let mut events: Vec<UserEvent> = self.rx.try_iter().collect();
-        if LOST.swap(false, Ordering::SeqCst) {
+        if self.lost.swap(false, Ordering::SeqCst) {
             events.extend(hooks::hooks_lost(now()));
         }
         events
@@ -204,14 +253,9 @@ impl Monitor {
 
 impl Drop for Monitor {
     fn drop(&mut self) {
-        if let Some(sink) = SINK.get()
-            && let Ok(mut g) = sink.lock()
-        {
-            *g = None;
-        }
-        // SAFETY: ends the hook thread's message loop; it unhooks itself.
-        unsafe {
-            let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
-        }
+        clear_sink();
+        hooks::shutdown_monitor(self.handle.take(), &self.stopping, &ACTIVE_LOST, || {
+            (self.post_quit)(self.thread)
+        });
     }
 }

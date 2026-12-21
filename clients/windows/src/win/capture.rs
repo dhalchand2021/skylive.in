@@ -25,7 +25,7 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{E_ACCESSDENIED, HMODULE, LPARAM, RECT};
+use windows::Win32::Foundation::{E_ACCESSDENIED, HMODULE, LPARAM, RECT, S_OK};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
@@ -319,6 +319,32 @@ impl D3d {
     }
 }
 
+/// Drain a WGC frame pool keeping only the newest frame. A null interface
+/// (`S_OK` / `Error::empty`) means the pool is empty; any other error closes
+/// drained frames and returns the error so callers invalidate stale pixels (#2548).
+fn drain_frames<T>(
+    mut next: impl FnMut() -> windows::core::Result<T>,
+    mut close: impl FnMut(T),
+) -> windows::core::Result<Option<T>> {
+    let mut newest = None;
+    loop {
+        match next() {
+            Ok(frame) => {
+                if let Some(old) = newest.replace(frame) {
+                    close(old);
+                }
+            }
+            Err(e) if e.code() == S_OK => return Ok(newest),
+            Err(e) => {
+                if let Some(frame) = newest {
+                    close(frame);
+                }
+                return Err(e);
+            }
+        }
+    }
+}
+
 /// One open capture: an item (monitor or window), its frame pool and session,
 /// and the last frame (Windows only sends a frame when something changed).
 struct Stream {
@@ -378,12 +404,17 @@ impl Stream {
         let mut changed = false;
         loop {
             let polled_at = Instant::now();
-            let mut newest = None;
-            while let Ok(f) = self.pool.TryGetNextFrame() {
-                if let Some(old) = newest.replace(f) {
-                    let _ = old.Close();
-                }
-            }
+            let newest = drain_frames(
+                || self.pool.TryGetNextFrame(),
+                |frame| {
+                    let _ = frame.Close();
+                },
+            )
+            .inspect_err(|_| {
+                self.last = None;
+                self.captured_at = None;
+            })
+            .map_err(err("next frame"))?;
             if let Some(f) = newest {
                 let arrived_at = self
                     .arrived
@@ -391,6 +422,10 @@ impl Stream {
                     .ok()
                     .and_then(|mut g| g.take())
                     .map_or(polled_at, |t| t.min(polled_at));
+                // A failed read consumes the update: an empty poll afterwards
+                // must not present the previous pixels as current (#2548).
+                let previous = self.last.take();
+                let previous_at = self.captured_at.take();
                 // Always Close() the WinRT frame even on `?` errors, so the 2-slot
                 // Direct3D11CaptureFramePool never leaks a buffer slot.
                 struct FrameGuard(Direct3D11CaptureFrame);
@@ -401,7 +436,14 @@ impl Stream {
                 }
                 let f = FrameGuard(f);
                 let content = f.0.ContentSize().map_err(err("content size"))?;
-                if frame::has_pixels(content.Width, content.Height) {
+                if !frame::has_pixels(content.Width, content.Height) {
+                    // A minimized or mid-resize window sends an empty frame:
+                    // skip it (Recreate would fail with E_INVALIDARG) and keep
+                    // the last frame, as for an unchanged screen.
+                    drop(f);
+                    self.last = previous;
+                    self.captured_at = previous_at;
+                } else {
                     let surface = f.0.Surface().map_err(err("surface"))?;
                     let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(err("surface access"))?;
                     // SAFETY: the surface wraps a D3D11 texture on our device.
@@ -1371,5 +1413,28 @@ mod tests {
 
         let other = support_error(windows::core::Error::from_hresult(E_FAIL));
         assert!(other.contains("0x80004005") && !other.contains("--fake"), "{other}");
+    }
+
+    #[test]
+    fn drain_frames_keeps_newest_and_errors_on_closed_pool_or_device_loss() {
+        use windows::Win32::Foundation::RO_E_CLOSED;
+        use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
+        use windows::core::Error;
+
+        let mut frames = [1, 2].into_iter();
+        let mut closed = Vec::new();
+        let mut next = || frames.next().ok_or_else(Error::empty);
+        assert_eq!(drain_frames(&mut next, |f| closed.push(f)).unwrap(), Some(2));
+        assert_eq!(drain_frames(next, |f| closed.push(f)).unwrap(), None);
+        assert_eq!(closed, [1]);
+
+        let res = drain_frames::<u8>(|| Err(Error::from_hresult(RO_E_CLOSED)), |_| unreachable!());
+        assert_eq!(res.unwrap_err().code(), RO_E_CLOSED);
+
+        let mut dev_frames = [Ok(1), Ok(2), Err(Error::from_hresult(DXGI_ERROR_DEVICE_REMOVED))].into_iter();
+        let mut dev_closed = Vec::new();
+        let dev_res = drain_frames(|| dev_frames.next().unwrap(), |f| dev_closed.push(f));
+        assert_eq!(dev_res.unwrap_err().code(), DXGI_ERROR_DEVICE_REMOVED);
+        assert_eq!(dev_closed, [1, 2]);
     }
 }

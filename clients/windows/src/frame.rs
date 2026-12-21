@@ -174,6 +174,25 @@ pub fn mask(img: &mut Bgra, region: [f64; 4], rects: &[[f64; 4]]) {
     }
 }
 
+// At 3840x2160 or 2160x3840 the default cap gives exact 2x2 boxes. Add all four
+// samples before dividing so the box filter rounds only once (#689).
+fn half_size(src: &Bgra, width: u32, height: u32) -> Bgra {
+    let mut data = vec![0u8; width as usize * height as usize * 4];
+    let stride = src.width as usize * 4;
+    for (y, row) in data.chunks_exact_mut(width as usize * 4).enumerate() {
+        let start = 2 * y * stride;
+        let (top, bottom) = src.data[start..start + 2 * stride].split_at(stride);
+        let boxes = top.chunks_exact(8).zip(bottom.chunks_exact(8));
+        for ((a, b), pixel) in boxes.zip(row.chunks_exact_mut(4)) {
+            for c in 0..4 {
+                let sum = a[c] as u16 + a[c + 4] as u16 + b[c] as u16 + b[c + 4] as u16;
+                pixel[c] = (sum / 4) as u8;
+            }
+        }
+    }
+    Bgra { width, height, data }
+}
+
 /// Scale down to at most `max_width` wide (box filter), keeping the aspect.
 pub fn downscale(src: Bgra, max_width: u32) -> Bgra {
     if src.width <= max_width {
@@ -184,14 +203,25 @@ pub fn downscale(src: Bgra, max_width: u32) -> Bgra {
     resize(src, w, h)
 }
 
+// Round shared box edges to the nearest pixel boundary, keeping exact
+// ties on the lower side (#2561). Flooring both edges can exclude the pixel at
+// the box centre, where Mapping::to_global puts a click. For example,
+// shrinking 4 pixels to 3 should sample [0], [1, 2], [3].
+fn box_edge(i: u32, source: u32, target: u32) -> u64 {
+    (i as u64 * source as u64 + (target as u64 - 1) / 2) / target as u64
+}
+
 fn resize(src: Bgra, w: u32, h: u32) -> Bgra {
+    if src.width as u64 == 2 * w as u64 && src.height as u64 == 2 * h as u64 {
+        return half_size(&src, w, h);
+    }
     let mut data = vec![0u8; w as usize * h as usize * 4];
     for y in 0..h {
-        let y0 = y as u64 * src.height as u64 / h as u64;
-        let y1 = ((y as u64 + 1) * src.height as u64 / h as u64).max(y0 + 1);
+        let y0 = box_edge(y, src.height, h);
+        let y1 = box_edge(y + 1, src.height, h);
         for x in 0..w {
-            let x0 = x as u64 * src.width as u64 / w as u64;
-            let x1 = ((x as u64 + 1) * src.width as u64 / w as u64).max(x0 + 1);
+            let x0 = box_edge(x, src.width, w);
+            let x1 = box_edge(x + 1, src.width, w);
             let mut acc = [0u64; 4];
             for sy in y0..y1 {
                 for sx in x0..x1 {
@@ -697,6 +727,66 @@ mod tests {
         let out = fit(strip, 2);
         assert_eq!((out.width, out.height), (1, 2));
         assert_eq!(out.data, [10, 0, 0, 255, 50, 0, 0, 255]);
+    }
+
+    #[test]
+    fn fitted_pixels_include_the_desktop_pixel_a_click_reaches() {
+        for (w, h, x, y) in [(2560, 1, 1000, 0), (1, 2560, 0, 1000)] {
+            let mut src = Bgra::black(w, h);
+            let region = [-2560.0, -1440.0, w as f64, h as f64];
+            let fitted = fit(src.clone(), MAX_EDGE);
+            let (gx, gy) = freefall_client_core::plan::Mapping {
+                region,
+                frame: [fitted.width, fitted.height],
+            }
+            .to_global(x, y)
+            .unwrap();
+            let sx = (gx.floor() - region[0]) as u32;
+            let sy = (gy.floor() - region[1]) as u32;
+            src.data[((sy * w + sx) * 4) as usize] = 240;
+            let out = fit(src, MAX_EDGE);
+            assert_eq!(out.px(x as u32, y as u32)[0], 120, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn half_size_averages_all_four_channels_once_per_box() {
+        let mut src = Bgra::black(4, 4);
+        for (i, pixel) in src.data.chunks_exact_mut(4).enumerate() {
+            let v = i as u8;
+            pixel.copy_from_slice(&[v, 255 - v, 255, v * 13]);
+        }
+        src.data[5 * 4] = 7;
+        let small = downscale(src, 2);
+        assert_eq!((small.width, small.height), (2, 2));
+        assert_eq!(
+            small.data,
+            [3, 252, 255, 32, 4, 250, 255, 58, 10, 244, 255, 136, 12, 242, 255, 162]
+        );
+    }
+
+    #[test]
+    fn almost_half_size_includes_the_last_row_and_column() {
+        for (w, h, expected) in [(3, 4, 63), (4, 5, 42), (5, 5, 28)] {
+            let mut src = Bgra::black(w, h);
+            let last = src.data.len() - 4;
+            src.data[last] = 255;
+            let small = downscale(src, 2);
+            assert_eq!((small.width, small.height), (2, 2));
+            assert_eq!(small.data[12], expected);
+        }
+    }
+
+    #[test]
+    fn fit_averages_exact_portrait_boxes_but_keeps_an_odd_edge() {
+        for (width, expected) in [(4, [63, 32, 1, 255]), (5, [42, 21, 0, 255])] {
+            let mut src = Bgra::black(width, 6);
+            let last = src.data.len() - 4;
+            src.data[last..].copy_from_slice(&[255, 128, 4, 255]);
+            let out = fit(src, 3);
+            assert_eq!((out.width, out.height), (2, 3));
+            assert_eq!(&out.data[20..], &expected);
+        }
     }
 
     #[test]

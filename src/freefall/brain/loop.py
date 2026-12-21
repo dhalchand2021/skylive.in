@@ -36,6 +36,7 @@ from ..commands import (
     coordinate_space,
     element_name,
     element_describe,
+    element_role,
     parse_line,
     quote,
 )
@@ -116,6 +117,28 @@ RETARGET_POLL_S = 0.05
 # submits the field's form or does nothing; it presses no button).
 # "field" and "combobox": the roles the Rust clients (Windows, Linux) report.
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
+
+
+def windows_button_press(cmd: Command, table) -> Command:
+    """Choose a single route before safety assessment. Never retry a dispatched press as a click (#971)."""
+    if table is None or cmd.verb != "click" or cmd.args.get("button") != "left" or cmd.args.get("count") != 1:
+        return cmd
+    x, y = cmd.args["x"], cmd.args["y"]
+    hits = [
+        (n, el)
+        for n, el in table.elements.items()
+        if el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"]
+    ]
+    if len(hits) != 1:
+        return cmd
+    n, el = hits[0]
+    if element_role(el) != "button" or not element_name(el) or not el.get("enabled", True):
+        return cmd
+    # Avoid split-button edges. Let the normal parser validate the table id and state.
+    if abs(x - el["x"] - el["w"] / 2) > el["w"] / 4 or abs(y - el["y"] - el["h"] / 2) > el["h"] / 4:
+        return cmd
+    press = parse_line(f"press #{n}", elements=table, index=cmd.index)
+    return replace(press, source=cmd.as_written) if isinstance(press, Command) else cmd
 
 
 def moves_focus(cmd: Command) -> bool:
@@ -1925,7 +1948,9 @@ class Brain:
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            app_notes=self.app_notes.for_app(self.notes_app(), windows=resolve_platform(self.cfg.platform) == "windows")
+            if self.app_notes
+            else None,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -2032,6 +2057,14 @@ class Brain:
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     continue
+                if (
+                    not n_cmds
+                    and self.cfg.platform == "windows"
+                    and self.cfg.app_client
+                    and not self.cfg.guide
+                    and not self._planned_held
+                ):
+                    p = windows_button_press(p, self.table)
                 n_cmds += 1
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
                 t = ActionTiming(

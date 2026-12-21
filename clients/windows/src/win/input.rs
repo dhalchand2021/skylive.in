@@ -27,9 +27,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    IsHungAppWindow, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    WindowFromPoint,
+    CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GUITHREADINFO, GetCursorPos,
+    GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId, IsHungAppWindow, PostMessageW,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 use windows::core::Interface;
 
@@ -292,6 +292,50 @@ fn focus_window(target: TargetBinding, start_time: StartTimeSource<'_>) -> Resul
     }
 }
 
+/// The target's deepest visible, enabled control at global point `(x, y)`,
+/// ignoring any other app's window covering it (#795).
+fn target_window_at(
+    target: TargetBinding,
+    x: f64,
+    y: f64,
+    start_time: StartTimeSource<'_>,
+) -> Result<(HWND, POINT), String> {
+    let windows = probe::windows();
+    let top = winlist::window_at(&windows, target, x, y).ok_or("off_target_window")?;
+    // A Store app's controls live under its CoreWindow, not the frame host.
+    let (pid, root) = probe::owner_of(probe::hwnd(top));
+    if pid != target.pid {
+        return Err("off_target_window".into());
+    }
+    let mut h = probe::hwnd(root);
+    if !owned_by(h, target, start_time) {
+        return Err("off_target_window".into());
+    }
+    let screen = POINT {
+        x: x.floor() as i32,
+        y: y.floor() as i32,
+    };
+    let flags = CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT;
+    for _ in 0..32 {
+        let mut client = screen;
+        // SAFETY: plain coordinate transform and child hit-test on a window owned by target.
+        let child = unsafe {
+            if !ScreenToClient(h, &mut client).as_bool() {
+                break;
+            }
+            ChildWindowFromPointEx(h, client, flags)
+        };
+        if child.0.is_null() || child == h {
+            break;
+        }
+        if !owned_by(child, target, start_time) {
+            return Err("off_target_window".into());
+        }
+        h = child;
+    }
+    Ok((h, screen))
+}
+
 fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     // SAFETY: PostMessageW copies the values; the window was checked to be the target's.
     unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
@@ -306,15 +350,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
     for m in msgs {
         match m {
             Msg::Mouse { msg, x, y, wparam } => {
-                let screen = POINT {
-                    x: x.floor() as i32,
-                    y: y.floor() as i32,
-                };
-                // SAFETY: plain queries; the result is checked before use.
-                let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target, &start_time) {
-                    return Err("off_target_window".into());
-                }
+                let (h, screen) = target_window_at(target, x, y, &start_time)?;
                 let mut client = screen;
                 // SAFETY: valid window and out pointer.
                 unsafe {
@@ -323,15 +359,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 post(h, msg, wparam, background::point_lparam(client.x, client.y))?;
             }
             Msg::Wheel { msg, x, y, delta } => {
-                let screen = POINT {
-                    x: x.floor() as i32,
-                    y: y.floor() as i32,
-                };
-                // SAFETY: as above.
-                let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target, &start_time) {
-                    return Err("off_target_window".into());
-                }
+                let (h, screen) = target_window_at(target, x, y, &start_time)?;
                 post(
                     h,
                     msg,

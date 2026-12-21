@@ -136,7 +136,9 @@ OPEN_COMMAND_LINE = (
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
 
-_WINDOWS_START_LINE = "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."
+_WINDOWS_START_LINE = (
+    "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."
+)
 _WINDOWS_OPEN_LINES = (
     '- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Edge", open "Downloads"). '
     "Never use the Windows key (win) or alt+tab for that: system-wide shortcuts do not reach the app you are working in.\n"
@@ -372,6 +374,11 @@ def build_context(
         unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
         screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
     screen += f", captured at t={frame.t:.2f}s"
+    if frame.meta.get("region") and frame.meta.get("windows"):
+        # Cropped to one app (Private mode, or Background following an app it
+        # opened behind other windows): say so, or the model takes the crop for
+        # the whole screen and the app for the one in front (#2510).
+        screen += "; it shows only the windows of the app your input goes to (other apps are left out)"
     if grid:
         screen += "; write every X Y on the 0-1000 grid"
     lines.append(screen)
