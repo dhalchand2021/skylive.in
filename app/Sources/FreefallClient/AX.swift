@@ -17,11 +17,36 @@ public struct AXNode: CustomStringConvertible {
         return err == .success ? value : nil
     }
 
-    public func string(_ name: String) -> String? {
-        guard let v = attr(name) else { return nil }
+    /// Several attributes in one round trip to the app instead of one each
+    /// (Chrome, 2,500 nodes: 270 ms -> 90 ms). Nil where the app has no value.
+    public func attrs(_ names: [String]) -> [CFTypeRef?] {
+        var out: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &out) == .success,
+              let values = out as? [AnyObject], values.count == names.count
+        else { return Array(repeating: nil, count: names.count) }
+        return values.map { v in
+            if v is NSNull { return nil }
+            if CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetType(v as! AXValue) == .axError { return nil }
+            return v
+        }
+    }
+
+    public func string(_ name: String) -> String? { Self.text(attr(name)) }
+
+    /// A string attribute value; numbers read as their decimal text.
+    public static func text(_ v: CFTypeRef?) -> String? {
         if let s = v as? String { return s }
         if let n = v as? NSNumber { return n.stringValue }
         return nil
+    }
+
+    /// A frame from position and size values (Quartz global points).
+    public static func rect(position p: CFTypeRef?, size s: CFTypeRef?) -> CGRect? {
+        guard let p, let s, CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: point, size: size)
     }
 
     public var role: String { string(kAXRoleAttribute) ?? "" }
@@ -77,12 +102,7 @@ public struct AXNode: CustomStringConvertible {
     /// Frame in Quartz global points (top-left origin).
     public var frame: CGRect? {
         guard let p = attr(kAXPositionAttribute), let s = attr(kAXSizeAttribute) else { return nil }
-        var point = CGPoint.zero
-        var size = CGSize.zero
-        guard CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
-        AXValueGetValue(p as! AXValue, .cgPoint, &point)
-        AXValueGetValue(s as! AXValue, .cgSize, &size)
-        return CGRect(origin: point, size: size)
+        return Self.rect(position: p, size: s)
     }
 
     public var actions: [String] {
