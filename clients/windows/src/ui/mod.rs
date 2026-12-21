@@ -15,7 +15,7 @@ pub mod keycheck;
 pub mod memory;
 pub mod model;
 pub mod onboarding;
-pub mod open_target;
+pub use crate::open_target;
 pub mod popover;
 pub mod settings;
 pub mod speech_models;

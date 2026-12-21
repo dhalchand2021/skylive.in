@@ -385,6 +385,7 @@ def global_shortcut(cmd: Command, platform: str | None = None, held: Iterable[st
 
 
 _APP_ALIASES: tuple[frozenset[str], ...] = (
+    frozenset({"browser", "web browser", "default browser", "internet browser", "浏览器", "默认浏览器", "网页浏览器"}),
     frozenset({"microsoft edge", "edge", "msedge", "微软浏览器", "edge浏览器"}),
     frozenset({"google chrome", "chrome", "谷歌浏览器"}),
     frozenset({"mozilla firefox", "firefox", "火狐浏览器"}),

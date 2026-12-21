@@ -27,6 +27,7 @@ mod display;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod open_target;
 pub mod reuse;
 pub mod staging;
 pub mod ui;
