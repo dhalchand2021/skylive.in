@@ -936,15 +936,20 @@ public final class ClientSession {
                 if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety") }  // showError fits it in 40
             }
         case EventType.confirmRequest:
+            readingAnswerID = nil
             guard !takeoverPending else { return }
             if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
         case EventType.inkDraw:
             if let i = try? env.payload(InkDraw.self) { ink(i) }
         case EventType.say:
+            readingAnswerID = nil
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
+            readingAnswerID = nil
             if let t = try? env.payload(TaskUpdated.self) {
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                if t.state == "active" { activeTaskID = t.task_id }
+                else if activeTaskID == t.task_id { activeTaskID = nil }
                 events.task(t)
             }
         case EventType.axQuery:
@@ -1115,6 +1120,9 @@ public final class ClientSession {
         }
     }
 
+    private var activeTaskID: String?
+    private var readingAnswerID: String?
+
     /// A draw line: place it, check it (drawing paused, password fields,
     /// limits), show it, then acknowledge. A refusal is an ordinary error
     /// (draw_secure_field, draw_limit, draw_paused); the brain only tells the
@@ -1158,6 +1166,7 @@ public final class ClientSession {
         }
         let target = config.targetApp
         let free = spec.shape == .answer && spec.nums.isEmpty && element == nil
+        let task = activeTaskID
         let center = CGPoint(x: place.rect.midX, y: place.rect.midY)
         axWork.async { [weak self] in
             // The window it sits on (it follows that window), and that app's
@@ -1183,7 +1192,14 @@ public final class ClientSession {
                 let item = DrawItem(spec: spec, place: place, start: start, drawTime: drawTime, window: win?.id,
                                     onElement: element != nil)
                 do {
-                    try store.add(item, element: element?.node)
+                    if free, spec.id == nil, let task, task == self.activeTaskID {
+                        self.readingAnswerID = try store.showAnswer(item, previous: self.readingAnswerID) { rect in
+                            o.drawing.panels.contains { $0.isVisible && OverlayGeometry.frame(of: $0.display).intersects(rect) }
+                        }
+                    } else {
+                        self.readingAnswerID = nil
+                        try store.add(item, element: element?.node)
+                    }
                 } catch DrawError.limit(let why) {
                     done(ExecOutcome(ok: false, error: why, via: "none"))
                     return
@@ -1230,6 +1246,7 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
             return
         }
+        if command.verb != "answer" && command.verb != "done" { readingAnswerID = nil }
         if command.element != nil {
             runElement(cmd, command, backend: backend, ticket: ticket)
             return
@@ -1363,6 +1380,7 @@ public final class ClientSession {
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
+        readingAnswerID = nil
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
