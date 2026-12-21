@@ -16,6 +16,7 @@ pub mod control {
     pub const HYPERLINK: i32 = 50005;
     pub const IMAGE: i32 = 50006;
     pub const LIST_ITEM: i32 = 50007;
+    pub const LIST: i32 = 50008;
     /// A menu: an open popup when it is a top-level window of its own (see
     /// `layer`), but WPF's menu bar and a web page's role=menu are menus too.
     pub const MENU: i32 = 50009;
@@ -25,11 +26,25 @@ pub mod control {
     pub const SPINNER: i32 = 50016;
     pub const TAB_ITEM: i32 = 50019;
     pub const TEXT: i32 = 50020;
+    pub const TREE: i32 = 50023;
     pub const TREE_ITEM: i32 = 50024;
+    pub const DATA_GRID: i32 = 50028;
     pub const DATA_ITEM: i32 = 50029;
     pub const DOCUMENT: i32 = 50030;
     pub const SPLIT_BUTTON: i32 = 50031;
     pub const WINDOW: i32 = 50032;
+    pub const TABLE: i32 = 50036;
+}
+
+/// True for scrollable item containers that may hold thousands of off-screen
+/// rows (e.g. a 4,000-row Win32 ListBox, ListView, TreeView, or DataGrid).
+/// Filtering out `IsOffscreen == true` direct children on the UIA provider side
+/// avoids marshaling tens of thousands of off-screen properties across COM.
+pub fn is_scroll_item_container(control_type: i32) -> bool {
+    matches!(
+        control_type,
+        control::LIST | control::TREE | control::DATA_GRID | control::TABLE
+    )
 }
 
 /// A multi-line text box (a textarea, a notes or chat box): not an ordinary
@@ -1683,5 +1698,21 @@ mod tests {
             deep = fake(GROUP, "Group", [0, 0, 10, 10], vec![deep]);
         }
         assert_eq!(read_fake(&deep).1.kept, MAX_DEPTH + 1);
+    }
+
+    #[test]
+    fn scroll_item_containers_match_only_list_like_controls() {
+        for ct in [control::LIST, control::TREE, control::DATA_GRID, control::TABLE] {
+            assert!(is_scroll_item_container(ct), "expected scroll container: {ct}");
+        }
+        for ct in [
+            control::WINDOW,
+            control::DOCUMENT,
+            control::BUTTON,
+            control::EDIT,
+            control::MENU,
+        ] {
+            assert!(!is_scroll_item_container(ct), "unexpected scroll container: {ct}");
+        }
     }
 }

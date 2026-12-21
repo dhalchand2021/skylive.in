@@ -28,11 +28,12 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
     IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope, TreeScope_Children, TreeScope_Descendants,
     TreeScope_Element, TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
-    UIA_ControlTypePropertyId, UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
-    UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
-    UIA_IsTextPatternAvailablePropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
-    UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId,
-    UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
+    UIA_ControlTypePropertyId, UIA_DataGridControlTypeId, UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId,
+    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId,
+    UIA_LegacyIAccessiblePatternId, UIA_ListControlTypeId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TableControlTypeId, UIA_TogglePatternId,
+    UIA_TreeControlTypeId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GW_OWNER, GetForegroundWindow, GetWindow, GetWindowRect, IsHungAppWindow,
@@ -58,14 +59,18 @@ const _: () = {
     assert!(UIA_WindowIsModalPropertyId.0 == property::WINDOW_IS_MODAL);
     assert!(UIA_IsDialogPropertyId.0 == property::IS_DIALOG);
     assert!(UIA_IsTextPatternAvailablePropertyId.0 == uia::IS_TEXT_PATTERN_AVAILABLE);
+    assert!(UIA_ListControlTypeId.0 == uia::control::LIST);
+    assert!(UIA_TreeControlTypeId.0 == uia::control::TREE);
+    assert!(UIA_DataGridControlTypeId.0 == uia::control::DATA_GRID);
+    assert!(UIA_TableControlTypeId.0 == uia::control::TABLE);
 };
 
 /// Bounds of one bounded control-view walk (#1845): cap on-screen siblings per
 /// container and total wall-clock time so huge DOMs/lists never stall a read
 /// before limits run, while scrolled-down Win32 lists (#1591) still skip
-/// off-screen rows in memory and reach visible rows at the bottom.
+/// off-screen rows on the provider side and reach visible rows at the bottom.
 const MAX_VISIBLE_SIBLINGS: usize = 60;
-const READ_BUDGET: Duration = Duration::from_millis(250);
+const READ_BUDGET: Duration = Duration::from_millis(1200);
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
@@ -88,6 +93,8 @@ struct CachedElement<'a> {
     el: IUIAutomationElement,
     children_cached: bool,
     cache: &'a IUIAutomationCacheRequest,
+    elem_cache: &'a IUIAutomationCacheRequest,
+    on_screen_control_cond: &'a IUIAutomationCondition,
     permit: &'a Permit,
     deadline: Instant,
     current_root: isize,
@@ -142,25 +149,49 @@ impl<'a> uia::Cached for CachedElement<'a> {
         {
             return out.into_iter();
         }
-        let parent = if self.children_cached {
-            Some(self.el.clone())
+        let list = if self.children_cached {
+            // SAFETY: reads the element's cached direct children in memory.
+            unsafe { self.el.GetCachedChildren() }.ok()
+        } else if uia::is_scroll_item_container(control_type) {
+            // For large scrollable containers (ListBox, ListView, TreeView, DataGrid),
+            // let UIA filter out `IsOffscreen == true` direct children on the provider
+            // side so thousands of scrolled-out rows are never marshaled across COM
+            // (#1591, #1845). Fall back to `BuildUpdatedCache` if the provider returns
+            // zero matching children (e.g. an exotic provider that flags visible rows
+            // as offscreen while still giving them on-screen bounding rects).
+            // SAFETY: element, condition, and cache belong to this thread's UIA client.
+            let filtered = unsafe {
+                self.el
+                    .FindAllBuildCache(TreeScope_Children, self.on_screen_control_cond, self.elem_cache)
+            }
+            .ok()
+            .filter(|found| unsafe { found.Length() }.unwrap_or(0) > 0);
+            if filtered.is_some() {
+                filtered
+            } else {
+                // SAFETY: element and cache belong to this thread's UIA client.
+                unsafe { self.el.BuildUpdatedCache(self.cache) }
+                    .ok()
+                    .and_then(|parent| unsafe { parent.GetCachedChildren() }.ok())
+            }
         } else {
             // One-level cache update (`TreeScope_Element | TreeScope_Children`):
             // never pulls an unbounded subtree before limits run (#1845).
             // SAFETY: element and cache belong to this thread's UIA client.
-            unsafe { self.el.BuildUpdatedCache(self.cache) }.ok()
+            unsafe { self.el.BuildUpdatedCache(self.cache) }
+                .ok()
+                .and_then(|parent| unsafe { parent.GetCachedChildren() }.ok())
         };
-        let Some(parent) = parent else {
+        let Some(list) = list else {
             return out.into_iter();
         };
-        // SAFETY: reads the element's cached direct children in memory.
-        let Ok(list) = (unsafe { parent.GetCachedChildren() }) else {
-            return out.into_iter();
-        };
+        // SAFETY: reads the already-fetched in-memory element array. Never abort
+        // mid-scan on `self.deadline` once COM has already returned `list` (further
+        // descendant COM round-trips are still bounded at the top of `children()`).
         let n = unsafe { list.Length() }.unwrap_or(0);
         let mut visible_seen = 0usize;
         for i in 0..n {
-            if Instant::now() >= self.deadline || self.permit.wanted().is_err() {
+            if self.permit.wanted().is_err() {
                 break;
             }
             let Ok(child) = (unsafe { list.GetElement(i) }) else {
@@ -183,6 +214,8 @@ impl<'a> uia::Cached for CachedElement<'a> {
                 el: child,
                 children_cached: false,
                 cache: self.cache,
+                elem_cache: self.elem_cache,
+                on_screen_control_cond: self.on_screen_control_cond,
                 permit: self.permit,
                 deadline: self.deadline,
                 current_root: self.current_root,
@@ -200,6 +233,8 @@ pub struct WinAx {
     uia: IUIAutomation,
     walker: IUIAutomationTreeWalker,
     cache: IUIAutomationCacheRequest,
+    elem_cache: IUIAutomationCacheRequest,
+    on_screen_control_cond: IUIAutomationCondition,
     secure_cache: IUIAutomationCacheRequest,
     secure_cond: IUIAutomationCondition,
     /// Live elements of the last read, indexed by `UiaElement::handle`.
@@ -232,9 +267,14 @@ impl WinAx {
             }
             let uia: IUIAutomation = uia2.cast().map_err(err("IUIAutomation"))?;
             let walker = uia.ControlViewWalker().map_err(err("control view walker"))?;
+            let control_view = uia.ControlViewCondition().map_err(err("control view"))?;
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
+            let elem_cache = uia.CreateCacheRequest().map_err(err("element cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
+                elem_cache
+                    .AddProperty(UIA_PROPERTY_ID(id))
+                    .map_err(err("element cache property"))?;
             }
             // Cache one level at a time (element + direct children, filtered by
             // control view) so huge subtrees never stall inside TreeScope_Subtree
@@ -242,9 +282,22 @@ impl WinAx {
             cache
                 .SetTreeScope(TreeScope(TreeScope_Element.0 | TreeScope_Children.0))
                 .map_err(err("tree scope"))?;
-            cache
-                .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
-                .map_err(err("tree filter"))?;
+            cache.SetTreeFilter(&control_view).map_err(err("tree filter"))?;
+            elem_cache
+                .SetTreeScope(TreeScope_Element)
+                .map_err(err("element tree scope"))?;
+            elem_cache
+                .SetTreeFilter(&control_view)
+                .map_err(err("element tree filter"))?;
+            let is_offscreen = uia
+                .CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(true))
+                .map_err(err("offscreen condition"))?;
+            let not_offscreen = uia
+                .CreateNotCondition(&is_offscreen)
+                .map_err(err("not-offscreen condition"))?;
+            let on_screen_control_cond = uia
+                .CreateAndCondition(&control_view, &not_offscreen)
+                .map_err(err("on-screen control condition"))?;
             let secure_cache = uia.CreateCacheRequest().map_err(err("secure cache request"))?;
             secure_cache
                 .AddProperty(UIA_BoundingRectanglePropertyId)
@@ -264,6 +317,8 @@ impl WinAx {
                 uia,
                 walker,
                 cache,
+                elem_cache,
+                on_screen_control_cond,
                 secure_cache,
                 secure_cond,
                 store: Vec::new(),
@@ -414,11 +469,15 @@ impl Accessibility for WinAx {
             // SAFETY: a plain DPI read of a live window (0 if it is gone).
             self.dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(probe::hwnd(hwnd)) };
             let cache = self.cache.clone();
+            let elem_cache = self.elem_cache.clone();
+            let on_screen_control_cond = self.on_screen_control_cond.clone();
             let permit = self.permit.clone();
             let root_el = CachedElement {
                 el,
                 children_cached: true,
                 cache: &cache,
+                elem_cache: &elem_cache,
+                on_screen_control_cond: &on_screen_control_cond,
                 permit: &permit,
                 deadline,
                 current_root: root,
