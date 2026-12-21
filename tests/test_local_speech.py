@@ -717,6 +717,7 @@ def test_qwen_asr_venv_readiness_status_and_setup_script(files, monkeypatch, tmp
     script = Path(__file__).parents[1] / "scripts" / "setup-qwen-asr.ps1"
     raw = script.read_text(encoding="ascii")
     assert "https://download.pytorch.org/whl/" in raw
+    assert "https://mirror.nju.edu.cn/pytorch/whl/" in raw
     assert "https://mirrors.aliyun.com/pytorch-wheels/" in raw
     assert "https://pypi.org/simple" in raw
     assert "https://pypi.tuna.tsinghua.edu.cn/simple" in raw
@@ -729,6 +730,10 @@ def test_qwen_asr_venv_readiness_status_and_setup_script(files, monkeypatch, tmp
     assert "Python Software Foundation" in raw
     assert "Find-LocalPythonInstaller" in raw
     assert "Test-VerifiedPythonInstaller" in raw
+    assert "Install-PortablePython313" in raw
+    assert "Add-RegistryPythonCandidates" in raw
+    assert "Get-FileHash" in raw
+    assert "cu128" in raw
     assert '[string]$MirrorPreference = "china"' in raw
     assert '"--speed-limit"' in raw
     assert '"=https"' in raw

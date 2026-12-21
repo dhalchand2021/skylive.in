@@ -5,20 +5,25 @@
 
 .DESCRIPTION
   - Zero manual prerequisites:
-    1. Reuses an already-installed Python 3.10-3.13 if present (including
-       ~/.freefall/python-3.13, py launcher, PATH, or standard install folders).
+    1. Reuses an already-installed 64-bit Python 3.10-3.13 if present (checks
+       ~/.freefall/python-3.13, Windows Registry PEP 514 HKCU/HKLM, Uninstall
+       Registry, Python Install Manager, Store Appx, py launcher, PATH, and
+       standard install folders).
     2. Auto-detects a pre-downloaded PSF-signed Python 3.13 installer
        (python-3.13.*-amd64.exe / arm64.exe) in ~/.freefall/downloads, ~/.freefall,
        Downloads, Desktop, or -PythonInstaller, verifies its Python Software Foundation
        Authenticode signature, and silently installs it into ~/.freefall/python-3.13.
-    3. Otherwise automatically downloads Python 3.13 (China mirrors first by default
-       with low-speed auto-failover and live progress bar, falling back to official
-       sources and winget). Never modifies system PATH or Freefall's brain runtime.
-  - Auto-detects NVIDIA GPU + CUDA driver via nvidia-smi (falls back to CPU).
-  - Defaults to China mirrors first (Aliyun / SJTU / Tsinghua TUNA / Huawei / NJU /
-    npmmirror) with automatic fallback to official PyTorch / PyPI / python.org; pass
-    -MirrorPreference official (or FREEFALL_MIRROR_PREFERENCE=official) for official first.
-  - Verifies `import torch, qwen_asr` before writing `.freefall-qwen-asr-ready`.
+    3. If MSI/WiX installer conflicts with an existing installation or no local
+       installer exists, downloads a SHA-256-verified portable standalone CPython 3.13
+       archive (NJU / npmmirror China mirrors first, GitHub fallback) and extracts it
+       directly into ~/.freefall/python-3.13 without touching Registry or PATH.
+  - Auto-detects NVIDIA GPU + CUDA driver via nvidia-smi (cu128 for RTX 50 / CUDA 12.8+,
+    cu124 / cu121 / cu118 for older drivers, CPU fallback).
+  - Defaults to China mirrors first (NJU / Aliyun / Tsinghua TUNA / Huawei / npmmirror)
+    with automatic fallback to official sources; pass -MirrorPreference official
+    (or FREEFALL_MIRROR_PREFERENCE=official) for official first.
+  - Verifies `import torch, qwen_asr` (plus CUDA kernel smoke test when GPU is active)
+    before writing `.freefall-qwen-asr-ready`.
 #>
 [CmdletBinding()]
 param(
@@ -56,18 +61,18 @@ try {
 
 function Invoke-Native([string]$Exe, [string[]]$ArgList = @()) {
     # PowerShell 5.1 turns native stderr output into terminating errors when
-    # ErrorActionPreference=Stop. Always capture exit code explicitly so mirror
-    # fallbacks and probes never abort on benign warnings.
+    # ErrorActionPreference=Stop, and leaks native stdout into the caller's
+    # return pipeline unless piped to Out-Host. Always capture exit code cleanly.
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     $global:LASTEXITCODE = 0
     try {
         if ($ArgList -and $ArgList.Count -gt 0) {
-            & $Exe @ArgList
+            & $Exe @ArgList | Out-Host
         } else {
-            & $Exe
+            & $Exe | Out-Host
         }
-        return $LASTEXITCODE
+        return [int]$LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prev
     }
@@ -83,7 +88,7 @@ function Invoke-NativeCapture([string]$Exe, [string[]]$ArgList = @()) {
         } else {
             & $Exe 2>$null
         }
-        return @{ Code = $LASTEXITCODE; Output = $out }
+        return @{ Code = [int]$LASTEXITCODE; Output = $out }
     } catch {
         return @{ Code = 1; Output = $null }
     } finally {
@@ -125,14 +130,14 @@ function Resolve-DefaultVenvDir {
     return (Join-Path (Resolve-FreefallHome) "qwen-asr-venv")
 }
 
-function Find-SystemCurl {
+function Find-SystemTool([string]$Name) {
     if ($env:SystemRoot) {
-        $sysCurl = Join-Path $env:SystemRoot "System32\curl.exe"
-        if (Test-Path -LiteralPath $sysCurl -PathType Leaf) {
-            return $sysCurl
+        $sysPath = Join-Path $env:SystemRoot ("System32\" + $Name)
+        if (Test-Path -LiteralPath $sysPath -PathType Leaf) {
+            return $sysPath
         }
     }
-    $cmd = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
     if ($cmd -and $cmd.Source) {
         return $cmd.Source
     }
@@ -159,7 +164,7 @@ function Find-UvExe {
     return ""
 }
 
-function Test-PythonCandidate([string]$ExePath, [bool]$RequireEnsurePip) {
+function Test-PythonCandidate([string]$ExePath, [bool]$RequireEnsurePip, [bool]$VerboseSkip = $false) {
     if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
         return $null
     }
@@ -167,40 +172,110 @@ function Test-PythonCandidate([string]$ExePath, [bool]$RequireEnsurePip) {
     if ($ExePath -match "\\Microsoft\\WindowsApps\\") {
         return $null
     }
-    $imports = if ($RequireEnsurePip) { "import sys, venv, ensurepip" } else { "import sys, venv" }
-    $probe = Invoke-NativeCapture $ExePath @("-c", "$imports; v = sys.version_info; print(f'{v[0]}.{v[1]}|{sys.base_executable or sys.executable}')")
-    if ($probe.Code -ne 0 -or -not $probe.Output) { return $null }
+    $code = "import sys, importlib.util; v = sys.version_info; bits = 64 if sys.maxsize > 2**32 else 32; hv = 1 if importlib.util.find_spec('venv') else 0; hp = 1 if importlib.util.find_spec('ensurepip') else 0; print(f'{v[0]}.{v[1]}|{bits}|{hv}|{hp}|{sys.base_executable or sys.executable}')"
+    $probe = Invoke-NativeCapture $ExePath @("-c", $code)
+    if ($probe.Code -ne 0 -or -not $probe.Output) {
+        if ($VerboseSkip) { Write-Warn "Skipping unreadable Python candidate: $ExePath" }
+        return $null
+    }
     $lastLine = ($probe.Output | Select-Object -Last 1)
     if (-not $lastLine) { return $null }
-    $parts = $lastLine.ToString().Trim().Split("|", 2)
-    if ($parts.Count -ne 2) { return $null }
+    $parts = $lastLine.ToString().Trim().Split("|", 5)
+    if ($parts.Count -ne 5) { return $null }
     try {
         $ver = [Version]$parts[0]
     } catch {
         return $null
     }
+    $bits = $parts[1].Trim()
+    $hasVenv = ($parts[2].Trim() -eq "1")
+    $hasEnsurePip = ($parts[3].Trim() -eq "1")
+    $baseExe = $parts[4].Trim()
+
     if ($ver -lt [Version]"3.10" -or $ver -ge [Version]"3.14") {
+        if ($VerboseSkip) { Write-Info "Skipping Python $($parts[0]) at $ExePath (Qwen3-ASR needs 3.10-3.13)." }
         return $null
     }
-    $baseExe = $parts[1].Trim()
-    if ($baseExe -and (Test-Path -LiteralPath $baseExe -PathType Leaf) -and ($baseExe -notmatch "\\Microsoft\\WindowsApps\\")) {
-        return @{ Exe = $baseExe; Version = $parts[0] }
+    if ([System.Environment]::Is64BitOperatingSystem -and $bits -ne "64") {
+        if ($VerboseSkip) { Write-Warn "Skipping 32-bit Python $($parts[0]) at $ExePath (PyTorch requires 64-bit Python)." }
+        return $null
     }
-    return @{ Exe = $ExePath; Version = $parts[0] }
+    if (-not $hasVenv) {
+        if ($VerboseSkip) { Write-Warn "Skipping Python $($parts[0]) at $ExePath (missing venv module)." }
+        return $null
+    }
+    if ($RequireEnsurePip -and -not $hasEnsurePip) {
+        if ($VerboseSkip) { Write-Warn "Skipping Python $($parts[0]) at $ExePath (missing ensurepip/pip module)." }
+        return $null
+    }
+    if ($baseExe -and (Test-Path -LiteralPath $baseExe -PathType Leaf) -and ($baseExe -notmatch "\\Microsoft\\WindowsApps\\")) {
+        return @{ Exe = $baseExe; Version = $parts[0]; HasEnsurePip = $hasEnsurePip }
+    }
+    return @{ Exe = $ExePath; Version = $parts[0]; HasEnsurePip = $hasEnsurePip }
 }
 
-function Find-BasePython([string]$ExplicitPython, [bool]$RequireEnsurePip, [string]$ManagedPyRoot) {
+function Add-RegistryPythonCandidates([System.Collections.Generic.List[string]]$List) {
+    # PEP 514 Windows Registry keys (covers any custom install path on C:/D:/E: and pymanager).
+    $entries = New-Object System.Collections.Generic.List[object]
+    foreach ($root in @("HKCU:\Software\Python\PythonCore", "HKLM:\Software\Python\PythonCore")) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        $subKeys = Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue
+        foreach ($sk in $subKeys) {
+            $tag = $sk.PSChildName
+            if ($tag -match "-32$") { continue }
+            $m = [regex]::Match($tag, "^3\.(1[0-3])\b")
+            if (-not $m.Success) { continue }
+            $minor = [int]$m.Groups[1].Value
+            $ip = Join-Path $sk.PSPath "InstallPath"
+            if (-not (Test-Path -LiteralPath $ip)) { continue }
+            $props = Get-ItemProperty -LiteralPath $ip -ErrorAction SilentlyContinue
+            if (-not $props) { continue }
+            $exePath = $props.ExecutablePath
+            if ($exePath -and $exePath.ToString().Trim()) {
+                $entries.Add([PSCustomObject]@{ Minor = $minor; Path = $exePath.ToString().Trim() })
+            }
+            $dirPath = $props."(default)"
+            if ($dirPath -and $dirPath.ToString().Trim()) {
+                $entries.Add([PSCustomObject]@{ Minor = $minor; Path = (Join-Path $dirPath.ToString().Trim() "python.exe") })
+            }
+        }
+    }
+    foreach ($e in ($entries | Sort-Object -Property Minor -Descending)) {
+        $List.Add($e.Path)
+    }
+
+    # Uninstall registry InstallLocation (catches installs where PEP 514 tag differs).
+    foreach ($uRoot in @(
+        "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    )) {
+        if (-not (Test-Path -LiteralPath $uRoot)) { continue }
+        $items = Get-ChildItem -LiteralPath $uRoot -ErrorAction SilentlyContinue
+        foreach ($it in $items) {
+            $p = Get-ItemProperty -LiteralPath $it.PSPath -ErrorAction SilentlyContinue
+            if (-not $p -or -not $p.DisplayName -or -not $p.InstallLocation) { continue }
+            if ($p.DisplayName.ToString() -match "^Python 3\.1[0-3]\." -and $p.DisplayName.ToString() -notmatch "32-bit") {
+                $List.Add((Join-Path $p.InstallLocation.ToString().Trim() "python.exe"))
+            }
+        }
+    }
+}
+
+function Find-BasePython([string]$ExplicitPython, [bool]$RequireEnsurePip, [string]$ManagedPyRoot, [bool]$VerboseSkip = $false) {
     $candidates = New-Object System.Collections.Generic.List[string]
 
     if ($ExplicitPython -and $ExplicitPython.Trim()) {
         $candidates.Add($ExplicitPython.Trim())
     }
 
-    # 1. Freefall-managed isolated Python 3.13 (installed by an earlier auto-setup run or user).
+    # 1. Freefall-managed isolated Python 3.13 (portable standalone or earlier auto-setup).
     if ($ManagedPyRoot) {
+        $candidates.Add((Join-Path $ManagedPyRoot "python\python.exe"))
         $candidates.Add((Join-Path $ManagedPyRoot "python.exe"))
     }
-    $candidates.Add((Join-Path (Resolve-FreefallHome) "python-3.13\python.exe"))
+    $ffPyRoot = Join-Path (Resolve-FreefallHome) "python-3.13"
+    $candidates.Add((Join-Path $ffPyRoot "python\python.exe"))
+    $candidates.Add((Join-Path $ffPyRoot "python.exe"))
 
     # 2. Freefall repo .venv relative to script location.
     if ($PSScriptRoot) {
@@ -210,7 +285,23 @@ function Find-BasePython([string]$ExplicitPython, [bool]$RequireEnsurePip, [stri
         }
     }
 
-    # 3. Windows py launcher (prefer 3.13, then 3.12, 3.11, 3.10).
+    # 3. Windows Registry PEP 514 & Uninstall keys (finds any custom install path on any drive).
+    Add-RegistryPythonCandidates $candidates
+
+    # 4. Python Install Manager (pymanager) default directories.
+    if ($env:LOCALAPPDATA) {
+        $pyMgrRoot = Join-Path $env:LOCALAPPDATA "Python"
+        if (Test-Path -LiteralPath $pyMgrRoot -PathType Container) {
+            $dirs = Get-ChildItem -LiteralPath $pyMgrRoot -Directory -Filter "pythoncore-3.1*" -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+            foreach ($d in $dirs) {
+                if ($d.Name -notmatch "-32$") {
+                    $candidates.Add((Join-Path $d.FullName "python.exe"))
+                }
+            }
+        }
+    }
+
+    # 5. Windows py launcher (prefer 3.13, then 3.12, 3.11, 3.10).
     $pyLauncher = Get-Command "py.exe" -ErrorAction SilentlyContinue
     if ($pyLauncher) {
         foreach ($tag in @("-3.13", "-3.12", "-3.11", "-3.10")) {
@@ -222,8 +313,8 @@ function Find-BasePython([string]$ExplicitPython, [bool]$RequireEnsurePip, [stri
         }
     }
 
-    # 4. python / python3 on PATH and standard per-user / per-machine install locations.
-    foreach ($name in @("python.exe", "python3.exe")) {
+    # 6. python / python3 / python3.13 on PATH and standard install locations.
+    foreach ($name in @("python3.13.exe", "python3.12.exe", "python.exe", "python3.exe")) {
         $cmds = Get-Command $name -All -ErrorAction SilentlyContinue
         foreach ($c in $cmds) {
             if ($c.Source) { $candidates.Add($c.Source) }
@@ -233,7 +324,8 @@ function Find-BasePython([string]$ExplicitPython, [bool]$RequireEnsurePip, [stri
         foreach ($sub in @(
             "Programs\Python\Python313\python.exe",
             "Programs\Python\Python312\python.exe",
-            "Programs\Python\Python311\python.exe"
+            "Programs\Python\Python311\python.exe",
+            "Programs\Python\Python310\python.exe"
         )) {
             $candidates.Add((Join-Path $env:LOCALAPPDATA $sub))
         }
@@ -242,19 +334,30 @@ function Find-BasePython([string]$ExplicitPython, [bool]$RequireEnsurePip, [stri
         foreach ($sub in @(
             "Python313\python.exe",
             "Python312\python.exe",
-            "Python311\python.exe"
+            "Python311\python.exe",
+            "Python310\python.exe"
         )) {
             $candidates.Add((Join-Path $env:ProgramFiles $sub))
         }
     }
-    foreach ($rootPy in @("C:\Python313\python.exe", "C:\Python312\python.exe")) {
+    foreach ($rootPy in @("C:\Python313\python.exe", "C:\Python312\python.exe", "D:\Python313\python.exe", "D:\Python312\python.exe")) {
         $candidates.Add($rootPy)
     }
+
+    # 7. Microsoft Store Python Appx package (resolved via InstallLocation; never opens Store).
+    try {
+        foreach ($pkgName in @("PythonSoftwareFoundation.Python.3.13", "PythonSoftwareFoundation.Python.3.12", "PythonSoftwareFoundation.Python.3.11", "PythonSoftwareFoundation.Python.3.10")) {
+            $pkg = Get-AppxPackage -Name $pkgName -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($pkg -and $pkg.InstallLocation) {
+                $candidates.Add((Join-Path $pkg.InstallLocation "python.exe"))
+            }
+        }
+    } catch {}
 
     $seen = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($cand in $candidates) {
         if (-not $cand -or -not $seen.Add($cand)) { continue }
-        $info = Test-PythonCandidate $cand $RequireEnsurePip
+        $info = Test-PythonCandidate $cand $RequireEnsurePip $VerboseSkip
         if ($info) { return $info }
     }
     return $null
@@ -360,11 +463,12 @@ function Install-PythonFromExe([string]$InstallerPath, [string]$TargetDir) {
     )
     $proc = Start-Process -FilePath $InstallerPath -ArgumentList $argList -Wait -PassThru
     if ($proc.ExitCode -eq 0) {
-        $found = Find-BasePython "" $true $TargetDir
+        $found = Find-BasePython "" $true $TargetDir $true
         if ($found) {
             Write-Info "Python $($found.Version) installed and ready ($($found.Exe))."
             return $found
         }
+        Write-Warn "Python installer exited 0 but did not populate $TargetDir (usually because another Python 3.13 is already registered on Windows)."
     } else {
         Write-Warn "Silent Python 3.13 installer exited with code $($proc.ExitCode)."
     }
@@ -373,7 +477,7 @@ function Install-PythonFromExe([string]$InstallerPath, [string]$TargetDir) {
 
 function Download-FileHttps([string]$Url, [string]$OutFile, [string]$Label) {
     Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
-    $curlExe = Find-SystemCurl
+    $curlExe = Find-SystemTool "curl.exe"
     if ($curlExe) {
         # Strict HTTPS-only, 10s connect timeout, auto-abort if speed drops below 20 KB/s for 15s, live progress bar.
         $rc = Invoke-Native $curlExe @(
@@ -409,6 +513,77 @@ function Download-FileHttps([string]$Url, [string]$OutFile, [string]$Label) {
     } finally {
         $ProgressPreference = $prevProgress
     }
+}
+
+function Install-PortablePython313([string]$TargetDir, [string]$MirrorPref) {
+    $tarExe = Find-SystemTool "tar.exe"
+    if (-not $tarExe) {
+        Write-Warn "System tar.exe not found; skipping portable standalone Python archive."
+        return $null
+    }
+
+    $isArm64 = ($env:PROCESSOR_ARCHITECTURE -eq "ARM64")
+    $releaseTag = "20261215"
+    if ($isArm64) {
+        $fileName = "cpython-3.13.18+20261215-aarch64-pc-windows-msvc-install_only_stripped.tar.gz"
+        $expectedSha = "5c4f730b340221d5513ca9f6490d85e987b7ea295287534bd03a5b4712e0b6db"
+    } else {
+        $fileName = "cpython-3.13.18+20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+        $expectedSha = "8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932"
+    }
+    $escFile = [uri]::EscapeDataString($fileName)
+
+    $cnSources = @(
+        @{ Name = "NJU China Mirror (portable Python 3.13.18)"; Url = "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/$releaseTag/$escFile" },
+        @{ Name = "npmmirror China Mirror (portable Python 3.13.18)"; Url = "https://registry.npmmirror.com/-/binary/python-build-standalone/$releaseTag/$escFile" }
+    )
+    $officialSources = @(
+        @{ Name = "Official GitHub Releases (portable Python 3.13.18)"; Url = "https://github.com/astral-sh/python-build-standalone/releases/download/$releaseTag/$escFile" }
+    )
+    $sources = if ($MirrorPref -eq "official") { $officialSources + $cnSources } else { $cnSources + $officialSources }
+
+    Write-Step "Installing portable isolated Python 3.13.18 (zero Registry/MSI conflicts)"
+    $archiveTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("freefall-py313-standalone-" + $PID + ".tar.gz")
+    try {
+        $verified = $false
+        foreach ($src in $sources) {
+            Write-Info "Downloading from $($src.Name)..."
+            if (-not (Download-FileHttps -Url $src.Url -OutFile $archiveTmp -Label $src.Name)) {
+                continue
+            }
+            $actualSha = (Get-FileHash -LiteralPath $archiveTmp -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha -ne $expectedSha) {
+                Write-Warn "$($src.Name) SHA-256 mismatch (got $actualSha); trying next source..."
+                Remove-Item -LiteralPath $archiveTmp -Force -ErrorAction SilentlyContinue
+                continue
+            }
+            Write-Info "Verified SHA-256 checksum ($expectedSha)."
+            $verified = $true
+            break
+        }
+        if (-not $verified) {
+            return $null
+        }
+
+        if (Test-Path -LiteralPath $TargetDir) {
+            Remove-Item -LiteralPath $TargetDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
+        Write-Info "Extracting portable Python 3.13.18 into $TargetDir..."
+        $rc = Invoke-Native $tarExe @("-xzf", $archiveTmp, "-C", $TargetDir)
+        if ($rc -ne 0) {
+            Write-Warn "tar.exe extraction failed (exit $rc)."
+            return $null
+        }
+        $found = Find-BasePython "" $true $TargetDir $true
+        if ($found) {
+            Write-Info "Portable Python $($found.Version) ready ($($found.Exe))."
+            return $found
+        }
+    } finally {
+        Remove-Item -LiteralPath $archiveTmp -Force -ErrorAction SilentlyContinue
+    }
+    return $null
 }
 
 function New-VenvWithUv([string]$UvExe, [string]$TargetVenv, $LocalPy, [string]$MirrorPref) {
@@ -487,14 +662,14 @@ function Download-VerifiedPythonInstaller([string]$Version, [string]$Arch, [stri
     return $false
 }
 
-function Install-ManagedPython313([string]$TargetDir, [string]$Version, [string]$MirrorPref, [string]$ExplicitInstaller, [bool]$SkipLocalScan = $false) {
-    Write-Step "Auto-installing isolated Python 3.13 (China mirrors first by default)"
+function Install-ManagedPython313([string]$TargetDir, [string]$Version, [string]$MirrorPref, [string]$ExplicitInstaller, [bool]$SkipLocalScan = $false, [bool]$LocalExeAlreadyTried = $false) {
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
 
     # 1. Reuse a pre-downloaded local installer if not already checked (0 bytes downloaded).
     if (-not $SkipLocalScan) {
         $localExe = Find-LocalPythonInstaller -ExplicitPath $ExplicitInstaller -Arch $arch
         if ($localExe) {
+            $LocalExeAlreadyTried = $true
             $installed = Install-PythonFromExe -InstallerPath $localExe -TargetDir $TargetDir
             if ($installed) {
                 return $installed
@@ -502,25 +677,34 @@ function Install-ManagedPython313([string]$TargetDir, [string]$Version, [string]
         }
     }
 
-    # 2. Download verified PSF-signed installer (China mirrors first by default, with low-speed failover).
-    $installerTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("freefall-python-$Version-$arch-" + $PID + ".exe")
-    try {
-        $downloaded = Download-VerifiedPythonInstaller -Version $Version -Arch $arch -OutFile $installerTmp -MirrorPref $MirrorPref
-        if (-not $downloaded -and $Version -ne "3.13.3") {
-            Write-Warn "Python $Version was unavailable or slow across mirrors; retrying with Python 3.13.3..."
-            $downloaded = Download-VerifiedPythonInstaller -Version "3.13.3" -Arch $arch -OutFile $installerTmp -MirrorPref $MirrorPref
-        }
-        if ($downloaded) {
-            $installed = Install-PythonFromExe -InstallerPath $installerTmp -TargetDir $TargetDir
-            if ($installed) {
-                return $installed
-            }
-        }
-    } finally {
-        Remove-Item -LiteralPath $installerTmp -Force -ErrorAction SilentlyContinue
+    # 2. Portable SHA-256-verified standalone CPython 3.13 archive (bypasses all MSI/WiX/Registry conflicts).
+    $portable = Install-PortablePython313 -TargetDir $TargetDir -MirrorPref $MirrorPref
+    if ($portable) {
+        return $portable
     }
 
-    # 3. Final fallback: winget per-user Python 3.13 install.
+    # 3. Fallback: download verified PSF-signed .exe installer (skip if an identical local .exe already failed).
+    if (-not $LocalExeAlreadyTried) {
+        Write-Step "Fallback: downloading official PSF Python 3.13 Windows installer"
+        $installerTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("freefall-python-$Version-$arch-" + $PID + ".exe")
+        try {
+            $downloaded = Download-VerifiedPythonInstaller -Version $Version -Arch $arch -OutFile $installerTmp -MirrorPref $MirrorPref
+            if (-not $downloaded -and $Version -ne "3.13.3") {
+                Write-Warn "Python $Version was unavailable or slow across mirrors; retrying with Python 3.13.3..."
+                $downloaded = Download-VerifiedPythonInstaller -Version "3.13.3" -Arch $arch -OutFile $installerTmp -MirrorPref $MirrorPref
+            }
+            if ($downloaded) {
+                $installed = Install-PythonFromExe -InstallerPath $installerTmp -TargetDir $TargetDir
+                if ($installed) {
+                    return $installed
+                }
+            }
+        } finally {
+            Remove-Item -LiteralPath $installerTmp -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # 4. Final fallback: winget per-user Python 3.13 install.
     $winget = Get-Command "winget.exe" -ErrorAction SilentlyContinue
     if ($winget) {
         Write-Info "Trying winget to install Python 3.13 for current user..."
@@ -530,7 +714,7 @@ function Install-ManagedPython313([string]$TargetDir, [string]$Version, [string]
             "--accept-package-agreements", "--accept-source-agreements"
         )
         if ($rc -eq 0) {
-            $found = Find-BasePython "" $true $TargetDir
+            $found = Find-BasePython "" $true $TargetDir $true
             if ($found) {
                 Write-Info "Python $($found.Version) installed via winget ($($found.Exe))."
                 return $found
@@ -568,11 +752,15 @@ function Detect-TorchFlavor([string]$Requested) {
         Write-Warn "Detected $gpuName with ${vramMb} MB VRAM (< 2 GB); using CPU build."
         return @{ Tag = "cpu"; Label = "CPU (low GPU VRAM: ${vramMb} MB)" }
     }
+    $isBlackwell = ($gpuName -match "RTX\s*50\d\d" -or $gpuName -match "Blackwell")
     $cudaMatch = [regex]::Match($summary, "CUDA Version:\s*(\d+)\.(\d+)")
     if ($cudaMatch.Success) {
         $major = [int]$cudaMatch.Groups[1].Value
         $minor = [int]$cudaMatch.Groups[2].Value
-        if ($major -gt 12 -or ($major -eq 12 -and $minor -ge 4)) {
+        if ($isBlackwell -or $major -gt 12 -or ($major -eq 12 -and $minor -ge 8)) {
+            return @{ Tag = "cu128"; Label = "CUDA 12.8 ($gpuName, ${vramMb} MB VRAM, driver CUDA $major.$minor)" }
+        }
+        if ($major -eq 12 -and $minor -ge 4) {
             return @{ Tag = "cu124"; Label = "CUDA 12.4 ($gpuName, ${vramMb} MB VRAM, driver CUDA $major.$minor)" }
         }
         if ($major -eq 12 -and $minor -ge 1) {
@@ -584,22 +772,27 @@ function Detect-TorchFlavor([string]$Requested) {
         Write-Warn "Detected $gpuName with older CUDA driver $major.$minor (< 11.8); using CPU build."
         return @{ Tag = "cpu"; Label = "CPU (driver CUDA $major.$minor < 11.8)" }
     }
+    if ($isBlackwell) {
+        return @{ Tag = "cu128"; Label = "CUDA 12.8 ($gpuName)" }
+    }
     return @{ Tag = "cu124"; Label = "CUDA 12.4 ($gpuName)" }
 }
 
 function Build-TorchSources([string]$Tag, [string]$MirrorPref) {
     $cnSources = @(
         @{
-            Name = "Aliyun China Mirror ($Tag)"
+            Name = "NJU + Tsinghua TUNA China Mirror ($Tag)"
             IsMirror = $true
-            IndexUrl = "https://mirrors.aliyun.com/pytorch-wheels/$Tag"
-            ExtraIndexUrl = "https://mirrors.aliyun.com/pypi/simple"
+            IndexUrl = "https://mirror.nju.edu.cn/pytorch/whl/$Tag"
+            ExtraIndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"
+            FindLinksUrl = ""
         },
         @{
-            Name = "SJTU + Tsinghua TUNA China Mirror ($Tag)"
+            Name = "Aliyun China Mirror ($Tag)"
             IsMirror = $true
-            IndexUrl = "https://mirror.sjtu.edu.cn/pytorch-wheels/$Tag"
-            ExtraIndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"
+            IndexUrl = "https://mirrors.aliyun.com/pypi/simple"
+            ExtraIndexUrl = ""
+            FindLinksUrl = "https://mirrors.aliyun.com/pytorch-wheels/$Tag/"
         }
     )
     $officialSources = @(
@@ -608,6 +801,7 @@ function Build-TorchSources([string]$Tag, [string]$MirrorPref) {
             IsMirror = $false
             IndexUrl = "https://download.pytorch.org/whl/$Tag"
             ExtraIndexUrl = "https://pypi.org/simple"
+            FindLinksUrl = ""
         }
     )
     if ($MirrorPref -eq "official") {
@@ -626,7 +820,8 @@ function Invoke-PackageInstall {
         [switch]$UnsafeBestMatch
     )
     foreach ($src in $Sources) {
-        Write-Info "Trying $($src.Name): $($src.IndexUrl)"
+        $srcLabel = if ($src.FindLinksUrl) { "$($src.FindLinksUrl) + $($src.IndexUrl)" } else { $src.IndexUrl }
+        Write-Info "Trying $($src.Name): $srcLabel"
         $argsList = New-Object System.Collections.Generic.List[string]
         if ($UvExe) {
             $argsList.Add("pip")
@@ -638,6 +833,10 @@ function Invoke-PackageInstall {
             if ($src.ExtraIndexUrl) {
                 $argsList.Add("--extra-index-url")
                 $argsList.Add($src.ExtraIndexUrl)
+            }
+            if ($src.FindLinksUrl) {
+                $argsList.Add("--find-links")
+                $argsList.Add($src.FindLinksUrl)
             }
             if ($UnsafeBestMatch) {
                 $argsList.Add("--index-strategy")
@@ -666,6 +865,10 @@ function Invoke-PackageInstall {
             if ($src.ExtraIndexUrl) {
                 $argsList.Add("--extra-index-url")
                 $argsList.Add($src.ExtraIndexUrl)
+            }
+            if ($src.FindLinksUrl) {
+                $argsList.Add("--find-links")
+                $argsList.Add($src.FindLinksUrl)
             }
             if ($ConstraintFile) {
                 $argsList.Add("-c")
@@ -697,6 +900,7 @@ function Finish-Exit([int]$Code) {
 }
 
 $constraintTmp = $null
+$verifyTmp = $null
 try {
     if (-not $VenvDir -or -not $VenvDir.Trim()) {
         $VenvDir = Resolve-DefaultVenvDir
@@ -746,7 +950,7 @@ try {
     }
     # If an incomplete venv already exists with an unsupported Python (e.g. 3.14), replace it automatically.
     if (Test-Path -LiteralPath $venvPy -PathType Leaf) {
-        $existingVenvInfo = Test-PythonCandidate $venvPy $false
+        $existingVenvInfo = Test-PythonCandidate $venvPy $false $false
         if (-not $existingVenvInfo) {
             Write-Warn "Existing incomplete venv uses an incompatible Python version; recreating with Python 3.13..."
             Remove-Item -LiteralPath $VenvDir -Recurse -Force
@@ -755,12 +959,14 @@ try {
     if (-not (Test-Path -LiteralPath $venvPy -PathType Leaf)) {
         $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
         $needEnsurePip = -not [bool]$uvExe
-        $basePy = Find-BasePython $BasePython $needEnsurePip $managedPyDir
+        $basePy = Find-BasePython $BasePython $needEnsurePip $managedPyDir $true
+        $localExeTried = $false
 
         # If no compatible Python is installed yet, reuse any local pre-downloaded Python 3.13 installer first.
         if (-not $basePy) {
             $localExe = Find-LocalPythonInstaller -ExplicitPath $PythonInstaller -Arch $arch
             if ($localExe) {
+                $localExeTried = $true
                 $basePy = Install-PythonFromExe -InstallerPath $localExe -TargetDir $managedPyDir
             }
         }
@@ -771,13 +977,13 @@ try {
         }
         if (-not $created) {
             if (-not $basePy) {
-                $basePy = Find-BasePython $BasePython $true $managedPyDir
+                $basePy = Find-BasePython $BasePython $true $managedPyDir $false
             }
             if (-not $basePy) {
-                $basePy = Install-ManagedPython313 -TargetDir $managedPyDir -Version $PythonVersion -MirrorPref $MirrorPreference -ExplicitInstaller $PythonInstaller -SkipLocalScan $true
+                $basePy = Install-ManagedPython313 -TargetDir $managedPyDir -Version $PythonVersion -MirrorPref $MirrorPreference -ExplicitInstaller $PythonInstaller -SkipLocalScan $true -LocalExeAlreadyTried $localExeTried
             }
             if (-not $basePy) {
-                throw "Could not automatically download or install Python 3.13. Place python-3.13.*-$arch.exe in Downloads or ~/.freefall/downloads and retry."
+                throw "Could not automatically download or install Python 3.13. Check your network connection or pass -BasePython <path-to-python313.exe>."
             }
             Write-Info "Creating venv with Python $($basePy.Version) ($($basePy.Exe))..."
             if ($uvExe) {
@@ -800,6 +1006,11 @@ try {
     $orderHint = if ($MirrorPreference -eq "official") { "official first, China mirror fallback" } else { "China mirrors first, official fallback" }
     Write-Step "Installing PyTorch ($tag): $orderHint"
     $winningTorch = Invoke-PackageInstall -UvExe $uvExe -VenvPython $venvPy -Packages @("torch") -Sources $torchSources
+    if (-not $winningTorch -and $tag -eq "cu128") {
+        Write-Warn "CUDA 12.8 PyTorch failed on all sources; retrying with CUDA 12.4..."
+        $cu124Sources = Build-TorchSources -Tag "cu124" -MirrorPref $MirrorPreference
+        $winningTorch = Invoke-PackageInstall -UvExe $uvExe -VenvPython $venvPy -Packages @("torch") -Sources $cu124Sources
+    }
     if (-not $winningTorch -and $tag -ne "cpu") {
         Write-Warn "CUDA PyTorch ($tag) failed on all sources; retrying with CPU PyTorch..."
         $cpuSources = Build-TorchSources -Tag "cpu" -MirrorPref $MirrorPreference
@@ -809,9 +1020,8 @@ try {
         throw "Could not install PyTorch from China mirrors or official sources. Check your network and try again."
     }
 
-    # Pin the installed torch build (preserving +cu124/+cpu) AND keep the winning
-    # PyTorch wheel index as ExtraIndexUrl so uv/pip never fail or overwrite CUDA
-    # torch with a CPU wheel while resolving qwen-asr dependencies.
+    # Pin the installed torch build (preserving +cu128/+cu124/+cpu) AND keep the winning
+    # PyTorch wheel index/find-links so uv/pip never overwrite CUDA torch with a CPU wheel.
     $verRes = Invoke-NativeCapture $venvPy @("-c", "import torch; print(torch.__version__)")
     if ($verRes.Code -ne 0 -or -not $verRes.Output) {
         throw "PyTorch installed but failed to report its version."
@@ -821,18 +1031,19 @@ try {
     $constraintTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("freefall-torch-pin-" + $PID + ".txt")
     Set-Content -LiteralPath $constraintTmp -Value "torch==$installedTorch" -Encoding Ascii
 
-    $torchWheelIdx = $winningTorch.IndexUrl
+    $torchExtraIdx = if ($winningTorch.FindLinksUrl) { "" } else { $winningTorch.IndexUrl }
+    $torchFindLinks = $winningTorch.FindLinksUrl
     if ($MirrorPreference -eq "china" -or $winningTorch.IsMirror) {
         $pypiSources = @(
-            @{ Name = "Tsinghua TUNA China Mirror"; IndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"; ExtraIndexUrl = $torchWheelIdx },
-            @{ Name = "Aliyun China Mirror"; IndexUrl = "https://mirrors.aliyun.com/pypi/simple"; ExtraIndexUrl = $torchWheelIdx },
-            @{ Name = "Official PyPI"; IndexUrl = "https://pypi.org/simple"; ExtraIndexUrl = $torchWheelIdx }
+            @{ Name = "Tsinghua TUNA China Mirror"; IndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"; ExtraIndexUrl = $torchExtraIdx; FindLinksUrl = $torchFindLinks },
+            @{ Name = "Aliyun China Mirror"; IndexUrl = "https://mirrors.aliyun.com/pypi/simple"; ExtraIndexUrl = $torchExtraIdx; FindLinksUrl = $torchFindLinks },
+            @{ Name = "Official PyPI"; IndexUrl = "https://pypi.org/simple"; ExtraIndexUrl = $torchExtraIdx; FindLinksUrl = $torchFindLinks }
         )
     } else {
         $pypiSources = @(
-            @{ Name = "Official PyPI"; IndexUrl = "https://pypi.org/simple"; ExtraIndexUrl = $torchWheelIdx },
-            @{ Name = "Tsinghua TUNA China Mirror"; IndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"; ExtraIndexUrl = $torchWheelIdx },
-            @{ Name = "Aliyun China Mirror"; IndexUrl = "https://mirrors.aliyun.com/pypi/simple"; ExtraIndexUrl = $torchWheelIdx }
+            @{ Name = "Official PyPI"; IndexUrl = "https://pypi.org/simple"; ExtraIndexUrl = $torchExtraIdx; FindLinksUrl = $torchFindLinks },
+            @{ Name = "Tsinghua TUNA China Mirror"; IndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"; ExtraIndexUrl = $torchExtraIdx; FindLinksUrl = $torchFindLinks },
+            @{ Name = "Aliyun China Mirror"; IndexUrl = "https://mirrors.aliyun.com/pypi/simple"; ExtraIndexUrl = $torchExtraIdx; FindLinksUrl = $torchFindLinks }
         )
     }
 
@@ -843,9 +1054,26 @@ try {
     }
 
     Write-Step "Verifying Qwen3-ASR runtime"
-    $verifyRes = Invoke-NativeCapture $venvPy @("-c", "import torch, qwen_asr; print(f'torch={torch.__version__} cuda={torch.cuda.is_available()}')")
+    $verifyTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("freefall-qwen-verify-" + $PID + ".py")
+    @'
+import torch, qwen_asr
+ok_cuda = False
+if torch.cuda.is_available():
+    try:
+        _ = (torch.zeros(1, device="cuda") + 1).item()
+        ok_cuda = True
+    except Exception as e:
+        print(f"CUDA_WARN: {e}")
+print(f"torch={torch.__version__} cuda={ok_cuda}")
+'@ | Set-Content -LiteralPath $verifyTmp -Encoding Ascii
+    $verifyRes = Invoke-NativeCapture $venvPy @($verifyTmp)
     if ($verifyRes.Code -ne 0 -or -not $verifyRes.Output) {
         throw "Verification failed when importing torch and qwen_asr."
+    }
+    foreach ($line in $verifyRes.Output) {
+        if ($line -and $line.ToString().StartsWith("CUDA_WARN:")) {
+            Write-Warn $line.ToString()
+        }
     }
     $verify = ($verifyRes.Output | Select-Object -Last 1).ToString().Trim()
     Write-Info "Verified: $verify"
@@ -859,5 +1087,8 @@ try {
 } finally {
     if ($constraintTmp) {
         Remove-Item -LiteralPath $constraintTmp -Force -ErrorAction SilentlyContinue
+    }
+    if ($verifyTmp) {
+        Remove-Item -LiteralPath $verifyTmp -Force -ErrorAction SilentlyContinue
     }
 }
