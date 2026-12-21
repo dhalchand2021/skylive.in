@@ -5,12 +5,44 @@ from __future__ import annotations
 import re
 from urllib.parse import unquote, urlsplit
 
+import idna
+
 from .tlds import TLDS
 
 SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 # Never infer a web address from an absolute path or an application suffix.
 _DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", re.I | re.ASCII)
 REFUSED = "open_scheme_refused: use an HTTP or HTTPS link or a mailto draft"
+# A name spelled in another script that ends in one of these is a file the
+# person named, not a host: 预算.zip and 剪辑.mov stay local names, as they were
+# before an internationalized host could open at all. The ASCII list above is
+# deliberately not widened: "budget.zip" opens as a link on main.
+_SCRIPTED_FILE_SUFFIXES = (
+    ".zip",
+    ".mov",
+    ".mp4",
+    ".mkv",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".tar",
+    ".gz",
+    ".rar",
+    ".7z",
+    ".wav",
+    ".mp3",
+    ".csv",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".log",
+    ".txt",
+    ".pdf",
+    ".docx",
+    ".xlsx",
+)
 # Names for this computer, which a browser opens over http.
 _LOOPBACK = re.compile(r"^(?:localhost|127(?:\.[0-9]{1,3}){3}|\[::1\]|::1)$", re.I)
 INVALID = "open_invalid_url: check the address and encode spaces as %20"
@@ -35,12 +67,20 @@ def instant_link(name: str) -> str | None:
     # the client opens.
     ascii_domain = domain
     if not domain.isascii():
+        # UTS #46 without the transitional mapping, which is what a browser
+        # does: faß.example.org is xn--fa-hia.example.org, not fass.example.org
+        # (the two are different names, and IDNA2003's mapping got it wrong).
         try:
-            ascii_domain = domain.encode("idna").decode("ascii")
-        except UnicodeError:
+            ascii_domain = idna.encode(domain, uts46=True, transitional=False).decode("ascii")
+        except (idna.IDNAError, UnicodeError):
+            ascii_domain = ""
+        if ascii_domain and domain.lower().endswith(_SCRIPTED_FILE_SUFFIXES):
             ascii_domain = ""
     rest = name[len(host) :]
-    ascii_host = ascii_domain + (f":{port}" if port else "")
+    # An empty port ("example.org:") stays in the host, so the URL check
+    # refuses it as main did rather than opening the address with the
+    # delimiter quietly dropped.
+    ascii_host = ascii_domain + (f":{port}" if port or host.endswith(":") else "")
     # A server on this computer: http, because that is what a local dev
     # server serves, and a bare "localhost" is still a web address.
     if ascii_domain and _LOOPBACK.match(ascii_domain) and (not port or port.isdecimal()):

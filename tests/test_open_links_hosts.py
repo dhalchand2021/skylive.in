@@ -25,6 +25,11 @@ OPENED = [
     ("127.0.0.1", "http://127.0.0.1"),
     ("127.0.0.1:8080", "http://127.0.0.1:8080"),
     ("[::1]:8000", "http://[::1]:8000"),
+    # UTS #46 without the transitional mapping: faß is its own letter, so
+    # this is a different name from fass.example.org (jiangjiangshishi123's
+    # review of #2743).
+    ("faß.example.org", "https://xn--fa-hia.example.org"),
+    ("straße.de", "https://xn--strae-oqa.de"),
     # Unchanged: an ordinary host keeps its port and path.
     ("example.com:8080/x", "https://example.com:8080/x"),
     ("xn--mnchen-3ya.de", "https://xn--mnchen-3ya.de"),
@@ -52,7 +57,34 @@ STILL_A_NAME = [
     "127.0.0.1.example.com",
     # A port that is not a number is not a host:port.
     "localhost:abc",
+    # A name in another script that ends in a file suffix is a file the
+    # person named, not a host, while the ASCII form still opens.
+    "预算.zip",
+    "剪辑.mov",
+    "résumé.pdf",
 ]
+
+
+REFUSED = [
+    # An empty port keeps its delimiter, so the URL check refuses it as it
+    # did before this change rather than opening it with the port dropped.
+    "example.org:",
+    "example.org:/notes",
+    "localhost:",
+]
+
+
+@pytest.mark.parametrize("name", REFUSED)
+def test_an_empty_port_is_still_refused(name):
+    link = instant_link(name)
+    assert link is not None
+    assert link_error(link) is not None
+
+
+def test_an_ascii_file_suffix_still_opens_as_it_did():
+    """Only a name spelled in another script is read as a file: budget.zip
+    opened as a link before this change and still does."""
+    assert instant_link("budget.zip") == "https://budget.zip"
 
 
 @pytest.mark.parametrize("name", STILL_A_NAME)
