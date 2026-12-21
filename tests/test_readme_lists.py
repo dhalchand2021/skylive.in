@@ -7,6 +7,7 @@ command that is accepted and undocumented is one nobody expects.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,22 @@ def test_every_live_tool_is_in_the_readme(tool: str) -> None:
     assert f"`{tool}`" in README, f"Live tool {tool} is not in the README"
 
 
+# The bullet a reader treats as the Live tool list. Backticked single words
+# in it are tool names and nothing else, which is what makes the check below
+# possible in both directions.
+TOOLS_BULLET = next(li for li in README.splitlines() if li.startswith("- **Tools.**"))
+
+
+def test_the_tools_bullet_names_the_live_tools_and_nothing_else() -> None:
+    """The other direction, raised on review: the test above only catches a
+    tool that exists and is undocumented. A tool that was renamed or removed
+    leaves its old name in the bullet, where it reads as something a user can
+    ask for, and nothing said so."""
+    documented = set(re.findall(r"`([a-z_]+)`", TOOLS_BULLET))
+    real = {t.name for t in TOOLS}
+    assert documented == real, {"only in the README": documented - real, "only in the code": real - documented}
+
+
 # The grammar block, which is what a reader treats as the command list.
 GRAMMAR = README.split("## Command grammar", 1)[-1].split("```", 2)[1]
 
@@ -67,3 +84,24 @@ def test_the_element_verbs_name_both_spellings() -> None:
     # commands.py:319 accepts `click #N` as well as `press #N`.
     assert "press #N" in GRAMMAR
     assert "click #N" in GRAMMAR
+
+
+# A verb the local executor refuses unless the Freefall app client is driving
+# it. The refusals are the source of truth, so a third such verb makes this
+# ask for its README mark without anyone remembering to.
+APP_ONLY = re.compile(r'"(\w+) needs the Freefall app client"')
+EXECUTOR = (Path(__file__).resolve().parent.parent / "src" / "freefall" / "act" / "executor.py").read_text(
+    encoding="utf-8"
+)
+
+
+def test_every_app_client_only_verb_says_so_in_the_grammar() -> None:
+    """Raised on review for `copy`, which sits in the grammar block looking
+    like any other line while `executor.py` answers "copy needs the Freefall
+    app client" to anyone else who sends it. A reader running the CLI against
+    a plain client has no way to know that from the list."""
+    verbs = sorted(set(APP_ONLY.findall(EXECUTOR)))
+    assert verbs, "the refusal wording changed and this test now checks nothing"
+    for verb in verbs:
+        named = [li for li in GRAMMAR.splitlines() if re.search(rf"\b{verb}\b", li) and "Mac app" in li]
+        assert named, f"{verb} is refused outside the Mac app client and no grammar line naming it says 'Mac app'"

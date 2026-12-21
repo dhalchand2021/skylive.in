@@ -464,7 +464,7 @@ drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
 press KEY[+KEY]     hold KEY | release KEY                  wait MS
 hold mouse [left|right|middle] | release mouse
 inspect X Y W H     say "short spoken reply"                done "summary"
-copy X Y W H        (copy that part of the screen to the clipboard as an image)
+copy X Y W H        (Mac app client: that part of the screen to the clipboard as an image)
 task add "..." | task activate ID | task done ID | note "..."
 point "Click the \"Apply\" button"   (pointer lane, when configured)
 press #N | click #N  type #N "text"     focus #N             (accessibility element N)
