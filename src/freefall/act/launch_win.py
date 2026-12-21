@@ -123,12 +123,13 @@ def open_target(name: str, stopped: Callable[[], bool] = lambda: False) -> tuple
     ValueError or OSError with the error the model reads. Nothing opens once
     `stopped()` is true."""
     text = name.strip()
+    folder = re.sub(r" folder$", "", text, flags=re.IGNORECASE)
     if SCHEME.match(text):
         if error := link_error(text):
             raise ValueError(error)
         kind, target = "url", text
-    elif folder := FOLDERS.get(text.casefold().removesuffix(" folder")):
-        kind, target = "folder", folder
+    elif target := FOLDERS.get(folder.casefold(), ""):
+        kind, text = "folder", folder
     else:
         app = find_app(text, start_apps())
         if app is None:

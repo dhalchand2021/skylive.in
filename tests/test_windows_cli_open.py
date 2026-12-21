@@ -10,7 +10,7 @@ import pytest
 
 from freefall.act import launch_win
 from freefall.act.executor import Executor
-from freefall.act.launch_win import NOT_FOUND, NOT_IN_FRONT, find_app, open_target
+from freefall.act.launch_win import FOLDERS, NOT_FOUND, NOT_IN_FRONT, find_app, open_target
 from freefall.act.quartz import DryRunBackend
 from freefall.brain.prompt import system_prompt
 from freefall.clock import SessionClock
@@ -85,7 +85,7 @@ def test_find_app(apps, name, found):
     [
         ("chrome", ("app", "Google Chrome"), "shell:AppsFolder\\Chrome"),
         ("Downloads", ("folder", "Downloads"), "shell:Downloads"),
-        ("documents folder", ("folder", "documents folder"), "shell:Personal"),
+        ("documents folder", ("folder", "documents"), "shell:Personal"),
         ("https://example.com/a", ("url", "https://example.com/a"), "https://example.com/a"),
     ],
 )
@@ -144,6 +144,21 @@ def test_open_returns_only_when_it_is_in_front(started, monkeypatch, name, front
             open_target(name)
         assert str(refused.value) == NOT_IN_FRONT
     assert len(started) == 1
+
+
+@pytest.mark.parametrize("spelling", ["{}", "{} folder", "{} Folder"])
+@pytest.mark.parametrize("folder", FOLDERS)
+def test_a_folder_shown_in_the_same_window_is_in_front(started, monkeypatch, folder, spelling):
+    """Explorer may keep its window and only retitle it."""
+    titles = ["This PC - File Explorer", f"{folder.title()} - File Explorer"]
+    monkeypatch.setattr(launch_win, "IN_FRONT_S", 0)
+    monkeypatch.setattr(launch_win, "_front", lambda: (1, titles[len(started)]))
+    assert open_target(spelling.format(folder)) == ("folder", folder)
+    started.clear()
+    titles[1] = titles[0]  # the title did not change: not shown
+    with pytest.raises(ValueError) as refused:
+        open_target(spelling.format(folder))
+    assert str(refused.value) == NOT_IN_FRONT
 
 
 def test_a_stop_while_it_waits_ends_the_wait(started, monkeypatch):
