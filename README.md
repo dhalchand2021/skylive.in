@@ -234,6 +234,8 @@ freefall notes                                                         # list th
 freefall notes remove Mail                                             # or: freefall notes clear
 ```
 
+User-level instructions are standing preferences the model follows in every task, for example "My default browser is not Safari. Use Safari only when I say so." Write them in `~/.freefall/instructions.md` (or `instructions.md` inside your `data_dir`), one rule per line, plain text or simple Markdown. They are added to the planner's system prompt on every task, capped at 40 lines and 2,000 characters, and never turn confirmations off or override the safety rules. Set `instructions = false` in the config to never send them.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
