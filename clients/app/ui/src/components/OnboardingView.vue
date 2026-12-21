@@ -73,8 +73,8 @@ onBeforeUnmount(() => stopTasks?.())
 
 <template>
   <section v-if="flow" class="onboarding" data-testid="onboarding">
-    <div class="onb-hero" aria-hidden="true">
-      <div class="onb-chips">
+    <div class="onb-hero" data-tauri-drag-region aria-hidden="true">
+      <div class="onb-chips" data-tauri-drag-region>
         <span class="onb-chip chip-1">Local</span>
         <span class="onb-chip chip-2">OpenRouter</span>
         <span class="onb-chip chip-3">Anthropic</span>

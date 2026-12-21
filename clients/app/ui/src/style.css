@@ -91,7 +91,10 @@ body {
   justify-content: space-between;
   align-items: center;
   gap: 10px;
+  cursor: grab;
+  user-select: none;
 }
+.topbar:active { cursor: grabbing; }
 .brand {
   display: flex;
   align-items: center;
@@ -431,7 +434,10 @@ select option {
   justify-content: flex-end;
   padding-bottom: 14px;
   overflow: hidden;
+  cursor: grab;
+  user-select: none;
 }
+.onb-hero:active { cursor: grabbing; }
 .onb-chips {
   position: relative;
   width: 100%;

@@ -107,10 +107,10 @@ onBeforeUnmount(() => unlisten.forEach((f) => f()))
       @finished="onboarding = false"
     />
     <template v-else>
-      <header class="topbar">
-        <div class="brand">
+      <header class="topbar" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
           <FreefallMark :size="22" />
-          <h1>{{ t('app.name') }}</h1>
+          <h1 data-tauri-drag-region>{{ t('app.name') }}</h1>
         </div>
         <nav class="seg-nav" aria-label="Freefall">
           <button v-for="p in (['home', 'history', 'settings'] as const)" :key="p" type="button" :class="{ on: page === p }" :data-nav="p" @click="page = p">
