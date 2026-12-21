@@ -32,6 +32,11 @@ def timeout_for(url: str) -> httpx.Timeout:
 
 USER_AGENT = "freefall/0.1"
 
+# How long an idle connection stays open. httpx's 5 s default closed it
+# between two spoken requests, so most requests paid a new TCP and TLS
+# handshake (median 1,373 -> 1,040 ms per OpenRouter call after a pause).
+KEEPALIVE_S = 90.0
+
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),
 # so a client from a finished loop must never be handed to the next one: the
@@ -55,6 +60,7 @@ def client(base_url: str = "") -> httpx.AsyncClient:
             timeout=timeout_for(base_url),
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
+            limits=httpx.Limits(keepalive_expiry=KEEPALIVE_S),
         )
         _clients[base_url] = (loop, c)
     else:
