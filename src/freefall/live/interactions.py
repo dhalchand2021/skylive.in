@@ -118,14 +118,19 @@ def usage_from(u: dict[str, Any]) -> Usage:
 
 def _tool_args(args: object) -> dict:
     """A tool call's `arguments`, which the API sends as a mapping or as a
-    JSON string. Unparsable text is kept under `_raw` rather than dropped, so
-    the model can be told what it sent."""
+    JSON string. Anything that is not a mapping is kept under `_raw` rather
+    than dropped, so the model can be told what it sent: text that is not
+    JSON, and JSON that is a list or a number rather than an object. None is
+    the one value that means nothing was sent, so it alone reads as {}.
+    `agent.py` splats this (`handler(**ev.args)`), so it is always a dict."""
+    if args is None:
+        return {}
     if isinstance(args, str):
         try:
             args = json.loads(args)
         except ValueError:
             return {"_raw": args}
-    return args if isinstance(args, dict) else {}
+    return args if isinstance(args, dict) else {"_raw": args}
 
 
 class GeminiInteractionsBackend:
