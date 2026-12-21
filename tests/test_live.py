@@ -1079,6 +1079,8 @@ def test_delegate_fragment_uses_the_full_heard_sentence_and_url():
     assert full_delegate_text("Öffne die One-Piece-Seite in Safari", heard) == "Öffne die One-Piece-Seite in Safari"
     # A clipped one takes only the sentence it was cut from.
     assert full_delegate_text("ne-Piece-Seite in Safari.", heard) == "Öffne die One-Piece-Seite in Safari."
+    # A few shared letters ("do" in "Redo") are not a clipped request.
+    assert full_delegate_text("undo", "Redo the last edit.") == "undo"
 
     """A clipped delegation tail ("...ikipedia-Seite.") must not starve the
     planner of the article name. The full heard sentence wins, and a spoken

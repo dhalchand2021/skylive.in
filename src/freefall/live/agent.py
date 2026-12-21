@@ -153,7 +153,12 @@ def full_delegate_text(delegated: str, heard: str) -> str:
         low_part = part.lower()
         for drop in range(0, 4):
             core = low_text[drop:].rstrip(".!?")
-            if core and core in low_part and len(part) > len(text):
+            if len(core) < 4 or len(part) <= len(text):
+                continue
+            # The clipped head may start inside a word, the end must not, and
+            # a few letters prove nothing: "undo" matched "Redo the last edit."
+            # through "do".
+            if re.search(re.escape(core) + r"(?!\w)", low_part):
                 return part
     return text
 
