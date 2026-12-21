@@ -18,6 +18,7 @@ import secrets
 import struct
 import sys
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -225,6 +226,11 @@ class Hub:
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def _in_thread(func, *args, **kwargs):
+    """asyncio.to_thread, but a cancel of the caller, or asyncio.run ending, cannot drop the call."""
+    return asyncio.shield(asyncio.get_running_loop().run_in_executor(None, functools.partial(func, *args, **kwargs)))
+
+
 class _WindowsControl:
     """Loopback control server plus its endpoint file, removed on exit."""
 
@@ -238,7 +244,7 @@ class _WindowsControl:
     async def __aexit__(self, *exc):
         self.server.close()
         try:
-            await asyncio.to_thread(self.path.unlink, missing_ok=True)
+            await _in_thread(self.path.unlink, missing_ok=True)
         finally:
             await self.server.wait_closed()
         return False
@@ -263,21 +269,21 @@ async def _start_windows_control(hub, path):
     server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
     path = Path(path)
     payload = json.dumps({"port": server.sockets[0].getsockname()[1], "token": token})
-    writer = asyncio.create_task(asyncio.to_thread(_write_windows_control, path, payload))
+    writer = asyncio.get_running_loop().run_in_executor(None, _write_windows_control, path, payload)
     try:
         await asyncio.shield(writer)
     except BaseException:
-        # Wait for the writer thread to finish so a cancelled publish cannot
-        # leave a fresh endpoint file behind for the closed listener.
-        while not writer.done():
-            try:
-                await asyncio.shield(writer)
-            except BaseException:
-                pass
-        if writer.exception() is None:
-            await asyncio.to_thread(path.unlink, missing_ok=True)
         server.close()
-        await server.wait_closed()
+        try:
+            # Wait for the writer thread to finish so a cancelled publish cannot
+            # leave a fresh endpoint file behind for the closed listener.
+            while not writer.done():
+                with suppress(asyncio.CancelledError):
+                    await asyncio.wait([writer])
+            if writer.exception() is None:
+                await _in_thread(path.unlink, missing_ok=True)
+        finally:
+            await server.wait_closed()
         raise
     return _WindowsControl(server, path)
 

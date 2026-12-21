@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 import pytest
@@ -47,13 +49,14 @@ def test_control_port_needs_the_run_token_and_removes_its_endpoint(tmp_path):
 def test_control_port_offloads_file_io_and_cleans_up_on_write_error(monkeypatch, tmp_path):
     async def run():
         calls = []
-        real_to_thread = asyncio.to_thread
+        loop = asyncio.get_running_loop()
+        real_run = loop.run_in_executor
 
-        async def track(fn, *args, **kwargs):
+        def track(executor, fn, *args):
             calls.append(fn)
-            return await real_to_thread(fn, *args, **kwargs)
+            return real_run(executor, fn, *args)
 
-        monkeypatch.setattr(server.asyncio, "to_thread", track)
+        monkeypatch.setattr(loop, "run_in_executor", track)
         path = tmp_path / "control-offload.json"
         control = await server._start_windows_control(server.Hub(Config()), path)
         async with control:
@@ -77,8 +80,6 @@ def test_control_port_offloads_file_io_and_cleans_up_on_write_error(monkeypatch,
 
 
 def test_windows_control_aexit_closes_listener_on_error_and_cancellation(monkeypatch, tmp_path):
-    import threading
-
     async def run():
         class StubServer:
             def __init__(self):
@@ -132,8 +133,6 @@ def test_windows_control_aexit_closes_listener_on_error_and_cancellation(monkeyp
 
 
 def test_start_windows_control_cancellation_cleans_published_file_and_keeps_existing_on_error(monkeypatch, tmp_path):
-    import threading
-
     async def run():
         # 1. Cancelled right before os.replace succeeds: waits for writer, removes published file.
         at_replace = threading.Event()
@@ -169,6 +168,76 @@ def test_start_windows_control_cancellation_cleans_published_file_and_keeps_exis
         assert existing.read_text(encoding="utf-8") == '{"keep": true}'
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("then", ["unlink fails", "cancelled again", "loop ends"])
+def test_cancelled_publish_always_closes_the_listener(monkeypatch, tmp_path, then):
+    path = tmp_path / "control.json"
+    at_replace, replace, at_unlink, unlink = (threading.Event() for _ in range(4))
+    real_replace, real_unlink, real_start = server.os.replace, server.Path.unlink, asyncio.start_server
+    listeners, tasks = [], []
+
+    def gated_replace(src, dst):
+        at_replace.set()
+        assert replace.wait(5)
+        real_replace(src, dst)
+
+    def gated_unlink(self, missing_ok=False):
+        at_unlink.set()
+        if then == "unlink fails":
+            raise PermissionError("locked")
+        assert then != "cancelled again" or unlink.wait(5)
+        real_unlink(self, missing_ok=missing_ok)
+
+    async def start_server(*args, **kwargs):
+        listeners.append(await real_start(*args, **kwargs))
+        return listeners[-1]
+
+    monkeypatch.setattr(server.os, "replace", gated_replace)
+    monkeypatch.setattr(server.Path, "unlink", gated_unlink)
+    monkeypatch.setattr(asyncio, "start_server", start_server)
+
+    async def run():
+        task = asyncio.create_task(server._start_windows_control(server.Hub(Config()), path))
+        tasks.append(task)
+        assert await asyncio.to_thread(at_replace.wait, 5)
+        if then == "loop ends":  # asyncio.run cancels every task, then waits for the threads
+            threading.Timer(0.1, replace.set).start()
+            return
+        task.cancel()
+        await asyncio.sleep(0.02)
+        replace.set()
+        if then == "cancelled again":
+            assert await asyncio.to_thread(at_unlink.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0.02)
+            unlink.set()
+        with pytest.raises(PermissionError if then == "unlink fails" else asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    assert not listeners[0].is_serving()
+    assert path.exists() == (then == "unlink fails")
+
+
+def test_cancelled_exit_removes_the_endpoint_when_every_thread_is_busy(tmp_path):
+    path = tmp_path / "control.json"
+    release = threading.Event()
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        control = await server._start_windows_control(server.Hub(Config()), path)
+        loop.run_in_executor(None, release.wait, 5)
+        task = asyncio.create_task(control.__aexit__(None, None, None))
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+
+    asyncio.run(run())
+    assert not path.exists()
 
 
 def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):
