@@ -227,6 +227,28 @@ class AdapterTests(IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):
                 await anext(stream)
 
+    async def test_responses_multiline_data_json(self):
+        """A JSON object split across `data:` lines is joined into one event.
+
+        The SSE spec concatenates consecutive `data:` lines of an event with
+        newlines, so servers may wrap a long payload over several lines.
+        """
+
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"type":"response.output_text.delta",\n'
+                yield b'data: \t"delta":"two"}\n\n'
+                yield b'data: {"type":"response.failed"}\n\n'
+
+        def handle(request):
+            return httpx.Response(200, stream=Stream())
+
+        with mock_http(handle):
+            stream = OpenAIResponses(api_key="test").stream([Message("user", "Hi")])
+            self.assertEqual(await anext(stream), "two")
+            with self.assertRaises(RuntimeError):
+                await anext(stream)
+
     async def test_realtime(self):
         async def audio():
             yield b"abcd"
