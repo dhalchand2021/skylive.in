@@ -383,6 +383,13 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 ## Use any model
 
+To shortlist planners before going offline, run `freefall models --provider openrouter --refresh`
+(or use `vercel`). Later, run `freefall models --provider openrouter --offline --vision --tools --min-context 32000`.
+This reads only the saved catalog, shows its age via the fetch date and excludes unknown window sizes.
+A missing or unusable cache gives an error without a network request. Add `--json` for scripts.
+Use `--tested` to restrict results to the packaged benchmark list, which may be empty.
+The shortlist does not change the provider or make a hosted model run offline.
+
 | Provider string | Uses |
 |---|---|
 | `openai:<model>` | OpenAI Responses API, streamed |

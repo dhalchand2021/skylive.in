@@ -224,6 +224,7 @@ def load(
     cfg: Config,
     *,
     refresh: bool = False,
+    offline: bool = False,
     now: Callable[[], float] = time.time,
     transport: httpx.BaseTransport | None = None,
     tested_path: Path | None = None,
@@ -234,7 +235,14 @@ def load(
     path = cache_path(cfg, vendor)
     cached = _read_cache(path)
     t = now()
-    if cached and not refresh and 0 <= t - cached[0] < TTL_S:
+    if offline:
+        if refresh:
+            raise CatalogError("cannot refresh an offline catalog")
+        if not cached or not cached[1] or not 0 <= cached[0] <= t:
+            raise CatalogError(f"no usable {vendor} cache; run freefall models --provider {vendor} online first")
+        source = "offline cache" if t - cached[0] < TTL_S else "stale offline cache"
+        cat = Catalog(vendor, cached[1], cached[0], source)
+    elif cached and not refresh and 0 <= t - cached[0] < TTL_S:
         cat = Catalog(vendor, cached[1], cached[0], "cache")
     else:
         try:

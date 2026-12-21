@@ -1398,17 +1398,28 @@ def cmd_bench(args) -> int:
 
 
 # ---------------------------------------------------------------------- models
+def _context_size(value: str) -> int:
+    size = int(value)
+    if size < 1:
+        raise argparse.ArgumentTypeError("context size must be positive")
+    return size
+
+
 def cmd_models(args) -> int:
     """Public model list of OpenRouter or Vercel AI Gateway, no key sent."""
     from . import catalog
 
     cfg = _config_from_args(args)
     try:
-        cat = catalog.load(args.catalog_vendor, cfg, refresh=args.refresh)
+        cat = catalog.load(args.catalog_vendor, cfg, refresh=args.refresh, offline=args.offline)
     except (catalog.CatalogError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     models = cat.filtered(vision=args.vision, tools=args.tools)
+    if args.min_context:
+        models = [m for m in models if m.context >= args.min_context]
+    if args.tested:
+        models = [m for m in models if m.tested]
     if args.json:
         print(json.dumps(catalog.to_json(cat, models), indent=1))
         return 0
@@ -1419,6 +1430,8 @@ def cmd_models(args) -> int:
     )
     for m in models:
         mark = "  tested with Freefall" if m.tested else ""
+        if args.min_context:
+            mark += f"  {m.context} tokens"
         caps = ",".join(c for c, on in (("images", m.vision), ("tools", m.tools)) if on) or "-"
         print(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
     if not args.vision or not args.tools:
@@ -1510,7 +1523,16 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--vision", action="store_true", help="only models that take images")
     m.add_argument("--tools", action="store_true", help="only models that call tools")
     m.add_argument("--json", action="store_true", help="machine-readable output (for the app's model picker)")
-    m.add_argument("--refresh", action="store_true", help="fetch now instead of using the cache (24 h)")
+    m.add_argument(
+        "--min-context",
+        type=_context_size,
+        metavar="TOKENS",
+        help="minimum advertised context window; exclude unknown sizes",
+    )
+    m.add_argument("--tested", action="store_true", help="only models marked tested in the packaged catalog")
+    source = m.add_mutually_exclusive_group()
+    source.add_argument("--offline", action="store_true", help="read the local catalog only, even if stale")
+    source.add_argument("--refresh", action="store_true", help="fetch now instead of using the cache (24 h)")
     m.set_defaults(func=cmd_models)
 
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
