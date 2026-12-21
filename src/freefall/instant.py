@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from .act.keys import parse_combo
@@ -184,7 +185,7 @@ _REPEAT = re.compile(
 # instant command: _NOT_INSTANT sends it to the model.
 _NOT_INSTANT = object()
 _PT_POLITE = re.compile(
-    r"^(?:por\s+favor[,\s]+|(?:voc[eê]\s+)?(?:pode|poderia|consegue)\s+|(?:ei|oi)[,\s]+freefall[,\s]+|freefall[,\s]+)+",
+    r"^(?:por\s+favor[,\s]+|(?:voc(?:[eê]|e\u0302)\s+)?(?:pode|poderia|consegue)\s+|(?:ei|oi)[,\s]+freefall[,\s]+|freefall[,\s]+)+",
     re.I,
 )
 # One separator before "por favor", as _PLEASE_SUFFIX: a run of [,\s]+ would
@@ -204,7 +205,9 @@ _PT_OPEN = re.compile(r"^(?:abr(?:a|e|ir))\s+(.+)$", re.I | re.S)
 # "abre"/"abra"/"abrir" are Spanish too. An object that starts with a word
 # Portuguese does not have ("abre una pestaña nueva", "abre la carpeta") is
 # not a Portuguese command: leave it to the other grammars and the model.
-_ES_OBJECT = re.compile(r"^(?:el|la|los|las|una|unos|unas|mi|mis)\b", re.I)
+_ES_OBJECT = re.compile(
+    r"^(?:el|la|los|las|una|unos|unas|mis?|tus?|sus?|nuestr[oa]s?|otr[oa]s?|tod[oa]s\s+l[oa]s)\b", re.I
+)
 _PT_OPEN_PREFIX = re.compile(
     r"^(?:(?:o|a|os|as|meu|minha|meus|minhas)\s+)?(?:(?:aplicativo|app|programa|pasta)\s+)?", re.I
 )
@@ -320,7 +323,10 @@ def _from_portuguese(request: str):
     if text != request and not text.strip():
         return request
     s = text.replace("’", "'").strip()
-    low = s.rstrip(" .!").strip().lower()
+    # Dictation can send decomposed accents (NFD). Match on a composed copy;
+    # the text "digite" types stays as it was sent.
+    nfc = unicodedata.normalize("NFC", s)
+    low = nfc.rstrip(" .!").strip().lower()
     if not low:
         return request
     # Shortcut phrases ("abra uma nova aba", "voltar") stay as they are: the
@@ -330,15 +336,17 @@ def _from_portuguese(request: str):
     if m := _PT_TYPE.match(s):
         body = m[2].strip()
         # "escreva" also asks to compose ("escreva um poema"): literal only when quoted.
-        if _quoted(body) is None and (m[1] or _PT_ARTICLE.match(body) or _PT_TASKY.search(body)):
+        if _quoted(body) is None and (
+            m[1] or _PT_ARTICLE.match(body) or _PT_TASKY.search(unicodedata.normalize("NFC", body))
+        ):
             return _NOT_INSTANT
         return "type " + body
-    if m := _PT_PRESS.match(s.rstrip(" .!")):
+    if m := _PT_PRESS.match(nfc.rstrip(" .!")):
         chord = m[1].strip()
         for rx, key in _PT_KEYS:
             chord = rx.sub(key, chord)
         return "press " + chord
-    if m := _PT_OPEN.match(s.rstrip(" .!")):
+    if m := _PT_OPEN.match(nfc.rstrip(" .!")):
         rest = m[1].strip()
         if _ES_OBJECT.match(rest):
             return request

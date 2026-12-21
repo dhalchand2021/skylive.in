@@ -3,6 +3,7 @@ Intent as its English form, and anything that reads like a task still goes
 to the model. No network, no model, no real input."""
 
 import time
+import unicodedata
 
 import pytest
 
@@ -179,6 +180,11 @@ def test_padded_portuguese_falls_through_promptly():
         "abra los ajustes",
         "abrir mis documentos",
         "abre Safari y busca gatos",
+        "abre tu correo",
+        "abre sus fotos",
+        "abre nuestro documento",
+        "abre otra pestaña",
+        "abre todos los archivos",
     ],
 )
 def test_spanish_open_is_not_read_as_portuguese(text):
@@ -192,3 +198,27 @@ def test_portuguese_open_still_works_next_to_spanish():
     assert instant.match("abra o Bloco de Notas", platform="windows") == instant.match(
         "open Bloco de Notas", platform="windows"
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "próxima aba",
+        "página para baixo",
+        "desça a tela",
+        "sobe duas páginas",
+        "aperte espaço",
+        "você pode rolar para baixo?",
+        "digite obrigado às meninas",
+    ],
+)
+def test_decomposed_accents_match_like_composed(text):
+    # Dictation and some keyboards send "o" plus a combining accent.
+    decomposed = unicodedata.normalize("NFD", text)
+    assert decomposed != text
+    assert instant.match(decomposed, platform="windows") == instant.match(text, platform="windows")
+
+
+def test_typed_text_keeps_its_accents_as_sent():
+    body = unicodedata.normalize("NFD", "olá mundo")
+    assert instant.match(f"digite {body}") == Intent("type", text=body)
