@@ -98,19 +98,42 @@ public enum ElementContext {
     /// Recheck a listed dialog from the target's parent. nil means the
     /// dialog could not be verified. An empty dialog returns "".
     public static func currentDialogText<N: ContextNode>(from parent: N?, maxDepth: Int = 32, mayRead: (N) -> Bool) -> String? {
+        currentContext(from: parent, maxDepth: maxDepth, readDialog: true, mayRead: mayRead).dialog
+    }
+
+    /// Find the nearest identified row and dialog in one parent walk.
+    /// When both matter, the row must stay the same across the question read.
+    public static func currentContext<N: ContextNode>(
+        from parent: N?, maxDepth: Int = 32, readDialog: Bool, rowIdentifier: ((N) -> String)? = nil,
+        mayRead: (N) -> Bool
+    ) -> (rowID: String?, dialog: String?) {
         var p = parent
+        var row: (node: N, id: String)?
+        var dialog: N?
         for _ in 0..<max(0, maxDepth) {
-            guard let a = p, mayRead(a) else { return nil }
-            let role = a.role, subrole = a.subrole
-            guard !isSecure(role: role, subrole: subrole) else { return nil }
-            if isDialog(role: role, subrole: subrole) {
-                let title = a.title
-                return dialogText(of: a, title: title.isEmpty ? a.label : title, mayRead: mayRead)
-            }
+            guard let node = p, mayRead(node) else { break }
+            let role = node.role, subrole = node.subrole
+            if isSecure(role: role, subrole: subrole) || (rowIdentifier != nil && role.isEmpty) { break }
+            if role == "AXRow", row == nil, let id = rowIdentifier?(node), !id.isEmpty { row = (node, id) }
+            if readDialog, dialog == nil, isDialog(role: role, subrole: subrole) { dialog = node }
+            if (rowIdentifier == nil || row != nil) && (!readDialog || dialog != nil) { break }
             if role == "AXWindow" || role == "AXApplication" { break }
-            p = a.parent
+            p = node.parent
         }
-        return nil
+        guard let dialog else { return (row?.id, nil) }
+        if rowIdentifier != nil {
+            guard row != nil, mayRead(dialog) else { return (nil, nil) }
+            let role = dialog.role, subrole = dialog.subrole
+            guard !isSecure(role: role, subrole: subrole), isDialog(role: role, subrole: subrole) else { return (row?.id, nil) }
+        }
+        let title = dialog.title
+        let text = dialogText(of: dialog, title: title.isEmpty ? dialog.label : title, mayRead: mayRead)
+        if let row {
+            guard mayRead(row.node), row.node.role == "AXRow",
+                  !isSecure(role: "AXRow", subrole: row.node.subrole), rowIdentifier?(row.node) == row.id
+            else { return (nil, nil) }
+        }
+        return (row?.id, text)
     }
 
     /// The dialog text an open container inherits when the walk starts at
@@ -118,13 +141,15 @@ public enum ElementContext {
     /// dialog ancestor, up to and including its window. A popover in a
     /// "Delete account? This cannot be undone." dialog keeps that text for
     /// the gate. "" when no ancestor up to the window is a dialog.
-    public static func inheritedDialogText<N: ContextNode>(_ n: N, maxDepth: Int = 32) -> String {
+    public static func inheritedDialogText<N: ContextNode>(_ n: N, maxDepth: Int = 32, onRow: (N) -> Void = { _ in }) -> String {
         var p = n.parent
         var depth = 0
         while let a = p, depth < maxDepth {
             depth += 1
             let own = a.title.isEmpty ? a.label : a.title
-            if isDialog(role: a.role, subrole: a.subrole, title: own) { return dialogText(of: a, title: own) }
+            let role = a.role, subrole = a.subrole
+            if role == "AXRow", !isSecure(role: role, subrole: subrole) { onRow(a) }
+            if isDialog(role: role, subrole: subrole, title: own) { return dialogText(of: a, title: own) }
             if a.role == "AXWindow" || a.role == "AXApplication" { return "" }
             p = a.parent
         }

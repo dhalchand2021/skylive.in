@@ -24,6 +24,9 @@ public struct ElementSnapshot: Equatable, Sendable {
         self.pid = pid
     }
 
+    /// Local only. The same named control can be reused in a different row.
+    public var rowID: String?
+
     public var center: (x: Double, y: Double)? {
         guard frame.count == 4 else { return nil }
         return (frame[0] + frame[2] / 2, frame[1] + frame[3] / 2)
@@ -92,7 +95,7 @@ public enum ElementOrdering {
 
     /// Same elements, same names, same rects: the brain's table still holds.
     public static func sameTable<Ref>(_ a: [ElementEntry<Ref>], _ b: [ElementEntry<Ref>]) -> Bool {
-        a.count == b.count && zip(a, b).allSatisfy { $0.info == $1.info }
+        a.count == b.count && zip(a, b).allSatisfy { $0.info == $1.info && $0.snapshot.rowID == $1.snapshot.rowID }
     }
 }
 

@@ -909,11 +909,13 @@ public final class Executor {
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
         guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
+        if expected.rowID != nil || expected.dialog != nil {
+            guard isCurrent(), !node.isSecure else { return fail("stale_target") }
+        }
         // A button can keep its name and position while the question changes.
         // Read just the listed dialog, then refresh the control itself.
         var dialogMatches = true
-        if let text = expected.dialog {
-            guard !node.isSecure else { return fail("stale_target") }
+        if let text = expected.dialog, expected.rowID == nil {
             dialogMatches = ElementContext.currentDialogText(from: node.parent) { isCurrent() && $0.pid == pid } == text
         }
         let now = ElementReader.snapshot(node)
@@ -928,6 +930,18 @@ public final class Executor {
             }
         }
         guard dialogMatches else { return fail("stale_target", "dialog changed") }
+        // A list can reuse a control in another row. Parent reads can take
+        // time, so keep the original control and Stop checks on both sides.
+        if let id = expected.rowID {
+            let context = ElementContext.currentContext(from: node.parent, readDialog: expected.dialog != nil,
+                                                        rowIdentifier: { $0.identifier }) {
+                isCurrent() && $0.pid == pid
+            }
+            guard isCurrent() else { return fail("stale_target") }
+            guard context.rowID == id else { return fail("stale_target", "row changed") }
+            guard context.dialog == expected.dialog else { return fail("stale_target", "dialog changed") }
+            guard ElementReader.snapshot(node) == now, isCurrent() else { return fail("stale_target") }
+        }
         let center = now.center.map { CGPoint(x: $0.x, y: $0.y) }
         if cmd.isShow {
             // Re-read and checked like any element line; then only shown.
