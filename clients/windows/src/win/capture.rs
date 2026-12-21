@@ -71,13 +71,33 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 static PINNED: std::sync::atomic::AtomicPtr<core::ffi::c_void> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
-fn pin_capture_dll() -> Result<(), String> {
+/// Claims `cell` with a handle from `load`. Two threads can both pass the
+/// null check and both load; only one claim wins. The loser hands its handle
+/// to `release`, so a lost race leaves no extra reference behind. `release`
+/// only drops a reference: the winner's handle is the pin and keeps the DLL
+/// loaded.
+fn pin_once(
+    cell: &std::sync::atomic::AtomicPtr<core::ffi::c_void>,
+    load: impl FnOnce() -> Result<*mut core::ffi::c_void, String>,
+    release: impl FnOnce(*mut core::ffi::c_void),
+) -> Result<(), String> {
     use std::sync::atomic::Ordering;
-    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-    use windows::core::PCWSTR;
-    if !PINNED.load(Ordering::Acquire).is_null() {
+    if !cell.load(Ordering::Acquire).is_null() {
         return Ok(());
     }
+    let handle = load()?;
+    if cell
+        .compare_exchange(std::ptr::null_mut(), handle, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        release(handle);
+    }
+    Ok(())
+}
+
+fn pin_capture_dll() -> Result<(), String> {
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows::core::PCWSTR;
     // SystemRoot is always set on Windows; System32 is the folder the DLL
     // lives in for both 64-bit and WOW64 processes (SysWOW64 is a redirection).
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
@@ -90,20 +110,93 @@ fn pin_capture_dll() -> Result<(), String> {
         path.push(c);
     }
     path.push(0);
-    // SAFETY: a NUL-terminated path in a live buffer, and a null file handle.
-    let module = unsafe { LoadLibraryExW(PCWSTR(path.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
-        .map_err(err("GraphicsCapture.dll"))?;
-    // Never freed: the handle is the pin (HMODULE has no Drop, so letting it go releases nothing).
-    if PINNED
-        .compare_exchange(std::ptr::null_mut(), module.0, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Ok(());
+    pin_once(
+        &PINNED,
+        move || {
+            // SAFETY: a NUL-terminated path in a live buffer, and a null file handle.
+            unsafe { LoadLibraryExW(PCWSTR(path.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+                .map(|m| m.0)
+                .map_err(err("GraphicsCapture.dll"))
+        },
+        |handle| {
+            // SAFETY: the handle came from LoadLibraryExW in this call. The
+            // winner's handle keeps the DLL loaded, so this only drops the
+            // extra reference this call added.
+            unsafe {
+                let _ = windows::Win32::Foundation::FreeLibrary(HMODULE(handle));
+            }
+        },
+    )
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::pin_once;
+    use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    /// Both threads load before either claims, as when two threads pass the
+    /// null check together. Exactly one claim wins and the loser releases.
+    #[test]
+    fn a_lost_pin_race_releases_the_extra_reference() {
+        for _ in 0..64 {
+            let cell = Arc::new(AtomicPtr::<core::ffi::c_void>::new(std::ptr::null_mut()));
+            let loaded = Arc::new(AtomicUsize::new(0));
+            let released = Arc::new(AtomicUsize::new(0));
+            let go = Arc::new(Barrier::new(2));
+            let threads: Vec<_> = (0..2)
+                .map(|_| {
+                    let (cell, loaded, released, go) = (cell.clone(), loaded.clone(), released.clone(), go.clone());
+                    std::thread::spawn(move || {
+                        pin_once(
+                            &cell,
+                            || {
+                                let n = loaded.fetch_add(1, Ordering::SeqCst) + 1;
+                                go.wait();
+                                Ok(std::ptr::without_provenance_mut(n))
+                            },
+                            |_handle| {
+                                released.fetch_add(1, Ordering::SeqCst);
+                            },
+                        )
+                    })
+                })
+                .collect();
+            for t in threads {
+                t.join().unwrap().unwrap();
+            }
+            assert_eq!(loaded.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                released.load(Ordering::SeqCst),
+                1,
+                "the loser must release its extra reference"
+            );
+            assert!(!cell.load(Ordering::SeqCst).is_null());
+        }
     }
-    // Never freed: the handle is the pin. HMODULE has no Drop, so letting it
-    // go here releases nothing.
-    let _ = module;
-    Ok(())
+
+    #[test]
+    fn a_pinned_cell_loads_nothing_and_a_failed_load_is_reported() {
+        let cell = AtomicPtr::<core::ffi::c_void>::new(std::ptr::null_mut());
+        assert_eq!(
+            pin_once(&cell, || Err("nope".into()), |_| unreachable!()),
+            Err("nope".into())
+        );
+        assert!(cell.load(Ordering::SeqCst).is_null());
+        let one = std::ptr::dangling_mut::<core::ffi::c_void>();
+        pin_once(&cell, || Ok(one), |_| unreachable!()).unwrap();
+        let called = std::cell::Cell::new(false);
+        pin_once(
+            &cell,
+            || {
+                called.set(true);
+                Ok(one)
+            },
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert!(!called.get(), "an already pinned cell must not load again");
+    }
 }
 
 fn is_supported() -> Result<bool, String> {
