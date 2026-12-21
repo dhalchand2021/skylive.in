@@ -296,6 +296,8 @@ The on-device Canary model uses this setting for English (`en`), French (`fr`), 
 | Microphone | push to talk, open only while the talk shortcut (⌃Space by default) is held |
 | Input Monitoring | only if macOS refuses the listen-only input tap without it |
 
+If Settings or onboarding shows **Frame received**, a recent frame reached Freefall but macOS has not confirmed Screen Recording access. The button opens System Settings so you can check the grant.
+
 If screen capture cannot start, the overlay says why. Check Screen Recording for Freefall under System Settings > Privacy & Security; after granting it, quit and reopen Freefall, since macOS applies the permission only to a new launch. In Private mode, select an app and keep its window visible on the current desktop, then reconnect. Private mode never falls back to sharing your whole display.
 
 **Four modes.** Pick one in the popover.

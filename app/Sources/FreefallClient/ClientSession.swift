@@ -400,7 +400,7 @@ public final class ClientSession {
     func newCapturer() -> ScreenCapturer {
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
             DispatchQueue.main.async {
-                self?.noteScreenFrame()
+                self?.noteScreenFrame(f)
                 self?.sendFrame(f)
             }
         }
@@ -409,6 +409,7 @@ public final class ClientSession {
     }
 
     func startCapture() {
+        permissionFrames.reset(at: clock.now())
         let c = newCapturer()
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
@@ -502,6 +503,7 @@ public final class ClientSession {
     }
 
     public func resumeInput() {
+        if stopped { permissionFrames.reset(at: clock.now()) }
         stopped = false
         tap?.resetKillSwitch()
     }
@@ -816,12 +818,29 @@ public final class ClientSession {
     /// `CGPreflightScreenCaptureAccess()` says it does not.
     public private(set) var lastScreenFrameAt: Date?
 
+    private var permissionFrames = PermissionFrameEvidence()
+
+    private func noteScreenFrame(_ frame: CapturedFrame) {
+        let received = Date()
+        noteScreenFrame(at: received)
+        permissionFrames.record(seq: frame.seq, captured: frame.captured ?? frame.ts, received: received)
+    }
+
+    /// Only for the permission UI. Task readiness keeps its existing checks.
+    public var screenFrameForPermissionUI: Date? {
+        permissionFrames.recent(now: clock.now(), date: Date(), connected: connection.isOpen && brainVerified,
+                                capturing: config.captureEnabled && capturing && capturer?.stopped == false,
+                                stopped: stopped, held: framesHeld != nil, bound: !config.isPrivate || capturer?.bound != nil,
+                                frame: history.latest, seq: lastFrameSeq, display: latest?.display.id)
+    }
+
     /// Called on the main queue for every captured screen frame.
     public func noteScreenFrame(at date: Date = Date()) {
         lastScreenFrameAt = date
     }
 
     func heldFrames(_ why: SecureFieldMask.Hold?, since: Double) {
+        if why != nil { permissionFrames.reset(at: clock.now()) }
         framesHeld = why.map { ($0, since) }
         if let why {
             events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
@@ -1402,4 +1421,30 @@ public final class ClientSession {
     }
 
     nonisolated(unsafe) static weak var current: ClientSession?
+}
+
+/// Keeps a recent capture separate from the system's permission result.
+/// A retry, a hold or a resumed session must supply its own frame.
+struct PermissionFrameEvidence {
+    private var started = Double.infinity
+    private var sample: (seq: UInt32, captured: Double, received: Date)?
+
+    mutating func reset(at time: Double) {
+        started = time
+        sample = nil
+    }
+
+    mutating func record(seq: UInt32, captured: Double, received: Date) {
+        sample = (seq, captured, received)
+    }
+
+    func recent(now: Double, date: Date, connected: Bool, capturing: Bool, stopped: Bool, held: Bool,
+                bound: Bool, frame: FrameHistory.Entry?, seq: UInt32, display: UInt32?) -> Date? {
+        guard connected, capturing, !stopped, !held, bound, display != nil,
+              let sample, let frame, frame.seq == seq, sample.seq == seq,
+              sample.captured > started, sample.captured <= frame.ts, frame.ts <= now,
+              now - sample.captured <= InputReadiness.framesSeenWindow,
+              InputReadiness.framesSeen(lastFrame: sample.received, now: date) else { return nil }
+        return sample.received
+    }
 }
