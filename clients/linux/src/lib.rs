@@ -171,6 +171,10 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--version"] {
+        println!("freefall-linux {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
     let (args, max_width) = match take_max_width(args) {
         Ok(split) => split,
         Err(e) => {
