@@ -83,16 +83,46 @@ watch([mode, scope, appName], () => {
   void props.api.setContext(mode.value, scope.value === 'app' && appName.value ? appName.value : null)
 })
 
+async function loadSettings() {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      applyView(await props.api.settingsGet())
+      return
+    } catch {
+      await new Promise((r) => setTimeout(r, 150 * (attempt + 1)))
+    }
+  }
+}
+
+watch(page, (p) => {
+  if ((p === 'settings' || p === 'share') && !view.value) void loadSettings()
+})
+
 onMounted(async () => {
-  unlisten.push(await props.api.onTask(upsert), await props.api.onBrain((s) => (brain.value = s)))
+  try {
+    unlisten.push(await props.api.onTask(upsert), await props.api.onBrain((s) => (brain.value = s)))
+  } catch {
+    // Event listeners may race startup; continue loading initial state.
+  }
   // The webview's language is the OS display language (also on Windows).
-  const boot = await props.api.boot(navigator.language)
-  setLang(boot.lang ?? langFromLocale(navigator.language))
-  modes.value = boot.modes
-  brain.value = boot.brain
-  tasks.value = await props.api.listTasks()
-  applyView(await props.api.settingsGet())
-  onboarding.value = !view.value!.settings.onboarded
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      const boot = await props.api.boot(navigator.language)
+      setLang(boot.lang ?? langFromLocale(navigator.language))
+      modes.value = boot.modes
+      brain.value = boot.brain
+      break
+    } catch {
+      await new Promise((r) => setTimeout(r, 150 * (attempt + 1)))
+    }
+  }
+  try {
+    tasks.value = await props.api.listTasks()
+  } catch {
+    tasks.value = []
+  }
+  await loadSettings()
+  if (view.value) onboarding.value = !view.value.settings.onboarded
 })
 onBeforeUnmount(() => unlisten.forEach((f) => f()))
 </script>
