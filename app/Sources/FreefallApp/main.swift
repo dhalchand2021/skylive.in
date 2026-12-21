@@ -335,11 +335,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
         if state.status == .connected {
+            let text = state.menuBarText
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
-            b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(state.companion.talk.display) to talk."
-            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
+            b.title = " " + text.title
+            b.toolTip = "\(text.detail). Hold \(state.companion.talk.display) to talk."
+            b.setAccessibilityLabel("Freefall\(word). \(text.detail)")
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
