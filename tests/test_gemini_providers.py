@@ -159,6 +159,14 @@ def test_grid_denormalize_points_and_bounds():
             denormalize_coord(bad, 1280)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         denormalize_coord(500, 0)
+    # An int too large for a float is refused, not an OverflowError.
+    for huge in (10**400, -(10**400)):
+        with pytest.raises(ValueError):
+            denormalize_coord(huge, 1280)
+        with pytest.raises(ValueError):
+            denormalize_magnitude(huge, 800)
+        with pytest.raises(ValueError):
+            scroll_pixels(huge, 800)
 
 
 # ---------------------------------------------------------------------------
@@ -273,6 +281,10 @@ def test_action_to_lines_supported_actions(action, args, expected):
         ("scroll", {"x": 500, "y": 500, "direction": "down", "magnitude_in_pixels": "300"}),
         ("scroll", {"x": 500, "y": 500, "direction": "down", "magnitude_in_pixels": None}),
         ("scroll", {"x": 500, "y": 500, "direction": "down", "magnitude": float("nan")}),
+        ("scroll", {"x": 500, "y": 500, "direction": "down", "magnitude_in_pixels": 10**400}),
+        ("scroll", {"x": 500, "y": 500, "direction": "up", "magnitude_in_pixels": -(10**400)}),
+        ("scroll_document", {"direction": "down", "magnitude": 10**400}),
+        ("click", {"x": 10**400, "y": 5}),
         ("type", {"text": ""}),
     ],
 )

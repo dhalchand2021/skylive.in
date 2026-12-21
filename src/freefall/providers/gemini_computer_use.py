@@ -90,12 +90,31 @@ def format_say(text: str) -> str:
     return f"say {quote_arg(cleaned or 'action noted')}"
 
 
+def _number(value: object, what: str) -> int | float:
+    """`value` as a finite int or float, or ValueError naming `what`.
+
+    An int too large for a float (a model writing 10**400) makes
+    `math.isfinite` and `float()` raise OverflowError, which is not a
+    ValueError, so the size is checked before either is used. The message keeps
+    the value short: it ends up in a `say` line.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"invalid {what}: {value!r}"[:200])
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"invalid {what}: {value!r}"[:200])
+        return value
+    if value.bit_length() > 64:
+        text = str(value)
+        raise ValueError(f"invalid {what}: {text[:12] + '...' if len(text) > 15 else text}")
+    return value
+
+
 def denormalize_coord(value: int | float, size: int) -> int:
     """Map a normalized 0-999 coordinate to `[0, size - 1]` screenshot pixels."""
     if size <= 0:
         raise ValueError(f"screenshot dimension must be positive, got {size}")
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ValueError(f"invalid coordinate: {value!r}")
+    value = _number(value, "coordinate")
     clamped = max(0.0, min(float(GRID_SIZE - 1), float(value)))
     px = int((clamped / float(GRID_SIZE)) * size)
     return max(0, min(size - 1, px))
@@ -110,8 +129,7 @@ def denormalize_magnitude(magnitude: int | float, axis_size: int) -> int:
     """Map a 0-999 scroll magnitude into positive screenshot pixels."""
     if axis_size <= 0:
         raise ValueError(f"axis dimension must be positive, got {axis_size}")
-    if isinstance(magnitude, bool) or not isinstance(magnitude, (int, float)) or not math.isfinite(magnitude):
-        raise ValueError(f"invalid scroll magnitude: {magnitude!r}")
+    magnitude = _number(magnitude, "scroll magnitude")
     clamped = max(0.0, min(float(GRID_SIZE), abs(float(magnitude))))
     return max(1, int(round((clamped / float(GRID_SIZE)) * axis_size)))
 
@@ -124,10 +142,8 @@ def scroll_pixels(magnitude: int | float, axis_size: int) -> int:
     a scroll, and one pixel is the smallest that does anything."""
     if axis_size <= 0:
         raise ValueError(f"axis dimension must be positive, got {axis_size}")
-    if isinstance(magnitude, bool) or not isinstance(magnitude, (int, float)) or not math.isfinite(magnitude):
-        raise ValueError(f"invalid scroll magnitude: {magnitude!r}")
-    px = int(round(min(float(MAX_SCROLL_PIXELS), abs(float(magnitude)))))
-    return max(1, min(axis_size, px))
+    magnitude = _number(magnitude, "scroll magnitude")
+    return max(1, min(axis_size, MAX_SCROLL_PIXELS, int(round(abs(magnitude)))))
 
 
 def normalize_gemini_key(raw: str) -> str | None:
