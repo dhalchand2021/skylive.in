@@ -906,6 +906,7 @@ public final class ClientSession {
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
+                updateCaptureRate()
                 if l.label == "Paused" || l.label == "Listening" {
                     takeoverPending = false
                     halt(nack: nil)
@@ -952,6 +953,7 @@ public final class ClientSession {
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
+                updateCaptureRate()
                 if !l.on { voice.flush() }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
@@ -1361,10 +1363,15 @@ public final class ClientSession {
         halt(nack: .escape)
     }
 
+    /// The faster capture rate is for planner tasks: Live paces its own
+    /// frames, bills per image on some backends, and did not settle sooner with it.
+    func updateCaptureRate() { capturer?.setActive(planning && live == nil) }
+
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
+        updateCaptureRate()
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()

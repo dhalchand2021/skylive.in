@@ -35,6 +35,9 @@ public struct CapturedFrame: Sendable {
 
 public struct CaptureOptions: Sendable {
     public var maxFPS: Double = 4
+    /// Frames per second while a task runs (`ScreenCapturer.setActive`), so a
+    /// settle sees the app react sooner; idle capture stays at `maxFPS`.
+    public var activeFPS: Double = 15
     public var maxEdge: Int = 1280
     public var jpegQuality: Double = 0.7
     /// Send at least one frame this often even when nothing changed (s).
@@ -170,7 +173,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
         }
-        let s = SCStream(filter: filter, configuration: configuration(for: display), delegate: self)
+        let cfg = configuration(for: display)
+        let interval = cfg.minimumFrameInterval
+        let s = SCStream(filter: filter, configuration: cfg, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         if stopped { throw Self.stoppedError }
         try await s.startCapture()
@@ -179,6 +184,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         queue.async { [self] in
             snapshotFilter = filter
             lastCallback = clock.now()
+            appliedInterval = interval
+            applyRate()  // a task may have started while the stream was starting
             if !stopped { startWatchdog() }
         }
         if stopped { stop() }  // stop() raced the asynchronous start
@@ -195,6 +202,39 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return _stopped
     }
 
+    /// A task is running (`setActive`); `configuration` reads it on any thread.
+    private var _active = false
+    var active: Bool {
+        stopLock.lock(); defer { stopLock.unlock() }
+        return _active
+    }
+    var fps: Double { active ? max(options.maxFPS, options.activeFPS) : options.maxFPS }
+    /// The frame interval the running stream was last configured with (capture queue).
+    var appliedInterval = CMTime.invalid
+
+    /// Capture at `activeFPS` while a task runs and at `maxFPS` otherwise. Any thread.
+    public func setActive(_ on: Bool) {
+        stopLock.lock()
+        let changed = _active != on
+        _active = on
+        stopLock.unlock()
+        if changed { queue.async { [weak self] in self?.applyRate() } }
+    }
+
+    /// Reconfigure the running stream for `fps` when it differs from what it
+    /// runs at. A region switch or display move in flight applies it when done. Capture queue.
+    func applyRate() {
+        guard let s = stream, !regionPending, movingTo == nil, !stopped else { return }
+        let cfg = configuration(for: display)
+        guard cfg.minimumFrameInterval != appliedInterval else { return }
+        appliedInterval = cfg.minimumFrameInterval
+        s.updateConfiguration(cfg) { [weak self] error in
+            guard let self, let error else { return }
+            self.queue.async { self.appliedInterval = .invalid }
+            self.onLog?("capture rate not changed: \(error.localizedDescription)")
+        }
+    }
+
     var fullDisplay: DisplayGeometry
     var targetPID: pid_t?
     var lastRegionCheck: Double = 0
@@ -209,7 +249,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         if area != full {
             cfg.sourceRect = CGRect(x: area.x - full.x, y: area.y - full.y, width: area.widthPt, height: area.heightPt)
         }
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.maxFPS.rounded())))
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, fps.rounded())))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.showsCursor = true
         cfg.queueDepth = 3
@@ -334,6 +374,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.movingTo = nil
                 self.moveFailReported = nil
                 self.onLog?("capture region \(Self.describe(move.area)) on display \(move.full.id)")
+                self.appliedInterval = .invalid  // retarget built its configuration off this queue
+                self.applyRate()
             }
         }
         return true
@@ -364,7 +406,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // only frames captured after the switch (and of the new size) are
         // used, so no frame is masked or mapped with the other geometry.
         regionPending = true
-        s.updateConfiguration(configuration(for: next)) { [weak self] error in
+        let cfg = configuration(for: next)
+        let interval = cfg.minimumFrameInterval
+        s.updateConfiguration(cfg) { [weak self] error in
             guard let self else { return }
             let applied = mach_absolute_time()
             self.queue.async {
@@ -372,8 +416,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                     self.display = next
                     self.regionSince = applied
                     self.gate.reset()
+                    self.appliedInterval = interval
                 }
                 self.regionPending = false
+                self.applyRate()  // a task started or ended during the switch
             }
         }
     }
