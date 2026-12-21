@@ -37,7 +37,9 @@ import time
 import wave
 from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from pathlib import Path
+from typing import TextIO
 
 from .audio.sources import resample
 from .config import Config
@@ -153,6 +155,28 @@ def decision_cost(counter: dict) -> float:
 
 
 # ------------------------------------------------------------------ bench
+# The log's open and close run as executor futures, not asyncio.to_thread: a
+# cancelled to_thread drops the opened file, or a close still waiting for a
+# thread, and a task around it would be cancelled when asyncio.run ends.
+async def _open_log(path: Path) -> TextIO:
+    opening = asyncio.get_running_loop().run_in_executor(None, partial(path.open, "w", encoding="utf-8"))
+    try:
+        await asyncio.wait([opening])  # a cancel here leaves the open running
+    except asyncio.CancelledError:
+        opening.add_done_callback(_close_unclaimed_log)
+        raise
+    return opening.result()
+
+
+def _close_unclaimed_log(opening: asyncio.Future[TextIO]) -> None:
+    if opening.exception() is None:
+        opening.result().close()
+
+
+async def _close_log(fh: TextIO) -> None:
+    await asyncio.shield(asyncio.get_running_loop().run_in_executor(None, fh.close))
+
+
 class Bench:
     def __init__(self, cfg: Config, *, freefall: Path, fixture: Path, out_dir: Path, log=print):
         self.cfg = cfg
@@ -269,7 +293,8 @@ class Bench:
     async def client_up(self, log_path: Path, client: str = "headless"):
         before = set(self.hub.sessions)
         async with AsyncExitStack() as startup:
-            fh = startup.enter_context(log_path.open("w", encoding="utf-8"))
+            fh = await _open_log(log_path)
+            startup.push_async_callback(_close_log, fh)
             proc = await asyncio.create_subprocess_exec(
                 *self.client_args(client),
                 stdout=fh,
@@ -291,7 +316,8 @@ class Bench:
                         startup.pop_all()  # run_one now owns the client and log
                         return proc, s, fh
                     break
-        if "no capturable window" in log_path.read_text(encoding="utf-8", errors="replace"):
+        log_text = await asyncio.to_thread(log_path.read_text, encoding="utf-8", errors="replace")
+        if "no capturable window" in log_text:
             raise RuntimeError(
                 "FixtureApp is not on screen (another Space?): the client captures nothing, so the bench cannot run"
             )
