@@ -111,7 +111,15 @@ def text_block(index, *parts):
     return events
 
 
-START = [{"type": "message_start", "message": {"model": DEFAULT_MODEL, "usage": {"input_tokens": 321}}}]
+START = [
+    {
+        "type": "message_start",
+        "message": {
+            "model": DEFAULT_MODEL,
+            "usage": {"input_tokens": 321, "cache_read_input_tokens": 5870, "cache_creation_input_tokens": 0},
+        },
+    }
+]
 
 
 def end(stop_reason="tool_use", output_tokens=42, **delta):
@@ -468,6 +476,7 @@ def test_stream_maps_a_batch_and_passes_text_lines_through():
     body = json.loads(req.content)
     assert body["tools"][0]["type"] == TOOLSET_TYPE and body["fallbacks"] == "default"
     assert p.timing.input_tokens == 321 and p.timing.output_tokens == 42
+    assert p.timing.cache_read_tokens == 5870 and p.timing.cache_write_tokens == 0
     assert p.timing.first_token_at is not None and p.timing.done_at is not None
     assert not p.timing.truncated
 

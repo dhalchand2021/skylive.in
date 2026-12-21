@@ -45,6 +45,15 @@ def test_every_step_has_its_raw_run_and_every_run_is_shown(report):
             assert step.vs is None or step.vs in shown
 
 
+def test_every_injection_run_is_shown(report):
+    page = report.render()
+    for run in sorted((report.RUNS / "injection").glob("*.json")):
+        data = json.loads(run.read_text(encoding="utf-8"))
+        assert f"benchmarks/injection/{run.name}" in page
+        for r in data["results"]:
+            assert f"`{r['model']}`" in page
+
+
 def test_the_prose_carries_no_number_of_its_own(report):
     """Numbers come from the run files only: the hand-written text (titles,
     what changed, section intros) has no digits."""

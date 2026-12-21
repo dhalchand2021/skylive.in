@@ -548,6 +548,8 @@ class AnthropicComputerUseProvider:
             elif kind == "message_start":
                 usage = (ev.get("message") or {}).get("usage") or {}
                 self.timing.input_tokens = usage.get("input_tokens")
+                self.timing.cache_read_tokens = usage.get("cache_read_input_tokens")
+                self.timing.cache_write_tokens = usage.get("cache_creation_input_tokens")
             elif kind == "message_delta":
                 self.timing.output_tokens = (ev.get("usage") or {}).get("output_tokens")
                 delta = ev.get("delta") or {}
