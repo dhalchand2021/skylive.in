@@ -172,7 +172,7 @@ function Test-PythonCandidate([string]$ExePath, [bool]$RequireEnsurePip, [bool]$
     if ($ExePath -match "\\Microsoft\\WindowsApps\\") {
         return $null
     }
-    $code = "import sys, importlib.util; v = sys.version_info; bits = 64 if sys.maxsize > 2**32 else 32; hv = 1 if importlib.util.find_spec('venv') else 0; hp = 1 if importlib.util.find_spec('ensurepip') else 0; print(f'{v[0]}.{v[1]}|{bits}|{hv}|{hp}|{sys.base_executable or sys.executable}')"
+    $code = "import sys, importlib.util; v = sys.version_info; bits = 64 if sys.maxsize > 2**32 else 32; hv = 1 if importlib.util.find_spec('venv') else 0; hp = 1 if importlib.util.find_spec('ensurepip') else 0; base = getattr(sys, '_base_executable', None) or sys.executable; print(f'{v[0]}.{v[1]}|{bits}|{hv}|{hp}|{base}')"
     $probe = Invoke-NativeCapture $ExePath @("-c", $code)
     if ($probe.Code -ne 0 -or -not $probe.Output) {
         if ($VerboseSkip) { Write-Warn "Skipping unreadable Python candidate: $ExePath" }

@@ -739,6 +739,18 @@ def test_qwen_asr_venv_readiness_status_and_setup_script(files, monkeypatch, tmp
     assert '"=https"' in raw
     assert "http://" not in raw
     assert local_speech.QWEN_ASR_READY_MARKER in raw
+    # Execute the actual inline Python probe from Test-PythonCandidate to catch AttributeError/syntax regressions.
+    import re
+    import subprocess
+    import sys
+
+    m = re.search(r'\$code\s*=\s*"([^"]+)"', raw)
+    assert m is not None
+    probe_out = subprocess.check_output([sys.executable, "-c", m.group(1)], text=True).strip()
+    parts = probe_out.split("|")
+    assert (
+        len(parts) == 5 and parts[1] in {"32", "64"} and parts[2] in {"0", "1"} and parts[3] in {"0", "1"} and parts[4]
+    )
 
     # On unsupported brain Python (e.g. 3.14), default `status` stays exact "unavailable\n",
     # while `--all-runtimes` still exposes Qwen3-ASR models and runtime, and Qwen3-ASR install stays allowed.
