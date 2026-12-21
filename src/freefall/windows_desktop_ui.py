@@ -647,7 +647,7 @@ class DesktopLayout:
 
 
 class DesktopController(DesktopLayout):
-    def __init__(self, root: tk.Tk) -> None:
+    def __init__(self, root: tk.Tk, *, hotkeys: tuple[str, str] | None = None) -> None:
         from . import windows_app as app
         from .windows_shell import DEFAULT_HOTKEY, DEFAULT_TALK_HOTKEY, NativeShell, parse_hotkey
 
@@ -711,8 +711,11 @@ class DesktopController(DesktopLayout):
             self._system_voice_names = ()
         self.display = tk.StringVar(root, str(saved.get("display", 1)))
         self.target = tk.StringVar(root, str(saved.get("target") or ""))
-        self.show_hotkey = tk.StringVar(root, saved.get("show_hotkey", DEFAULT_HOTKEY))
-        self.ptt_hotkey = tk.StringVar(root, saved.get("ptt_hotkey", DEFAULT_TALK_HOTKEY))
+        show_hotkey, ptt_hotkey = hotkeys or (
+            saved.get("show_hotkey", DEFAULT_HOTKEY), saved.get("ptt_hotkey", DEFAULT_TALK_HOTKEY)
+        )
+        self.show_hotkey = tk.StringVar(root, show_hotkey)
+        self.ptt_hotkey = tk.StringVar(root, ptt_hotkey)
         if parse_hotkey(self.show_hotkey.get()) == parse_hotkey(self.ptt_hotkey.get()):
             self.ptt_hotkey.set(DEFAULT_TALK_HOTKEY)
             if parse_hotkey(self.show_hotkey.get()) == parse_hotkey(DEFAULT_TALK_HOTKEY):

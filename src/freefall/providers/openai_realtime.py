@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import certifi
 from websockets.asyncio.client import connect
 
+from ..config import ws_proxy
 from .base import ProviderError, StreamTiming
 from .openai_responses import image_part
 
@@ -31,9 +32,7 @@ class OpenAIRealtime:
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
 
-    async def stream(
-        self, messages, *, images=(), tools=(), max_tokens=800, audio=None
-    ):
+    async def stream(self, messages, *, images=(), tools=(), max_tokens=800, audio=None):
         """Supply a finite async iterable of PCM chunks via audio to stream an utterance."""
         self.timing = StreamTiming()
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
@@ -59,6 +58,7 @@ class OpenAIRealtime:
             url,
             ssl=ssl_context,
             additional_headers={"Authorization": f"Bearer {key}"},
+            proxy=ws_proxy(url),
         ) as ws:
             self.timing.mark_headers()
 
@@ -78,9 +78,7 @@ class OpenAIRealtime:
             }
             if tools:
                 session["tools"] = [{"type": "function", **asdict(t)} for t in tools]
-            instructions = [
-                m.content for m in messages if m.role in ("system", "developer")
-            ]
+            instructions = [m.content for m in messages if m.role in ("system", "developer")]
             if instructions:
                 session["instructions"] = "\n".join(instructions)
             await send("session.update", session=session)
@@ -118,7 +116,8 @@ class OpenAIRealtime:
                 await send("input_audio_buffer.commit")
             await send("response.create")
             while True:
-                raw = await asyncio.wait_for(ws.recv(), timeout=60)
+                async with asyncio.timeout(60):
+                    raw = await ws.recv()
                 try:
                     event = json.loads(raw)
                 except (TypeError, ValueError) as exc:

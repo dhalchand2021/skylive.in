@@ -1,5 +1,6 @@
 """~/.freefall holds the brain's control socket, so it must stay private (0700)."""
 
+import ntpath
 import sys
 from pathlib import Path
 
@@ -37,6 +38,7 @@ def test_task_store_creates_a_private_data_dir(home):
 
 
 def test_cli_then_brain_works_on_a_fresh_home(home):
+    assert ntpath.expanduser("~") == str(home)
     data_dir = Path(Config().data_dir)
     TaskStore(data_dir / "tasks.sqlite").close()
     suffix = "json" if sys.platform == "win32" else "sock"

@@ -5,6 +5,7 @@ WH_KEYBOARD_LL / WH_MOUSE_LL hooks. Neither modifies or blocks events. Our own
 injected events carry OUR_TAG and are ignored. On macOS the tap needs Input
 Monitoring permission; without it the tap cannot be created and we warn instead.
 """
+
 from __future__ import annotations
 
 import sys
@@ -22,7 +23,8 @@ class UserInputMonitor:
     def __init__(
         self,
         killswitch: KillSwitch,
-        on_user_input: Callable[[str], None] | None = None,
+        # (kind, keycode, at): `at` is the event's time.monotonic.
+        on_user_input: Callable[[str, int | None, float], None] | None = None,
         on_kill: Callable[[], None] | None = None,
         on_mouse_move: Callable[[float, float], None] | None = None,
     ):
@@ -54,7 +56,8 @@ class UserInputMonitor:
         if kind == "mouse_move" and position is not None and self.on_mouse_move:
             self.on_mouse_move(float(position[0]), float(position[1]))
         elif self.on_user_input:
-            self.on_user_input(kind)
+            # Preserve the event timestamp for confirmation handling and takeover.
+            self.on_user_input(kind, keycode, now)
 
     def idle_for(self) -> float:
         if self.last_user_input is None:

@@ -221,7 +221,7 @@ def test_native_shell_lifecycle_and_message_routing_without_os_input(monkeypatch
             # join the thread that is currently dispatching the callback.
             shell.stop()
 
-    shell = shell_mod.NativeShell(on_event)
+    shell = shell_mod.NativeShell(on_event, talk_hotkey="Ctrl+Alt+Shift+F24")
     try:
         assert shell.start() is True
         assert shell.running is True
@@ -403,7 +403,7 @@ def test_native_shell_installs_immediately_unloads_and_restarts_without_input():
         if event == "show":
             shown.set()
 
-    shell = shell_mod.NativeShell(on_event)
+    shell = shell_mod.NativeShell(on_event, talk_hotkey="Ctrl+Alt+Shift+F24")
     try:
         assert shell.start() is True
         assert shell.running is True
@@ -464,7 +464,7 @@ def test_hotkey_registration_failure_reports_status_and_cleans_up(monkeypatch):
         pytest.skip("could not reserve Ctrl+Alt+Shift+F12 for the failure test")
 
     events: list[str] = []
-    shell = shell_mod.NativeShell(events.append, hotkey=custom)
+    shell = shell_mod.NativeShell(events.append, hotkey=custom, talk_hotkey="Ctrl+Alt+Shift+F24")
     try:
         assert shell.start() is False
         assert shell.running is False
@@ -498,7 +498,7 @@ def test_hotkey_registration_failure_reports_status_and_cleans_up(monkeypatch):
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only")
 def test_tray_add_failure_reports_status_cleans_up_and_allows_retry(monkeypatch):
     fake_api, fake_shell = _install_fake_tray(monkeypatch, fail_add=True)
-    shell = shell_mod.NativeShell(lambda _event: None)
+    shell = shell_mod.NativeShell(lambda _event: None, talk_hotkey="Ctrl+Alt+Shift+F24")
 
     assert shell.start() is False
     assert shell.running is False
@@ -625,7 +625,7 @@ def test_timer_registration_failure_unwinds_both_hotkeys(monkeypatch):
 
     failed_api = SimpleNamespace(user32=User32(), shell32=api.shell32, kernel32=api.kernel32)
     monkeypatch.setattr(shell_mod, "_load_win32_api", lambda: failed_api)
-    shell = shell_mod.NativeShell(lambda _event: None)
+    shell = shell_mod.NativeShell(lambda _event: None, talk_hotkey="Ctrl+Alt+Shift+F24")
     try:
         assert shell.start() is False
         assert "SetTimer" in shell.status
@@ -652,7 +652,7 @@ def test_stop_during_talk_emits_exactly_one_end_and_unregisters_talk(monkeypatch
         if event == "talk.start":
             started.set()
 
-    shell = shell_mod.NativeShell(callback)
+    shell = shell_mod.NativeShell(callback, talk_hotkey="Ctrl+Alt+Shift+F24")
     try:
         assert shell.start()
         assert shell.talk_hotkey_registered

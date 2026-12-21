@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -26,7 +27,7 @@ def model_profiles_path() -> Path:
     return settings_path().with_name("desktop-models.json")
 
 
-def test_model_connection(spec: str) -> str:
+def test_model_connection(spec: str, *, timeout_s: float = 15.0) -> str:
     """Send a minimal streaming request using the same key resolution as a worker."""
     import asyncio
     from .providers import get_provider
@@ -34,7 +35,9 @@ def test_model_connection(spec: str) -> str:
     from .windows_model_profiles import validate_profile
 
     _, spec = validate_profile("Connection test", spec)
-    timeout_s = 15.0
+    timeout_s = float(timeout_s)
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        raise ValueError("Connection timeout must be a positive finite number")
     env = credential_environment(spec, "local")
     cfg = load_config()
     key_names = {name for names in cfg.key_envs.values() for name in names}
@@ -50,8 +53,9 @@ def test_model_connection(spec: str) -> str:
         async def probe() -> None:
             stream = provider.stream([Message("user", "Reply with OK.")], max_tokens=8)
             try:
-                await asyncio.wait_for(anext(stream), timeout=timeout_s)
-            except asyncio.TimeoutError:
+                async with asyncio.timeout(timeout_s):
+                    await anext(stream)
+            except TimeoutError:
                 raise RuntimeError(f"Connection timed out after {timeout_s:g} seconds.") from None
             except StopAsyncIteration:
                 raise RuntimeError("Provider returned no response.") from None
@@ -287,6 +291,9 @@ def hotkey_bindings(value: str) -> tuple[str, str]:
 class FreefallDesktop(DesktopController):
     """Public desktop entry point; views and control live in the UI module."""
 
+    def __init__(self, root: tk.Tk, *, hotkeys: tuple[str, str] | None = None) -> None:
+        super().__init__(root, hotkeys=hotkeys)
+
 
 def main() -> int:
     import argparse
@@ -303,7 +310,8 @@ def main() -> int:
     root = tk.Tk()
     if args.self_test:
         root.withdraw()
-    app = FreefallDesktop(root)
+    test_hotkeys = ("Ctrl+Alt+Shift+F24", "Ctrl+Alt+Shift+F23") if args.self_test else None
+    app = FreefallDesktop(root, hotkeys=test_hotkeys)
     result_code = 0
     result = {}
     if args.self_test:

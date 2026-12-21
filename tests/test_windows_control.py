@@ -3,6 +3,7 @@
 The token server and the endpoint reader are plain asyncio TCP, so they are
 tested on every platform; the end-to-end serve test runs only on Windows.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -192,6 +193,8 @@ def test_windows_serve_and_bridge_end_to_end(monkeypatch, tmp_path):
 
     async def run():
         ready = asyncio.get_running_loop().create_future()
+        real_listen = server.listen
+
         real_listen = server.listen
 
         @asynccontextmanager

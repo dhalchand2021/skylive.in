@@ -6,7 +6,6 @@ import types
 
 import pytest
 
-from freefall.act import executor as executor_module
 from freefall.act import open_win
 from freefall.act.executor import Executor
 from freefall.act.open_win import OpenError, OpenTarget
@@ -390,183 +389,29 @@ def test_background_launcher_requests_no_foreground_activation(monkeypatch, tmp_
     assert calls == [((str(tmp_path),), {"show_cmd": 4})]
 
 
-def test_executor_live_open_on_windows_launches_and_marks_injected(monkeypatch):
-    monkeypatch.setattr(executor_module.sys, "platform", "win32")
-    target = OpenTarget("folder", r"C:\Users\Test\Downloads", "known_folder")
-    resolved = []
-    launched = []
-    monkeypatch.setattr(
-        open_win,
-        "resolve_open_target",
-        lambda text: resolved.append(text) or target,
-    )
-    monkeypatch.setattr(
-        open_win,
-        "launch_open_target",
-        lambda value: launched.append(value),
-    )
+def test_executor_live_open_is_delegated_to_platform_client(monkeypatch):
+    calls = []
+    monkeypatch.setattr(open_win, "resolve_open_target", lambda text: calls.append(("resolve", text)))
+    monkeypatch.setattr(open_win, "launch_open_target", lambda target: calls.append(("launch", target)))
 
     executor = Executor(DryRunBackend(), SessionClock(), KillSwitch(), live=True)
     result = asyncio.run(executor.execute(_open_command("Downloads"), None))
 
-    assert result.error is None
-    assert result.injected is True
-    assert result.planned is None
-    assert result.events == []
-    assert result.posted_t is not None
-    assert resolved == ["Downloads"]
-    assert launched == [target]
-
-
-def test_executor_dry_run_records_planned_open_without_launching(monkeypatch):
-    monkeypatch.setattr(executor_module.sys, "platform", "win32")
-    target = OpenTarget("app", r"C:\Windows\System32\notepad.exe", "whitelist")
-    resolved = []
-    launched = []
-    monkeypatch.setattr(
-        open_win,
-        "resolve_open_target",
-        lambda text: resolved.append(text) or target,
-    )
-    monkeypatch.setattr(
-        open_win,
-        "launch_open_target",
-        lambda value: launched.append(value),
-    )
-
-    executor = Executor(DryRunBackend(), SessionClock(), KillSwitch(), live=False)
-    result = asyncio.run(executor.execute(_open_command("记事本"), None))
-
-    assert result.error is None
+    assert result.error == "open needs the Freefall app client"
     assert result.injected is False
-    assert result.events == []
-    assert result.planned == {
-        "kind": "app",
-        "path": r"C:\Windows\System32\notepad.exe",
-        "source": "whitelist",
-    }
-    assert result.posted_t is not None
-    assert resolved == ["记事本"]
-    assert launched == []
-
-
-def test_executor_stop_prevents_open_in_live_and_dry_run(monkeypatch):
-    monkeypatch.setattr(executor_module.sys, "platform", "win32")
-    calls = []
-    monkeypatch.setattr(
-        open_win,
-        "resolve_open_target",
-        lambda text: calls.append(("resolve", text)),
-    )
-    monkeypatch.setattr(
-        open_win,
-        "launch_open_target",
-        lambda target: calls.append(("launch", target)),
-    )
-    killswitch = KillSwitch()
-    killswitch.trigger("test")
-
-    for live in (True, False):
-        executor = Executor(DryRunBackend(), SessionClock(), killswitch, live=live)
-        result = asyncio.run(executor.execute(_open_command("Downloads"), None))
-        assert result.error == "stopped by kill switch"
-        assert result.injected is False
-        assert result.planned is None
     assert calls == []
 
 
-def test_executor_open_exceptions_become_result_errors(monkeypatch):
-    monkeypatch.setattr(executor_module.sys, "platform", "win32")
-    launched = []
-    monkeypatch.setattr(
-        open_win,
-        "resolve_open_target",
-        lambda text: (_ for _ in ()).throw(RuntimeError("resolver exploded")),
-    )
-    monkeypatch.setattr(
-        open_win,
-        "launch_open_target",
-        lambda target: launched.append(target),
-    )
-
-    live = Executor(DryRunBackend(), SessionClock(), KillSwitch(), live=True)
-    live_result = asyncio.run(live.execute(_open_command("Downloads"), None))
-    assert live_result.error == "resolver exploded"
-    assert live_result.injected is False
-
-    dry = Executor(DryRunBackend(), SessionClock(), KillSwitch(), live=False)
-    dry_result = asyncio.run(dry.execute(_open_command("Downloads"), None))
-    assert dry_result.error == "resolver exploded"
-    assert dry_result.planned is None
-
-    target = OpenTarget("folder", r"C:\Users\Test\Downloads", "path")
-    monkeypatch.setattr(open_win, "resolve_open_target", lambda text: target)
-    monkeypatch.setattr(
-        open_win,
-        "launch_open_target",
-        lambda value: (_ for _ in ()).throw(OSError("shell failed")),
-    )
-    launch_result = asyncio.run(live.execute(_open_command("Downloads"), None))
-    assert launch_result.error == "shell failed"
-    assert launch_result.injected is False
-    assert launched == []
-
-
-def test_executor_live_open_on_non_windows_keeps_original_error(monkeypatch):
-    monkeypatch.setattr(executor_module.sys, "platform", "linux")
+def test_executor_dry_run_open_is_left_to_platform_client(monkeypatch):
     calls = []
-    monkeypatch.setattr(
-        open_win,
-        "resolve_open_target",
-        lambda text: calls.append(text),
-    )
-    monkeypatch.setattr(
-        open_win,
-        "launch_open_target",
-        lambda target: calls.append(target),
-    )
+    monkeypatch.setattr(open_win, "resolve_open_target", lambda text: calls.append(("resolve", text)))
+    monkeypatch.setattr(open_win, "launch_open_target", lambda target: calls.append(("launch", target)))
 
-    live = Executor(DryRunBackend(), SessionClock(), KillSwitch(), live=True)
-    live_result = asyncio.run(live.execute(_open_command("Downloads"), None))
-    assert live_result.error == "open needs the Freefall app client"
-
-    dry = Executor(DryRunBackend(), SessionClock(), KillSwitch(), live=False)
-    dry_result = asyncio.run(dry.execute(_open_command("Downloads"), None))
-    assert dry_result.error is None
-    assert dry_result.planned is None
-    assert dry_result.events == []
-    assert dry_result.posted_t is not None
-    assert calls == []
-
-
-def test_executor_dry_run_rejects_unsafe_open_without_launch(monkeypatch):
-    monkeypatch.setattr(executor_module.sys, "platform", "win32")
-    monkeypatch.setattr(
-        open_win,
-        "launch_open_target",
-        lambda target: pytest.fail("dry-run must never launch"),
-    )
     executor = Executor(DryRunBackend(), SessionClock(), KillSwitch(), live=False)
-    result = asyncio.run(executor.execute(_open_command("https://example.com"), None))
-    assert result.error is not None
-    assert "URL" in result.error
+    result = asyncio.run(executor.execute(_open_command("Downloads"), None))
+
+    assert result.error is None
+    assert result.injected is False
     assert result.planned is None
-    assert result.injected is False
-
-
-def test_executor_live_rejects_script_via_real_resolver_and_never_launches(monkeypatch):
-    monkeypatch.setattr(executor_module.sys, "platform", "win32")
-    monkeypatch.setattr(
-        open_win.os,
-        "startfile",
-        lambda *args, **kwargs: pytest.fail("invalid script must never launch"),
-        raising=False,
-    )
-    executor = Executor(DryRunBackend(), SessionClock(), KillSwitch(), live=True)
-    result = asyncio.run(
-        executor.execute(_open_command(r"C:\Users\Test\deploy.ps1"), None)
-    )
-    assert result.error is not None
-    assert "script" in result.error
-    assert result.injected is False
-    assert result.events == []
+    assert result.posted_t is not None
+    assert calls == []

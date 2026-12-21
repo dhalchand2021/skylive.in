@@ -7,7 +7,8 @@ from dataclasses import asdict
 
 import httpx
 
-from .base import Frame, Message, ProviderError, StreamTiming
+from ._http import _safe_error_text
+from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after
 
 
 def image_part(frame: Frame):
@@ -30,17 +31,13 @@ class OpenAIResponses:
     supports_images = True
     supports_audio_in = False
 
-    def __init__(
-        self, model="gpt-6-luna", *, api_key=None, base_url="https://api.openai.com/v1"
-    ):
+    def __init__(self, model="gpt-6-luna", *, api_key=None, base_url="https://api.openai.com/v1"):
         self.model = model
         self.name = f"openai:{model}"
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
 
-    async def stream(
-        self, messages: list[Message], *, images=(), tools=(), max_tokens=800
-    ):
+    async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
         self.timing = StreamTiming()
         body = {
             "model": self.model,
@@ -62,8 +59,17 @@ class OpenAIResponses:
                 json=body,
             ) as response:
                 self.timing.mark_headers()
+                host = httpx.URL(self.base_url).host
                 if not response.is_success:
-                    raise ProviderError(f"OpenAI Responses: HTTP {response.status_code}")
+                    # The body says why (invalid_api_key, model_not_found,
+                    # rate_limit_exceeded); keys are scrubbed from it.
+                    reason = _safe_error_text(await response.aread(), limit=200)
+                    raise ProviderError(
+                        f"HTTP {response.status_code} from {host}" + (f": {reason}" if reason else ""),
+                        status=response.status_code,
+                        retry_after=parse_retry_after(response.headers.get("retry-after")),
+                    )
+                saw_event = False
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -73,13 +79,10 @@ class OpenAIResponses:
                         return
                     try:
                         event = json.loads(data)
-                    except ValueError as exc:
-                        raise ProviderError("OpenAI Responses sent invalid SSE JSON") from exc
-                    if not isinstance(event, dict):
-                        raise ProviderError("OpenAI Responses sent a non-object SSE payload")
-                    kind = event.get("type")
-                    if not isinstance(kind, str) or not kind:
-                        raise ProviderError("OpenAI Responses sent an event without a type")
+                    except json.JSONDecodeError:
+                        raise ProviderError(f"{host} sent a reply that is not valid JSON") from None
+                    saw_event = True
+                    kind = event.get("type") if isinstance(event, dict) else None
                     if kind == "response.output_text.delta":
                         delta = event.get("delta")
                         if not isinstance(delta, str):
@@ -104,8 +107,23 @@ class OpenAIResponses:
                         "response.incomplete",
                         "response.refusal.done",
                     ):
-                        raise ProviderError(f"OpenAI Responses: {kind}")
+                        raise ProviderError(f"OpenAI Responses: {kind}" + _event_reason(event))
+                if not saw_event:
+                    kind = response.headers.get("content-type", "").split(";")[0] or "no content type"
+                    raise ProviderError(f"{host} sent no stream events (reply type {kind})")
                 raise ProviderError("Responses stream ended prematurely")
+
+
+def _event_reason(event: dict) -> str:
+    """ ": <code>: <message>" of an error event, scrubbed, or ""."""
+    err = event.get("error")
+    if not isinstance(err, dict):
+        response = event.get("response")
+        err = response.get("error") or response.get("incomplete_details") if isinstance(response, dict) else None
+    if not isinstance(err, dict):
+        return ""
+    text = _safe_error_text(json.dumps({"error": err}).encode(), limit=200)
+    return f": {text}" if text else ""
 
 
 def create(model, config):

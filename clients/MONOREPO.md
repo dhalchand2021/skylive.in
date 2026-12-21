@@ -12,7 +12,11 @@ src/freefall/          Python brain
 tests/                     brain tests
 app/                       macOS client (Swift app, headless client, FixtureApp)
 clients/
-  core/                    Rust: protocol, session, safety, privacy, fakes (Windows and Linux)
+  protocol/                Rust: the wire contract (events, envelope, payloads) for clients and the Rust brain
+  core/                    Rust: session, safety, privacy, fakes (Windows and Linux); re-exports protocol
+  brain/pycompat/          Rust brain: how Python's str and re read text (generated tables, pattern translator)
+  brain/gate/              Rust brain, phase 1: the safety gate's deny and key-combination rules
+  brain/lines/             Rust brain, phase 2a: the command line grammar, key names and draw lines
   windows/                 Rust: Windows backends and the freefall-windows binary
   linux/                   Rust: Linux backends and the freefall-linux binary
   scripts/fake_brain.py    the real brain with the scripted fake model, for client tests
@@ -33,15 +37,16 @@ The brain and the macOS client will later move to `brain/` and
 |---|---|---|
 | Brain | `make venv` | `make test-brain` |
 | macOS client | `make app` | `make test-macos` |
-| Windows client | `make build-clients` | `make test-windows` |
-| Linux client | `make build-clients` | `make test-linux` |
+| Windows client | `make build-clients` | `make test-windows`; `make check-windows` type-checks the real backends from any OS |
+| Linux client | `make build-clients`, `make appimage-linux` (Linux) | `make test-linux`, `make check-linux` (type-check for Linux from any OS), `make e2e-linux` (Linux: Xvfb, at-spi2-core, GTK) |
 | All Rust clients | | `make test-clients` (adds end-to-end runs against the real brain with the fake model) |
 | Protocol | | `make test-protocol` (the spec against the brain, the Swift client and the Rust clients) |
 | Everything | | `make test-all` |
 
 Every client test runs on any OS. The OS seams (capture, accessibility,
-input, process identity) have fakes that never capture the real screen or
-touch the real pointer or keyboard.
+input, process identity) have fakes that never
+capture the real screen or touch the real pointer or keyboard. The Linux
+backends themselves are described in `clients/README.md`.
 
 Try a client against a local brain with the fakes:
 
@@ -50,19 +55,10 @@ make brain        # terminal 1: ws://127.0.0.1:8765/v1/session
 cargo run --manifest-path clients/Cargo.toml -p freefall-windows -- --fake --text "show me a dry run"
 ```
 
-The Windows client uses the real process id and creation time for
-`--private APP`, and enumerates the primary display as `1`. Pass `--display N`
-to select another monitor for either full-screen or Private capture. Background
-mode acts on numbered UI Automation elements. The Rust headless CLI accepts
-`--mode drive --yes-drive` with native user-input hooks; Private Drive requires
-the bound process to own the foreground window. Guide reports mapped ink as
-JSON and never posts input. See `README.md` for the CLI and native test flags.
-The Python Windows app remains the desktop entry for overlay, voice and Live.
-
 ## Why Rust for Windows and Linux
 
-- It is strong on both OSes for capture (GDI monitor capture and per-window
-  rendering on Windows; X11 Composite or the ScreenCast portal on Linux),
+- It is strong on both OSes for capture (Windows.Graphics.Capture for a
+  monitor or one window; X11 Composite or the ScreenCast portal on Linux),
   for reading the target app's accessibility tree only (UI Automation,
   AT-SPI), and for acting without taking the user's pointer.
 - Every dependency stays pinned exactly: `=x.y.z` in Cargo.toml, checksums in
@@ -74,7 +70,8 @@ The brain stays Python and ships inside each installer.
 
 ## Rules every client keeps
 
-- Dry-run is the default mode: plan every event, post nothing.
+- Dry-run is the default mode: plan every event, post nothing. Guide mode
+  explains, points and draws; the client refuses every acting command itself.
 - Full-screen capture is the default. Private mode binds the session to one
   app instance (pid plus process start time) and fails closed: no window
   means no frame, and a frame from anything else, or after the process exits
@@ -83,30 +80,32 @@ The brain stays Python and ships inside each installer.
   everything under them are never read or listed. Another app's name never
   goes to the brain.
 - Esc twice stops everything. A client without UI denies every confirmation.
+- Guide mode never acts: the client refuses every input-posting line itself.
+- `session.create` names the client's `platform` (macos, windows, linux), so
+  the brain plans ctrl shortcuts on Windows and Linux.
 - The brain listens on loopback only.
 
 ## Help wanted: first tasks
 
+Windows: all six steps below are built (`clients/windows/README.md`). The
+Windows API code type-checks from any OS and runs on the `windows-latest`
+CI runner; reports from real Windows machines are welcome.
+
 Windows, in order:
 
-1. Done: process identity (OpenProcess plus GetProcessTimes) and the
-   top-level window list (visible, not cloaked; Store apps attributed to
-   their own process), `proc.rs` and `wnd.rs`.
-2. Done: GDI BitBlt captures the selected monitor. Private mode renders only
-   the target process's windows with PrintWindow, composites them over black
-   and encodes JPEG.
-3. Done: accessibility with UI Automation on the target's windows, one cache
-   request, then `uia::to_ax` (`uia_win.rs`).
-4. Done: act without the pointer: Invoke, Toggle, SelectionItem,
-   ExpandCollapse, Value, SetFocus (`uia_win.rs`).
-5. Done: tagged SendInput, explicit `--yes-drive`, and low-level keyboard/mouse
-   hooks on a dedicated message thread. Esc twice stops delivery, and user
-   takeover cancels pending commands and releases held input, including during
-   waits. Agent events and Esc auto-repeat never trigger a false emergency.
-6. Done: opt-in real Win32 fixture tests for Private GDI/JPEG, UIA and native
-   input interruption (`FREEFALL_NATIVE_TESTS=1`). An MSI with the brain remains.
+1. Process identity (OpenProcess plus GetProcessTimes) and the top-level
+   window list (visible, not cloaked).
+2. Capture with Windows.Graphics.Capture: a monitor for full screen, one item
+   per target window for Private mode, D3D11 readback, JPEG.
+3. Accessibility with UI Automation on the target's windows, one cache
+   request, then `uia::to_ax`.
+4. Act without the pointer: InvokePattern, ValuePattern, SetFocus.
+5. Drive mode only: `keys::records` to SendInput, refused while the user holds
+   a modifier; low-level hooks for Esc twice and user takeover.
+6. A Win32 fixture app with an end-to-end test, then an MSI with the brain.
 
-Linux, in order:
+Linux, in order (all six are built; the end-to-end job is their first run on
+real Linux, see `clients/README.md`):
 
 1. X11: the window list (`_NET_WM_PID` plus the /proc start time), full-screen
    capture from the root window, Private mode from the target's windows only.

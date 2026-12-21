@@ -19,11 +19,12 @@ Function calling on the realtime Omni models was not confirmed in the docs we
 read. If the model never calls tools, use Gemini Live or OpenAI Realtime.
 See the Live mode section of the README.
 """
+
 from __future__ import annotations
 
 import base64
 
-from ..types import Frame, ToolSpec
+from ..types import Frame
 from .openai import OpenAIRealtimeBackend
 
 DEFAULT_BASE_URL = "https://dashscope-intl.aliyuncs.com/api-ws/v1"
@@ -34,6 +35,7 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
     audio_rate = 16_000
     prefers_crops = False
     vendor = "qwen"
+    function_call_event = "response.function_call_arguments.done"
 
     def session_update(self, system: str, tools) -> dict:
         session = {

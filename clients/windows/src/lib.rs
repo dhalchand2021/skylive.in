@@ -3,60 +3,203 @@
 //! The session, protocol, safety and privacy rules come from
 //! `freefall-client-core`. This crate adds the Windows backends:
 //!
-//! - process identity ([`proc`]): pid plus creation time (GetProcessTimes),
-//!   so a reused pid never passes as the bound target. Built.
-//! - windows ([`wnd`]): visible, uncloaked top-level windows with their
-//!   owning app instance; Store apps are attributed to their own process, not
-//!   ApplicationFrameHost. Physical pixels, per-monitor DPI aware. Built.
-//! - accessibility ([`uia`], `uia_win`): UI Automation, scoped to the
-//!   target's windows; password fields are never read. Background-mode
-//!   actions through UIA patterns (Invoke, Toggle, SelectionItem,
-//!   ExpandCollapse, Value, Focus), without the pointer. Built.
-//! - capture ([`capture`]): full-screen pixels from the selected monitor via
-//!   Win32 GDI; Private mode uses PrintWindow for bound-process windows and
-//!   composites their allowed rectangles on black. A failed or stale target
-//!   render produces no private frame.
-//! - input ([`input`]): tagged SendInput records in Drive mode, with a fresh
-//!   pid plus creation-time check for a private target before each batch.
-//!   Background mode remains UI Automation only.
+//! - capture: Windows.Graphics.Capture. Full screen (the default): one
+//!   monitor item. Private mode (opt-in): one item per top-level window of
+//!   the bound process (pid plus creation time), composited on black; no
+//!   window, no frame ([`frame`], [`winlist`], `win::capture`).
+//! - accessibility: UI Automation, one cache request on the target's own
+//!   windows; password fields are never read ([`uia`], `win::ax`).
+//! - input: UIA patterns (Invoke, Toggle, Select, Value, SetFocus) for
+//!   element lines and posted window messages for raw lines in background
+//!   mode, never moving the pointer ([`background`]); SendInput tagged with
+//!   EVENT_TAG only in drive mode, refused while a modifier is held ([`keys`]).
+//! - user monitor: low-level keyboard and mouse hooks; Esc twice stops
+//!   everything, user input takes over ([`hooks`], `win::monitor`).
 //!
-//! `freefall-windows --fake` remains available for a no-capture protocol run.
-//! `freefall-windows windows` and `freefall-windows elements <app>` inspect
-//! the native process and accessibility backends.
+//! Everything that decides something is OS-neutral and tested on any OS.
+//! The `win` module only calls the Windows APIs and is compiled on Windows
+//! (checked from a Mac with `make check-windows`).
 
-pub mod diag;
+pub mod background;
+pub mod brain;
+pub mod frame;
+pub mod hooks;
 pub mod keys;
-pub mod proc;
-#[cfg(windows)]
-pub mod capture;
-#[cfg(windows)]
-pub mod input;
-#[cfg(windows)]
-pub mod monitor;
 pub mod uia;
+pub mod winlist;
+
 #[cfg(windows)]
-pub mod uia_win;
-pub mod wnd;
+pub mod win;
 
-use freefall_client_core::backend::Backends;
+use freefall_client_core::consent::Gate;
+use freefall_client_core::fakes;
+use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
-pub const CLIENT_NAME: &str = "freefall-windows/0.1";
+pub const CLIENT_NAME: &str = concat!(
+    "freefall-windows/",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
 
-/// Connect the real Windows capture, accessibility, input and process
-/// backends to the shared session protocol.
-pub fn real_backends() -> Result<Backends, String> {
-    #[cfg(windows)]
-    {
-        wnd::dpi_aware();
-        Ok(Backends {
-            capture: Box::new(capture::WindowsCapture::new()?),
-            ax: Box::new(uia_win::UiaAccessibility::new()?),
-            input: Box::new(input::WindowsInput::monitored()?),
-            probe: Box::new(proc::WinProbe),
-        })
+/// Shown before the first frame: what is shared, with whom, and how to stop.
+pub fn disclosure(a: &Args) -> String {
+    let what = match &a.private {
+        Some(name) => format!("only the windows of {name} (Private mode)"),
+        None => "your full screen (display 1)".into(),
+    };
+    format!(
+        "Freefall is sharing {what} with the brain at {} until this run ends. \
+         Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
+         Esc twice may not reach Freefall while a window running as administrator has focus; \
+         click another window first, or close this terminal to stop.",
+        a.brain
+    )
+}
+
+/// The binary: `--fake` runs the fake backends on any OS; otherwise the real
+/// Windows backends (Windows only).
+pub fn main() -> i32 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let a = match runner::parse_args(&args) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let print = |line: String| println!("{line}");
+    let result = if a.fake {
+        // --fake never starts a brain: it is the Start menu entry's check
+        // for one that already answers.
+        let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
+        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print).map_err(explain)
+    } else {
+        run_real(&a, print)
+    };
+    runner::exit_code(result)
+}
+
+/// A real run, with the bundled brain started first when none listens
+/// (public #1213), before anything is shared.
+fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
+    let mut started = ensured.started;
+    if let Some(b) = &started {
+        for note in b.notes() {
+            eprintln!("brain: {note}");
+        }
     }
-    #[cfg(not(windows))]
-    {
-        Err("the real Windows backends run on Windows; use --fake for a protocol-only run".into())
+    // The brain may listen on the next free port (another program held the asked one).
+    let a = &Args {
+        brain: ensured.url,
+        ..a.clone()
+    };
+    let owner_token = ensured.owner_token;
+    // A run without --text only checks the connection: no capture backend,
+    // no input hooks; the fake ones stand in and no frame is sent. It still
+    // proves the token of the brain this run started.
+    let result = if a.text.is_none() {
+        let backends = fakes::backends(None).0;
+        let hooks = RunHooks {
+            owner_token,
+            ..RunHooks::fake()
+        };
+        runner::run_with_output(CLIENT_NAME, a, backends, hooks, print)
+    } else {
+        real(a, owner_token, print)
+    };
+    match &mut started {
+        // The brain this run started: if it died, its own output says why.
+        Some(b) => result.map_err(|e| match b.exited() {
+            Some(why) => format!("{e}\n{why}"),
+            None => e,
+        }),
+        None => result.map_err(explain),
+    }
+}
+
+/// "cannot reach the brain" alone does not say what to do: add how to start
+/// one. Only for a brain this run did not start.
+pub fn explain(error: String) -> String {
+    if error.starts_with("cannot reach the brain:") {
+        format!("{error}\n{}", brain::START_HINT)
+    } else {
+        error
+    }
+}
+
+#[cfg(windows)]
+fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
+    win::init()?;
+    let target = a.private.as_deref().map(win::find_target).transpose()?;
+    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let monitor = win::monitor::Monitor::start()?;
+    let hooks = RunHooks {
+        // Unused without --private (full screen binds nothing).
+        target: target.unwrap_or(FAKE_TARGET),
+        // The session owns the monitor; the hooks come off when it ends.
+        user_events: Box::new(move || monitor.drain()),
+        // What is shared, printed once the user said yes.
+        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        owner_token,
+    };
+    runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
+}
+
+#[cfg(not(windows))]
+fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<(), String> {
+    let _ = RunHooks {
+        target: FAKE_TARGET,
+        user_events: Box::new(Vec::new),
+        consent: Some(Gate::terminal(a.yes)),
+        owner_token,
+    };
+    Err("the real Windows backends run on Windows only; use --fake here".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_name_reports_the_package_release() {
+        let release = CLIENT_NAME.strip_prefix("freefall-windows/").unwrap();
+        assert!(release.split('.').eq(env!("CARGO_PKG_VERSION").split('.').take(2)));
+    }
+
+    #[test]
+    fn the_disclosure_names_what_is_shared() {
+        let full = runner::parse_args(&["--fake".to_string()]).unwrap();
+        assert!(disclosure(&full).contains("full screen"));
+        assert!(disclosure(&full).contains("Esc twice"));
+        assert!(
+            disclosure(&full).contains("running as administrator has focus"),
+            "the hooks' known gap is said"
+        );
+        let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
+        assert!(disclosure(&private).contains("only the windows of notepad"));
+    }
+
+    #[test]
+    fn a_refused_brain_says_how_to_start_one() {
+        let refused = "cannot reach the brain: connection refused (os error 10061)".to_string();
+        let explained = explain(refused.clone());
+        assert!(explained.starts_with(&refused));
+        assert!(explained.contains("freefall-brain.cmd"), "{explained}");
+        assert!(explained.contains("--port"), "{explained}");
+        let other = "handshake failed: bad response".to_string();
+        assert_eq!(explain(other.clone()), other);
+    }
+
+    #[test]
+    fn real_backends_say_where_they_run() {
+        #[cfg(not(windows))]
+        assert!(
+            real(&runner::parse_args(&[]).unwrap(), None, |_| {})
+                .unwrap_err()
+                .contains("Windows only")
+        );
     }
 }

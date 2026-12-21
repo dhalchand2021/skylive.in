@@ -61,7 +61,8 @@ class NativeLane:
                 self.jobs.put_nowait((future, partial(callback, *args, **kwargs)))
             except queue.Full as exc:
                 raise RuntimeError("native backend is busy") from exc
-        return await asyncio.wait_for(asyncio.wrap_future(future), timeout)
+        async with asyncio.timeout(timeout):
+            return await asyncio.wrap_future(future)
 
     def close(self, cleanup=None):
         with self._state_lock:
@@ -137,42 +138,45 @@ class DesktopBrainSession(Session):
     """Apply native lifecycle checks to every entry, including MCP calls."""
 
     def __init__(self, owner, cfg):
-        self.owner = owner
         super().__init__(cfg, owner)
+        # This in-process session belongs to the Windows desktop app. The
+        # upstream Session also uses `owner` for its authenticated app role.
+        self.desktop = owner
+        self.owner = True
 
     def validate_mode(self, mode):
         super().validate_mode(mode)
         if mode == "drive" and (
-            not self.owner._hooks_healthy()
+            not self.desktop._hooks_healthy()
         ):
             raise ValueError("Mouse and keyboard monitoring is unavailable")
-        if mode == "background" and self.owner.target is None:
+        if mode == "background" and self.desktop.target is None:
             raise ValueError("Choose a target application for Background mode")
 
     async def start(self, *args, **kwargs):
         self.idle()
-        self.owner.rearm()
+        self.desktop.rearm()
         result = await super().start(*args, **kwargs)
-        self.owner.changed.set()
+        self.desktop.changed.set()
         return result
 
     async def call(self, op, **args):
         if op == "act":
             self.idle()
-            self.owner.rearm()
+            self.desktop.rearm()
         result = await super().call(op, **args)
         if op == "set_mode":
-            self.owner.events.emit("mode", mode=self.mode)
+            self.desktop.events.emit("mode", mode=self.mode)
         return result
 
     async def live_start(self, provider=None):
-        self.owner.rearm()
+        self.desktop.rearm()
         return await super().live_start(provider)
 
     async def stop(self, notify=True):
-        self.owner.invalidate_input("Stopped")
+        self.desktop.invalidate_input("Stopped")
         await super().stop(notify)
-        await self.owner.cancel_actions()
+        await self.desktop.cancel_actions()
 
 
 class WindowsSession:
@@ -393,7 +397,7 @@ class WindowsSession:
         except RuntimeError:
             pass
 
-    def _physical_input(self, kind):
+    def _physical_input(self, kind, keycode=None, at=None):
         if self.session.mode not in {"drive", "dry-run"} or self.closed:
             return
         if (self.session.job is not None and not self.session.job.done()) or self.session.live is not None:
@@ -707,25 +711,31 @@ class WindowsSession:
         elif cmd.verb in {"circle", "arrow", "highlight", "clear"}:
             self.events.emit("ink", shape=cmd.verb, params=cmd.args, color="#4285ff", ttl_ms=6000,
                 region=frame.meta["region"], frame_size=[frame.width, frame.height])
+        elif cmd.verb == "open":
+            from .act import open_win
+
+            try:
+                target = open_win.resolve_open_target(cmd.args.get("text", ""))
+                if mode != "dry-run":
+                    allowed, _ = self.action_gate.perform(
+                        epoch,
+                        lambda: open_win.launch_open_target(target, no_activate=mode == "background"),
+                    )
+                    if not allowed:
+                        return deny("interrupted")
+                if mode == "dry-run":
+                    reply["observed"] = {"planned_open": target.as_dict()}
+                else:
+                    reply["observed"] = {"opened_app": cmd.args.get("text", target.path)}
+            except Exception as exc:
+                return deny(str(exc) or type(exc).__name__)
         elif mode == "dry-run":
             if cmd.verb not in ELEMENT_VERBS:
                 result = await self._executor(False).execute(cmd, frame)
                 if result.error:
                     return deny(result.error)
         elif cmd.verb in MUTATING or cmd.verb in {"move", "release"}:
-            if mode == "background" and cmd.verb == "open":
-                from .act import open_win
-
-                try:
-                    target = open_win.resolve_open_target(cmd.args.get("text", ""))
-                    allowed, _ = self.action_gate.perform(
-                        epoch, lambda: open_win.launch_open_target(target, no_activate=True)
-                    )
-                    if not allowed:
-                        return deny("interrupted")
-                except Exception as exc:
-                    return deny(str(exc) or type(exc).__name__)
-            elif mode == "background":
+            if mode == "background":
                 result = await self.ax_lane.call(self._background, epoch, cmd, frame)
                 if result.get("ok") is not True:
                     return deny(result.get("error", "background_unsupported"))

@@ -475,6 +475,51 @@ def command(client, line, **extra):
         mode=client.session.mode, **extra)
 
 
+@pytest.mark.parametrize("mode,target,expected_no_activate", [
+    ("dry-run", None, None),
+    ("drive", None, False),
+    ("background", 37, True),
+])
+def test_open_uses_windows_session_route_for_each_mode(
+    tmp_path, monkeypatch, mode, target, expected_no_activate
+):
+    from freefall.act import open_win
+    from freefall.act.open_win import OpenTarget
+
+    resolved = OpenTarget("folder", r"C:\Users\Test\Downloads", "fixture")
+    launches = []
+    monkeypatch.setattr(open_win, "resolve_open_target", lambda _text: resolved)
+    monkeypatch.setattr(
+        open_win,
+        "launch_open_target",
+        lambda value, **kwargs: launches.append((value, kwargs)),
+    )
+
+    async def run():
+        client = make_client(tmp_path)
+        options = dict(mode=mode, speech=False, capture="app" if target else "screen")
+        if target is not None:
+            options["target"] = target
+        if mode == "drive":
+            options["drive_consent"] = True
+        try:
+            await client.open(options, control=False)
+            reply = await client.execute(command(client, 'open "Downloads"'))
+            assert reply["ok"]
+            if mode == "dry-run":
+                assert reply["observed"]["planned_open"] == resolved.as_dict()
+            else:
+                assert reply["observed"]["opened_app"] == "Downloads"
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+    if expected_no_activate is None:
+        assert launches == []
+    else:
+        assert launches == [(resolved, {"no_activate": expected_no_activate})]
+
+
 def test_private_background_uses_bound_uia_and_never_creates_global_input(tmp_path):
     async def run():
         def no_global(drive):
@@ -783,7 +828,8 @@ def test_native_private_capture_uia_and_brain_share_one_target(tmp_path):
         try:
             await client.open(dict(mode="background", capture="app", target=os.getpid(), speech=False), control=False)
             table = client.session.elements.latest
-            assert table is not None and table.elements
+            logs = [data["text"] for kind, data in client.events.items if kind == "log"]
+            assert table is not None and table.elements, logs
             assert "hunter2" not in json.dumps(list(table.elements.values()))
             name_field = next(n for n, el in table.elements.items() if el.get("id") == "102")
             await client.session.call("act", lines=[f'type #{name_field} " Windows"'])

@@ -237,7 +237,7 @@ def test_profile_test_timeout_closes_stream_and_restores_environment(monkeypatch
             return self
 
         async def __anext__(self):
-            return "never reached"
+            await asyncio.Event().wait()
 
         async def aclose(self):
             self.closed = True
@@ -256,13 +256,8 @@ def test_profile_test_timeout_closes_stream_and_restores_environment(monkeypatch
     monkeypatch.setattr(app, "load_config", lambda: __import__("freefall.config", fromlist=["Config"]).Config())
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
-    async def timeout(awaitable, *, timeout):
-        awaitable.close()
-        raise asyncio.TimeoutError
-
-    monkeypatch.setattr(asyncio, "wait_for", timeout)
-    with pytest.raises(RuntimeError, match="timed out after 15 seconds"):
-        app.test_model_connection("fake:demo")
+    with pytest.raises(RuntimeError, match="timed out after 0.01 seconds"):
+        app.test_model_connection("fake:demo", timeout_s=0.01)
     assert stream.closed
     assert "OPENAI_API_KEY" not in __import__("os").environ
 
@@ -439,6 +434,30 @@ def desktop(monkeypatch, tmp_path, tk_root):
         if value.process:
             value.process.returncode = 0
             value._handle_exit(value.process, 0)
+        value._destroy()
+
+
+def test_desktop_hotkey_override_is_used_for_an_isolated_smoke(monkeypatch, tmp_path, tk_root):
+    from freefall import windows_overlay, windows_shell
+
+    root = app.tk.Toplevel(tk_root)
+    root.withdraw()
+    monkeypatch.setattr(app, "_saved_preferences", lambda: {"show_hotkey": "Ctrl+Alt+Space", "ptt_hotkey": "Ctrl+Alt+V"})
+    monkeypatch.setattr(app, "initial_preferences", lambda: ("fake:demo", "local"))
+    monkeypatch.setattr(app, "settings_path", lambda: tmp_path / "desktop.json")
+    monkeypatch.setattr(windows_shell, "NativeShell", FakeShell)
+    monkeypatch.setattr(windows_overlay, "CompanionOverlay", RecordingOverlay)
+    monkeypatch.setattr(ui.DesktopController, "refresh_targets", lambda self: None)
+    monkeypatch.setattr(ui.DesktopController, "refresh_displays", lambda self: None)
+    monkeypatch.setattr(app, "credential_environment", lambda *args, **kwargs: {})
+    monkeypatch.setattr(ui.threading, "Thread", lambda *args, **kwargs: SimpleNamespace(start=lambda: None))
+    value = app.FreefallDesktop(root, hotkeys=("Ctrl+Alt+Shift+F24", "Ctrl+Alt+Shift+F23"))
+    try:
+        assert value.show_hotkey.get() == "Ctrl+Alt+Shift+F24"
+        assert value.ptt_hotkey.get() == "Ctrl+Alt+Shift+F23"
+        assert value.shell.hotkey.label == value.show_hotkey.get()
+        assert value.shell.talk_hotkey.label == value.ptt_hotkey.get()
+    finally:
         value._destroy()
 
 
