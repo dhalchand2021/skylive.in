@@ -227,6 +227,14 @@ def test_local_stt_url_must_be_loopback():
     assert any("refused" in n for n in serve_notes(cfg))
 
 
+def test_doctor_voice_check_reports_an_unusable_server_url(monkeypatch):
+    monkeypatch.setenv("FREEFALL_OPENAI_BASE_URL", "http://example.com/v1")
+    line, fix = voice_check(Config(stt="openai:gpt-4o-mini-transcribe"))
+    assert "refused" in line.lower()
+    assert "cleartext" in line.lower()
+    assert fix and "speech-to-text" in fix.lower()
+
+
 def test_cleartext_override_never_lets_local_stt_leave_the_mac(monkeypatch):
     """FREEFALL_ALLOW_CLEARTEXT_BASE_URL relaxes the general provider URL
     check; voice that stays on this Mac keeps its own loopback-only rule."""

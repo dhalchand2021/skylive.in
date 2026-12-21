@@ -43,7 +43,14 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider, unreadable_reply
+from ..providers.base import (
+    Message,
+    Provider,
+    blip_delay,
+    certificate_failure,
+    next_step,
+    unreadable_reply,
+)
 from ..redact import error_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
@@ -576,6 +583,8 @@ class Brain:
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
         self._ever_mutated = False
+        self._action_acknowledged = False
+        self._blip_sleep = asyncio.sleep
         self._answered = False
         self._model_failed = False  # the last turn ended because the model call failed
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
@@ -1653,6 +1662,8 @@ class Brain:
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
+                if not self.cfg.dry_run:
+                    self._action_acknowledged = True
                 self._ever_mutated = True
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
@@ -1921,7 +1932,13 @@ class Brain:
                 and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
             ):
                 t.feedback_t = request_t
+        saved_feedback = list(self.feedback)
         if self.extra_images:
+            if len(self.extra_images) > 1:
+                # A reply can inspect A, B, then A again. Keep each exact zoom
+                # at its last position: some adapters use the last image's size.
+                last = {(f.label, f.t, f.jpeg): i for i, f in enumerate(self.extra_images)}
+                self.extra_images = [self.extra_images[i] for i in sorted(last.values())]
             # The number of full screenshots is only known on this turn.
             zooms = ". ".join(
                 f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
@@ -1930,6 +1947,7 @@ class Brain:
                 f"Use image {len(frames)} for screen coordinates. "
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
+        saved_extra = list(self.extra_images)
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
@@ -2034,9 +2052,10 @@ class Brain:
 
         done_queued = False
         rejected_seen = False
+        skipped = False
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued, rejected_seen
+            nonlocal n_cmds, done_queued, rejected_seen, skipped
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -2049,6 +2068,7 @@ class Brain:
                     # The lines after a rejected one were written assuming it
                     # ran: a `press return` after a refused `type` would submit
                     # half a text, a `done` would end an unfinished task.
+                    skipped = True
                     self.print(f"skipped after rejected line: {p.raw}")
                     self._log("after_rejected", turn=turn, raw=p.raw)
                     self.feedback.append(f"skipped {p.raw!r}: an earlier line in your reply was rejected")
@@ -2089,6 +2109,7 @@ class Brain:
                     done_queued = True
 
         guard = StreamGuard()
+        cut = False
         try:
             async for raw_chunk in stream:
                 now = self.clock.now()
@@ -2129,6 +2150,7 @@ class Brain:
                     # the buffer is a different command from the one the model
                     # meant (`click 640 300` -> `click 640 3`). The lines that
                     # finished still ran; the tail does not.
+                    cut = True
                     tail = parser.buffer.strip()
                     parser.flush()
                     self.print(f"reply cut at the token limit: dropped the unfinished line {tail!r}")
@@ -2147,6 +2169,11 @@ class Brain:
                 # stream's are the model's.
                 failed = disp_task.done() and not disp_task.cancelled() and disp_task.exception() is exc
                 self._model_failed = not failed
+                if self._model_failed and self._turn_commands == 0:
+                    # Restore pre-turn feedback and zooms so a single transient
+                    # retry sees the exact same turn inputs without duplicating them.
+                    self.feedback = saved_feedback
+                    self.extra_images = saved_extra
                 detail = error_text(exc, limit=500)
                 # A dispatcher failure is the computer's (Windows refusing
                 # SendInput, say), not the model's: the line says which.
@@ -2185,8 +2212,11 @@ class Brain:
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,
         )
-        if n_cmds == 0:
-            self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
+        if n_cmds == 0 and not cut and not skipped:
+            # Name the first ignored line: a model that writes a shell line or a
+            # menu name every turn otherwise never learns why nothing ran.
+            ignored = f" {parser.prose[0][:160]!r} is not one of the listed commands." if parser.prose else ""
+            self.feedback.append("Your last reply had no valid command lines. Reply with commands only." + ignored)
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
         # App-response watchers keep running into the next turn: they only
@@ -2551,9 +2581,11 @@ class Brain:
             )
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
+        self._action_acknowledged = False
         result = RunResult("max_turns")
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
+        blip_retried = False  # this turn was already planned again after a transient provider blip
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
                 result.status = "stopped"
@@ -2625,6 +2657,19 @@ class Brain:
             try:
                 n, stopped = await turn_task
             except Exception as exc:
+                wait = blip_delay(exc) if self._model_failed else None
+                if wait is not None and not blip_retried and self._turn_commands == 0 and not self.killswitch.stopped:
+                    blip_retried = True
+                    self.print(
+                        f"transient model error ({error_text(exc, limit=200)}); retrying this turn in {wait:g} s"
+                    )
+                    self._log("turn_retry", turn=turn, wait_s=wait, error=error_text(exc, limit=500))
+                    await self._blip_sleep(wait)
+                    if self.killswitch.stopped:
+                        result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                        break
+                    turn -= 1  # the same turn again
+                    continue
                 unreadable = self._model_failed and unreadable_reply(exc)
                 if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
                     # Public #1060: the model server could not read the
@@ -2641,6 +2686,12 @@ class Brain:
                     turn -= 1  # the same turn again
                     continue
                 result.status, result.error = "error", error_text(exc)
+                if self._model_failed and (step := next_step(exc)):
+                    tried = " after one retry" if blip_retried else ""
+                    if self._action_acknowledged and (wait is not None or certificate_failure(exc)):
+                        warning = "An action already ran. Check the app before repeating any steps."
+                        step = warning if wait is not None else f"{warning} {step}"
+                    result.error = f"{step} (the model call failed{tried}: {error_text(exc, limit=200)})"
                 if unreadable and reread:
                     result.error = (
                         "the model server could not read the model's reply twice in a row, so the task "
@@ -2650,6 +2701,7 @@ class Brain:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                 break
             reread = False
+            blip_retried = False
             result.commands += n
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"

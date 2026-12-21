@@ -139,6 +139,30 @@ def test_padded_requests_match_or_fall_through_promptly():
     assert min(elapsed) < 0.05, elapsed
 
 
+@pytest.mark.parametrize(
+    "text,dy",
+    [
+        ("scroll down 2 lines", 80),
+        ("scroll up 3 lines", -120),
+        ("scroll down 1 line", 40),
+        ("scroll down 1 Line", 40),
+        ("scroll down by 2 lines", 80),
+        ("Scroll Down 2 Lines", 80),
+        ("scroll down 2", 240),
+        ("scroll down 2 notches", 240),
+    ],
+)
+def test_scroll_units(text, dy):
+    intent = instant.match(text)
+    assert intent == instant.Intent("scroll", dy=dy)
+    assert instant.plan(intent, 200, 100) == [f"scroll 100 50 0 {dy}"]
+
+
+@pytest.mark.parametrize("text", ["scroll down 1 lıne", "scroll down 2 lınes"])
+def test_scroll_units_with_dotless_i_fall_through(text):
+    assert instant.match(text) is None
+
+
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
     last = (100.0, 0, 360)
     again = instant.match("again", last_scroll=last, now=114.9)
@@ -519,3 +543,25 @@ def test_mandarin_shortcuts_respect_platform_and_browser_scope():
     assert instant.match("刷新页面。", platform="windows", app="msedge.exe").keys == ("control", "r")
     assert instant.match("刷新页面", platform="windows", app="notepad") is None
     assert instant.match("向下滚动然后点击确认", platform="windows") is None
+
+
+def test_a_repeat_stays_in_the_app_the_scroll_was_made_in():
+    """The user means the window they were looking at: once another app has
+    input, "again" is not that scroll any more and goes to the planner."""
+    made = (100.0, 0, 120, "Safari")
+    same = instant.match("again", last_scroll=made, now=105.0, app="Safari")
+    assert same is not None and same.kind == "repeat" and same.dy == 120
+    assert instant.match("a little more", last_scroll=made, now=105.0, app="safari.app") is not None
+    assert instant.match("again", last_scroll=made, now=105.0, app="Notes") is None
+    # "another page" without a scroll to repeat falls back to a page in the app
+    # that has input now, never to the other app's scroll.
+    other = instant.match("another page", last_scroll=(100.0, 0, 680, "Safari"), now=105.0, app="Notes")
+    assert other is not None and other.kind == "scroll" and other.pages == 1.0
+
+
+def test_a_repeat_with_no_app_reported_keeps_the_plain_window():
+    # A client that never reports the frontmost app: nothing to compare, so the
+    # 15 s window alone decides, as before.
+    assert instant.match("again", last_scroll=(100.0, 0, 120, None), now=105.0, app=None).kind == "repeat"
+    assert instant.match("again", last_scroll=(100.0, 0, 120), now=105.0, app="Notes").kind == "repeat"
+    assert instant.match("again", last_scroll=(100.0, 0, 120, "Safari"), now=130.0, app="Safari") is None

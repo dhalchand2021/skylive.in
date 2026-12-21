@@ -23,6 +23,7 @@ Adapter conventions (all providers, including the OpenAI ones):
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Protocol, Sequence, runtime_checkable
@@ -67,6 +68,126 @@ class ProviderError(RuntimeError):
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
         self.status = status
         self.retry_after = retry_after
+
+
+# A model blip: the server was busy or failed, or the connection did. Planning
+# the same turn once more usually works (fix for "a single network error ends
+# the task"). Anything else (a refused key, a bad request, a missing model) is
+# not retried. 529 is Anthropic's "overloaded".
+BLIP_STATUS = frozenset({429, 500, 502, 503, 504, 529})
+BLIP_WAIT_S = 1.0
+BLIP_MAX_WAIT_S = 5.0
+_HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
+
+
+def _chain(exc: BaseException):
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        yield cur
+        cur = cur.__cause__ if cur.__cause__ is not None else cur.__context__
+
+
+def _status(e: BaseException) -> int | None:
+    status = getattr(e, "status", None)
+    if isinstance(status, int):
+        return status
+    if isinstance(e, ProviderError) and (m := _HTTP_STATUS.search(str(e))):
+        return int(m.group(1))
+    return None
+
+
+def certificate_failure(exc: BaseException) -> bool:
+    """Check the whole chain before treating an HTTP wrapper as transient."""
+    import ssl
+
+    import httpx
+
+    for e in _chain(exc):
+        if isinstance(e, ssl.SSLCertVerificationError):
+            return True
+        if isinstance(e, ssl.SSLError) and getattr(e, "reason", None) == "CERTIFICATE_VERIFY_FAILED":
+            return True
+        # Some transports retain only OpenSSL's error marker.
+        if isinstance(e, (ssl.SSLError, httpx.TransportError)) and "[SSL: CERTIFICATE_VERIFY_FAILED]" in str(e):
+            return True
+    return False
+
+
+def _network(e: BaseException) -> bool:
+    # Timeouts (connect, read, write, pool), a refused or failed connection,
+    # and a stream the server dropped part way. Imported here: the safety
+    # gate imports this module, and the parity fixture generators import the
+    # gate with the standard library only.
+    import ssl
+
+    import httpx
+
+    # A dropped TLS stream or a bad record can reach the planner before
+    # httpx wraps it. Certificate and protocol errors need a configuration fix.
+    if isinstance(e, ssl.SSLError):
+        reason = getattr(e, "reason", None)
+        return (
+            isinstance(e, ssl.SSLEOFError)
+            or reason == "SSLV3_ALERT_BAD_RECORD_MAC"
+            or (not reason and "[SSL: SSLV3_ALERT_BAD_RECORD_MAC]" in str(e))
+        )
+    return isinstance(e, (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError))
+
+
+# The message the Anthropic adapter raises for an SSE error event.
+_ANTHROPIC_OVERLOADED = "Anthropic error: overloaded_error"
+
+
+def _overloaded(e: BaseException) -> bool:
+    # Anthropic can also say it is overloaded inside a stream that began with
+    # HTTP 200: an SSE error event of type overloaded_error, which the adapter
+    # raises with no status. Only that exact error: not a rate_limit_error or
+    # api_error event, not an HTTP error whose body names it (its status
+    # decides), and not another provider's 4xx event whose message quotes it
+    # (a relay can pass an Anthropic body through).
+    return isinstance(e, ProviderError) and _status(e) is None and str(e) == _ANTHROPIC_OVERLOADED
+
+
+def stream_status(code: object) -> int | None:
+    """The status for an error event inside a stream that began with HTTP 200
+    (Gemini, Chat Completions servers such as OpenRouter): its numeric code,
+    only when that is a busy server's, a 5xx in BLIP_STATUS or 529. A 4xx, a
+    missing or a non-numeric code gives None, so the event stays unretried."""
+    return code if type(code) is int and code >= 500 and code in BLIP_STATUS else None
+
+
+def blip_delay(exc: BaseException) -> float | None:
+    """Seconds to wait before planning the turn once more, or None when the
+    failure is not a blip. Certificate verification failures are never
+    retried, even when wrapped by HTTPX. Retry-After is capped at BLIP_MAX_WAIT_S."""
+    if certificate_failure(exc):
+        return None
+    for e in _chain(exc):
+        if _status(e) in BLIP_STATUS:
+            wait = getattr(e, "retry_after", None)
+            return min(BLIP_MAX_WAIT_S, wait) if wait is not None else BLIP_WAIT_S
+        if _network(e) or _overloaded(e):
+            return BLIP_WAIT_S
+    return None
+
+
+def next_step(exc: BaseException) -> str | None:
+    """What the user can do about a failed model call, in one sentence."""
+    if certificate_failure(exc):
+        return "Check the model server's TLS certificate and the trust settings for your connection."
+    for e in _chain(exc):
+        status = _status(e)
+        if status in (401, 403):
+            return "Re-enter the key in Settings > Models (or check the key variable for the command line)."
+        if status == 429:
+            return "Wait a minute or pick another model."
+        if status in BLIP_STATUS or _overloaded(e):
+            return "Try again in a minute or pick another model."
+        if _network(e):
+            return "Check your connection or proxy, then try again."
+    return None
 
 
 def unreadable_reply(exc: BaseException) -> bool:

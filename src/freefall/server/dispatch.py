@@ -264,9 +264,10 @@ class WireSink(Executor):
             await s.publish_tasks()
         if s.local:
             s.sent_cmd_id = s.cmd_id  # runs here, in the brain: not withdrawn
+            sent_app = s.input_app() if cmd.verb == "scroll" else None
             res = await super().execute(cmd, frame)
             if cmd.verb == "scroll" and res.error is None:
-                s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
+                s.record_scroll(cmd.args["dx"], cmd.args["dy"], sent_app)
             return res
         s.validate_mode(mode)
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
@@ -304,6 +305,9 @@ class WireSink(Executor):
             # A stop or interrupt landed while the label went out: post nothing.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
         s.sent_cmd_id = s.cmd_id
+        # The app a scroll goes to is taken when the line is sent, not when the
+        # reply arrives: the user can switch apps during the round trip.
+        sent_app = s.input_app() if cmd.verb == "scroll" else None
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
@@ -324,7 +328,7 @@ class WireSink(Executor):
             self.clipboard_said = True
             await s.emit("say", text=CLIPBOARD_NOTICE)
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
-            s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
+            s.record_scroll(cmd.args["dx"], cmd.args["dy"], sent_app)
         at = reply.get("at")
         client_t = (
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None

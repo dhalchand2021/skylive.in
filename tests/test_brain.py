@@ -84,7 +84,7 @@ def test_lines_after_a_rejected_line_never_run():
     assert not any(e.kind == "unicode" for e in backend.posted)
     ctx = provider.calls[1]["messages"][1].content
     assert "rejected 'click 99999 10'" in ctx
-    assert 'skipped \'type "hello"\'' in ctx
+    assert "skipped 'type \"hello\"'" in ctx
 
 
 def test_a_done_after_a_rejected_line_does_not_end_the_task():
@@ -207,6 +207,43 @@ def test_no_commands_produces_feedback():
     brain, provider, backend, _ = make(["I think I should click.\n", 'done "ok"\n'])
     asyncio.run(brain.run("t"))
     assert "no valid command lines" in provider.calls[1]["messages"][1].content
+
+
+def test_no_commands_feedback_names_the_first_ignored_line():
+    def feedback(script):
+        brain, provider, _, _ = make(script)
+        asyncio.run(brain.run("t"))
+        return [
+            next(line for line in c["messages"][1].content.splitlines() if line.startswith("Feedback: "))
+            for c in provider.calls[1:]
+        ]
+
+    long = "echo " + "x" * 300
+    second, third = feedback(["chmod u+x ~/scripts/run.sh\n~/scripts/run.sh\n", long + "\n", 'done "ok"\n'])
+    assert "Reply with commands only. 'chmod u+x ~/scripts/run.sh' is not one of the listed commands." in second
+    assert "'~/scripts/run.sh' is not" not in second
+    assert repr(long[:160]) in third and long[:161] not in third
+    # Two short runs, so no run has three no-command turns in a row. A rejected
+    # line is not prose: the sentence stays as it was. Lines skipped after a
+    # rejected line get only their own feedback, even when the reply has prose.
+    rejected, skipped = feedback(["click 10\n", "ls -la\nclick 10\npress return\n", 'done "ok"\n'])
+    assert "Reply with commands only." in rejected and "listed commands" not in rejected
+    assert "skipped 'press return'" in skipped
+    assert "no valid command lines" not in skipped and "listed commands" not in skipped
+
+
+def test_a_cut_reply_with_prose_does_not_quote_it():
+    class Cut(FakeProvider):
+        async def stream(self, messages, **kw):
+            async for chunk in super().stream(messages, **kw):
+                yield chunk
+            self.timing.truncated = True
+
+    brain, _, _, _ = make("ls -la\nclick 640 3", max_turns=2)
+    brain.provider = cut = Cut(script="ls -la\nclick 640 3")
+    asyncio.run(brain.run("test"))
+    told = cut.calls[1]["messages"][1].content
+    assert "cut off at the token limit" in told and "listed commands" not in told
 
 
 def test_note_and_task_commands_update_store():

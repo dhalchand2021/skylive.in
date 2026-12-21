@@ -93,6 +93,25 @@ def test_responses_failed_event_keeps_the_reason(key, responses):
     assert fail_with(provider) == "OpenAI Responses: response.failed: overloaded (server_error)"
 
 
+@pytest.mark.parametrize(
+    "fields, reason",
+    [
+        (
+            {"message": "Retry in 20 seconds.", "code": "rate_limit_exceeded"},
+            ": Retry in 20 seconds. (rate_limit_exceeded)",
+        ),
+        ({"message": "x" * 190 + FAKE_KEY + " tail"}, ": " + "x" * 190 + "[redacted]"),
+        ({"code": "server_error"}, ": server_error"),
+        ({"message": {"input": "private"}}, ""),
+        ({"error": {"message": "overloaded"}, "message": "private"}, ": overloaded"),
+    ],
+)
+def test_responses_error_event_keeps_only_the_reason(key, responses, fields, reason):
+    event = {"type": "error", "sequence_number": 1, "param": "private", **fields}
+    provider = responses(lambda r: httpx.Response(200, content=f"data: {json.dumps(event)}\n\n".encode()))
+    assert fail_with(provider) == "OpenAI Responses: error" + reason
+
+
 def test_error_text_names_the_host_and_hides_urls():
     request = httpx.Request("POST", "https://user:pw" + AT + "api.example.com/v1/models/x?key=AIza" + "S" * 35)
     assert error_text(httpx.ConnectError("All connection attempts failed", request=request)) == (
@@ -125,6 +144,7 @@ def run_failing(monkeypatch, provider_fails):
             yield  # an async generator, like a real adapter
 
         provider.stream = fail
+        brain._blip_sleep = lambda _: asyncio.sleep(0)
     else:
 
         async def broken(*args, **kwargs):
@@ -137,9 +157,11 @@ def run_failing(monkeypatch, provider_fails):
 def test_brain_names_the_model_when_its_call_fails(monkeypatch):
     result = run_failing(monkeypatch, provider_fails=True)
     assert result.status == "error" and result.failed_model == "fake:scripted"
-    assert result.error == "ConnectError: refused, key [redacted] (llm.example)"
+    assert "ConnectError: refused, key [redacted] (llm.example)" in result.error
+    assert result.error.startswith("Check your connection or proxy, then try again.")
     message = failure_message(result)
-    assert message == "Model call failed (fake:scripted): ConnectError: refused, key [redacted] (llm.example)"
+    assert message.startswith("Model call failed (fake:scripted): Check your connection")
+    assert "ConnectError: refused, key [redacted] (llm.example)" in message
     assert "verification" not in message
 
 
@@ -166,6 +188,7 @@ def test_the_run_line_names_what_failed(monkeypatch, model_fails):
             yield  # an async generator, like a real adapter
 
         provider.stream = fail
+        brain._blip_sleep = lambda _: asyncio.sleep(0)
     else:
 
         def refused(event):
@@ -182,7 +205,10 @@ def test_the_run_line_names_what_failed(monkeypatch, model_fails):
     if model_fails:
         assert result.failed_model == "fake:scripted"
         assert "provider error: ConnectError: refused (llm.example)" in shown
-        assert errors == [("provider_error", "ConnectError: refused (llm.example)")]
+        assert errors == [
+            ("provider_error", "ConnectError: refused (llm.example)"),
+            ("provider_error", "ConnectError: refused (llm.example)"),
+        ]
     else:
         detail = f"OSError: [Errno 5] {SENDINPUT_REFUSED}"
         assert result.failed_model == "" and result.error == detail

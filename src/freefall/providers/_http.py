@@ -15,6 +15,12 @@ from .base import ProviderError, StreamTiming
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 USER_AGENT = "freefall/0.1"
+# One SSE event is buffered until the blank line that ends it. A server that
+# opens an event and never ends it would otherwise grow this process's memory
+# for as long as it keeps sending, so one event past this size is refused. The
+# size is UTF-8 bytes, counted from the event's first line: one character can be
+# four bytes, and the cap bounds memory rather than characters.
+MAX_EVENT_BYTES = 4 * 1024 * 1024
 PRECONNECT_TIMEOUT_S = 5.0
 # A reply is complete at its last event ([DONE], message_stop), but the
 # server still has to end the response, and a connection is only kept for
@@ -129,8 +135,12 @@ async def read_to_end(rest: AsyncIterator[Any], url: str | httpx.URL) -> None:
 
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
+    first_line = True
     lines = resp.aiter_lines()
     async for line in lines:
+        if first_line:
+            line = line.removeprefix("\ufeff")
+            first_line = False
         if not line:
             yield None
         elif line.startswith("data:"):
@@ -158,16 +168,39 @@ async def sse_json(
             timing.mark_headers()
         if resp.status_code >= 400:
             body = await resp.aread()
-            raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
+            raise ProviderError(
+                f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}",
+                status=resp.status_code,
+                retry_after=_parse_retry_after(resp.headers.get("retry-after")),
+            )
         pending: list[str] = []
+        pending_bytes = 0
+
+        def buffer(fragment: str) -> None:
+            """Hold one more line of an event that has not ended yet.
+
+            The count is UTF-8 bytes, not characters: one character can be four
+            bytes, and the cap exists to bound what this process holds, so the
+            first fragment counts too (a single line can be the whole event).
+            """
+            nonlocal pending_bytes
+            pending.append(fragment)
+            pending_bytes += len(fragment.encode("utf-8", "surrogatepass")) + 1  # + its newline
+            if pending_bytes > MAX_EVENT_BYTES:
+                raise ProviderError(
+                    f"{httpx.URL(url).host}: one streamed event passed "
+                    f"{MAX_EVENT_BYTES // 2**20} MB without ending, so the stream was refused"
+                )
+
         async for data in _sse_data(resp):
             if data is None:
                 if not pending:
                     continue
                 raw = "\n".join(pending)
                 pending.clear()
+                pending_bytes = 0
             elif pending:
-                pending.append(data)
+                buffer(data)
                 continue
             else:
                 # Some compatible servers omit separators between complete objects.
@@ -177,7 +210,7 @@ async def sse_json(
             except json.JSONDecodeError as exc:
                 # Only an incomplete first line can continue after a newline.
                 if data is not None and exc.pos == len(raw):
-                    pending.append(data)
+                    buffer(data)
                 continue
             if isinstance(event, dict):
                 yield event
@@ -205,10 +238,13 @@ async def post_json(
             retry_after=_parse_retry_after(resp.headers.get("retry-after")),
         )
     try:
-        return resp.json()
+        data = resp.json()
     except (ValueError, UnicodeDecodeError):
         kind = (resp.headers.get("content-type", "").split(";")[0].strip() or "no content type")[:80]
         raise ProviderError(
             f"HTTP {resp.status_code} from {httpx.URL(url).host}: reply was not valid JSON (reply type {kind})",
             status=resp.status_code,
         ) from None
+    if not isinstance(data, dict):
+        raise ProviderError(f"unexpected response from {httpx.URL(url).host}", status=resp.status_code)
+    return data

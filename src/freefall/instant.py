@@ -41,6 +41,7 @@ from .open_links import instant_link, link_error
 
 REPEAT_WINDOW_S = 15.0
 NOTCH_PX = 120  # one scroll notch: 3 lines of 40 px in screenshot space
+LINE_PX = NOTCH_PX // 3
 DEFAULT_NOTCHES = 3
 MAX_NOTCHES = 30
 MAX_OPEN_CHARS = 60
@@ -58,8 +59,7 @@ _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
 _SCROLL = re.compile(
-    r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
-    re.I,
+    r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(times|notches|steps|lines?))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
 )
 _NUM = {"a": 1, "one": 1, "1": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 _PAGE_SCROLL = re.compile(
@@ -214,18 +214,44 @@ def _quoted(s: str) -> str | None:
     return None
 
 
+def _repeat(last_scroll, now: float | None, app: str | None) -> tuple[int, int] | None:
+    """(dx, dy) of the scroll "again" repeats, or None when there is none to repeat.
+
+    A repeat is the same scroll in the same app: a scroll that ran in another
+    app is not what the user means by "again" once a different window has
+    input, so it goes to the planner, which looks at the screen. A session
+    that does not report the app keeps the plain 15 s window (both unknown).
+    """
+    if last_scroll is None or now is None:
+        return None
+    t, dx, dy, *rest = last_scroll
+    if not (0 <= now - t <= REPEAT_WINDOW_S and (dx or dy)):
+        return None
+    was = rest[0] if rest else None
+    if isinstance(was, str) and isinstance(app, str) and not same_app(was, app):
+        return None
+    return dx, dy
+
+
+def same_app(a: str, b: str) -> bool:
+    """Two reports of one app: the client names it the same way each time, and
+    a trailing .app does not make it another app."""
+    return a.strip().casefold().removesuffix(".app") == b.strip().casefold().removesuffix(".app")
+
+
 def match(
     text: str,
     *,
-    last_scroll: tuple[float, int, int] | None = None,
+    last_scroll: tuple[float, int, int] | tuple[float, int, int, str | None] | None = None,
     now: float | None = None,
     platform: str | None = None,
     app: str | None = None,
 ) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
-    `last_scroll` is (time, dx, dy) of the last scroll that ran in this
-    session; "again" and "a little more" match only within 15 s of it.
+    `last_scroll` is (time, dx, dy[, app]) of the last scroll that ran in this
+    session; "again" and "a little more" match only within 15 s of it, and only
+    while the same app has input (see `_repeat`).
     `platform` (session.create; None: the brain's own OS): zoom uses ctrl off macOS.
     `app` is the app input goes to (the target app, else the frontmost app
     the client reports; None: unknown). Find, back, forward, reload and new
@@ -301,15 +327,16 @@ def match(
     m = _SCROLL.match(low)
     if m:
         sign = 1 if m.group(1) == "down" else -1
-        notches = DEFAULT_NOTCHES
+        count = DEFAULT_NOTCHES
         if m.group(2):
-            notches = int(m.group(2))
-            if not 1 <= notches <= MAX_NOTCHES:
+            count = int(m.group(2))
+            if not 1 <= count <= MAX_NOTCHES:
                 return None
-        elif m.group(3):
-            word = m.group(3)
-            notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
-        return Intent("scroll", dy=sign * notches * NOTCH_PX)
+        elif m.group(4):
+            word = m.group(4)
+            count = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
+        unit = LINE_PX if m.group(3) in ("line", "lines") else NOTCH_PX
+        return Intent("scroll", dy=sign * count * unit)
 
     m = _PAGE_SCROLL.match(low)
     if m:
@@ -326,10 +353,9 @@ def match(
         return Intent("scroll", pages=1.0 if m.group(1) == "down" else -1.0)
 
     if _ANOTHER_PAGE.match(low):
-        if last_scroll is not None and now is not None:
-            t, dx, dy = last_scroll
-            if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
-                return Intent("repeat", dx=dx, dy=dy)
+        repeat = _repeat(last_scroll, now, app)
+        if repeat is not None:
+            return Intent("repeat", dx=repeat[0], dy=repeat[1])
         if low.startswith("another") and "page" not in low and "screen" not in low:
             return None  # a bare "another" means nothing without a scroll just before
         return Intent("scroll", pages=1.0)
@@ -365,10 +391,8 @@ def match(
         return Intent("click")
 
     m = _REPEAT.match(low)
-    if m and last_scroll is not None and now is not None:
-        t, dx, dy = last_scroll
-        if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
-            return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) else 1.0)
+    if m and (repeat := _repeat(last_scroll, now, app)) is not None:
+        return Intent("repeat", dx=repeat[0], dy=repeat[1], scale=0.5 if m.group(2) else 1.0)
     return None
 
 

@@ -448,7 +448,10 @@ class OpenAITranscription:
         if resp.is_redirect or resp.status_code >= 300:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
         data = _json_dict(resp, "STT")
-        return str(data.get("text") or "").strip()
+        text = data.get("text")
+        if not isinstance(text, str):
+            raise RuntimeError("STT returned an invalid transcription response")
+        return text.strip()
 
 
 class GeminiTranscription:
@@ -655,7 +658,10 @@ class DeepSeekTranscription:
         if resp.is_redirect or resp.status_code >= 300:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
         data = _json_dict(resp, "STT")
-        return str(data.get("text") or "").strip()
+        text = data.get("text")
+        if not isinstance(text, str):
+            raise RuntimeError("STT returned an invalid transcription response")
+        return text.strip()
 
 
 class QwenTranscription:
