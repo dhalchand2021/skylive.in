@@ -381,12 +381,32 @@ def global_shortcut(cmd: Command, platform: str | None = None, held: Iterable[st
     return False
 
 
+_APP_ALIASES: tuple[frozenset[str], ...] = (
+    frozenset({"microsoft edge", "edge", "msedge"}),
+    frozenset({"google chrome", "chrome"}),
+    frozenset({"mozilla firefox", "firefox"}),
+    frozenset({"brave", "brave browser"}),
+    frozenset({"visual studio code", "vscode", "code"}),
+    frozenset({"windows terminal", "windowsterminal", "terminal", "wt"}),
+    frozenset({"calculator", "calc", "calculatorapp"}),
+    frozenset({"word", "microsoft word", "winword"}),
+    frozenset({"powerpoint", "microsoft powerpoint", "powerpnt"}),
+    frozenset({"outlook", "microsoft outlook", "olk"}),
+    frozenset({"settings", "system settings", "systemsettings"}),
+)
+
+
 def same_app(opened: str, front: str) -> bool:
     """Is `front` (the frontmost app's name) what `open "opened"` asked for?
-    Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder or File Explorer."""
+    Loose: "Chrome" matches "Google Chrome", "Microsoft Edge" matches "msedge";
+    a folder opens in Finder or File Explorer."""
     a = opened.strip().lower().removesuffix(".app").removesuffix(".exe").strip()
     b = front.strip().lower().removesuffix(".app").removesuffix(".exe").strip()
-    return bool(a and b) and (a in b or b in a or b in ("finder", "explorer", "file explorer"))
+    if not (a and b):
+        return False
+    if a in b or b in a or b in ("finder", "explorer", "file explorer"):
+        return True
+    return any(a in group and b in group for group in _APP_ALIASES)
 
 
 @dataclass
@@ -2258,7 +2278,10 @@ class Brain:
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
-        if acts == self._prev_actions and not moved:
+        # Repeating the exact same `open "..."` turn after turn is never forward
+        # progress, even if refocusing or launching another window changed pixels.
+        same_open = all(a.startswith("open ") for a in acts)
+        if acts == self._prev_actions and (not moved or same_open):
             self._repeat_streak += 1
         else:
             self._repeat_streak = 0

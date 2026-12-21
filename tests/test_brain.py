@@ -246,6 +246,39 @@ def test_a_cut_reply_with_prose_does_not_quote_it():
     assert "cut off at the token limit" in told and "listed commands" not in told
 
 
+def test_repeated_open_stops_even_when_screen_changes():
+    from freefall.brain.loop import same_app
+
+    assert same_app("Microsoft Edge", "msedge")
+    assert same_app("Visual Studio Code", "code.exe")
+    assert same_app("Windows Terminal", "WindowsTerminal.exe")
+    assert not same_app("Microsoft Edge", "notepad")
+
+    brain, _, _, _ = _live(
+        ['open "Microsoft Edge"\n'] * 5,
+        decider=FakeDecider({"risk": 0, "step_done": 0.0}),
+        max_turns=5,
+        early_done_threshold=None,
+    )
+    orig_execute = brain.executor.execute
+    opens = 0
+
+    async def execute_and_change(cmd, frame):
+        nonlocal opens
+        res = await orig_execute(cmd, frame)
+        if cmd.verb == "open":
+            opens += 1
+            # Simulate a new window changing the screen every time `open` runs.
+            f = brain.ring.newest()
+            brain.ring.push(Frame(f.jpeg, f.width, f.height, f.t + 0.2, changed=True))
+        return res
+
+    brain.executor.execute = execute_and_change
+    result = asyncio.run(brain.run("打开浏览器"))
+    assert result.status == "stuck"
+    assert opens == 2, f"repeated open ran {opens} times instead of stopping after 2"
+
+
 def test_note_and_task_commands_update_store():
     brain, provider, backend, _ = make(['note "the button is blue"\ntask add "second job"\ndone "ok"\n'])
     asyncio.run(brain.run("first job"))

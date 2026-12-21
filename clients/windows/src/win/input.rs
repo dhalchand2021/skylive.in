@@ -710,7 +710,7 @@ impl Input for WinInput {
     }
 
     fn open(&mut self, target: &str) -> Result<&'static str, String> {
-        open_target_windows(target)?;
+        open_target_windows(target, self.controls.stop.as_deref())?;
         Ok("noop")
     }
 
@@ -741,12 +741,10 @@ impl WinInput {
     }
 }
 
-fn open_target_windows(name: &str) -> Result<(), String> {
+fn open_target_windows(name: &str, stop: Option<&AtomicBool>) -> Result<(), String> {
     use std::path::{Path, PathBuf};
     use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        IsIconic, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SW_SHOWNORMAL};
     use windows::core::{PCWSTR, w};
 
     use crate::ui::open_target::{self, OpenTarget};
@@ -796,23 +794,28 @@ fn open_target_windows(name: &str) -> Result<(), String> {
             Ok(())
         }
         OpenTarget::App(app) => {
-            // 1. Focus an already-running window of this app if present (only restore if minimized).
-            let wins = probe::windows();
-            if let Ok(binding) = winlist::find_target(&wins, &app, &probe::image_path)
-                && let Some((hwnd_raw, _)) = winlist::paint_order(&wins, binding).last()
-            {
-                let h = probe::hwnd(*hwnd_raw);
-                // SAFETY: bringing existing app window to front without un-maximizing it.
-                unsafe {
-                    if IsIconic(h).as_bool() {
-                        let _ = ShowWindow(h, SW_RESTORE);
-                    }
-                    let _ = SetForegroundWindow(h);
-                }
+            let shortcut = find_start_menu_shortcut(&app);
+            let shortcut_target = shortcut.as_deref().and_then(resolve_shortcut_target);
+            let candidates = open_target::running_exe_candidates(&app, shortcut_target.as_deref());
+
+            // 1. Focus or restore an already-running window of this app (including
+            //    display-name aliases like "Microsoft Edge" -> msedge.exe and
+            //    minimized windows) so we never spawn duplicate browser windows.
+            let raws = probe::raw_windows();
+            if let Some((hwnd_raw, iconic)) = winlist::find_app_window(&raws, &candidates, &probe::image_path) {
+                bring_window_to_front(probe::hwnd(hwnd_raw), iconic);
+                sleep_interruptible(Duration::from_millis(120), stop);
                 return Ok(());
             }
+
+            // Capture foreground HWND before launch so we can detect when a newly
+            // started app actually creates and shows its window.
+            // SAFETY: read-only foreground query.
+            let before_fg = unsafe { GetForegroundWindow() }.0 as isize;
+            let mut launched = false;
+
             // 2. Look up a Start Menu `.lnk` shortcut matching the app name.
-            if let Some(lnk) = find_start_menu_shortcut(&app) {
+            if let Some(lnk) = shortcut {
                 let s = lnk.to_string_lossy();
                 let w_lnk = to_wide(&s);
                 let res = unsafe {
@@ -826,11 +829,11 @@ fn open_target_windows(name: &str) -> Result<(), String> {
                     )
                 };
                 if res.0 as isize > 32 {
-                    return Ok(());
+                    launched = true;
                 }
             }
             // 3. Built-in / well-known Windows apps.
-            if let Some(exe) = open_target::builtin_windows_app(&app) {
+            if !launched && let Some(exe) = open_target::builtin_windows_app(&app) {
                 let w_exe = to_wide(exe);
                 let res = unsafe {
                     ShellExecuteW(
@@ -843,12 +846,113 @@ fn open_target_windows(name: &str) -> Result<(), String> {
                     )
                 };
                 if res.0 as isize > 32 {
-                    return Ok(());
+                    launched = true;
                 }
             }
-            Err(format!("open_not_found: app {app:?} not found"))
+            if !launched {
+                return Err(format!("open_not_found: app {app:?} not found"));
+            }
+            // ShellExecuteW returns asynchronously before heavy apps (Edge, Chrome,
+            // VS Code) create their first window. Wait briefly so the next turn's
+            // screenshot sees the launched window instead of re-issuing `open`.
+            wait_for_launched_window(&candidates, before_fg, stop);
+            Ok(())
         }
     }
+}
+
+fn sleep_interruptible(duration: Duration, stop: Option<&AtomicBool>) -> bool {
+    let deadline = Instant::now() + duration;
+    loop {
+        if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(25)));
+    }
+}
+
+fn bring_window_to_front(h: windows::Win32::Foundation::HWND, iconic: bool) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+        SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    };
+
+    // SAFETY: Win32 window activation calls on a live HWND from EnumWindows.
+    unsafe {
+        if iconic || IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(h, SW_SHOW);
+        }
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let _ = BringWindowToTop(h);
+        let _ = SetForegroundWindow(h);
+        if GetForegroundWindow() == h {
+            return;
+        }
+        // Windows' foreground lock may hold back SetForegroundWindow when the
+        // current process is not foreground. Briefly attach to the foreground
+        // window's input queue to hand focus cleanly, then always detach.
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.is_invalid() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let cur_tid = GetCurrentThreadId();
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let _ = BringWindowToTop(h);
+        let _ = SetForegroundWindow(h);
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+    }
+}
+
+fn wait_for_launched_window(candidates: &[String], before_fg: isize, stop: Option<&AtomicBool>) {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    let self_pid = std::process::id();
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < deadline {
+        if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+            return;
+        }
+        let raws = probe::raw_windows();
+        if let Some((hwnd_raw, false)) = winlist::find_app_window(&raws, candidates, &probe::image_path) {
+            bring_window_to_front(probe::hwnd(hwnd_raw), false);
+            sleep_interruptible(Duration::from_millis(180), stop);
+            return;
+        }
+        // SAFETY: read-only foreground query.
+        let fg = unsafe { GetForegroundWindow() };
+        let fg_raw = fg.0 as isize;
+        if fg_raw != 0 && fg_raw != before_fg {
+            let (fg_pid, _) = probe::owner_of(fg);
+            if fg_pid != 0 && fg_pid != self_pid {
+                sleep_interruptible(Duration::from_millis(180), stop);
+                return;
+            }
+        }
+        if !sleep_interruptible(Duration::from_millis(50), stop) {
+            return;
+        }
+    }
+}
+
+fn resolve_shortcut_target(lnk: &std::path::Path) -> Option<String> {
+    // Cap the read at 256 KB; real Windows `.lnk` files are a few KB.
+    let meta = std::fs::metadata(lnk).ok()?;
+    if meta.len() > 256 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(lnk).ok()?;
+    crate::ui::open_target::parse_lnk_target(&bytes)
 }
 
 fn find_start_menu_shortcut(app: &str) -> Option<std::path::PathBuf> {

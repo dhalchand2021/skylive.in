@@ -108,22 +108,229 @@ pub fn builtin_windows_app(name: &str) -> Option<&'static str> {
     let clean = name.trim().to_ascii_lowercase();
     let base = clean.strip_suffix(".exe").unwrap_or(&clean);
     Some(match base {
-        "notepad" => "notepad.exe",
-        "calculator" | "calc" => "calc.exe",
-        "paint" | "mspaint" => "mspaint.exe",
-        "explorer" | "file explorer" | "files" => "explorer.exe",
+        "notepad" | "记事本" => "notepad.exe",
+        "calculator" | "calc" | "计算器" => "calc.exe",
+        "paint" | "mspaint" | "画图" => "mspaint.exe",
+        "explorer" | "file explorer" | "files" | "文件资源管理器" => "explorer.exe",
         "terminal" | "windows terminal" | "wt" => "wt.exe",
-        "settings" | "system settings" => "ms-settings:",
+        "settings" | "system settings" | "设置" => "ms-settings:",
         "edge" | "microsoft edge" | "msedge" => "msedge.exe",
         "chrome" | "google chrome" => "chrome.exe",
         "firefox" | "mozilla firefox" => "firefox.exe",
-        "word" | "winword" => "winword.exe",
-        "excel" => "excel.exe",
-        "powerpoint" | "powerpnt" => "powerpnt.exe",
-        "outlook" => "outlook.exe",
+        "brave" | "brave browser" => "brave.exe",
+        "word" | "microsoft word" | "winword" => "winword.exe",
+        "excel" | "microsoft excel" => "excel.exe",
+        "powerpoint" | "microsoft powerpoint" | "powerpnt" => "powerpnt.exe",
+        "outlook" | "microsoft outlook" => "outlook.exe",
         "code" | "vscode" | "visual studio code" => "code.cmd",
         _ => return None,
     })
+}
+
+/// Running executable names corresponding to a well-known Windows app display name,
+/// so `open "Microsoft Edge"` / `open "Google Chrome"` focuses an existing window
+/// (`msedge.exe` / `chrome.exe`) instead of spawning a duplicate browser window.
+pub fn running_process_names(name: &str) -> &'static [&'static str] {
+    let clean = name.trim().to_ascii_lowercase();
+    let base = clean.strip_suffix(".exe").unwrap_or(&clean);
+    match base {
+        "notepad" | "记事本" => &["notepad.exe"],
+        "calculator" | "calc" | "计算器" => &["CalculatorApp.exe", "calc.exe"],
+        "paint" | "mspaint" | "画图" => &["mspaint.exe"],
+        "explorer" | "file explorer" | "files" | "文件资源管理器" => &["explorer.exe"],
+        "terminal" | "windows terminal" | "wt" => &["WindowsTerminal.exe", "wt.exe"],
+        "settings" | "system settings" | "设置" => &["SystemSettings.exe"],
+        "edge" | "microsoft edge" | "msedge" => &["msedge.exe"],
+        "chrome" | "google chrome" => &["chrome.exe"],
+        "firefox" | "mozilla firefox" => &["firefox.exe"],
+        "brave" | "brave browser" => &["brave.exe"],
+        "opera" => &["opera.exe"],
+        "vivaldi" => &["vivaldi.exe"],
+        "arc" => &["arc.exe"],
+        "word" | "microsoft word" | "winword" => &["winword.exe"],
+        "excel" | "microsoft excel" => &["excel.exe"],
+        "powerpoint" | "microsoft powerpoint" | "powerpnt" => &["powerpnt.exe"],
+        "outlook" | "microsoft outlook" => &["olk.exe", "outlook.exe"],
+        "code" | "vscode" | "visual studio code" => &["Code.exe"],
+        _ => &[],
+    }
+}
+
+/// Candidate executable names to match against already-running windows for
+/// `open "<app>"`, combining the requested name, known Windows app aliases, and
+/// an optional resolved Start Menu shortcut target path.
+pub fn running_exe_candidates(app: &str, shortcut_target: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push_unique = |cand: &str| {
+        let trimmed = cand.trim();
+        if trimmed.is_empty() || trimmed.ends_with(':') {
+            return;
+        }
+        let stem = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed).trim();
+        if stem.is_empty() {
+            return;
+        }
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(stem)) {
+            out.push(stem.to_string());
+        }
+    };
+    push_unique(app);
+    for &exe in running_process_names(app) {
+        push_unique(exe);
+    }
+    if let Some(target) = shortcut_target {
+        let file = target.rsplit(['\\', '/']).next().unwrap_or(target).trim();
+        // Skip script/proxy launchers that don't own the GUI window (e.g. cmd.exe,
+        // wscript.exe, update.exe for Squirrel apps like Discord/Slack/VS Code).
+        let low = file.to_ascii_lowercase();
+        if low.ends_with(".exe")
+            && !matches!(
+                low.as_str(),
+                "cmd.exe"
+                    | "powershell.exe"
+                    | "pwsh.exe"
+                    | "wscript.exe"
+                    | "cscript.exe"
+                    | "rundll32.exe"
+                    | "update.exe"
+                    | "msiexec.exe"
+            )
+        {
+            push_unique(file);
+        }
+    }
+    out
+}
+
+/// Extract the target path from a Windows Shell Link (`.lnk`, MS-SHLLINK) file
+/// without COM or Win32 dependencies: reads `LinkInfo` (`LocalBasePathUnicode`
+/// or `LocalBasePath`) and falls back to `EnvironmentVariableDataBlock`
+/// (`0xA0000001`, common for `%ProgramFiles%\...\app.exe` shortcuts).
+pub fn parse_lnk_target(bytes: &[u8]) -> Option<String> {
+    const HEADER_SIZE: usize = 0x4C;
+    const HAS_LINK_TARGET_ID_LIST: u32 = 1 << 0;
+    const HAS_LINK_INFO: u32 = 1 << 1;
+    const HAS_NAME: u32 = 1 << 2;
+    const HAS_RELATIVE_PATH: u32 = 1 << 3;
+    const HAS_WORKING_DIR: u32 = 1 << 4;
+    const HAS_ARGUMENTS: u32 = 1 << 5;
+    const HAS_ICON_LOCATION: u32 = 1 << 6;
+    const IS_UNICODE: u32 = 1 << 7;
+    const VOLUME_ID_AND_LOCAL_BASE_PATH: u32 = 1 << 0;
+    const ENV_VAR_BLOCK_SIG: u32 = 0xA000_0001;
+
+    let read_u16 = |off: usize| -> Option<u16> {
+        let b: [u8; 2] = bytes.get(off..off + 2)?.try_into().ok()?;
+        Some(u16::from_le_bytes(b))
+    };
+    let read_u32 = |off: usize| -> Option<u32> {
+        let b: [u8; 4] = bytes.get(off..off + 4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(b))
+    };
+    let read_cstr = |slice: &[u8]| -> Option<String> {
+        let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+        let s = String::from_utf8_lossy(&slice[..end]).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    };
+    let read_utf16_cstr = |slice: &[u8]| -> Option<String> {
+        let mut units = Vec::new();
+        for pair in slice.chunks_exact(2) {
+            let u = u16::from_le_bytes([pair[0], pair[1]]);
+            if u == 0 {
+                break;
+            }
+            units.push(u);
+        }
+        let s = String::from_utf16_lossy(&units).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    };
+
+    if bytes.len() < HEADER_SIZE || read_u32(0)? != HEADER_SIZE as u32 {
+        return None;
+    }
+    let flags = read_u32(0x14)?;
+    let mut pos = HEADER_SIZE;
+
+    if flags & HAS_LINK_TARGET_ID_LIST != 0 {
+        let id_list_len = read_u16(pos)? as usize;
+        pos = pos.checked_add(2)?.checked_add(id_list_len)?;
+        if pos > bytes.len() {
+            return None;
+        }
+    }
+
+    if flags & HAS_LINK_INFO != 0 {
+        let info_size = read_u32(pos)? as usize;
+        let info = bytes.get(pos..pos.checked_add(info_size)?)?;
+        if info.len() >= 28 {
+            let hdr_size = u32::from_le_bytes(info[4..8].try_into().ok()?) as usize;
+            let info_flags = u32::from_le_bytes(info[8..12].try_into().ok()?);
+            if info_flags & VOLUME_ID_AND_LOCAL_BASE_PATH != 0 {
+                if hdr_size >= 0x24
+                    && let Some(off_bytes) = info.get(28..32)
+                {
+                    let off = u32::from_le_bytes(off_bytes.try_into().ok()?) as usize;
+                    if off >= hdr_size
+                        && let Some(slice) = info.get(off..)
+                        && let Some(s) = read_utf16_cstr(slice)
+                    {
+                        return Some(s);
+                    }
+                }
+                let off = u32::from_le_bytes(info[16..20].try_into().ok()?) as usize;
+                if off >= hdr_size
+                    && let Some(slice) = info.get(off..)
+                    && let Some(s) = read_cstr(slice)
+                {
+                    return Some(s);
+                }
+            }
+        }
+        pos = pos.checked_add(info_size)?;
+    }
+
+    // Skip StringData sections (each is u16 char count + chars) to reach ExtraData blocks.
+    let unicode = flags & IS_UNICODE != 0;
+    for flag in [
+        HAS_NAME,
+        HAS_RELATIVE_PATH,
+        HAS_WORKING_DIR,
+        HAS_ARGUMENTS,
+        HAS_ICON_LOCATION,
+    ] {
+        if flags & flag != 0 {
+            let count = read_u16(pos)? as usize;
+            let byte_len = count.checked_mul(if unicode { 2 } else { 1 })?;
+            pos = pos.checked_add(2)?.checked_add(byte_len)?;
+            if pos > bytes.len() {
+                return None;
+            }
+        }
+    }
+
+    // Scan ExtraData blocks for EnvironmentVariableDataBlock (788 bytes: 8 header + 260 ANSI + 520 UTF-16).
+    while pos + 4 <= bytes.len() {
+        let block_size = read_u32(pos)? as usize;
+        if block_size < 4 {
+            break;
+        }
+        let block = bytes.get(pos..pos.checked_add(block_size)?)?;
+        if block.len() >= 8 {
+            let sig = u32::from_le_bytes(block[4..8].try_into().ok()?);
+            if sig == ENV_VAR_BLOCK_SIG && block.len() >= 8 + 260 {
+                if block.len() >= 8 + 260 + 2
+                    && let Some(s) = read_utf16_cstr(&block[8 + 260..])
+                {
+                    return Some(s);
+                }
+                if let Some(s) = read_cstr(&block[8..8 + 260]) {
+                    return Some(s);
+                }
+            }
+        }
+        pos = pos.checked_add(block_size)?;
+    }
+    None
 }
 
 /// Resolve `name` into a safe `OpenTarget` using an injected `is_dir` check.
@@ -212,5 +419,85 @@ mod tests {
         assert!(!shortcut_allowed("卸载 微信", "微信"));
         // Asked for by name: allowed.
         assert!(shortcut_allowed("Uninstall Zoom", "uninstall zoom"));
+    }
+
+    #[test]
+    fn running_exe_candidates_maps_browsers_aliases_and_shortcuts() {
+        let edge = running_exe_candidates("Microsoft Edge", None);
+        assert!(edge.iter().any(|c| c.eq_ignore_ascii_case("msedge.exe")), "{edge:?}");
+
+        let chrome = running_exe_candidates(
+            "Google Chrome",
+            Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        );
+        assert!(
+            chrome.iter().any(|c| c.eq_ignore_ascii_case("chrome.exe")),
+            "{chrome:?}"
+        );
+        // Deduplicated when alias and shortcut target name the same exe.
+        assert_eq!(
+            chrome.iter().filter(|c| c.eq_ignore_ascii_case("chrome.exe")).count(),
+            1
+        );
+
+        // Third-party Chinese shortcut resolves its real GUI executable.
+        let qq = running_exe_candidates("QQ浏览器", Some(r"C:\Program Files\Tencent\QQBrowser\QQBrowser.exe"));
+        assert!(qq.iter().any(|c| c.eq_ignore_ascii_case("QQBrowser.exe")), "{qq:?}");
+
+        // Squirrel / shell proxy launchers are never added as window candidates.
+        let discord = running_exe_candidates("Discord", Some(r"C:\Apps\Discord\Update.exe"));
+        assert!(
+            !discord.iter().any(|c| c.eq_ignore_ascii_case("Update.exe")),
+            "{discord:?}"
+        );
+
+        let vscode = running_exe_candidates("Visual Studio Code", None);
+        assert!(vscode.iter().any(|c| c.eq_ignore_ascii_case("Code.exe")), "{vscode:?}");
+    }
+
+    #[test]
+    fn parse_lnk_target_extracts_local_base_path_and_env_block() {
+        // Minimal ShellLink with LinkInfo containing LocalBasePath.
+        let path = b"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\0";
+        let mut lnk = vec![0u8; 0x4C];
+        lnk[0..4].copy_from_slice(&0x4Cu32.to_le_bytes());
+        lnk[0x14..0x18].copy_from_slice(&(1u32 << 1).to_le_bytes()); // HasLinkInfo
+        let info_hdr = 0x1Cu32;
+        let info_size = info_hdr + path.len() as u32;
+        lnk.extend_from_slice(&info_size.to_le_bytes());
+        lnk.extend_from_slice(&info_hdr.to_le_bytes());
+        lnk.extend_from_slice(&1u32.to_le_bytes()); // VolumeIDAndLocalBasePath
+        lnk.extend_from_slice(&0u32.to_le_bytes()); // VolumeIDOffset
+        lnk.extend_from_slice(&info_hdr.to_le_bytes()); // LocalBasePathOffset
+        lnk.extend_from_slice(&0u32.to_le_bytes()); // CommonNetworkRelativeLinkOffset
+        lnk.extend_from_slice(&0u32.to_le_bytes()); // CommonPathSuffixOffset
+        lnk.extend_from_slice(path);
+        assert_eq!(
+            parse_lnk_target(&lnk).as_deref(),
+            Some(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+        );
+
+        // Minimal ShellLink with EnvironmentVariableDataBlock (UTF-16 target).
+        let mut env_lnk = vec![0u8; 0x4C];
+        env_lnk[0..4].copy_from_slice(&0x4Cu32.to_le_bytes());
+        let mut block = vec![0u8; 788];
+        block[0..4].copy_from_slice(&788u32.to_le_bytes());
+        block[4..8].copy_from_slice(&0xA000_0001u32.to_le_bytes());
+        let wide: Vec<u16> = r"%ProgramFiles%\Tencent\QQBrowser\QQBrowser.exe"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        for (i, u) in wide.iter().enumerate() {
+            block[8 + 260 + i * 2..8 + 260 + i * 2 + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        env_lnk.extend_from_slice(&block);
+        env_lnk.extend_from_slice(&0u32.to_le_bytes()); // TerminalBlock
+        assert_eq!(
+            parse_lnk_target(&env_lnk).as_deref(),
+            Some(r"%ProgramFiles%\Tencent\QQBrowser\QQBrowser.exe")
+        );
+
+        // Truncated or non-lnk bytes safely return None.
+        assert_eq!(parse_lnk_target(b"not a shortcut"), None);
     }
 }

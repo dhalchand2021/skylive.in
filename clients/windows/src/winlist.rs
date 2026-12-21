@@ -234,6 +234,55 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
 }
 
+/// Find the topmost existing window of an app named by any executable in
+/// `candidates` (for `open "App"`), including minimized (`iconic`) windows so
+/// an already-running browser or editor is restored and focused instead of
+/// launching a duplicate instance.
+///
+/// Returns `Some((hwnd, is_iconic))`, preferring an on-screen window over a
+/// minimized one (topmost first within each group). Desktop/taskbar shell
+/// windows are excluded, and `explorer.exe` only matches actual folder
+/// windows (`CabinetWClass` / `ExploreWClass`).
+pub fn find_app_window(
+    raws: &[RawWindow],
+    candidates: &[String],
+    image: &dyn Fn(u32) -> Option<String>,
+) -> Option<(isize, bool)> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut images: std::collections::HashMap<u32, Option<String>> = std::collections::HashMap::new();
+    let mut minimized: Option<isize> = None;
+    for w in raws {
+        if !w.visible || w.cloaked || w.tool || is_shell_window(&w.class) {
+            continue;
+        }
+        if !w.iconic && (w.bounds[2] <= w.bounds[0] || w.bounds[3] <= w.bounds[1]) {
+            continue;
+        }
+        let (pid, _) = owner(w);
+        if pid == 0 {
+            continue;
+        }
+        let path = images.entry(pid).or_insert_with(|| image(pid));
+        let Some(img) = path.as_deref() else {
+            continue;
+        };
+        if !candidates.iter().any(|cand| exe_matches(img, cand)) {
+            continue;
+        }
+        // Explorer owns auxiliary hidden/shell windows; only focus real folder windows.
+        if exe_matches(img, "explorer.exe") && !FOLDER_CLASSES.contains(&w.class.as_str()) {
+            continue;
+        }
+        if !w.iconic {
+            return Some((w.hwnd, false));
+        }
+        minimized.get_or_insert(w.hwnd);
+    }
+    minimized.map(|h| (h, true))
+}
+
 /// Local suggestions for `--private` (#1296). Keep the spelling of the topmost
 /// instance and use the same ASCII case folding as `exe_matches`.
 pub fn private_app_names(windows: &[(isize, WindowInfo)], image: &dyn Fn(u32) -> Option<String>) -> Vec<String> {
@@ -574,6 +623,41 @@ mod tests {
         assert_eq!(memo(7), Some(7));
         assert_eq!(memo(8), Some(8));
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn find_app_window_matches_browser_aliases_and_restores_minimized_windows() {
+        let mut edge_min = raw(101, 20, [0, 0, 0, 0]);
+        edge_min.iconic = true;
+        let edge_vis = raw(102, 20, [100, 100, 1200, 900]);
+        let mut explorer_tray = raw(201, 30, [0, 0, 1920, 40]);
+        explorer_tray.class = "NotifyIconOverflowWindow".into();
+        let mut explorer_folder = raw(202, 30, [50, 50, 800, 600]);
+        explorer_folder.class = "CabinetWClass".into();
+
+        let image = |pid: u32| -> Option<String> {
+            match pid {
+                20 => Some(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into()),
+                30 => Some(r"C:\Windows\explorer.exe".into()),
+                _ => None,
+            }
+        };
+
+        let cands = vec!["Microsoft Edge".into(), "msedge.exe".into()];
+        // Prefers the visible window even when a minimized one appears earlier in Z-order.
+        assert_eq!(
+            find_app_window(&[edge_min.clone(), edge_vis], &cands, &image),
+            Some((102, false))
+        );
+        // Falls back to restoring the minimized window instead of spawning a second browser.
+        assert_eq!(find_app_window(&[edge_min], &cands, &image), Some((101, true)));
+        // Explorer only matches real folder windows, never tray/auxiliary windows.
+        let exp = vec!["File Explorer".into(), "explorer.exe".into()];
+        assert_eq!(find_app_window(&[explorer_tray.clone()], &exp, &image), None);
+        assert_eq!(
+            find_app_window(&[explorer_tray, explorer_folder], &exp, &image),
+            Some((202, false))
+        );
     }
 
     #[test]
