@@ -86,6 +86,8 @@ pub struct SpeechInstall {
     pub qwen_setup_running: bool,
     /// Error note from the last Qwen3-ASR setup attempt, if it failed.
     pub qwen_setup_error: Option<String>,
+    /// Resumable on-disk partial download progress in `(0.0, 1.0)` per model id.
+    pub partial: HashMap<String, f64>,
 }
 
 impl SpeechInstall {
@@ -97,6 +99,35 @@ impl SpeechInstall {
         self.needs_runtime = false;
         self.unavailable = false;
         self.qwen_runtime_ready = None;
+        let working = self.working.clone();
+        self.partial.retain(|id, _| working.as_deref() == Some(id.as_str()));
+    }
+
+    pub fn partial_progress(&self, id: &str) -> Option<f64> {
+        self.partial
+            .get(id)
+            .copied()
+            .filter(|p| p.is_finite() && *p > 0.0 && *p < 1.0)
+    }
+
+    fn record_partial(&mut self, id: &str, frac: f64) {
+        if !frac.is_finite() || frac <= 0.0 {
+            self.partial.remove(id);
+            return;
+        }
+        if Self::find_model(id).is_some_and(|m| !m.is_built_in()) {
+            self.partial.insert(id.to_string(), frac.clamp(0.01, 0.99));
+        }
+    }
+
+    fn parse_partial_line(rest: &str) -> Option<(&str, f64)> {
+        let mut sub = rest.trim().splitn(2, char::is_whitespace);
+        let spec = sub.next()?;
+        let val = sub.next()?.trim().parse::<f64>().ok()?;
+        if !val.is_finite() {
+            return None;
+        }
+        Some((spec, val))
     }
 
     pub fn begin_qwen_setup(&mut self) -> bool {
@@ -202,6 +233,20 @@ impl SpeechInstall {
             }
             return;
         }
+        if id == "partial" {
+            if let Some((spec, p)) = Self::parse_partial_line(rest)
+                && self.working.as_deref() != Some(spec)
+                && !matches!(
+                    self.states.get(spec),
+                    Some(
+                        SpeechModelState::Ready | SpeechModelState::Unavailable(_) | SpeechModelState::NeedsRuntime(_)
+                    )
+                )
+            {
+                self.record_partial(spec, p);
+            }
+            return;
+        }
         if self.working.as_deref() == Some(id) {
             return;
         }
@@ -210,6 +255,9 @@ impl SpeechInstall {
             return;
         }
         if let Some(st) = SpeechModelState::parse_line(rest) {
+            if st == SpeechModelState::Ready {
+                self.partial.remove(id);
+            }
             let final_state = if self.needs_runtime && model.needs_onnx_runtime() && st == SpeechModelState::Missing {
                 SpeechModelState::NeedsRuntime("Install the local-stt extra (onnx-asr) in the brain runtime".into())
             } else {
@@ -219,9 +267,10 @@ impl SpeechInstall {
         }
     }
 
-    /// Begin downloading model `id`.
+    /// Begin downloading (or resuming) model `id`.
     pub fn begin(&mut self, id: &str) -> bool {
-        self.begin_with(id, SpeechModelState::Downloading(0.0))
+        let initial = self.partial_progress(id).unwrap_or(0.0);
+        self.begin_with(id, SpeechModelState::Downloading(initial))
     }
 
     /// Begin importing & SHA-256 verifying model `id` from a local folder or archive.
@@ -241,6 +290,14 @@ impl SpeechInstall {
     /// Feed one line from `speech-model install <id>` or `speech-model import <id>`.
     pub fn feed_install(&mut self, line: &str) {
         let Some(id) = self.working.clone() else { return };
+        if let Some(rest) = line.trim().strip_prefix("partial ") {
+            if let Some((spec, p)) = Self::parse_partial_line(rest)
+                && spec == id
+            {
+                self.record_partial(&id, p);
+            }
+            return;
+        }
         let Some(st) = SpeechModelState::parse_line(line) else {
             return;
         };
@@ -255,18 +312,42 @@ impl SpeechInstall {
         {
             return;
         }
+        match &mapped {
+            SpeechModelState::Ready => {
+                self.partial.remove(&id);
+            }
+            SpeechModelState::Failed(_) | SpeechModelState::Unavailable(_) => {
+                // Python emits `partial <spec> <frac>` immediately after `error ...` when
+                // resumable bytes remain on disk; clear any stale optimistic value here.
+                self.partial.remove(&id);
+            }
+            _ => {}
+        }
         self.states.insert(id, mapped);
     }
 
     /// Called when the installer/importer process exits. Returns `Some(id)` if ready.
     pub fn ended(&mut self) -> Option<String> {
         let id = self.working.take()?;
-        match self.states.get(&id) {
-            Some(SpeechModelState::Ready) => Some(id),
+        match self.states.get(&id).cloned() {
+            Some(SpeechModelState::Ready) => {
+                self.partial.remove(&id);
+                Some(id)
+            }
             Some(SpeechModelState::Failed(_)) | Some(SpeechModelState::Unavailable(_)) => None,
             Some(SpeechModelState::Importing(_)) => {
                 self.states
                     .insert(id, SpeechModelState::Failed("Import stopped. Try again.".into()));
+                None
+            }
+            Some(SpeechModelState::Downloading(p)) if p > 0.0 => {
+                self.record_partial(&id, p);
+                self.states.insert(
+                    id,
+                    SpeechModelState::Failed(
+                        "The download stopped. Partial progress was saved; click Resume to continue.".into(),
+                    ),
+                );
                 None
             }
             _ => {
@@ -279,6 +360,11 @@ impl SpeechInstall {
 
     pub fn cancel(&mut self) {
         if let Some(id) = self.working.take() {
+            if let Some(&SpeechModelState::Downloading(p)) = self.states.get(&id)
+                && p > 0.0
+            {
+                self.record_partial(&id, p);
+            }
             self.states.insert(id, SpeechModelState::Missing);
         }
     }
@@ -287,6 +373,7 @@ impl SpeechInstall {
         if self.working.as_deref() == Some(id) || Self::find_model(id).is_some_and(|m| m.is_built_in()) {
             return;
         }
+        self.partial.remove(id);
         self.states.insert(id.to_string(), SpeechModelState::Missing);
     }
 
@@ -604,6 +691,42 @@ mod tests {
         assert_eq!(sm2.qwen_runtime_ready, Some(true));
         assert_eq!(sm2.qwen_setup_error, None);
         assert!(!sm2.begin_qwen_setup()); // already ready
+
+        // Partial resumable download state survives refresh, cancel, failed exit, and clears on ready/remove.
+        let mut sm3 = SpeechInstall::new();
+        sm3.begin_refresh();
+        sm3.feed_status("qwen3-asr:0.6b missing");
+        sm3.feed_status("partial qwen3-asr:0.6b 0.43");
+        assert_eq!(sm3.partial_progress("qwen3-asr:0.6b"), Some(0.43));
+        assert!(sm3.begin("qwen3-asr:0.6b"));
+        assert_eq!(sm3.state("qwen3-asr:0.6b"), SpeechModelState::Downloading(0.43));
+        sm3.feed_install("progress 0.60");
+        sm3.cancel();
+        assert_eq!(sm3.state("qwen3-asr:0.6b"), SpeechModelState::Missing);
+        assert_eq!(sm3.partial_progress("qwen3-asr:0.6b"), Some(0.60));
+
+        assert!(sm3.begin("qwen3-asr:0.6b"));
+        sm3.feed_install("error Download failed (ReadTimeout). Check your connection and try again.");
+        assert_eq!(sm3.partial_progress("qwen3-asr:0.6b"), None);
+        sm3.feed_install("partial qwen3-asr:0.6b 0.60");
+        assert_eq!(sm3.ended(), None);
+        assert_eq!(sm3.partial_progress("qwen3-asr:0.6b"), Some(0.60));
+
+        // Unexpected process exit without `error` preserves partial progress and points user to Resume.
+        assert!(sm3.begin("qwen3-asr:0.6b"));
+        sm3.feed_install("progress 0.72");
+        assert_eq!(sm3.ended(), None);
+        assert_eq!(sm3.partial_progress("qwen3-asr:0.6b"), Some(0.72));
+        assert!(matches!(
+            sm3.state("qwen3-asr:0.6b"),
+            SpeechModelState::Failed(m) if m.contains("Resume")
+        ));
+
+        // Completing the resumed download clears partial progress.
+        assert!(sm3.begin("qwen3-asr:0.6b"));
+        sm3.feed_install("ready");
+        assert_eq!(sm3.ended().as_deref(), Some("qwen3-asr:0.6b"));
+        assert_eq!(sm3.partial_progress("qwen3-asr:0.6b"), None);
     }
 
     #[test]

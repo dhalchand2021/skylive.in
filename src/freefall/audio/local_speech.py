@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import errno
 import hashlib
 import importlib
 import importlib.metadata
@@ -31,6 +32,8 @@ import json
 import locale
 import os
 import queue
+import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -56,8 +59,17 @@ from .sources import resample
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
+_FLUSH_BYTES = 256 << 10  # flush every 256 KiB so hard kills (e.g. Windows Cancel) lose minimal progress
+_FLUSH_INTERVAL_S = 5.0  # also flush on slow links so file mtime stays fresh
+_STALE_PID_RESUME_S = 180.0  # > 3x read timeout: protects against Windows PID reuse after hard kill
+MAX_RESUME_CONTINUATIONS = 16
 HF_OFFICIAL = "https://huggingface.co"
 HF_MIRROR_CN = "https://hf-mirror.com"
+_RESUME_SUFFIX = ".resume"
+_CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
+_UNSATISFIABLE_RANGE_RE = re.compile(r"^bytes\s+\*/(\d+)$", re.IGNORECASE)
+_ACTIVE_RESUMES_LOCK = threading.Lock()
+_ACTIVE_RESUMES: set[Path] = set()
 _QWEN_ASR_KIND = "qwen3-asr"
 _QWEN_ASR_LANGUAGE = {
     "zh": "Chinese",
@@ -437,11 +449,330 @@ def _cleanup_stale_parts(folder: Path) -> None:
         if not pid_str.isdigit():
             continue
         if not _pid_alive(int(pid_str)):
-            if part.is_file():
+            try:
+                info = part.lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
                 try:
                     part.unlink(missing_ok=True)
                 except OSError:
                     pass
+
+
+def _extract_pid_marker(filename: str) -> int | None:
+    marker = ".pid"
+    idx = filename.rfind(marker)
+    if idx < 0:
+        return None
+    pid_str = filename[idx + len(marker) :].split(".", 1)[0]
+    return int(pid_str) if pid_str.isdigit() else None
+
+
+def _is_resume_active(path: Path) -> bool:
+    """Return True if `path` is currently owned by a live downloader in this or another process."""
+    pid = _extract_pid_marker(path.name)
+    if pid is None:
+        return False
+    if pid == os.getpid():
+        with _ACTIVE_RESUMES_LOCK:
+            return path in _ACTIVE_RESUMES
+    if not _pid_alive(pid):
+        return False
+    # Guard against OS PID reuse after a hard kill / power loss: an active download flushes
+    # at least every _FLUSH_INTERVAL_S (5 s) and times out reads after 60 s.
+    try:
+        age = time.time() - path.lstat().st_mtime
+    except OSError:
+        return False
+    return age < _STALE_PID_RESUME_S
+
+
+def _cleanup_obsolete_resumes(folder: Path, model: LocalModel) -> None:
+    """Remove inactive `.resume` files that belong to an older revision, are empty, or exceed expected size."""
+    expected_by_prefix = {f"{name}.{sha[:12]}.": size for name, (_, size, sha) in model.files.items()}
+    try:
+        entries = list(folder.glob(f"*{_RESUME_SUFFIX}"))
+    except OSError:
+        return
+    for cand in entries:
+        if _is_resume_active(cand):
+            continue
+        try:
+            info = cand.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        matched_size = next(
+            (sz for prefix, sz in expected_by_prefix.items() if cand.name.startswith(prefix)),
+            None,
+        )
+        if matched_size is None or info.st_size <= 0 or info.st_size > matched_size:
+            try:
+                cand.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _cleanup_resumes_for_file(folder: Path, name: str, sha: str, *, keep: Path | None = None) -> None:
+    """Delete inactive `.resume` files for `(name, sha)` (e.g. after the final file is verified)."""
+    prefix = f"{name}.{sha[:12]}."
+    try:
+        entries = list(folder.glob(f"{prefix}*{_RESUME_SUFFIX}"))
+    except OSError:
+        return
+    for cand in entries:
+        if keep is not None and cand == keep:
+            continue
+        if _is_resume_active(cand):
+            continue
+        try:
+            info = cand.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            try:
+                cand.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _claim_resume_file(folder: Path, name: str, size: int, sha: str) -> tuple[Path, int]:
+    """Claim the largest inactive `.resume` file for `(name, sha)` or allocate a new active path.
+
+    The returned path is registered in `_ACTIVE_RESUMES`; callers MUST release it via
+    `_release_resume_file()` in a `finally` block.
+    """
+    prefix = f"{name}.{sha[:12]}."
+    candidates: list[tuple[int, Path]] = []
+    try:
+        entries = list(folder.glob(f"{prefix}*{_RESUME_SUFFIX}"))
+    except OSError:
+        entries = []
+    for cand in entries:
+        if _is_resume_active(cand):
+            continue
+        try:
+            info = cand.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        if info.st_size <= 0 or info.st_size > size:
+            try:
+                cand.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
+        candidates.append((info.st_size, cand))
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    pid = os.getpid()
+
+    for cand_size, cand in candidates:
+        active = folder / f"{prefix}pid{pid}.{secrets.token_hex(4)}{_RESUME_SUFFIX}"
+        with _ACTIVE_RESUMES_LOCK:
+            _ACTIVE_RESUMES.add(active)
+        try:
+            os.rename(cand, active)
+        except OSError:
+            with _ACTIVE_RESUMES_LOCK:
+                _ACTIVE_RESUMES.discard(active)
+            continue
+        _cleanup_resumes_for_file(folder, name, sha, keep=active)
+        return active, cand_size
+
+    active = folder / f"{prefix}pid{pid}.{secrets.token_hex(4)}{_RESUME_SUFFIX}"
+    with _ACTIVE_RESUMES_LOCK:
+        _ACTIVE_RESUMES.add(active)
+    return active, 0
+
+
+def _release_resume_file(path: Path, *, delete: bool = False) -> None:
+    """Release ownership of an active `.resume` path.
+
+    Deletes the file if requested or empty; otherwise detaches it from the current PID
+    (`.pid<N>.` -> `.saved.`) so future runs are immune to OS PID reuse.
+    """
+    try:
+        if delete:
+            path.unlink(missing_ok=True)
+        else:
+            try:
+                info = path.lstat()
+            except OSError:
+                info = None
+            if info is not None and stat.S_ISREG(info.st_mode):
+                if info.st_size <= 0:
+                    path.unlink(missing_ok=True)
+                else:
+                    idx = path.name.rfind(".pid")
+                    if idx >= 0:
+                        detached = path.with_name(f"{path.name[:idx]}.saved.{secrets.token_hex(4)}{_RESUME_SUFFIX}")
+                        try:
+                            os.rename(path, detached)
+                        except OSError:
+                            pass
+    except OSError:
+        pass
+    finally:
+        with _ACTIVE_RESUMES_LOCK:
+            _ACTIVE_RESUMES.discard(path)
+
+
+@dataclass
+class _StreamState:
+    offset: int
+    overflowed: bool = False
+
+
+def _write_stream_chunks(
+    f,
+    resp: httpx.Response,
+    *,
+    state: _StreamState,
+    max_end: int,
+    digest: hashlib._Hash,
+    done: int,
+    total: int,
+    report_progress: Callable[..., None],
+) -> None:
+    """Stream `resp.iter_bytes()` into `f` up to `max_end`, updating `state`, `digest`, and progress in lockstep.
+
+    Flushes periodically so hard kills lose minimal work; on mid-stream HTTPError, `state.offset`
+    and `digest` remain exact for every written chunk without needing to re-hash from disk.
+    """
+    unflushed = 0
+    last_flush = time.monotonic()
+    for chunk in resp.iter_bytes():
+        if not chunk:
+            continue
+        if state.offset + len(chunk) > max_end:
+            state.overflowed = True
+            return
+        f.write(chunk)
+        unflushed += len(chunk)
+        now = time.monotonic()
+        if unflushed >= _FLUSH_BYTES or (now - last_flush) >= _FLUSH_INTERVAL_S:
+            f.flush()
+            unflushed = 0
+            last_flush = now
+        digest.update(chunk)
+        state.offset += len(chunk)
+        report_progress((done + state.offset) / total, allow_complete=False)
+
+
+def _raise_download_error(
+    name: str,
+    *,
+    status_codes: list[int],
+    transport_errors: list[httpx.HTTPError],
+    integrity_failures: int,
+    incomplete_transfers: int,
+    last_error: tuple[str, object] | None,
+    has_partial: bool,
+) -> None:
+    resume_note = " Partial progress was saved and will resume next time." if has_partial else ""
+    if status_codes and not transport_errors and integrity_failures == 0 and incomplete_transfers == 0:
+        if all(code in (404, 410) for code in status_codes):
+            raise LocalSpeechError(
+                f"Download failed (HTTP {status_codes[0]}): model files were not found upstream. "
+                "Update Freefall or choose another speech model."
+            )
+        raise LocalSpeechError(
+            f"Download failed (HTTP {status_codes[-1]}). Check your connection and try again.{resume_note}"
+        )
+    if integrity_failures > 0 and not status_codes and not transport_errors and incomplete_transfers == 0:
+        raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
+    if last_error is not None and last_error[0] == "status":
+        raise LocalSpeechError(
+            f"Download failed (HTTP {last_error[1]}). Check your connection and try again.{resume_note}"
+        )
+    if transport_errors:
+        exc = transport_errors[-1]
+        raise LocalSpeechError(
+            f"Download failed ({type(exc).__name__}). Check your connection and try again.{resume_note}"
+        ) from exc
+    if incomplete_transfers > 0:
+        raise LocalSpeechError(
+            f"Download failed (incomplete transfer). Check your connection and try again.{resume_note}"
+        )
+    if status_codes:
+        raise LocalSpeechError(
+            f"Download failed (HTTP {status_codes[-1]}). Check your connection and try again.{resume_note}"
+        )
+    raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
+
+
+def _parse_content_range(header: str) -> tuple[int, int, int | None] | None:
+    """Parse RFC 9110 `Content-Range: bytes <start>-<end>/<total|*>`. Returns None if invalid."""
+    m = _CONTENT_RANGE_RE.match(header.strip())
+    if not m:
+        return None
+    start = int(m.group(1))
+    end = int(m.group(2))
+    total = None if m.group(3) == "*" else int(m.group(3))
+    if start < 0 or end < start:
+        return None
+    if total is not None and (total <= 0 or end >= total):
+        return None
+    return start, end, total
+
+
+def _parse_unsatisfiable_total(header: str) -> int | None:
+    """Parse `Content-Range: bytes */<total>` from an HTTP 416 response."""
+    m = _UNSATISFIABLE_RANGE_RE.match(header.strip())
+    return int(m.group(1)) if m else None
+
+
+def _uncompressed_content_length(resp: httpx.Response) -> int | None:
+    """Return non-negative Content-Length when the response has no non-identity Content-Encoding."""
+    ce = resp.headers.get("content-encoding", "").strip().lower()
+    if ce and ce != "identity":
+        return None
+    cl = resp.headers.get("content-length")
+    if cl is None:
+        return None
+    try:
+        val = int(cl.strip())
+    except ValueError:
+        return None
+    return val if val >= 0 else None
+
+
+def _hash_partial_file(path: Path, expected_size: int) -> tuple[hashlib._Hash, int] | None:
+    """Stream-hash an existing `.resume` file. Returns `(sha256, bytes)` or `None` if invalid/unreadable."""
+    digest, got = hashlib.sha256(), 0
+    try:
+        with path.open("rb") as f:
+            while chunk := f.read(CHUNK):
+                got += len(chunk)
+                if got > expected_size:
+                    return None
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest, got
+
+
+def _verify_existing_file(path: Path, expected_size: int, expected_sha: str, on_bytes: Callable[[int], None]) -> bool:
+    """Verify an already-present target file in place (no duplicate disk copy)."""
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size != expected_size:
+            return False
+        digest, got = hashlib.sha256(), 0
+        with path.open("rb") as f:
+            while chunk := f.read(CHUNK):
+                got += len(chunk)
+                if got > expected_size:
+                    return False
+                digest.update(chunk)
+                on_bytes(got)
+        return got == expected_size and digest.hexdigest() == expected_sha
+    except OSError:
+        return False
 
 
 def download_bases() -> list[str]:
@@ -583,6 +914,52 @@ def installed(spec: str) -> bool:
     )
 
 
+def partial_progress(spec: str) -> float:
+    """Return resumable download progress in `(0.0, 0.99]` when partial model files exist on disk, else `0.0`.
+
+    Fast metadata-only scan (no hashing) for `speech-model status`.
+    """
+    key = canonical_spec(spec)
+    if key not in MODELS or installed(key):
+        return 0.0
+    model = MODELS[key]
+    folder = model_dir(key)
+    if not folder.is_dir():
+        return 0.0
+    total = sum(size for _, size, _ in model.files.values())
+    if total <= 0:
+        return 0.0
+    have = 0
+    for name, (_, size, sha) in model.files.items():
+        target = folder / name
+        try:
+            info = target.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_size == size:
+                have += size
+                continue
+        except OSError:
+            pass
+        best = 0
+        prefix = f"{name}.{sha[:12]}."
+        try:
+            for cand in folder.iterdir():
+                cname = cand.name
+                if not (cname.startswith(prefix) and cname.endswith(_RESUME_SUFFIX)):
+                    continue
+                try:
+                    cinfo = cand.lstat()
+                except OSError:
+                    continue
+                if stat.S_ISREG(cinfo.st_mode) and 0 < cinfo.st_size <= size:
+                    best = max(best, cinfo.st_size)
+        except OSError:
+            continue
+        have += best
+    if have <= 0:
+        return 0.0
+    return min(0.99, have / total)
+
+
 def install(
     spec: str,
     progress: Callable[[float], None] = lambda _: None,
@@ -590,10 +967,15 @@ def install(
     copies: Iterable[Path] | None = None,
     http: httpx.Client | None = None,
 ) -> Path:
-    """Copy or download the model. Tries the official Hugging Face hub first and
-    falls back to the China mirror automatically on network/HTTP/integrity failure.
-    A file appears under its name only after its hash matched, so a stopped
-    download never looks installed."""
+    """Copy or download the model with HTTP Range resume support.
+
+    Tries the official Hugging Face hub first and falls back to the China mirror
+    automatically on network/HTTP/integrity failure. Partial downloads are kept
+    in revision/hash-bound `.resume` files so interrupted or cancelled downloads
+    resume from the last written byte on the next run. A file appears under its
+    final name only after its full SHA-256 matches, so a stopped download never
+    looks installed.
+    """
     key = canonical_spec(spec)
     model = MODELS[key]
     folder = model_dir(key)
@@ -602,8 +984,10 @@ def install(
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     _cleanup_stale_parts(folder)
+    _cleanup_obsolete_resumes(folder, model)
     total = sum(size for _, size, _ in model.files.values())
     done = 0
+    current_offset = 0
     high_water = 0.0
 
     def report_progress(value: float, *, allow_complete: bool = False) -> None:
@@ -625,9 +1009,9 @@ def install(
     try:
         for name, (remote, size, sha) in model.files.items():
             target = folder / name
+            current_offset = 0
 
-            # The helper runs within this iteration with these file values.
-            def save(chunks: Iterable[bytes], target=target, size=size, sha=sha, done=done) -> bool:
+            def save_copy(chunks: Iterable[bytes], target=target, name=name, size=size, sha=sha, done=done) -> bool:
                 digest, got = hashlib.sha256(), 0
                 fd, temp_path = tempfile.mkstemp(prefix=f"{target.name}.pid{pid}.", suffix=".part", dir=folder)
                 part = Path(temp_path)
@@ -643,6 +1027,7 @@ def install(
                     if got != size or digest.hexdigest() != sha:
                         return False
                     _replace_file(part, target)
+                    _cleanup_resumes_for_file(folder, name, sha)
                     report_progress((done + size) / total, allow_complete=True)
                     return True
                 finally:
@@ -650,7 +1035,7 @@ def install(
 
             def read_copy(path: Path) -> Iterable[bytes]:
                 # An unreadable optional copy should fall back to a verified download.
-                # Any partial read fails the size/hash check in save().
+                # Any partial read fails the size/hash check in save_copy().
                 try:
                     with path.open("rb") as f:
                         while chunk := f.read(CHUNK):
@@ -665,72 +1050,333 @@ def install(
                 except OSError:
                     return False
 
-            sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
-            ok = any(usable_copy(path, size) and save(read_copy(path)) for path in sources)
+            # 1) Reuse an already-verified target file in place (no double disk space for GB weights).
+            ok = _verify_existing_file(
+                target,
+                size,
+                sha,
+                lambda got, d=done: report_progress((d + got) / total, allow_complete=False),
+            )
+            if ok:
+                _cleanup_resumes_for_file(folder, name, sha)
+                report_progress((done + size) / total, allow_complete=True)
+            else:
+                # 2) Reuse an optional copy from another local app folder (e.g. Handy).
+                other_sources = [d / model.folder / remote for d in (other_copies() if copies is None else copies)]
+                ok = any(usable_copy(path, size) and save_copy(read_copy(path)) for path in other_sources)
+
             if not ok:
-                status_codes: list[int] = []
-                transport_errors: list[httpx.HTTPError] = []
-                integrity_failures = 0
-                last_error: tuple[str, object] | None = None
-                for idx, base in enumerate(list(bases)):
-                    url = f"{base}/{model.repo}/resolve/{model.revision}/{remote}"
-                    try:
-                        with client.stream("GET", url) as resp:
-                            resp.raise_for_status()
-                            # Reject obvious captive-portal / wrong-length uncompressed responses immediately.
-                            cl = resp.headers.get("content-length")
-                            if cl is not None and not resp.headers.get("content-encoding"):
+                # 3) Resumable HTTP download with official -> China mirror failover.
+                active, existing_size = _claim_resume_file(folder, name, size, sha)
+                delete_active = False
+                offset = 0
+                digest = hashlib.sha256()
+                try:
+                    if existing_size > 0:
+                        hashed = _hash_partial_file(active, size)
+                        if hashed is None:
+                            active.unlink(missing_ok=True)
+                        else:
+                            digest, offset = hashed
+                            if offset == size:
+                                if digest.hexdigest() == sha:
+                                    _replace_file(active, target)
+                                    _cleanup_resumes_for_file(folder, name, sha)
+                                    report_progress((done + size) / total, allow_complete=True)
+                                    ok = True
+                                else:
+                                    # Completed partial file failed SHA-256: purge and start clean.
+                                    active.unlink(missing_ok=True)
+                                    offset = 0
+                                    digest = hashlib.sha256()
+                            elif offset > 0:
+                                report_progress((done + offset) / total, allow_complete=False)
+                    current_offset = offset
+
+                    if not ok:
+                        status_codes: list[int] = []
+                        transport_errors: list[httpx.HTTPError] = []
+                        integrity_failures = 0
+                        incomplete_transfers = 0
+                        last_error: tuple[str, object] | None = None
+
+                        for idx, base in enumerate(list(bases)):
+                            url = f"{base}/{model.repo}/resolve/{model.revision}/{remote}"
+                            # True whenever `active` holds bytes inherited from disk or an earlier mirror.
+                            resumed_from_prior = offset > 0
+                            clean_restarted = False
+                            continuations = 0
+
+                            while True:
+                                req_start_offset = offset
+                                current_offset = offset
+                                req_headers = (
+                                    {"Range": f"bytes={offset}-", "Accept-Encoding": "identity"} if offset > 0 else {}
+                                )
                                 try:
-                                    if int(cl.strip()) != size:
-                                        integrity_failures += 1
-                                        last_error = ("integrity", None)
+                                    with client.stream("GET", url, headers=req_headers) as resp:
+                                        if resp.status_code == 416 and offset > 0:
+                                            unsat_total = _parse_unsatisfiable_total(
+                                                resp.headers.get("content-range", "")
+                                            )
+                                            if unsat_total is not None and unsat_total != size:
+                                                integrity_failures += 1
+                                                last_error = ("integrity", None)
+                                                break
+                                            if not clean_restarted:
+                                                active.unlink(missing_ok=True)
+                                                offset = 0
+                                                current_offset = 0
+                                                digest = hashlib.sha256()
+                                                resumed_from_prior = False
+                                                clean_restarted = True
+                                                continuations = 0
+                                                continue
+                                            resp.raise_for_status()
+
+                                        resp.raise_for_status()
+
+                                        if resp.status_code == 206 and offset > 0:
+                                            ce = resp.headers.get("content-encoding", "").strip().lower()
+                                            if ce and ce != "identity":
+                                                integrity_failures += 1
+                                                last_error = ("integrity", None)
+                                                break
+                                            cr = _parse_content_range(resp.headers.get("content-range", ""))
+                                            if cr is None:
+                                                integrity_failures += 1
+                                                last_error = ("integrity", None)
+                                                break
+                                            cr_start, cr_end, cr_total = cr
+                                            if (
+                                                cr_start != offset
+                                                or cr_end >= size
+                                                or (cr_total is not None and cr_total != size)
+                                            ):
+                                                integrity_failures += 1
+                                                last_error = ("integrity", None)
+                                                break
+                                            cl = _uncompressed_content_length(resp)
+                                            if cl is not None and cl != (cr_end - cr_start + 1):
+                                                integrity_failures += 1
+                                                last_error = ("integrity", None)
+                                                break
+
+                                            start_offset = offset
+                                            start_digest = digest.copy()
+                                            stream_state = _StreamState(offset)
+                                            try:
+                                                with active.open("r+b") as f:
+                                                    f.seek(offset)
+                                                    f.truncate(offset)
+                                                    _write_stream_chunks(
+                                                        f,
+                                                        resp,
+                                                        state=stream_state,
+                                                        max_end=cr_end + 1,
+                                                        digest=digest,
+                                                        done=done,
+                                                        total=total,
+                                                        report_progress=report_progress,
+                                                    )
+                                                    if stream_state.overflowed:
+                                                        f.truncate(start_offset)
+                                                        f.flush()
+                                                        stream_state.offset = start_offset
+                                                        digest = start_digest
+                                            finally:
+                                                offset = stream_state.offset
+                                                current_offset = offset
+                                            if stream_state.overflowed:
+                                                integrity_failures += 1
+                                                last_error = ("integrity", None)
+                                                break
+                                            if offset < size:
+                                                if offset > start_offset and continuations < MAX_RESUME_CONTINUATIONS:
+                                                    continuations += 1
+                                                    continue
+                                                incomplete_transfers += 1
+                                                last_error = ("incomplete", None)
+                                                break
+
+                                        elif resp.status_code == 200:
+                                            cl = _uncompressed_content_length(resp)
+                                            if cl is not None and cl != size:
+                                                integrity_failures += 1
+                                                last_error = ("integrity", None)
+                                                break
+                                            if offset == 0:
+                                                stream_state = _StreamState(0)
+                                                try:
+                                                    with active.open("wb") as f:
+                                                        _write_stream_chunks(
+                                                            f,
+                                                            resp,
+                                                            state=stream_state,
+                                                            max_end=size,
+                                                            digest=digest,
+                                                            done=done,
+                                                            total=total,
+                                                            report_progress=report_progress,
+                                                        )
+                                                finally:
+                                                    offset = stream_state.offset
+                                                    current_offset = offset
+                                                if stream_state.overflowed:
+                                                    active.unlink(missing_ok=True)
+                                                    offset = 0
+                                                    current_offset = 0
+                                                    digest = hashlib.sha256()
+                                                    integrity_failures += 1
+                                                    last_error = ("integrity", None)
+                                                    break
+                                                if offset < size:
+                                                    if offset > 0 and continuations < MAX_RESUME_CONTINUATIONS:
+                                                        continuations += 1
+                                                        continue
+                                                    incomplete_transfers += 1
+                                                    last_error = ("incomplete", None)
+                                                    break
+                                            else:
+                                                # Server ignored Range and sent 200 OK from byte 0:
+                                                # stream into a sibling .part file so existing `.resume` progress
+                                                # is never lost if this full transfer aborts or fails SHA-256.
+                                                fd, fresh_str = tempfile.mkstemp(
+                                                    prefix=f"{target.name}.pid{pid}.", suffix=".part", dir=folder
+                                                )
+                                                fresh_path = Path(fresh_str)
+                                                fresh_digest = hashlib.sha256()
+                                                fresh_state = _StreamState(0)
+                                                fresh_err: httpx.HTTPError | None = None
+                                                try:
+                                                    try:
+                                                        with os.fdopen(fd, "wb") as f:
+                                                            _write_stream_chunks(
+                                                                f,
+                                                                resp,
+                                                                state=fresh_state,
+                                                                max_end=size,
+                                                                digest=fresh_digest,
+                                                                done=done,
+                                                                total=total,
+                                                                report_progress=report_progress,
+                                                            )
+                                                    except httpx.HTTPError as exc:
+                                                        fresh_err = exc
+                                                    fresh_got = fresh_state.offset
+                                                    if fresh_state.overflowed:
+                                                        integrity_failures += 1
+                                                        last_error = ("integrity", None)
+                                                        break
+                                                    if fresh_err is not None:
+                                                        if fresh_got > offset:
+                                                            _replace_file(fresh_path, active)
+                                                            offset = fresh_got
+                                                            current_offset = offset
+                                                            digest = fresh_digest
+                                                            resumed_from_prior = False
+                                                        transport_errors.append(fresh_err)
+                                                        last_error = ("transport", fresh_err)
+                                                        break
+                                                    if fresh_got == size:
+                                                        if fresh_digest.hexdigest() == sha:
+                                                            _replace_file(fresh_path, target)
+                                                            delete_active = True
+                                                            _cleanup_resumes_for_file(folder, name, sha, keep=active)
+                                                            report_progress((done + size) / total, allow_complete=True)
+                                                            ok = True
+                                                            break
+                                                        integrity_failures += 1
+                                                        last_error = ("integrity", None)
+                                                        break
+                                                    # Truncated 200 OK: keep whichever partial file progressed further.
+                                                    if fresh_got > offset:
+                                                        _replace_file(fresh_path, active)
+                                                        offset = fresh_got
+                                                        current_offset = offset
+                                                        digest = fresh_digest
+                                                        resumed_from_prior = False
+                                                    incomplete_transfers += 1
+                                                    last_error = ("incomplete", None)
+                                                    break
+                                                finally:
+                                                    fresh_path.unlink(missing_ok=True)
+                                        else:
+                                            # Unexpected 2xx (e.g. 204 No Content, or 206 when no Range was sent).
+                                            integrity_failures += 1
+                                            last_error = ("integrity", None)
+                                            break
+                                except httpx.HTTPStatusError as exc:
+                                    code = exc.response.status_code
+                                    status_codes.append(code)
+                                    last_error = ("status", code)
+                                    break
+                                except httpx.HTTPError as exc:
+                                    # When _write_stream_chunks raised mid-stream, `state.offset` and `digest`
+                                    # were updated in lockstep and `with active.open(...)` flushed to disk.
+                                    if offset > req_start_offset and active.is_file():
+                                        try:
+                                            disk_size = active.stat().st_size
+                                        except OSError:
+                                            disk_size = 0
+                                        if disk_size == offset and continuations < MAX_RESUME_CONTINUATIONS:
+                                            continuations += 1
+                                            continue
+                                    transport_errors.append(exc)
+                                    last_error = ("transport", exc)
+                                    break
+
+                                if ok:
+                                    break
+                                if offset == size:
+                                    if digest.hexdigest() == sha:
+                                        _replace_file(active, target)
+                                        _cleanup_resumes_for_file(folder, name, sha)
+                                        report_progress((done + size) / total, allow_complete=True)
+                                        ok = True
+                                        break
+                                    # SHA-256 mismatch: discard corrupt partial bytes.
+                                    active.unlink(missing_ok=True)
+                                    offset = 0
+                                    current_offset = 0
+                                    digest = hashlib.sha256()
+                                    if resumed_from_prior and not clean_restarted:
+                                        # Corrupt bytes may have come from a stale `.resume` file or earlier mirror;
+                                        # self-heal by retrying this mirror once cleanly from byte 0.
+                                        resumed_from_prior = False
+                                        clean_restarted = True
+                                        continuations = 0
                                         continue
-                                except ValueError:
-                                    pass
-                            ok = save(resp.iter_bytes(CHUNK))
-                        if ok:
-                            if idx > 0:
-                                # Keep the reachable mirror first for remaining files in this install.
-                                bases.remove(base)
-                                bases.insert(0, base)
-                            break
-                        integrity_failures += 1
-                        last_error = ("integrity", None)
-                    except httpx.HTTPStatusError as exc:
-                        code = exc.response.status_code
-                        status_codes.append(code)
-                        last_error = ("status", code)
-                    except httpx.HTTPError as exc:
-                        transport_errors.append(exc)
-                        last_error = ("transport", exc)
-                if not ok:
-                    if status_codes and not transport_errors and integrity_failures == 0:
-                        if all(code in (404, 410) for code in status_codes):
-                            raise LocalSpeechError(
-                                f"Download failed (HTTP {status_codes[0]}): model files were not found upstream. "
-                                "Update Freefall or choose another speech model."
+                                    integrity_failures += 1
+                                    last_error = ("integrity", None)
+                                    break
+
+                            if ok:
+                                if idx > 0:
+                                    # Keep the reachable mirror first for remaining files in this install.
+                                    bases.remove(base)
+                                    bases.insert(0, base)
+                                break
+
+                        if not ok:
+                            _raise_download_error(
+                                name,
+                                status_codes=status_codes,
+                                transport_errors=transport_errors,
+                                integrity_failures=integrity_failures,
+                                incomplete_transfers=incomplete_transfers,
+                                last_error=last_error,
+                                has_partial=(done > 0 or offset > 0),
                             )
-                        raise LocalSpeechError(
-                            f"Download failed (HTTP {status_codes[-1]}). Check your connection and try again."
-                        )
-                    if integrity_failures > 0 and not status_codes and not transport_errors:
-                        raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
-                    if last_error is not None and last_error[0] == "status":
-                        raise LocalSpeechError(
-                            f"Download failed (HTTP {last_error[1]}). Check your connection and try again."
-                        )
-                    if transport_errors:
-                        exc = transport_errors[-1]
-                        raise LocalSpeechError(
-                            f"Download failed ({type(exc).__name__}). Check your connection and try again."
-                        ) from exc
-                    if status_codes:
-                        raise LocalSpeechError(
-                            f"Download failed (HTTP {status_codes[-1]}). Check your connection and try again."
-                        )
-                    raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
+                finally:
+                    _release_resume_file(active, delete=delete_active)
             done += size
     except OSError as exc:
+        if exc.errno == errno.ENOSPC:
+            note = " Partial progress was saved and will resume next time." if (done > 0 or current_offset > 0) else ""
+            raise LocalSpeechError(
+                f"Cannot save the speech model: not enough disk space. Free up space and try again.{note}"
+            ) from exc
         raise LocalSpeechError(f"Cannot save the speech model: {exc.strerror or exc}") from exc
     finally:
         if http is None:
@@ -956,6 +1602,9 @@ def import_model(
 
         for part, target in staged:
             _replace_file(part, target)
+        # Clean up any leftover `.resume` files once a local import succeeds.
+        for name, (_, _, sha) in model.files.items():
+            _cleanup_resumes_for_file(folder, name, sha)
     except OSError as exc:
         for part, _ in staged:
             part.unlink(missing_ok=True)

@@ -720,3 +720,509 @@ def test_qwen_asr_venv_readiness_status_and_setup_script(files, monkeypatch, tmp
     assert "https://pypi.tuna.tsinghua.edu.cn/simple" in raw
     assert "http://" not in raw
     assert local_speech.QWEN_ASR_READY_MARKER in raw
+
+
+class _ChunkStream(httpx.SyncByteStream):
+    """Offline byte stream that yields chunks and optionally raises an error mid-transfer."""
+
+    def __init__(self, chunks: list[bytes], error: Exception | None = None):
+        self._chunks = chunks
+        self._error = error
+
+    def __iter__(self):
+        yield from self._chunks
+        if self._error is not None:
+            raise self._error
+
+
+def _parse_range_start(request: httpx.Request) -> int | None:
+    raw = request.headers.get("range", "")
+    if not raw.startswith("bytes=") or not raw.endswith("-"):
+        return None
+    return int(raw[len("bytes=") : -1])
+
+
+def test_install_resumes_across_interrupted_runs_and_reports_partial_status(files, monkeypatch, capsys):
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+
+    # Run 1: official delivers 2000/5000 bytes of a.onnx then times out; subsequent Range attempts fail on all mirrors.
+    run1_ranges: list[tuple[str, str | None]] = []
+    sent_first_chunk = False
+
+    def handler_run1(request):
+        nonlocal sent_first_chunk
+        run1_ranges.append((request.url.host, request.headers.get("range")))
+        name = request.url.path.rsplit("/", 1)[-1]
+        if name == "a.onnx" and not sent_first_chunk:
+            sent_first_chunk = True
+            return httpx.Response(
+                200,
+                headers={"content-length": str(len(files["a.onnx"]))},
+                stream=_ChunkStream([files["a.onnx"][:2000]], httpx.ReadTimeout("stalled mid-stream")),
+            )
+        raise httpx.ReadTimeout("still offline")
+
+    with pytest.raises(local_speech.LocalSpeechError, match="ReadTimeout.*Partial progress was saved"):
+        local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_run1)))
+
+    # Model is not installed yet, partial .resume file is preserved, and status emits `partial <spec> <frac>`.
+    assert not local_speech.installed(SPEC)
+    resumes = list(local_speech.model_dir(SPEC).glob("*.resume"))
+    assert len(resumes) == 1 and resumes[0].stat().st_size == 2000
+    assert 0.39 <= local_speech.partial_progress(SPEC) <= 0.41
+    assert main(["speech-model", "status"]) == 0
+    out = capsys.readouterr().out
+    assert f"{SPEC} missing\n" in out
+    assert f"partial {SPEC} 0.40\n" in out
+
+    # Run 2: resumes directly from byte 2000 via HTTP Range + 206 Partial Content and finishes cleanly.
+    run2_requests: list[tuple[str, str | None, str | None]] = []
+    steps: list[float] = []
+
+    def handler_run2(request):
+        run2_requests.append(
+            (
+                request.url.path.rsplit("/", 1)[-1],
+                request.headers.get("range"),
+                request.headers.get("accept-encoding"),
+            )
+        )
+        name = request.url.path.rsplit("/", 1)[-1]
+        blob = files[name]
+        start = _parse_range_start(request)
+        if start is not None:
+            part = blob[start:]
+            return httpx.Response(
+                206,
+                headers={
+                    "content-range": f"bytes {start}-{len(blob) - 1}/{len(blob)}",
+                    "content-length": str(len(part)),
+                },
+                content=part,
+            )
+        return httpx.Response(200, content=blob)
+
+    folder = local_speech.install(SPEC, steps.append, http=httpx.Client(transport=httpx.MockTransport(handler_run2)))
+    assert local_speech.installed(SPEC)
+    assert local_speech.partial_progress(SPEC) == 0.0
+    assert (folder / "a.onnx").read_bytes() == files["a.onnx"]
+    assert (folder / "vocab.txt").read_bytes() == files["vocab.txt"]
+    assert not list(folder.glob("*.resume")) and not list(folder.glob("*.part"))
+    assert run2_requests == [
+        ("a.onnx", "bytes=2000-", "identity"),
+        ("vocab.txt", None, "gzip, deflate"),
+    ] or (run2_requests[0] == ("a.onnx", "bytes=2000-", "identity") and run2_requests[1][0] == "vocab.txt")
+    assert steps == sorted(steps) and steps[0] >= 0.39 and steps[-1] == 1.0
+
+
+def test_install_auto_continues_in_session_and_fails_over_mirror_from_offset(files, monkeypatch):
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    seen: list[tuple[str, str, str | None]] = []
+
+    def handler(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        seen.append((request.url.host, name, request.headers.get("range")))
+        blob = files[name]
+        if name == "a.onnx":
+            if request.url.host == "huggingface.co":
+                if "range" not in request.headers:
+                    # Stream first 1500 bytes, then drop TCP.
+                    return httpx.Response(
+                        200,
+                        headers={"content-length": str(len(blob))},
+                        stream=_ChunkStream([blob[:1500]], httpx.RemoteProtocolError("peer reset")),
+                    )
+                raise httpx.ConnectTimeout("official blocked after drop")
+            # China mirror serves the remainder across two bounded 206 Range chunks.
+            start = _parse_range_start(request)
+            assert start is not None
+            end = min(len(blob) - 1, start + 1999)
+            chunk = blob[start : end + 1]
+            return httpx.Response(
+                206,
+                headers={
+                    "content-range": f"bytes {start}-{end}/{len(blob)}",
+                    "content-length": str(len(chunk)),
+                },
+                content=chunk,
+            )
+        return httpx.Response(200, content=blob)
+
+    steps: list[float] = []
+    local_speech.install(SPEC, steps.append, http=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert local_speech.installed(SPEC)
+    assert seen == [
+        ("huggingface.co", "a.onnx", None),
+        ("huggingface.co", "a.onnx", "bytes=1500-"),
+        ("hf-mirror.com", "a.onnx", "bytes=1500-"),
+        ("hf-mirror.com", "a.onnx", "bytes=3500-"),
+        ("hf-mirror.com", "vocab.txt", None),
+    ]
+    assert steps == sorted(steps) and steps[-1] == 1.0
+    assert not list(local_speech.model_dir(SPEC).glob("*.resume"))
+
+
+def test_install_handles_200_ignore_range_416_corrupt_resume_and_bad_206(files, monkeypatch):
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    folder = local_speech.model_dir(SPEC)
+    folder.mkdir(parents=True, exist_ok=True)
+    a_sha = local_speech.MODELS[SPEC].files["a.onnx"][2]
+
+    def seed_resume(data: bytes, tag: str = "prev") -> Path:
+        p = folder / f"a.onnx.{a_sha[:12]}.pid99999999.{tag}.resume"
+        p.write_bytes(data)
+        return p
+
+    # 1) Server ignores Range and returns 200 OK with full valid file -> succeeds and cleans up .resume.
+    seed_resume(files["a.onnx"][:2000], "case1")
+    local_speech.install(SPEC, http=web(files))
+    assert local_speech.installed(SPEC) and not list(folder.glob("*.resume"))
+    local_speech.remove(SPEC)
+
+    # 2) Official returns 200 OK that aborts early (< existing 2000 bytes) -> keeps 2000-byte .resume for China mirror.
+    folder.mkdir(parents=True, exist_ok=True)
+    seed_resume(files["a.onnx"][:2000], "case2")
+    mirror_ranges: list[str | None] = []
+
+    def handler_200_abort(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        blob = files[name]
+        if request.url.host == "huggingface.co":
+            return httpx.Response(
+                200,
+                headers={"content-length": str(len(blob))},
+                stream=_ChunkStream([blob[:500]], httpx.ReadError("reset")),
+            )
+        mirror_ranges.append(request.headers.get("range"))
+        start = _parse_range_start(request)
+        if start is not None:
+            part = blob[start:]
+            return httpx.Response(
+                206,
+                headers={
+                    "content-range": f"bytes {start}-{len(blob) - 1}/{len(blob)}",
+                    "content-length": str(len(part)),
+                },
+                content=part,
+            )
+        return httpx.Response(200, content=blob)
+
+    local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_200_abort)))
+    assert local_speech.installed(SPEC) and mirror_ranges[0] == "bytes=2000-"
+    local_speech.remove(SPEC)
+
+    # 3) HTTP 416 without conflicting total restarts cleanly from byte 0 on same mirror.
+    folder.mkdir(parents=True, exist_ok=True)
+    seed_resume(files["a.onnx"][:2000], "case3")
+    seen_416: list[tuple[str, str | None]] = []
+
+    def handler_416(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        seen_416.append((name, request.headers.get("range")))
+        if name == "a.onnx" and "range" in request.headers:
+            return httpx.Response(416)
+        return httpx.Response(200, content=files[name])
+
+    local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_416)))
+    assert local_speech.installed(SPEC)
+    assert seen_416 == [("a.onnx", "bytes=2000-"), ("a.onnx", None), ("vocab.txt", None)]
+    local_speech.remove(SPEC)
+
+    # 4) Corrupt .resume self-heals automatically on the same mirror when final SHA-256 mismatches.
+    folder.mkdir(parents=True, exist_ok=True)
+    seed_resume(b"z" * 2000, "case4")
+    seen_heal: list[tuple[str, str, str | None]] = []
+
+    def handler_heal(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        seen_heal.append((request.url.host, name, request.headers.get("range")))
+        blob = files[name]
+        start = _parse_range_start(request)
+        if start is not None:
+            part = blob[start:]
+            return httpx.Response(
+                206,
+                headers={
+                    "content-range": f"bytes {start}-{len(blob) - 1}/{len(blob)}",
+                    "content-length": str(len(part)),
+                },
+                content=part,
+            )
+        return httpx.Response(200, content=blob)
+
+    local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_heal)))
+    assert local_speech.installed(SPEC)
+    assert seen_heal == [
+        ("huggingface.co", "a.onnx", "bytes=2000-"),
+        ("huggingface.co", "a.onnx", None),
+        ("huggingface.co", "vocab.txt", None),
+    ]
+    local_speech.remove(SPEC)
+
+    # 5) Already-complete valid .resume commits locally with zero HTTP requests for that file;
+    #    oversized / obsolete-revision .resume files are purged automatically.
+    folder.mkdir(parents=True, exist_ok=True)
+    seed_resume(files["a.onnx"], "full")
+    obsolete = folder / "a.onnx.000000000000.pid99999999.old.resume"
+    oversized = folder / f"a.onnx.{a_sha[:12]}.pid99999999.huge.resume"
+    obsolete.write_bytes(b"stale")
+    oversized.write_bytes(b"a" * 6000)
+    seen_full: list[str] = []
+    local_speech.install(SPEC, http=web(files, seen_full))
+    assert local_speech.installed(SPEC)
+    assert [u.rsplit("/", 1)[-1] for u in seen_full] == ["vocab.txt"]
+    assert not obsolete.exists() and not oversized.exists() and not list(folder.glob("*.resume"))
+    local_speech.remove(SPEC)
+
+    # 6) Malformed/mismatched 206 Content-Range on official falls back safely without corrupting .resume.
+    folder.mkdir(parents=True, exist_ok=True)
+    seed_resume(files["a.onnx"][:2000], "case6")
+    fallback_ranges: list[str | None] = []
+
+    def handler_bad_206(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        blob = files[name]
+        if request.url.host == "huggingface.co":
+            # Wrong start offset in Content-Range (0 instead of 2000).
+            return httpx.Response(
+                206,
+                headers={"content-range": f"bytes 0-{len(blob) - 1}/{len(blob)}"},
+                content=blob,
+            )
+        fallback_ranges.append(request.headers.get("range"))
+        start = _parse_range_start(request)
+        if start is not None:
+            part = blob[start:]
+            return httpx.Response(
+                206,
+                headers={
+                    "content-range": f"bytes {start}-{len(blob) - 1}/{len(blob)}",
+                    "content-length": str(len(part)),
+                },
+                content=part,
+            )
+        return httpx.Response(200, content=blob)
+
+    local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_bad_206)))
+    assert local_speech.installed(SPEC) and fallback_ranges[0] == "bytes=2000-"
+
+
+def test_install_enospc_cli_partial_on_error_and_import_cleans_resumes(files, monkeypatch, tmp_path, capsys):
+    import errno as _errno
+
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+
+    # Simulate ENOSPC during write after an earlier resume file already exists.
+    folder = local_speech.model_dir(SPEC)
+    folder.mkdir(parents=True, exist_ok=True)
+    a_sha = local_speech.MODELS[SPEC].files["a.onnx"][2]
+    (folder / f"a.onnx.{a_sha[:12]}.pid99999999.keep.resume").write_bytes(files["a.onnx"][:2000])
+
+    orig_open = Path.open
+
+    def enospc_open(path, mode="r", *args, **kwargs):
+        if "r+b" in mode and path.name.endswith(".resume"):
+            raise OSError(_errno.ENOSPC, "No space left on device")
+        return orig_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", enospc_open)
+
+    def handler_206(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        blob = files[name]
+        start = _parse_range_start(request)
+        part = blob[start:] if start is not None else blob
+        headers = (
+            {"content-range": f"bytes {start}-{len(blob) - 1}/{len(blob)}", "content-length": str(len(part))}
+            if start is not None
+            else {}
+        )
+        return httpx.Response(206 if start is not None else 200, headers=headers, content=part)
+
+    with pytest.raises(local_speech.LocalSpeechError, match="Cannot save.*not enough disk space.*Partial progress"):
+        local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_206)))
+    monkeypatch.undo()
+    monkeypatch.setitem(
+        local_speech.MODELS,
+        SPEC,
+        local_speech.LocalModel(
+            "tiny",
+            "org/tiny",
+            "abc123",
+            {
+                n: ("onnx/a.onnx" if n == "a.onnx" else n, len(d), hashlib.sha256(d).hexdigest())
+                for n, d in files.items()
+            },
+            "whisper",
+            "int8",
+        ),
+    )
+    monkeypatch.setattr(local_speech, "other_copies", lambda: [])
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+
+    # CLI `speech-model install` emits `error ...` followed by `partial <spec> <frac>` when partial bytes remain.
+    monkeypatch.setattr(
+        local_speech,
+        "install",
+        lambda spec, progress=lambda _: None: (_ for _ in ()).throw(
+            local_speech.LocalSpeechError("Download failed (ReadTimeout). Check your connection and try again.")
+        ),
+    )
+    assert main(["speech-model", "install", SPEC]) == 1
+    out_lines = capsys.readouterr().out.splitlines()
+    assert out_lines[0].startswith("error Download failed (ReadTimeout)")
+    assert out_lines[1] == f"partial {SPEC} 0.40"
+
+    # Importing a verified local folder cleans up leftover `.resume` files.
+    src = tmp_path / "local_src"
+    src.mkdir()
+    for name, data in files.items():
+        (src / name).write_bytes(data)
+    local_speech.import_model(SPEC, src)
+    assert local_speech.installed(SPEC) and not list(local_speech.model_dir(SPEC).glob("*.resume"))
+
+
+def test_resume_round1_to_round3_audit_fixes(files, monkeypatch):
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    folder = local_speech.model_dir(SPEC)
+    folder.mkdir(parents=True, exist_ok=True)
+    a_sha = local_speech.MODELS[SPEC].files["a.onnx"][2]
+
+    # Audit R1-A: 206 stream exceeding its declared Content-Range end (even while < total file size)
+    # must roll back to start_offset and fall back cleanly to China mirror.
+    seed = folder / f"a.onnx.{a_sha[:12]}.saved.r1a.resume"
+    seed.write_bytes(files["a.onnx"][:2000])
+    mirror_ranges: list[str | None] = []
+
+    def handler_cr_overflow(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        blob = files[name]
+        if name == "a.onnx" and request.url.host == "huggingface.co":
+            # Declares bytes 2000-2999 (1000 B) but actually streams 1500 B.
+            return httpx.Response(
+                206,
+                headers={"content-range": f"bytes 2000-2999/{len(blob)}"},
+                stream=_ChunkStream([blob[2000:3500]]),
+            )
+        mirror_ranges.append(request.headers.get("range"))
+        start = _parse_range_start(request)
+        if start is not None:
+            part = blob[start:]
+            return httpx.Response(
+                206,
+                headers={
+                    "content-range": f"bytes {start}-{len(blob) - 1}/{len(blob)}",
+                    "content-length": str(len(part)),
+                },
+                content=part,
+            )
+        return httpx.Response(200, content=blob)
+
+    local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_cr_overflow)))
+    assert local_speech.installed(SPEC) and mirror_ranges[0] == "bytes=2000-"
+    local_speech.remove(SPEC)
+
+    # Audit R1-B: If a pre-existing .resume is purged on 416 and the clean retry fails with 503 (0 bytes saved),
+    # the error must NOT falsely claim partial progress was saved.
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"a.onnx.{a_sha[:12]}.saved.r1b.resume").write_bytes(files["a.onnx"][:2000])
+
+    def handler_416_then_503(request):
+        if "range" in request.headers:
+            return httpx.Response(416)
+        return httpx.Response(503)
+
+    with pytest.raises(local_speech.LocalSpeechError) as exc_info:
+        local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_416_then_503)))
+    assert "HTTP 503" in str(exc_info.value)
+    assert "Partial progress was saved" not in str(exc_info.value)
+    assert not list(folder.glob("*.resume"))
+
+    # Audit R2-A: Clean failure detaches `.pid<N>.` -> `.saved.` (immune to PID reuse),
+    # and an untouched foreign-PID `.resume` older than _STALE_PID_RESUME_S is still reclaimable.
+    sent_once = False
+
+    def handler_drop_once(request):
+        nonlocal sent_once
+        if not sent_once:
+            sent_once = True
+            return httpx.Response(
+                200,
+                headers={"content-length": str(len(files["a.onnx"]))},
+                stream=_ChunkStream([files["a.onnx"][:1000]], httpx.ReadTimeout("drop")),
+            )
+        raise httpx.ReadTimeout("still down")
+
+    with pytest.raises(local_speech.LocalSpeechError, match="Partial progress was saved"):
+        local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_drop_once)))
+    detached = list(folder.glob("*.resume"))
+    assert len(detached) == 1 and ".saved." in detached[0].name and ".pid" not in detached[0].name
+    detached[0].unlink()
+
+    # Simulate Windows PID reuse on a hard-killed `.pid<live_foreign>.resume` whose mtime is > 180s old.
+    reused_pid_part = folder / f"a.onnx.{a_sha[:12]}.pid424242.old.resume"
+    reused_pid_part.write_bytes(files["a.onnx"][:2500])
+    old_ts = os.path.getmtime(reused_pid_part) - (local_speech._STALE_PID_RESUME_S + 30.0)
+    os.utime(reused_pid_part, (old_ts, old_ts))
+    monkeypatch.setattr(local_speech, "_pid_alive", lambda pid: True)
+    assert not local_speech._is_resume_active(reused_pid_part)
+    reclaimed_ranges: list[str | None] = []
+
+    def handler_reclaim(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        blob = files[name]
+        reclaimed_ranges.append(request.headers.get("range"))
+        start = _parse_range_start(request)
+        if start is not None:
+            part = blob[start:]
+            return httpx.Response(
+                206,
+                headers={
+                    "content-range": f"bytes {start}-{len(blob) - 1}/{len(blob)}",
+                    "content-length": str(len(part)),
+                },
+                content=part,
+            )
+        return httpx.Response(200, content=blob)
+
+    local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_reclaim)))
+    assert local_speech.installed(SPEC) and reclaimed_ranges[0] == "bytes=2500-"
+    local_speech.remove(SPEC)
+
+    # Audit R3: When official ignores Range with 200 OK and drops AFTER progressing further than
+    # the old `.resume` (3200 > 2000), the larger partial is promoted so China mirror resumes from 3200.
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"a.onnx.{a_sha[:12]}.saved.r3.resume").write_bytes(files["a.onnx"][:2000])
+    promoted_ranges: list[str | None] = []
+
+    def handler_promote_200(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        blob = files[name]
+        if name == "a.onnx" and request.url.host == "huggingface.co":
+            return httpx.Response(
+                200,
+                headers={"content-length": str(len(blob))},
+                stream=_ChunkStream([blob[:3200]], httpx.ReadError("dropped at 3200")),
+            )
+        promoted_ranges.append(request.headers.get("range"))
+        start = _parse_range_start(request)
+        if start is not None:
+            part = blob[start:]
+            return httpx.Response(
+                206,
+                headers={
+                    "content-range": f"bytes {start}-{len(blob) - 1}/{len(blob)}",
+                    "content-length": str(len(part)),
+                },
+                content=part,
+            )
+        return httpx.Response(200, content=blob)
+
+    local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_promote_200)))
+    assert local_speech.installed(SPEC) and promoted_ranges[0] == "bytes=3200-"

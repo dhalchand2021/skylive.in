@@ -756,6 +756,7 @@ impl App {
             let _ = ch.wait();
         }
         self.speech_install.cancel();
+        self.refresh_speech_models();
     }
 
     pub(super) fn remove_speech_model(&mut self, idx: usize) {

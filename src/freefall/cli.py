@@ -1850,14 +1850,19 @@ def cmd_speech_model(args):
             else:
                 ready = runtime and local_speech.installed(model_spec)
             print(model_spec, "ready" if ready else "missing", flush=True)
+            if not ready and (runtime or local_speech.is_qwen_asr(model_spec)):
+                frac = local_speech.partial_progress(model_spec)
+                if frac > 0.0:
+                    print(f"partial {model_spec} {max(0.01, frac):.2f}", flush=True)
         print(
             "qwen-asr-runtime",
             "ready" if local_speech.qwen_asr_runtime_available() else "missing",
             flush=True,
         )
         return 0
-    # Cancel in the app is a SIGTERM (or SIGBREAK on Windows): exit through the
-    # cleanup, which deletes the partial file.
+    # Cancel in the app is a SIGTERM (or SIGBREAK on Windows): exit cleanly so
+    # install() flushes and preserves its `.resume` file while import_model()
+    # cleans up temporary `.part` files.
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
         if hasattr(signal, "SIGBREAK"):
@@ -1883,6 +1888,10 @@ def cmd_speech_model(args):
             local_speech.install(spec, progress)
     except local_speech.LocalSpeechError as exc:
         print(f"error {exc}", flush=True)
+        if args.action == "install":
+            frac = local_speech.partial_progress(spec)
+            if frac > 0.0:
+                print(f"partial {spec} {max(0.01, frac):.2f}", flush=True)
         return 1
     print("ready", flush=True)
     return 0

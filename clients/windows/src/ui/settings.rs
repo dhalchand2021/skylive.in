@@ -808,6 +808,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
             section!("On-device speech models", {
                 for (idx, sm) in LOCAL_SPEECH_MODELS.iter().enumerate() {
                     let st = facts.speech.state(sm.id);
+                    let partial_pct = facts.speech.partial_progress(sm.id);
                     let active = settings.speech_model == sm.id;
                     let note = match &st {
                         SpeechModelState::Downloading(pct) => {
@@ -815,6 +816,14 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         }
                         SpeechModelState::Importing(pct) => {
                             format!("{} \u{00B7} Importing {}%", sm.size, (pct * 100.0).round() as u32)
+                        }
+                        SpeechModelState::Missing if partial_pct.is_some() => {
+                            let pct = partial_pct.unwrap_or(0.0);
+                            format!(
+                                "{} \u{00B7} Paused at {}% (resumable)",
+                                sm.size,
+                                (pct * 100.0).round() as u32
+                            )
                         }
                         SpeechModelState::NeedsRuntime(msg)
                         | SpeechModelState::Unavailable(msg)
@@ -853,7 +862,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         SpeechModelState::Checking => Trailing::Text("Checking\u{2026}"),
                         SpeechModelState::Missing | SpeechModelState::Failed(_) => Trailing::Controls(vec![
                             Ctl::Button {
-                                text: "Download",
+                                text: if partial_pct.is_some() { "Resume" } else { "Download" },
                                 hit: Hit::DownloadSpeechModel(idx),
                                 enabled: facts.speech.working.is_none(),
                             },
@@ -912,7 +921,9 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 f.row("Qwen3-ASR runtime", Some(qwen_note), qwen_trailing);
             });
             f.y -= 8.0;
-            f.note("Downloads try Hugging Face first and fall back to a China mirror automatically, with SHA-256 verification.");
+            f.note(
+                "Downloads support resume, try Hugging Face first and fall back to a China mirror automatically, with SHA-256 verification.",
+            );
             f.y += 12.0;
             if facts.speech.needs_runtime {
                 f.y -= 8.0;
@@ -2074,5 +2085,37 @@ mod tests {
         assert_eq!(translate(Lang::Zh, "Light"), "纯白模式");
         assert_eq!(translate(Lang::Zh, "Dark"), "暗黑模式");
         assert_eq!(translate(Lang::Zh, "Follow system"), "跟随系统");
+    }
+
+    #[test]
+    fn voice_tab_shows_resume_button_and_paused_percentage_for_partial_models() {
+        let m = Model::new("Ctrl+Space", true, Vec::new());
+        let st = Settings::default();
+        let mut speech = SpeechInstall::new();
+        speech.feed_status("qwen3-asr:0.6b missing");
+        speech.feed_status("partial qwen3-asr:0.6b 0.43");
+        speech.feed_status("qwen-asr-runtime missing");
+        let f = Facts {
+            speech: &speech,
+            ..facts()
+        };
+        let scene = layout(
+            &st,
+            &m,
+            &f,
+            &View {
+                tab: 1,
+                scroll: 400.0,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        let texts = scene.texts();
+        assert!(texts.contains(&"Resume"), "missing Resume button: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains("Paused at 43% (resumable)")),
+            "missing paused percentage note: {texts:?}"
+        );
     }
 }

@@ -368,6 +368,19 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("Downloading {n}%", "正在下载 {0}%"),
     ("{size} \u{00B7} Importing {pct}%", "{0} \u{00B7} 正在校验导入 {1}%"),
     ("Importing {n}%", "正在校验导入 {0}%"),
+    (
+        "{size} \u{00B7} Paused at {pct}% (resumable)",
+        "{0} \u{00B7} 已暂停在 {1}%（可断点续传）",
+    ),
+    ("Paused at {n}% (resumable)", "已暂停在 {0}%（可断点续传）"),
+    (
+        "Download failed ({q}). Check your connection and try again. Partial progress was saved and will resume next time.",
+        "下载失败（{0}），请检查网络后重试。已保存下载进度，下次可继续下载。",
+    ),
+    (
+        "Download failed ({q}). Check your connection and try again.",
+        "下载失败（{0}），请检查网络后重试。",
+    ),
     ("Missing required model file(s): {q}", "缺少必需的模型文件：{0}"),
     (
         "SHA-256 mismatch for {q} (got {q}, expected {q}).",
@@ -1442,6 +1455,23 @@ const ZH: &[(&str, &str)] = &[
         "Downloads try Hugging Face first and fall back to a China mirror automatically, with SHA-256 verification.",
         "下载时优先走 Hugging Face 官方源，失败自动切换国内镜像源兜底，并严格校验 SHA-256。",
     ),
+    (
+        "Downloads support resume, try Hugging Face first and fall back to a China mirror automatically, with SHA-256 verification.",
+        "支持断点续传；下载时优先走 Hugging Face 官方源，失败自动切换国内镜像源兜底，并严格校验 SHA-256。",
+    ),
+    ("Resume", "继续下载"),
+    (
+        "The download stopped. Partial progress was saved; click Resume to continue.",
+        "下载已中断，已保存进度；点击“继续下载”可断点续传。",
+    ),
+    (
+        "Cannot save the speech model: not enough disk space. Free up space and try again. Partial progress was saved and will resume next time.",
+        "无法保存语音模型：磁盘空间不足。请清理空间后重试，已保存的进度下次可继续下载。",
+    ),
+    (
+        "Cannot save the speech model: not enough disk space. Free up space and try again.",
+        "无法保存语音模型：磁盘空间不足，请清理空间后重试。",
+    ),
     ("Qwen3-ASR runtime", "Qwen3-ASR 运行环境"),
     ("Auto setup", "一键配置"),
     ("Setting up\u{2026}", "配置中\u{2026}"),
@@ -1875,8 +1905,19 @@ mod tests {
             "系统内置 \u{00B7} Windows 自带离线识别，免下载、零显存占用，支持中文。"
         );
         assert!(
-            z("Downloads try Hugging Face first and fall back to a China mirror automatically, with SHA-256 verification.")
-                .contains("国内镜像源兜底")
+            z("Downloads support resume, try Hugging Face first and fall back to a China mirror automatically, with SHA-256 verification.")
+                .contains("断点续传")
+        );
+        assert_eq!(z("Resume"), "继续下载");
+        assert_eq!(
+            z("4.7 GB \u{00B7} Paused at 43% (resumable)"),
+            "4.7 GB \u{00B7} 已暂停在 43%（可断点续传）"
+        );
+        assert_eq!(
+            z(
+                "4.7 GB \u{00B7} Download failed (ReadTimeout). Check your connection and try again. Partial progress was saved and will resume next time."
+            ),
+            "4.7 GB \u{00B7} 下载失败（ReadTimeout），请检查网络后重试。已保存下载进度，下次可继续下载。"
         );
         assert_eq!(z("Qwen3-ASR runtime"), "Qwen3-ASR 运行环境");
         assert_eq!(z("Auto setup"), "一键配置");
