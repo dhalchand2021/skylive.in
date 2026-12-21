@@ -298,7 +298,9 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
 
     Whichever of those happens, the CLI is stopped before this returns, and it
     is stopped again if checking what it printed fails (a temp file that cannot
-    be measured): no path leaves a child of ours running."""
+    be measured): no path leaves a child of ours running. The reap that follows
+    the kill waits one second, so a CLI that outlasts it is left un-reaped (see
+    `_stop`)."""
     try:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             p = subprocess.Popen(
@@ -343,7 +345,9 @@ def _stop(p: subprocess.Popen) -> None:
     group; the whole group is sent SIGKILL, which reaches the children it
     started. Windows: `os.killpg` does not exist, so only the CLI itself is
     killed, and a grandchild it left running is not reached here. Either way
-    the wait below collects the CLI itself."""
+    the wait below collects the CLI itself, with a one-second bound: a CLI that
+    has not exited by then (a kill that did not land, a process stuck in the
+    kernel) is left un-reaped rather than holding the caller."""
     try:
         if hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
             os.killpg(p.pid, signal.SIGKILL)
