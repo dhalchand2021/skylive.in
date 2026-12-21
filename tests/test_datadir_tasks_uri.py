@@ -72,3 +72,75 @@ def test_a_relative_folder_is_still_read(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     assert _tasks_problem(Path("local-data") / "tasks.sqlite") == ""
     assert _tasks_problem(Path(".") / "local-data" / "tasks.sqlite") == ""
+
+
+def test_a_percent_escape_in_the_name_opens_its_own_folder(tmp_path) -> None:
+    """`team%20A` and `team A` are two real directories, and an f-string URI
+    reads the first as the second.
+
+    Suggested on the PR: the `100% done` case above exercises a percent sign
+    but nothing that decodes to another existing path, so a healthy neighbour
+    could mask a broken database. Here the configured folder is the broken one
+    and its decoded twin is healthy, then the other way round.
+    """
+
+    def db(folder: str, healthy: bool) -> Path:
+        d = tmp_path / folder
+        d.mkdir()
+        p = d / "tasks.sqlite"
+        con = sqlite3.connect(p)
+        if healthy:
+            con.execute("CREATE TABLE tasks (id INTEGER)")
+        else:
+            con.execute("CREATE TABLE other (id INTEGER)")
+        con.commit()
+        con.close()
+        return p
+
+    broken, healthy = db("team%20A", healthy=False), db("team A", healthy=True)
+    assert broken.parent != healthy.parent
+    # The configured folder is broken: its healthy twin must not answer for it.
+    assert "cannot be read" in _tasks_problem(broken)
+    assert _tasks_problem(healthy) == ""
+
+
+def test_a_percent_escape_in_the_name_is_not_read_from_its_twin(tmp_path) -> None:
+    # The same pair with the health swapped, so neither direction can pass by
+    # luck: now the configured folder is the healthy one.
+    def db(folder: str, healthy: bool) -> Path:
+        d = tmp_path / folder
+        d.mkdir()
+        p = d / "tasks.sqlite"
+        con = sqlite3.connect(p)
+        con.execute("CREATE TABLE tasks (id INTEGER)" if healthy else "CREATE TABLE other (id INTEGER)")
+        con.commit()
+        con.close()
+        return p
+
+    healthy, broken = db("team%20A", healthy=True), db("team A", healthy=False)
+    assert _tasks_problem(healthy) == ""
+    assert "cannot be read" in _tasks_problem(broken)
+
+
+@pytest.mark.parametrize("folder", ["C# projects", "ticket #42"])
+def test_the_check_writes_nothing_beside_the_folder(folder, tmp_path) -> None:
+    """doctor is a diagnostic and must not create a database.
+
+    Suggested on the PR: compare the parent directory before and after. With
+    the f-string URI a `#` ends the path, so `?mode=ro` lands in the fragment
+    and is ignored, and SQLite creates the truncated path instead of refusing
+    it. On main `C# projects/tasks.sqlite` leaves a new empty `C` beside the
+    folder, and `ticket #42` leaves a `ticket`.
+    """
+    d = tmp_path / folder
+    d.mkdir()
+    p = d / "tasks.sqlite"
+    con = sqlite3.connect(p)
+    con.execute("CREATE TABLE tasks (id INTEGER)")
+    con.commit()
+    con.close()
+
+    before = sorted(x.relative_to(tmp_path).as_posix() for x in tmp_path.rglob("*"))
+    assert _tasks_problem(p) == ""
+    after = sorted(x.relative_to(tmp_path).as_posix() for x in tmp_path.rglob("*"))
+    assert after == before, f"the check created {sorted(set(after) - set(before))}"
