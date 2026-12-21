@@ -703,7 +703,36 @@ public final class Executor {
             },
             list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] },
             directories: OpenTarget.appDirectories(home: home),
-            running: { Apps.find($0)?.bundleURL })
+            running: { name in
+                Executor.runningLookup(name, apps: NSWorkspace.shared.runningApplications.map {
+                    RunningName(id: $0.bundleIdentifier, name: $0.localizedName,
+                                executable: $0.executableURL?.lastPathComponent, bundle: $0.bundleURL)
+                })
+            })
+    }
+
+    /// What a running app answers to, and where its bundle is (nil for a
+    /// process that is not an app bundle).
+    struct RunningName {
+        var id: String?, name: String?, executable: String?, bundle: URL?
+    }
+
+    /// A running app by bundle id, then name, then executable name, like
+    /// Apps.find, but only apps that can be opened by path count, and two
+    /// different apps at the deciding level are a tie (nothing opens), not a
+    /// miss. Copies of one app are one app. Order never matters.
+    static func runningLookup(_ name: String, apps: [RunningName]) -> ApplicationNames.Lookup {
+        let q = name.lowercased()
+        let levels: [(RunningName) -> String?] = [{ $0.id }, { $0.name }, { $0.executable }]
+        for key in levels {
+            let paths = Set(apps.compactMap { app -> String? in
+                guard key(app)?.lowercased() == q, let url = app.bundle else { return nil }
+                return url.standardizedFileURL.resolvingSymlinksInPath().path
+            })
+            if paths.count > 1 { return .ambiguous }
+            if let path = paths.first { return .found(.app(path: path)) }
+        }
+        return .none
     }
 
     /// Exact matches first: a path, folder or app file name, a running app's
@@ -711,9 +740,15 @@ public final class Executor {
     /// those knows the name do the guesses run; two apps publishing it is an
     /// answer (nothing opens), not a miss.
     static func resolveName(_ name: String, home: String, isFolder: (String) -> Bool, list: (String) -> [String],
-                            directories: [String], running: (String) -> URL?) -> OpenTarget? {
+                            directories: [String], running: (String) -> ApplicationNames.Lookup) -> OpenTarget? {
         if let t = OpenTarget.resolve(name, home: home, isFolder: isFolder, list: list) { return t }
-        if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = running(name) { return .app(path: url.path) }
+        if !name.hasPrefix("/"), !name.hasPrefix("~") {
+            switch running(name) {
+            case .found(let target): return target
+            case .ambiguous: return nil
+            case .none: break
+            }
+        }
         switch ApplicationNames.lookup(name, directories: directories) {
         case .found(let target): return target
         case .ambiguous: return nil
