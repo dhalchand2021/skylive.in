@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::{CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
 use x11rb::connection::{Connection, RequestConnection};
@@ -588,6 +588,9 @@ impl Capture for X11Capture {
 /// the focused window. Refuses while the user holds a modifier.
 pub struct XTestInput {
     x: X11,
+    /// Keys and buttons the agent holds down now (`plan::Held`): left out of
+    /// the "user holds a modifier" check, and let go on a stop.
+    held: Held,
 }
 
 impl XTestInput {
@@ -596,13 +599,26 @@ impl XTestInput {
             .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
             .map_err(e)?
             .ok_or("the X server lacks XTest")?;
-        Ok(XTestInput { x })
+        Ok(XTestInput {
+            x,
+            held: Held::default(),
+        })
     }
 
     fn user_holds_modifier(&self) -> Result<bool, String> {
         let keys = self.x.conn.query_keymap().map_err(e)?.reply().map_err(e)?.keys;
+        // A modifier the agent itself holds (`hold shift`) is not the user's.
+        let mut ours = Vec::new();
+        for name in self.held.keys() {
+            if let Ok(sym) = keysyms::keysym(name) {
+                ours.extend(self.x.keycodes_for(sym)?.into_iter().map(|(c, _)| c));
+            }
+        }
         for sym in keysyms::MODIFIERS {
             for (code, _) in self.x.keycodes_for(sym)? {
+                if ours.contains(&code) {
+                    continue;
+                }
                 if keys[(code / 8) as usize] & (1 << (code % 8)) != 0 {
                     return Ok(true);
                 }
@@ -689,6 +705,51 @@ impl Input for XTestInput {
         if self.user_holds_modifier()? {
             return Err("bad_command: the user holds a modifier key".into());
         }
+        let mut now = self.held.clone();
+        for e in events {
+            now.apply(e);
+        }
+        match self.run(events) {
+            Ok(()) => {
+                self.held = now;
+                Ok("hid-events")
+            }
+            Err(err) => {
+                // Part of the events may have gone out: let go of everything
+                // either could hold before reporting the failure.
+                let _ = self.run(&now.let_go_events());
+                self.held.clear();
+                Err(err)
+            }
+        }
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        self.release(self.held.release_events())
+    }
+
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        self.release(self.held.let_go_events())
+    }
+}
+
+impl XTestInput {
+    fn release(&mut self, events: Vec<PlannedEvent>) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        // Forget them either way: retrying a blocked release would only repeat.
+        self.held.clear();
+        if !events.is_empty() {
+            self.run(&events)?;
+        }
+        Ok(names)
+    }
+
+    /// Post `events` to the X server (no modifier check: this also lets go).
+    fn run(&mut self, events: &[PlannedEvent]) -> Result<(), String> {
         for op in input::ops(events)? {
             match op {
                 Op::Motion { x, y } => {
@@ -716,7 +777,7 @@ impl Input for XTestInput {
             }
         }
         self.x.conn.sync().map_err(e)?;
-        Ok("hid-events")
+        Ok(())
     }
 }
 

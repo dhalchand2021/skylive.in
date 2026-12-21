@@ -30,6 +30,7 @@ use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
+use crate::ui::{AnswerSource, AudioSource, UiObserver};
 use crate::voice::{self, AudioSink, Control, OpenMic};
 use std::rc::Rc;
 
@@ -279,7 +280,35 @@ pub fn run_with_output(
     client_name: &str,
     a: &Args,
     backends: Backends,
+    hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_with_ui(client_name, a, backends, hooks, UiHooks::default(), output)
+}
+
+/// What an app UI adds to a run: a view of the session (labels, speech,
+/// drawings, confirmations) and the user's answers. Without it a run is the
+/// headless one: confirmations are denied.
+#[derive(Default)]
+pub struct UiHooks {
+    pub observer: Option<UiObserver>,
+    /// Set with `answers` to ask the user instead of denying.
+    pub answers: Option<AnswerSource>,
+    /// A voice session: no typed request; push-to-talk audio comes from here.
+    pub audio: Option<AudioSource>,
+    /// The user's explicit, revocable consent to Drive mode (the app's
+    /// Settings). The bare CLIs never set it and still refuse Drive.
+    pub drive_consent: bool,
+}
+
+/// [`run_with_output`] with a UI attached. The owner proof and the consent
+/// step are `hooks.owner_token` and `hooks.consent`, as for the binaries.
+pub fn run_with_ui(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
     mut hooks: RunHooks,
+    ui: UiHooks,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
@@ -315,7 +344,19 @@ pub fn run_with_output(
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
+    c.cfg.drive_consent = ui.drive_consent || a.drive_consent;
+    let voice = ui.audio.is_some() && a.text.is_none();
     c.set_user_monitor(hooks.user_events);
+    if let Some(o) = ui.observer {
+        c.set_observer(o);
+    }
+    if let Some(audio) = ui.audio {
+        c.set_audio_source(audio);
+    }
+    if let Some(answers) = ui.answers {
+        c.cfg.confirm = crate::safety::ConfirmPolicy::Ask;
+        c.set_answer_source(answers);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
@@ -328,7 +369,7 @@ pub fn run_with_output(
     // Start menu check) only checks the connection and sends no frame. The
     // binaries give such a run the fake backends, so no screen backend (on
     // Wayland, the screen-share dialog) is even opened.
-    if a.text.is_none() && a.voice.is_none() && !a.live {
+    if a.text.is_none() && a.voice.is_none() && !a.live && !voice {
         output(NO_SCREEN_SENT.into());
         return Ok(());
     }
@@ -397,6 +438,7 @@ pub fn run_with_output(
                 };
                 talk(&mut c, &mut source, control.as_deref(), &mut output)?;
             }
+            None if voice => {}
             None => c.send_text(a.text.as_deref().unwrap_or_default())?,
         }
         if c.stopped() {
@@ -407,7 +449,7 @@ pub fn run_with_output(
                 Duration::from_secs(a.seconds),
                 || start.elapsed(),
                 &mut output,
-                a.voice.is_some(),
+                a.voice.is_some() || voice,
             )
         }
     };
@@ -649,6 +691,10 @@ fn wait_for_task<T: Transport>(
         c.poll_user()?;
         if c.stopped() {
             return Ok(());
+        }
+        if let Some(why) = c.audio_error.take() {
+            // Nothing was heard, or the brain was busy: the voice session ends here.
+            return Err(why);
         }
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
         if c.stopped() {
