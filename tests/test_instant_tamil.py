@@ -143,6 +143,26 @@ def test_quoted_text_is_never_a_shortcut():
     assert instant.match('type "undo pannu"', platform="macos") == instant.Intent("type", text="undo pannu")
 
 
+def test_verb_last_type_normalizes_the_command_words_and_keeps_the_quoted_text():
+    # Decomposed (NFD) Latin and Tamil, with runs of spaces: what dictation can
+    # hand over. Only the command words are normalized; the quoted text is
+    # typed exactly as given.
+    payload = unicodedata.normalize("NFD", "café  கொஞ்சம்   வணக்கம்") + "  x"
+    assert payload != unicodedata.normalize("NFC", payload)
+    requests = (
+        f'"{payload}"   nu    type   pannu',
+        f'"{payload}"\u00a0னு\tடைப்  பண்ணு  ',
+        f"“{payload}”  type  pannu.",
+    )
+    for request in requests:
+        got = instant.match(request, platform="macos", app=CHROME)
+        assert got == instant.Intent("type", text=payload), request
+        assert got.text.encode() == payload.encode(), request
+        assert instant.plan(got, 640, 400, None) == instant.plan(instant.match(f'type "{payload}"'), 640, 400, None)
+    assert instant_ta.normalize(requests[0]) == f'"{payload}" nu type pannu'
+    assert instant_ta.normalize(requests[1]) == f'"{payload}" னு டைப் பண்ணு'
+
+
 @pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
 def test_every_tamil_line_gets_the_gate_verdict_a_model_line_gets(monkeypatch, platform):
     as_brain_host(monkeypatch, platform)

@@ -183,11 +183,18 @@ _PHRASES: tuple[tuple[str, str], ...] = (
 _COMPILED = tuple((english, re.compile(rf"^(?:{rx})$", re.I)) for english, rx in _PHRASES)
 
 
+# A quoted span is text to type, so normalize() leaves it exactly as given.
+_QUOTED_SPAN = re.compile(r"(\"[^\"\n]*\"|“[^”\n]*”)")
+
+
 def normalize(text: str) -> str:
-    """NFC, one space between words, no trailing sentence punctuation. Case is kept."""
-    s = unicodedata.normalize("NFC", text)
-    s = re.sub(r"\s+", " ", s).strip().rstrip(" .!।").strip()
-    return s
+    """NFC, one space between words, no trailing sentence punctuation. Case is
+    kept. Only the command words change: quoted text keeps its exact code
+    points and spacing."""
+    parts = _QUOTED_SPAN.split(text)
+    # split() puts the quoted spans at odd indexes.
+    s = "".join(p if i % 2 else re.sub(r"\s+", " ", unicodedata.normalize("NFC", p)) for i, p in enumerate(parts))
+    return s.strip().rstrip(" .!।").strip()
 
 
 def _fill(english: str, groups: dict[str, str | None]) -> str | None:
