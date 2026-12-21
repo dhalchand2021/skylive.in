@@ -21,7 +21,7 @@ import pytest
 
 from freefall import cli
 from freefall.commands import parse_line
-from freefall.safety import terminal, terminal_confirm
+from freefall.safety import gate, terminal, terminal_confirm
 from freefall.safety.gate import Verdict
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="pseudo-terminals are POSIX")
@@ -183,3 +183,23 @@ def test_the_live_prompt_still_takes_live_typed_after_it(tty, monkeypatch):
     assert cli.main(["run", "--provider", "ollama:test", "--live", "--text", "hi"]) == 0
     reader.join(5)
     start.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "answer, approved",
+    [
+        ("y", True),
+        ("YES", True),
+        ("Yes.", True),
+        ("Yes! ", True),
+        ("", False),
+        (".", False),
+        ("No.", False),
+        ("Yes, but not that one.", False),
+        ("Yes?", False),
+    ],
+)
+def test_a_dictated_yes_counts_and_nothing_longer_does(monkeypatch, answer, approved):
+    """Dictation apps type "Yes." with a full stop, which counted as no."""
+    monkeypatch.setattr(gate, "ask_line", lambda prompt: answer)
+    assert confirm_send() is approved

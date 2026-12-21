@@ -2353,4 +2353,5 @@ async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
             answer = await asyncio.to_thread(ask_line, prompt)
     except Exception:
         return False
-    return answer.strip().lower() in {"y", "yes"}
+    # Dictation apps end what they type with a full stop: "Yes."
+    return answer.strip().rstrip(".!").lower() in {"y", "yes"}
