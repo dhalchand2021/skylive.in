@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chatgpt-check"
+description = "Enables the chatgpt_check command without any pre-configured scope."
+commands.allow = ["chatgpt_check"]
+
+[[permission]]
+identifier = "deny-chatgpt-check"
+description = "Denies the chatgpt_check command without any pre-configured scope."
+commands.deny = ["chatgpt_check"]

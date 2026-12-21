@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ptt-release"
+description = "Enables the ptt_release command without any pre-configured scope."
+commands.allow = ["ptt_release"]
+
+[[permission]]
+identifier = "deny-ptt-release"
+description = "Denies the ptt_release command without any pre-configured scope."
+commands.deny = ["ptt_release"]

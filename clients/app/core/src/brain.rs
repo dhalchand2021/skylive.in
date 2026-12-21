@@ -1,0 +1,623 @@
+//! The brain launcher. Mirrors `clients/windows/src/brain.rs`: when nothing
+//! listens on the brain's loopback address and a brain Python is found, start
+//! it, wait until it listens, and stop it when this app quits (the brain also
+//! exits when its stdin closes, so it never outlives a crashed app).
+//!
+//! The brain only ever listens on 127.0.0.1. Provider keys reach it only as
+//! its environment ([`crate::keys::KeyStore::brain_env`]); they are never
+//! written to its arguments, to a file or to a log, and the brain's own output
+//! kept for error messages is not the environment.
+
+use std::io::{BufRead, BufReader, Read};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::keys::Secret;
+use crate::owner::{OwnerToken, TOKEN_ENV};
+use freefall_client_core::owner;
+
+pub const START_WAIT: Duration = Duration::from_secs(60);
+/// How long the probe of an address waits (connect, then the handshake and close).
+const PROBE_WAIT: Duration = Duration::from_millis(500);
+const KEEP_LINES: usize = 200;
+
+/// Dev override: a Python that has the brain installed (a venv).
+pub const PYTHON_ENV: &str = "FREEFALL_BRAIN_PYTHON";
+
+/// The brain's Python for the app at `exe`, by install layout:
+/// - Windows MSI: `<root>\bin\app.exe` -> `<root>\brain\python\python.exe`
+/// - Linux AppImage: `<root>/usr/bin/app` -> `<root>/python/bin/python3`
+///
+/// None outside an install (a cargo build, a copied binary).
+pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
+    let bin = exe.parent()?;
+    let windows = bin.parent()?.join("brain").join("python").join("python.exe");
+    let appimage = bin.parent()?.parent()?.join("python").join("bin").join("python3");
+    [windows, appimage].into_iter().find(|p| p.is_file())
+}
+
+/// The brain's Python in the app's resource folder (Tauri bundles: MSI and
+/// NSIS put it next to the program, deb and rpm under `/usr/lib/<name>`, an
+/// AppImage inside its mount, a dmg in `Contents/Resources`): `brain/python`.
+pub fn resource_python(resource_dir: &Path) -> Option<PathBuf> {
+    let base = resource_dir.join("brain").join("python");
+    [base.join("python.exe"), base.join("bin").join("python3")]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+/// The Python to use: the dev override, else the one in the app's resource
+/// folder, else one in the older install layouts.
+pub fn find_python(exe: &Path, resource_dir: Option<&Path>, get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    get(PYTHON_ENV)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| resource_dir.and_then(resource_python))
+        .or_else(|| bundled_python(exe))
+}
+
+/// The brain command on `addr`, with `env` as its provider keys and `extra`
+/// validated arguments (provider, speech model; see `Settings::brain_args`).
+pub fn command(
+    python: &Path,
+    addr: SocketAddr,
+    env: &[(String, Secret)],
+    extra: &[String],
+    owner: Option<&OwnerToken>,
+) -> Command {
+    let mut cmd = Command::new(python);
+    // -I: isolated, so user site-packages and PYTHONPATH cannot load code into the brain.
+    cmd.args(["-I", "-B", "-m", "freefall.cli", "serve", "--host"])
+        .arg(addr.ip().to_string())
+        .arg("--port")
+        .arg(addr.port().to_string())
+        .args(extra)
+        .env("FREEFALL_EXIT_WITH_APP", "1");
+    // The brain this app starts serves this app only, and the proof of this
+    // token is what lets it honour the user's Drive consent. Environment only.
+    match owner {
+        Some(t) => cmd.env(TOKEN_ENV, t.expose()),
+        None => cmd.env_remove(TOKEN_ENV),
+    };
+    for (k, v) in env {
+        cmd.env(k, v.expose());
+    }
+    // Never flash a console window when the GUI app starts its bundled brain.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+pub fn listening(addr: SocketAddr) -> bool {
+    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+/// A brain this app started. Dropping it stops the brain.
+pub struct StartedBrain {
+    child: Child,
+    output: Arc<Mutex<Vec<String>>>,
+    readers: Vec<JoinHandle<()>>,
+}
+
+impl StartedBrain {
+    pub fn start(mut cmd: Command, addr: SocketAddr, wait: Duration) -> Result<Self, String> {
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            // The program path only: never the environment.
+            .map_err(|e| format!("cannot start the brain ({}): {e}", cmd.get_program().to_string_lossy()))?;
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let mut readers = Vec::new();
+        if let Some(out) = child.stdout.take() {
+            readers.push(read_lines(out, output.clone()));
+        }
+        if let Some(err) = child.stderr.take() {
+            readers.push(read_lines(err, output.clone()));
+        }
+        let mut brain = StartedBrain { child, output, readers };
+        let start = Instant::now();
+        loop {
+            if let Ok(Some(status)) = brain.child.try_wait() {
+                brain.stop();
+                return Err(format!(
+                    "the brain exited ({}) before it listened on {addr}.{}",
+                    describe(status),
+                    brain.printed()
+                ));
+            }
+            if listening(addr) {
+                return Ok(brain);
+            }
+            if start.elapsed() >= wait {
+                brain.stop();
+                return Err(format!(
+                    "the brain did not listen on {addr} within {} s, so it was stopped.{}",
+                    wait.as_secs(),
+                    brain.printed()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// When the brain has exited since it started: why, with its output.
+    pub fn exited(&mut self) -> Option<String> {
+        let status = self.child.try_wait().ok().flatten()?;
+        self.stop();
+        Some(format!(
+            "the brain exited ({}) while the app ran.{}",
+            describe(status),
+            self.printed()
+        ))
+    }
+
+    fn stop(&mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        for reader in self.readers.drain(..) {
+            let _ = reader.join();
+        }
+    }
+
+    fn printed(&self) -> String {
+        let lines = self.output.lock().unwrap_or_else(|e| e.into_inner());
+        if lines.is_empty() {
+            return " It printed nothing.".into();
+        }
+        let mut text = String::from(" Its output:");
+        for line in lines.iter() {
+            text.push_str("\nbrain: ");
+            text.push_str(line);
+        }
+        text
+    }
+}
+
+impl Drop for StartedBrain {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn read_lines(stream: impl Read + Send + 'static, output: Arc<Mutex<Vec<String>>>) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stream);
+        let mut buf = Vec::new();
+        while matches!(reader.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
+            let line = String::from_utf8_lossy(&buf).trim_end().to_string();
+            buf.clear();
+            let mut lines = output.lock().unwrap_or_else(|e| e.into_inner());
+            lines.push(line);
+            if lines.len() > KEEP_LINES {
+                lines.remove(0);
+            }
+        }
+    })
+}
+
+fn describe(status: ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("exit code {code}"),
+        None => "stopped by a signal".into(),
+    }
+}
+
+/// What the UI shows for the brain connection.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum BrainStatus {
+    /// A start is in progress (the launcher holds the brain while it waits).
+    Checking,
+    /// Something answers at the address (a brain the user started).
+    Connected,
+    /// This app started the brain and it answers.
+    Started,
+    /// Nothing answers; `detail` says why (English, from the launcher).
+    Disconnected { detail: String },
+}
+
+/// Owns the brain this app started, if any. Quit calls [`BrainManager::shutdown`].
+pub struct BrainManager {
+    url: String,
+    addr: SocketAddr,
+    started: Option<StartedBrain>,
+    last_error: Option<String>,
+    /// The token of the brain this app started, None for a brain someone else runs.
+    owner: Option<OwnerToken>,
+    /// Said when the asked port was held by another program and the brain moved.
+    moved: Option<String>,
+}
+
+impl BrainManager {
+    pub fn new(url: &str) -> Result<Self, String> {
+        let addr = freefall_client_core::transport::loopback_addr(url)?;
+        Ok(BrainManager {
+            url: url.to_string(),
+            addr,
+            started: None,
+            last_error: None,
+            owner: None,
+            moved: None,
+        })
+    }
+
+    /// The owner token, while the brain this app started is the one answering.
+    pub fn owner(&self) -> Option<OwnerToken> {
+        self.started.as_ref().and(self.owner.clone())
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Start a brain when nothing answers and `python` is known. `env` is read
+    /// only when a brain is actually started.
+    pub fn ensure(
+        &mut self,
+        python: Option<&Path>,
+        env: impl FnOnce() -> Result<Vec<(String, Secret)>, String>,
+        extra: &[String],
+        wait: Duration,
+    ) -> BrainStatus {
+        if let Some(b) = self.started.as_mut() {
+            if let Some(why) = b.exited() {
+                self.started = None;
+                self.last_error = Some(why);
+            }
+        }
+        // What holds the address (the client core's probe, as the command-line
+        // clients): a Freefall brain is used; another program is not talked to,
+        // and our brain starts on the next free port instead.
+        let place = match owner::place(self.addr, &|a| owner::listener(a, PROBE_WAIT)) {
+            Ok(p) => p,
+            Err(e) => return self.down(&e),
+        };
+        match place {
+            owner::Place::Use(_) => {
+                return if self.started.is_some() {
+                    BrainStatus::Started
+                } else {
+                    BrainStatus::Connected
+                };
+            }
+            owner::Place::Start { addr, moved } => {
+                if addr != self.addr {
+                    self.addr = addr;
+                    self.url = owner::url(addr);
+                }
+                self.moved = moved;
+            }
+        }
+        let Some(python) = python else {
+            return self.down(
+                "no brain answers and no bundled brain was found (set FREEFALL_BRAIN_PYTHON for a development brain)",
+            );
+        };
+        let env = match env() {
+            Ok(e) => e,
+            Err(e) => return self.down(&format!("cannot read the stored keys: {e}")),
+        };
+        let token = match OwnerToken::new() {
+            Ok(t) => t,
+            Err(e) => return self.down(&e),
+        };
+        match StartedBrain::start(command(python, self.addr, &env, extra, Some(&token)), self.addr, wait) {
+            Ok(b) => {
+                self.started = Some(b);
+                self.owner = Some(token);
+                self.last_error = None;
+                BrainStatus::Started
+            }
+            Err(e) => self.down(&e),
+        }
+    }
+
+    /// A passive check (no start): is something answering now?
+    pub fn status(&mut self) -> BrainStatus {
+        if let Some(b) = self.started.as_mut() {
+            if let Some(why) = b.exited() {
+                self.started = None;
+                self.last_error = Some(why);
+            }
+        }
+        match owner::listener(self.addr, PROBE_WAIT) {
+            owner::Listener::Freefall => {
+                if self.started.is_some() {
+                    BrainStatus::Started
+                } else {
+                    BrainStatus::Connected
+                }
+            }
+            owner::Listener::Other => BrainStatus::Disconnected {
+                detail: format!(
+                    "another program (not a Freefall brain) answers on {}; Freefall does not talk to it",
+                    self.addr
+                ),
+            },
+            owner::Listener::Nothing => BrainStatus::Disconnected {
+                detail: self.last_error.clone().unwrap_or_else(|| "nothing answers".into()),
+            },
+        }
+    }
+
+    /// The note to show when the brain moved to another port.
+    pub fn moved_note(&self) -> Option<&str> {
+        self.moved.as_deref()
+    }
+
+    fn down(&mut self, detail: &str) -> BrainStatus {
+        self.last_error = Some(detail.to_string());
+        BrainStatus::Disconnected {
+            detail: detail.to_string(),
+        }
+    }
+
+    /// Stop the brain this app started. A brain the user started is left alone.
+    pub fn shutdown(&mut self) {
+        self.started = None; // Drop stops it
+        self.owner = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn free_addr() -> SocketAddr {
+        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    }
+
+    #[test]
+    fn python_is_found_by_install_layout_or_override() {
+        let root = std::env::temp_dir().join(format!("ff-app-layout-{}", std::process::id()));
+        let win = root.join("brain/python");
+        let img = root.join("python/bin");
+        std::fs::create_dir_all(&win).unwrap();
+        std::fs::create_dir_all(&img).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("usr/bin")).unwrap();
+        let none = |_: &str| None;
+        let msi = root.join("bin/freefall-app.exe");
+        let apx = root.join("usr/bin/freefall-app");
+        assert_eq!(find_python(&msi, None, &none), None);
+        std::fs::write(win.join("python.exe"), b"").unwrap();
+        std::fs::write(img.join("python3"), b"").unwrap();
+        assert_eq!(find_python(&msi, None, &none), Some(win.join("python.exe")));
+        assert_eq!(find_python(&apx, None, &none), Some(img.join("python3")));
+        // A Tauri bundle: the resource folder holds brain/python.
+        assert_eq!(resource_python(&root), Some(win.join("python.exe")));
+        assert_eq!(
+            find_python(Path::new("x"), Some(&root), &none),
+            Some(win.join("python.exe"))
+        );
+        let over = |k: &str| (k == PYTHON_ENV).then(|| img.join("python3").to_string_lossy().into_owned());
+        assert_eq!(find_python(Path::new("x"), None, &over), Some(img.join("python3")));
+        let missing = |k: &str| (k == PYTHON_ENV).then(|| "/no/such/python".to_string());
+        assert_eq!(find_python(Path::new("x"), None, &missing), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_command_is_loopback_isolated_and_carries_keys_only_as_env() {
+        let addr: SocketAddr = "127.0.0.1:8799".parse().unwrap();
+        let env = vec![("OPENAI_API_KEY".to_string(), Secret::new("<KEY>"))];
+        let cmd = command(Path::new("python"), addr, &env, &[], None);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            args,
+            [
+                "-I",
+                "-B",
+                "-m",
+                "freefall.cli",
+                "serve",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8799"
+            ]
+        );
+        assert!(!args.iter().any(|a| a.contains("<KEY>")), "no key in arguments");
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&("OPENAI_API_KEY".as_ref(), Some("<KEY>".as_ref()))));
+        assert!(envs.contains(&("FREEFALL_EXIT_WITH_APP".as_ref(), Some("1".as_ref()))));
+        assert!(
+            envs.contains(&("FREEFALL_OWNER_TOKEN".as_ref(), None)),
+            "no token unless this app owns the brain"
+        );
+        let t = OwnerToken::from_string("<TOKEN>");
+        let cmd = command(Path::new("python"), addr, &env, &[], Some(&t));
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(
+            !args.iter().any(|a| a.contains("TOKEN")),
+            "the token is never an argument"
+        );
+        assert!(
+            cmd.get_envs()
+                .any(|e| e == ("FREEFALL_OWNER_TOKEN".as_ref(), Some("<TOKEN>".as_ref())))
+        );
+    }
+
+    #[test]
+    fn a_non_loopback_brain_is_refused() {
+        assert!(BrainManager::new("ws://example.com:8765/v1/session").is_err());
+    }
+
+    /// A stand-in Freefall brain: upgrades the probe, then closes it with 1008
+    /// (`server/__init__.py`), as the client core's probe expects.
+    fn stand_in_brain() -> (TcpListener, std::thread::JoinHandle<()>) {
+        use tungstenite::protocol::frame::coding::CloseCode;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let serve = l.try_clone().unwrap();
+        let t = std::thread::spawn(move || {
+            while let Ok((s, _)) = serve.accept() {
+                let Ok(mut ws) = tungstenite::accept(s) else { continue };
+                let frame = tungstenite::protocol::CloseFrame {
+                    code: CloseCode::Policy,
+                    reason: "expected /v1/session".into(),
+                };
+                let _ = ws.close(Some(frame));
+                let _ = ws.read();
+                break;
+            }
+        });
+        (l, t)
+    }
+
+    #[test]
+    fn a_running_freefall_brain_is_used_and_not_stopped() {
+        let (l, t) = stand_in_brain();
+        let url = format!("ws://{}/v1/session", l.local_addr().unwrap());
+        let mut m = BrainManager::new(&url).unwrap();
+        let st = m.ensure(
+            None,
+            || panic!("keys are not read when a brain already answers"),
+            &[],
+            START_WAIT,
+        );
+        assert_eq!(st, BrainStatus::Connected);
+        assert!(m.owner().is_none(), "a brain we did not start proves nothing");
+        m.shutdown();
+        assert!(listening(l.local_addr().unwrap()), "someone else's brain stays");
+        drop(l);
+        let _ = t.join();
+    }
+
+    #[test]
+    fn another_program_on_the_port_is_not_talked_to_and_our_brain_moves() {
+        // A listener that is no brain (it never upgrades the probe).
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = other.local_addr().unwrap();
+        let url = format!("ws://{addr}/v1/session");
+        let mut m = BrainManager::new(&url).unwrap();
+        match m.status() {
+            BrainStatus::Disconnected { detail } => assert!(detail.contains("another program"), "{detail}"),
+            other => panic!("{other:?}"),
+        }
+        // No Python to start: the place was chosen (the next port), and the reason is the missing brain.
+        match m.ensure(None, || Ok(vec![]), &[], START_WAIT) {
+            BrainStatus::Disconnected { detail } => assert!(detail.contains("FREEFALL_BRAIN_PYTHON"), "{detail}"),
+            other => panic!("{other:?}"),
+        }
+        assert_ne!(m.url(), url, "the brain's URL moved off the other program's port");
+        assert!(m.moved_note().unwrap().contains("used by another program"));
+        drop(other);
+    }
+
+    #[test]
+    fn no_brain_and_no_python_says_so() {
+        let url = format!("ws://{}/v1/session", free_addr());
+        let mut m = BrainManager::new(&url).unwrap();
+        match m.ensure(None, || Ok(vec![]), &[], START_WAIT) {
+            BrainStatus::Disconnected { detail } => assert!(detail.contains("FREEFALL_BRAIN_PYTHON")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_missing_program_names_only_the_program() {
+        let env = vec![("OPENAI_API_KEY".to_string(), Secret::new("<KEY>"))];
+        let cmd = command(Path::new("freefall-no-such-python"), free_addr(), &env, &[], None);
+        let err = StartedBrain::start(cmd, free_addr(), START_WAIT).err().unwrap();
+        assert!(
+            err.starts_with("cannot start the brain (freefall-no-such-python):"),
+            "{err}"
+        );
+        assert!(!err.contains("<KEY>"));
+    }
+
+    #[cfg(unix)]
+    fn sh(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        cmd
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_brain_that_exits_at_once_reports_its_output() {
+        let addr = free_addr();
+        let err = StartedBrain::start(sh("echo oops >&2; exit 3"), addr, START_WAIT)
+            .err()
+            .unwrap();
+        assert!(
+            err.starts_with(&format!("the brain exited (exit code 3) before it listened on {addr}.")),
+            "{err}"
+        );
+        assert!(err.contains("\nbrain: oops"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_brain_is_stopped_after_the_wait() {
+        let t = Instant::now();
+        let err = StartedBrain::start(sh("exec sleep 30"), free_addr(), Duration::from_millis(400))
+            .err()
+            .unwrap();
+        assert!(
+            err.contains("did not listen") && err.ends_with("It printed nothing."),
+            "{err}"
+        );
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    fn listener_script(addr: SocketAddr, tail: &str) -> Command {
+        sh(&format!(
+            "exec python3 -c 'import socket,sys,time; s=socket.socket(); \
+             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((\"127.0.0.1\", {})); s.listen(); {tail}'",
+            addr.port()
+        ))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_started_brain_is_reported_and_stopped_on_shutdown() {
+        let addr = free_addr();
+        let mut b =
+            StartedBrain::start(listener_script(addr, "time.sleep(60)"), addr, Duration::from_secs(20)).unwrap();
+        assert!(b.exited().is_none());
+        drop(b);
+        assert!(!listening(addr));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_brain_that_dies_while_the_app_runs_is_reported() {
+        let addr = free_addr();
+        let mut b = StartedBrain::start(
+            listener_script(
+                addr,
+                "time.sleep(1); print(\"error: boom\", file=sys.stderr); sys.exit(4)",
+            ),
+            addr,
+            Duration::from_secs(20),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let why = loop {
+            if let Some(w) = b.exited() {
+                break w;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(
+            why,
+            "the brain exited (exit code 4) while the app ran. Its output:\nbrain: error: boom"
+        );
+    }
+}

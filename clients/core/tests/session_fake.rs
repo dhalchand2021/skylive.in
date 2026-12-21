@@ -821,9 +821,58 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
     assert_eq!(
         r[0]["error"],
-        json!("bad_command: this client cannot open apps or folders yet")
+        json!("background_focus: opening an app takes the foreground; use Drive mode")
     );
     assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn drive_opens_through_the_launcher_and_only_the_target_in_private_mode() {
+    let open =
+        |name: &str| json!([{"cmd_id": "c1", "line": format!("open \"{name}\""), "frame_seq": 1, "mode": "drive"}]);
+    let drive = |private: bool| {
+        let (client_end, brain_end) = mem_pair();
+        let (backends, _) = fakes::backends(private.then_some(APP));
+        let mut cfg = ClientConfig::new("freefall-test/0.1");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        if private {
+            cfg.scope = CaptureScope::Private {
+                display: 1,
+                binding: APP,
+                name: "FixtureApp".into(),
+            };
+        }
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut c = Client::new(cfg, client_end, backends);
+        c.start(Duration::from_secs(1)).unwrap();
+        brain.expect("session.create");
+        (c, brain)
+    };
+    // No launcher: said plainly.
+    let (mut c, mut brain) = drive(false);
+    let r = command(&mut brain, &mut c, open("Notepad"));
+    assert_eq!(
+        r[0]["error"],
+        json!("bad_command: this client cannot open apps or folders yet")
+    );
+    // A launcher: it gets the name and its answer is the result.
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = opened.clone();
+    let (mut c, mut brain) = drive(false);
+    c.set_opener(Box::new(move |name| {
+        log.borrow_mut().push(name.to_string());
+        Ok("shell-open".into())
+    }));
+    let r = command(&mut brain, &mut c, open("Notepad"));
+    assert_eq!(r[0]["observed"], json!({"via": "shell-open"}));
+    assert_eq!(*opened.borrow(), ["Notepad"]);
+    // Private mode: another app is never opened.
+    let (mut c, mut brain) = drive(true);
+    c.set_opener(Box::new(|_| panic!("must not open another app")));
+    let r = command(&mut brain, &mut c, open("Notepad"));
+    assert_eq!(r[0]["error"], json!("off_target_app"));
 }
 
 #[test]
@@ -1041,4 +1090,52 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+#[test]
+fn drawings_never_cover_a_password_field() {
+    use freefall_client_core::ui::UiEvent;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (mut c, mut brain, h) = session(Mode::Guide, true);
+    h.tree.borrow_mut().extend([
+        button("Search", [100, 100, 80, 30], true),
+        AxNode {
+            role: "field".into(),
+            title: Some("Password".into()),
+            secure: true,
+            enabled: true,
+            owner: Some(APP),
+            rect: [600, 300, 80, 30],
+            ..Default::default()
+        },
+    ]);
+    let seen: Rc<RefCell<Vec<UiEvent>>> = Rc::default();
+    let sink = seen.clone();
+    c.set_observer(Box::new(move |e| sink.borrow_mut().push(e)));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "d1", "line": "circle 640 315 40", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "d2", "line": "highlight 590 290 20 20", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "d3", "line": "point 300 300", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "d4", "line": "arrow 10 10 200 50", "frame_seq": 1, "mode": "guide"}
+        ]),
+    );
+    assert_eq!(r[0]["ok"], json!(false), "{r:?}");
+    assert!(r[0]["error"].as_str().unwrap().contains("password field"), "{r:?}");
+    assert_eq!(r[1]["ok"], json!(false), "touching the field's corner is over it");
+    assert_eq!(r[2]["ok"], json!(true));
+    assert_eq!(r[3]["ok"], json!(true));
+    let drawn = seen
+        .borrow()
+        .iter()
+        .filter(|e| matches!(e, UiEvent::Draw { .. }))
+        .count();
+    assert_eq!(drawn, 2, "only the two clear of the password field were drawn");
 }

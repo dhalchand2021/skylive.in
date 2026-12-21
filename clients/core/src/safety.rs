@@ -132,6 +132,8 @@ pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// A UI asks the user (see `ui`): no answer before the countdown is a denial.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

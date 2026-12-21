@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ptt-press"
+description = "Enables the ptt_press command without any pre-configured scope."
+commands.allow = ["ptt_press"]
+
+[[permission]]
+identifier = "deny-ptt-press"
+description = "Denies the ptt_press command without any pre-configured scope."
+commands.deny = ["ptt_press"]

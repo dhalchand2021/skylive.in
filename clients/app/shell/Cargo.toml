@@ -1,0 +1,45 @@
+# The shell is its own Cargo workspace, outside clients/Cargo.toml: it needs the
+# system webview libraries (and, cross-checked for Windows, a resource compiler),
+# which the shared client gate (`make ci-rust`, plain CI runners) does not install.
+# Build it with `--manifest-path clients/app/shell/Cargo.toml`; it has its own
+# Cargo.lock (exact pins, every crate with its checksum) and `--locked` builds.
+[workspace]
+
+[package]
+name = "freefall-app"
+description = "Freefall desktop app shell (Tauri 2): tray, popover, brain launcher, session bridge"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "freefall-app"
+path = "src/main.rs"
+
+[features]
+# Set by `tauri build`: serve the embedded UI (production CSP) instead of devUrl.
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+freefall-app-core = { path = "../core" }
+freefall-client-core = { path = "../../core" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+# Pinned exactly; Cargo.lock holds every transitive crate with its checksum.
+# `tray-icon` is the tray/menu-bar item. Default features keep wry (the system
+# webview), the X11 backend and compression; no devtools, no plugins.
+tauri = { version = "=2.13.1", features = ["tray-icon"] }
+# Global shortcut for push to talk (press and release events). Registered from
+# Rust only: no webview can register or listen to shortcuts.
+tauri-plugin-global-shortcut = "=2.4.1"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

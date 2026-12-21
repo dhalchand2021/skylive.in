@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-permissions-check"
+description = "Enables the permissions_check command without any pre-configured scope."
+commands.allow = ["permissions_check"]
+
+[[permission]]
+identifier = "deny-permissions-check"
+description = "Denies the permissions_check command without any pre-configured scope."
+commands.deny = ["permissions_check"]
