@@ -395,15 +395,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_listening_brain_is_used_and_stopped_on_drop() {
-        // A stand-in brain that prints a note and then listens until killed.
+        // Only our child can report the probe it accepted. Another test may
+        // have taken the port released by free_addr().
         let addr = free_addr();
         let script = format!(
-            "echo 'note: model x needs KEY, which is not set'; \
-             exec python3 -c 'import socket, time; s = socket.socket(); \
-             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((\"127.0.0.1\", {})); s.listen(); time.sleep(60)'",
+            "exec python3 -c 'import socket, time; s = socket.socket(); \
+             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((\"127.0.0.1\", {})); \
+             s.listen(); s.accept()[0].close(); \
+             print(\"note: model x needs KEY, which is not set\", flush=True); time.sleep(60)'",
             addr.port()
         );
-        let mut brain = StartedBrain::start(sh(&script), addr, Duration::from_secs(20)).unwrap();
+        let wait = Duration::from_secs(20);
+        let deadline = Instant::now() + wait;
+        let mut brain = StartedBrain::start(sh(&script), addr, wait).unwrap();
+        // A successful connect does not mean the pipe reader has run yet.
+        while brain.notes().is_empty() && brain.exited().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(brain.notes(), ["note: model x needs KEY, which is not set"]);
         assert!(brain.exited().is_none(), "still running");
         drop(brain);
