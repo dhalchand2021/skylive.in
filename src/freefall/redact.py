@@ -104,9 +104,11 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
         r"\1" + MARK,
     ),
     # Cookie: ... and Set-Cookie: ... — a session cookie is a credential, and a
-    # gateway that echoes the request headers puts it in the error text. A
+    # gateway that echoes the request headers puts it in the error text. Both
+    # separators are accepted, as they are for every other label here, so a
+    # cookie logged as `cookie=<value>` is scrubbed like `Cookie: <value>`. A
     # value shorter than 8 characters ("cookie: none") is not scrubbed.
-    (re.compile(r"(\b(?:set-cookie|cookie)\"?\s*:\s*)[^\r\n]{8,}", re.I), r"\1" + MARK),
+    (re.compile(r"(\b(?:set-cookie|cookie)\"?\s*[:=]\s*)[^\r\n]{8,}", re.I), r"\1" + MARK),
     # Signature=... outside a query (AWS SigV4 "Authorization: ... Signature=<hex>"
     # quoted in a message), and Azure connection-string secrets: AccountKey=,
     # SharedAccessKey=, SharedAccessSignature=. Base64 values hold "/", "+" and

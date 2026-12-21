@@ -249,6 +249,8 @@ def test_a_password_label_alone_does_not_scrub_the_text_after_it():
         "AWS_SESSION_TOKEN=correcthorsebatterystaple",
         "Cookie: session=correcthorsebatterystaple; theme=dark",
         "Set-Cookie: sid=correcthorsebatterystaple; HttpOnly",
+        "cookie=correcthorsebatterystaple",
+        "set-cookie=correcthorsebatterystaple",
     ],
 )
 def test_every_labelled_credential_is_scrubbed_by_its_label(text):
