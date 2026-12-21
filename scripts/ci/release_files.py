@@ -14,13 +14,13 @@ import hashlib
 import sys
 from pathlib import Path
 
-INSTALLERS = (
+PACKAGES = (
     "Freefall-macOS.dmg",
     "Freefall-linux-x86_64.AppImage",
     "Freefall-windows-x64.msi",
     "Freefall-Windows-x64.zip",
 )
-ALLOWED = frozenset(INSTALLERS + ("freefall.rb", "freefall-sbom.spdx.json", "SHA256SUMS"))
+ALLOWED = frozenset(PACKAGES + ("freefall.rb", "freefall-sbom.spdx.json", "SHA256SUMS"))
 
 
 def sha256(path: Path) -> str:
@@ -37,7 +37,7 @@ def problems(dist: Path) -> list[str]:
     found = sorted(dist.iterdir())
     out = [f"not a release file: {p.name}" for p in found if p.name not in ALLOWED or not p.is_file()]
     names = {p.name for p in found if p.is_file()}
-    if not names & set(INSTALLERS):
+    if not names & set(PACKAGES):
         out.append("no installable package in the release")
     if "SHA256SUMS" not in names:
         return out + ["SHA256SUMS is missing"]

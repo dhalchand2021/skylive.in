@@ -46,6 +46,10 @@ def test_one_installable_package_is_enough(tmp_path):
     assert release_files.problems(make(tmp_path / "dist", ["Freefall-macOS.dmg"])) == []
 
 
+def test_windows_desktop_zip_is_an_installable_release_package(tmp_path):
+    assert release_files.problems(make(tmp_path / "dist", ["Freefall-Windows-x64.zip"])) == []
+
+
 @pytest.mark.parametrize(
     "extra", ["freefall-logo-light.png", "freefall-hook-talk-small.gif", "build.log", "Freefall.dmg"]
 )
