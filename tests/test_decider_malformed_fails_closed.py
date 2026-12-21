@@ -88,3 +88,93 @@ def test_gate_asks_instead_of_allowing(name, decider, reply):
 @contextmanager
 def _nothing():
     yield
+
+
+# ------------------------------------------------------------------ HTTP
+
+# Raised on review: the two adapters that speak HTTP need the transport half
+# covered beside the JSON half, and the two must stay telling apart. A status
+# is the server saying it will not answer; a body that cannot be read is the
+# server answering with nonsense. Both have to fail closed, and the message
+# has to say which happened, or a key problem reads as a broken gateway.
+HTTP_DECIDERS = [
+    ("jev", lambda: JevDecider(api_key="test"), "Decisions server answered HTTP"),
+    ("openai_decisions", lambda: OpenAIDecisions(api_key="test"), "Decisions answered HTTP"),
+]
+HTTP_IDS = [d[0] for d in HTTP_DECIDERS]
+
+
+@pytest.mark.parametrize("name,build,words", HTTP_DECIDERS, ids=HTTP_IDS)
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 422, 429, 500, 502, 503])
+def test_an_http_status_fails_closed_and_says_so(name, build, words, status):
+    with server(httpx.Response(status, json={"answers": [{"name": "risk", "type": "score", "score": 0}]})):
+        with pytest.raises(MalformedDecision) as e:
+            asyncio.run(build().decide(QUESTIONS, text="hi"))
+    message = str(e.value)
+    assert words in message and str(status) in message, message
+    assert "no usable answers" not in message, "a status is not a malformed body"
+
+
+# Every envelope shape that is not an object. `response.json()["answers"]`
+# raised TypeError on each of these, and TypeError is not a ValueError, so it
+# escaped the adapter as a bare exception and reached the gate's "decider
+# failed" branch, which is the one that allows.
+NOT_AN_OBJECT = ['[1, 2]', '"ok"', "5", "null", "true", '[{"name": "risk"}]']
+
+
+@pytest.mark.parametrize("name,build,words", HTTP_DECIDERS, ids=HTTP_IDS)
+@pytest.mark.parametrize("raw", NOT_AN_OBJECT, ids=["list", "string", "number", "null", "bool", "list of answers"])
+def test_an_envelope_that_is_not_an_object_fails_closed(name, build, words, raw):
+    with server(httpx.Response(200, content=raw.encode(), headers={"content-type": "application/json"})):
+        with pytest.raises(MalformedDecision) as e:
+            asyncio.run(build().decide(QUESTIONS, text="hi"))
+    assert "no usable answers" in str(e.value), str(e.value)
+
+
+@pytest.mark.parametrize("name,build,words", HTTP_DECIDERS, ids=HTTP_IDS)
+@pytest.mark.parametrize(
+    "raw",
+    ["", "not json at all", "{", '{"answers": 1}', '{"answers": "x"}', '{"answers": [1]}', '{"answers": []}'],
+    ids=["empty", "prose", "cut off", "a number", "a string", "a list of numbers", "no rows"],
+)
+def test_a_body_that_cannot_be_read_fails_closed(name, build, words, raw):
+    with server(httpx.Response(200, content=raw.encode(), headers={"content-type": "application/json"})):
+        with pytest.raises(MalformedDecision) as e:
+            asyncio.run(build().decide(QUESTIONS, text="hi"))
+    assert "no usable answers" in str(e.value), str(e.value)
+
+
+@pytest.mark.parametrize("name,build,words", HTTP_DECIDERS, ids=HTTP_IDS)
+def test_a_transport_failure_is_not_a_malformed_reply(name, build, words):
+    """The distinction the file is about. A server that cannot be reached said
+    nothing, so there is nothing malformed to report: that is the gate's
+    "decider failed or timed out" case and it keeps its own exception. Making
+    it a MalformedDecision would hide a network problem as a protocol one."""
+
+    def refuse(request):
+        raise httpx.ConnectError("no route to host", request=request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
+    with (
+        patch("httpx.AsyncClient", return_value=client),
+        patch("freefall.decide.openai_decisions.client", return_value=client),
+    ):
+        with pytest.raises(httpx.ConnectError) as e:
+            asyncio.run(build().decide(QUESTIONS, text="hi"))
+    assert not isinstance(e.value, MalformedDecision)
+
+
+# ---------------------------------------------------------------- controls
+
+GOOD = {"answers": [{"name": "risk", "type": "score", "score": 1}]}
+
+
+@pytest.mark.parametrize("name,build,words", HTTP_DECIDERS, ids=HTTP_IDS)
+def test_a_good_reply_still_answers(name, build, words):
+    """The control: none of the checks above gets in the way of a reply that
+    is fine. jev reads its answers as an object keyed by name, Decisions as a
+    list, so each gets the shape it speaks."""
+    body = {"answers": {"risk": {"type": "score", "score": 1}}} if name == "jev" else GOOD
+    with server(httpx.Response(200, json=body)):
+        out = asyncio.run(build().decide(QUESTIONS, text="hi"))
+    assert len(out) == 1 and out[0].name == "risk" and out[0].score == 1

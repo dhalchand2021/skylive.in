@@ -53,9 +53,19 @@ class OpenAIDecisions:
         if response.status_code >= 400:
             raise MalformedDecision(f"Decisions answered HTTP {response.status_code}")
         try:
-            return answers(questions, response.json()["answers"], self.name, start)
-        except (ValueError, KeyError, RecursionError):
-            # JSONDecodeError is a ValueError; a missing answers key is a KeyError.
+            # The envelope before the answers inside it. A body that is a list,
+            # a string, a number or null is not an object, and subscripting one
+            # raises TypeError, which is not a ValueError and so was not caught
+            # here. jev.py checks this already, in `systemone_answers`
+            # (`reply.get("answers") if isinstance(reply, dict) else None`);
+            # this is the same check in the only other place a reply is read.
+            reply = response.json()
+            if not isinstance(reply, dict):
+                raise ValueError("Decisions reply is not an object")
+            return answers(questions, reply.get("answers"), self.name, start)
+        except (ValueError, KeyError, TypeError, RecursionError):
+            # JSONDecodeError is a ValueError; a missing answers key now reads
+            # as None, which `answers` refuses as "must be a list".
             raise MalformedDecision("Decisions sent no usable answers") from None
 
 
