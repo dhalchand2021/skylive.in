@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from freefall.act import windows
+from freefall.act import launch_win, windows
 from freefall.brain import loop
 from freefall.brain.loop import RETURN_KEYCODES
 from freefall.commands import parse_line
@@ -188,7 +188,9 @@ def test_another_key_just_after_the_prompt_still_interrupts_the_line(delay_s):
     assert brain.takeovers == 1 and result.status == "stopped"
 
 
-def test_failed_cli_open_cannot_type_in_the_previous_app():
+def test_failed_cli_open_cannot_type_in_the_previous_app(monkeypatch):
+    # Windows opens apps itself: an empty Start menu, never this machine's.
+    monkeypatch.setattr(launch_win, "start_apps", lambda: [])
     script = 'open "Example"\ntype "sample"\npress return\ndone "filled"\n'
     brain, provider, backend, _ = make(script, dry_run=False, max_turns=1, app_response_timeout_s=0.01)
     # The CLI's real open refusal, still with the recording DryRunBackend.
@@ -198,7 +200,8 @@ def test_failed_cli_open_cannot_type_in_the_previous_app():
     assert backend.posted == []
     assert result.status == "stopped" and "open" in result.summary
     assert [t.command for t in result.timings] == ['open "Example"']
-    assert "needs the Freefall app client" in result.timings[0].extra["error"]
+    refusal = "open_not_found" if sys.platform == "win32" else "needs the Freefall app client"
+    assert refusal in result.timings[0].extra["error"]
 
 
 def test_declined_step_does_not_run_following_keys_or_retry():
