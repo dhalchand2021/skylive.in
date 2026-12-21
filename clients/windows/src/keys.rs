@@ -241,7 +241,7 @@ pub fn parse_pre_type_pause_ms(raw: Option<&str>) -> u64 {
 }
 
 /// Reads Drive's per-character typing delay from [`TYPE_DELAY_ENV`].
-pub fn type_gap_ms_from_env() -> u64 {
+pub fn typing_gap_ms_from_env() -> u64 {
     parse_type_gap_ms(std::env::var(TYPE_DELAY_ENV).ok().as_deref())
 }
 

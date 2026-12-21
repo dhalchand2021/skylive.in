@@ -268,7 +268,7 @@ impl WinInput {
                 std::thread::sleep(Duration::from_millis(ms));
                 watch.check(held)
             },
-            keys::type_gap_ms_from_env(),
+            keys::typing_gap_ms_from_env(),
             keys::pre_type_pause_ms_from_env(),
         );
         self.held_layout.after_batch(&self.held, layout);
