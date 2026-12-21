@@ -369,6 +369,7 @@ fn mode(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, y: f32) -> f32 
                 dy: 1.0,
             });
             s.fill(r, radius::SEGMENT, p.surface);
+            s.stroke(r.inset(0.25, 0.25), radius::SEGMENT, p.hairline_strong, 0.5);
         } else if m.hover == Some(Hit::Mode(*md)) && !disabled {
             s.fill(r, radius::SEGMENT, p.ink.opacity(0.04));
         }
@@ -377,7 +378,13 @@ fn mode(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, y: f32) -> f32 
             r,
             model::mode_title(*md),
             font,
-            if disabled { p.ink3 } else { p.ink },
+            if disabled {
+                p.ink3
+            } else if selected {
+                p.ink
+            } else {
+                p.ink2
+            },
             Align::Center,
         );
         s.hit_area(r, Hit::Mode(*md));

@@ -2,6 +2,8 @@
 //! every colour, font size, radius and timing the Windows app draws with.
 //! Sizes are device-independent pixels (a macOS point is one DIP).
 
+use serde::{Deserialize, Deserializer, Serialize};
+
 /// Straight (not premultiplied) sRGB colour, each channel 0..=1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rgba {
@@ -54,6 +56,53 @@ pub enum Appearance {
     #[default]
     Light,
     Dark,
+}
+
+/// User-selected theme preference in Settings > General.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    /// Match Windows Settings > Personalization > Colors.
+    #[default]
+    System,
+    /// Pure white light theme with dark text.
+    Light,
+    /// Dark theme with light text.
+    Dark,
+}
+
+impl<'de> Deserialize<'de> for ThemeMode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        Ok(match raw.as_deref().map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("light") => ThemeMode::Light,
+            Some(s) if s.eq_ignore_ascii_case("dark") => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        })
+    }
+}
+
+impl ThemeMode {
+    /// Display order in Settings > General: Light, Dark, Follow system.
+    pub const ALL: [ThemeMode; 3] = [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System];
+
+    /// Resolve the concrete light/dark appearance given the OS setting.
+    pub const fn resolve(self, system: Appearance) -> Appearance {
+        match self {
+            ThemeMode::System => system,
+            ThemeMode::Light => Appearance::Light,
+            ThemeMode::Dark => Appearance::Dark,
+        }
+    }
+
+    /// English UI label (translated via `i18n::tr`).
+    pub const fn title(self) -> &'static str {
+        match self {
+            ThemeMode::Light => "Light",
+            ThemeMode::Dark => "Dark",
+            ThemeMode::System => "Follow system",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,6 +176,10 @@ impl Palette {
             Appearance::Light => Palette::light(),
             Appearance::Dark => Palette::dark(),
         }
+    }
+
+    pub const fn for_theme(mode: ThemeMode, system: Appearance) -> Palette {
+        Palette::for_appearance(mode.resolve(system))
     }
 
     /// The Drop's body gradient (top-left to bottom-right) for a state.
@@ -268,5 +321,24 @@ mod tests {
         assert_eq!(BuddyState::from_label("Waiting for you"), BuddyState::Waiting);
         assert_eq!(BuddyState::from_label("something else"), BuddyState::Idle);
         assert_eq!(BuddyState::Working.word(), "Working");
+    }
+
+    #[test]
+    fn theme_mode_resolves_appearance_and_contrasting_ink() {
+        assert_eq!(ThemeMode::default(), ThemeMode::System);
+        assert_eq!(ThemeMode::System.resolve(Appearance::Light), Appearance::Light);
+        assert_eq!(ThemeMode::System.resolve(Appearance::Dark), Appearance::Dark);
+        assert_eq!(ThemeMode::Light.resolve(Appearance::Dark), Appearance::Light);
+        assert_eq!(ThemeMode::Dark.resolve(Appearance::Light), Appearance::Dark);
+
+        let light = Palette::for_theme(ThemeMode::Light, Appearance::Dark);
+        assert_eq!(light.appearance, Appearance::Light);
+        assert_eq!(light.surface, Rgba::WHITE);
+        assert!(light.ink.r < 0.2 && light.ink.g < 0.2 && light.ink.b < 0.2);
+
+        let dark = Palette::for_theme(ThemeMode::Dark, Appearance::Light);
+        assert_eq!(dark.appearance, Appearance::Dark);
+        assert!(dark.surface.r < 0.2 && dark.surface.g < 0.2 && dark.surface.b < 0.2);
+        assert!(dark.ink.r > 0.9 && dark.ink.g > 0.9 && dark.ink.b > 0.9);
     }
 }

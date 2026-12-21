@@ -3,7 +3,7 @@
 //! tests read it; the Windows renderer (`win::gui::render`) draws it with
 //! Direct2D and DirectWrite.
 
-use super::theme::{BuddyState, Font, Rgba};
+use super::theme::{BuddyState, Font, Rgba, ThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
@@ -222,6 +222,8 @@ pub enum Hit {
     RunOnboarding,
     /// Settings > General: the interface language popup.
     PickLanguage,
+    /// Settings > General: theme mode segment (Light / Dark / Follow system).
+    ThemeMode(ThemeMode),
     Speed(u8),
     CursorSpeed(u8),
     PointerTolerance(u8),

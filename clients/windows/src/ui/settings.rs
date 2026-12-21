@@ -10,7 +10,7 @@ use super::memory::MemoryContents;
 use super::model::{self, Model, Status};
 use super::speech_models::{SpeechInstall, SpeechModelState};
 use super::store::{CaptureMode, CursorSpeed, PointerTolerance, Settings, VoiceEngine, VoiceSttProvider};
-use super::theme::{BuddyState, Font, Palette, Rgba, hex, radius};
+use super::theme::{BuddyState, Font, Palette, Rgba, ThemeMode, hex, radius};
 
 pub const WIDTH: f32 = 700.0;
 pub const HEIGHT: f32 = 520.0;
@@ -314,7 +314,7 @@ impl Form<'_> {
                                 let sr = Rect::new(x + 2.0 + idx as f32 * (sw + 2.0), track.y + 2.0, sw, 22.0);
                                 if sel {
                                     sub.fill(sr, radius::SEGMENT, p.surface);
-                                    sub.stroke(sr.inset(0.25, 0.25), radius::SEGMENT, p.hairline, 0.5);
+                                    sub.stroke(sr.inset(0.25, 0.25), radius::SEGMENT, p.hairline_strong, 0.5);
                                 } else if self.v.hover == Some(hit) {
                                     sub.fill(sr, radius::SEGMENT, p.ink.opacity(0.04));
                                 }
@@ -322,7 +322,7 @@ impl Form<'_> {
                                     sr,
                                     lbl,
                                     Font::ui(11.5, if sel { 600 } else { 400 }),
-                                    p.ink,
+                                    if sel { p.ink } else { p.ink2 },
                                     Align::Center,
                                 );
                                 sub.hit_area(sr, hit);
@@ -496,6 +496,20 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
     match v.tab {
         // 0: General
         0 => {
+            section!("Appearance", {
+                let themes: Vec<(&str, bool, Hit)> = ThemeMode::ALL
+                    .iter()
+                    .map(|&tm| (tm.title(), settings.theme == tm, Hit::ThemeMode(tm)))
+                    .collect();
+                f.row(
+                    "Theme mode",
+                    Some("Choose pure white, dark, or match Windows."),
+                    Trailing::Controls(vec![Ctl::Segment {
+                        items: themes,
+                        w: 270.0,
+                    }]),
+                );
+            });
             section!("Behaviour", {
                 let modes: Vec<(&str, bool, Hit)> = model::MODES
                     .iter()
@@ -1930,5 +1944,65 @@ mod tests {
                 .any(|(_, h)| *h == Hit::Toggle(Setting::InterruptOnInput))
         );
         assert!(safety.texts().contains(&"Let my input interrupt a running task"));
+    }
+
+    #[test]
+    fn general_tab_exposes_three_theme_modes_and_adapts_text_colors() {
+        let m = Model::new("Ctrl+Space", true, Vec::new());
+        let light_settings = Settings {
+            theme: ThemeMode::Light,
+            ..Settings::default()
+        };
+        let light_p = Palette::for_theme(light_settings.theme, super::super::theme::Appearance::Dark);
+        let s_light = layout(&light_settings, &m, &facts(), &View::default(), &light_p, &Estimate);
+        assert!(s_light.texts().contains(&"Theme mode"));
+        for tm in ThemeMode::ALL {
+            assert!(s_light.texts().contains(&tm.title()));
+            assert!(s_light.hits.iter().any(|(_, h)| *h == Hit::ThemeMode(tm)));
+        }
+        let title_color = |sc: &Scene, needle: &str| {
+            sc.ops.iter().find_map(|op| match op {
+                Op::Text { text, color, .. } if text == needle => Some(*color),
+                _ => None,
+            })
+        };
+        assert_eq!(title_color(&s_light, "Theme mode"), Some(light_p.ink));
+        assert_eq!(title_color(&s_light, "Light"), Some(light_p.ink));
+        assert_eq!(title_color(&s_light, "Dark"), Some(light_p.ink2));
+
+        let dark_settings = Settings {
+            theme: ThemeMode::Dark,
+            ..Settings::default()
+        };
+        let dark_p = Palette::for_theme(dark_settings.theme, super::super::theme::Appearance::Light);
+        let s_dark = layout(&dark_settings, &m, &facts(), &View::default(), &dark_p, &Estimate);
+        assert_eq!(title_color(&s_dark, "Theme mode"), Some(dark_p.ink));
+        assert_eq!(title_color(&s_dark, "Dark"), Some(dark_p.ink));
+        assert_eq!(title_color(&s_dark, "Light"), Some(dark_p.ink2));
+        assert_ne!(light_p.ink, dark_p.ink);
+        assert_ne!(light_p.surface, dark_p.surface);
+
+        // All three theme buttons are visible without scrolling and non-overlapping.
+        let mut rects = Vec::new();
+        for tm in ThemeMode::ALL {
+            let r = s_light
+                .hits
+                .iter()
+                .find(|(_, h)| *h == Hit::ThemeMode(tm))
+                .expect("theme mode hit visible")
+                .0;
+            assert!(r.y >= 44.0 && r.bottom() <= HEIGHT, "hit outside viewport: {r:?}");
+            assert_eq!(s_light.hit(r.mid_x(), r.mid_y()), Some(Hit::ThemeMode(tm)));
+            rects.push(r);
+        }
+        assert!(rects[0].right() <= rects[1].x && rects[1].right() <= rects[2].x);
+
+        // Chinese localization covers the section, label, note, and all three options.
+        use super::super::i18n::{Lang, translate};
+        assert_eq!(translate(Lang::Zh, "Appearance"), "外观");
+        assert_eq!(translate(Lang::Zh, "Theme mode"), "主题模式");
+        assert_eq!(translate(Lang::Zh, "Light"), "纯白模式");
+        assert_eq!(translate(Lang::Zh, "Dark"), "暗黑模式");
+        assert_eq!(translate(Lang::Zh, "Follow system"), "跟随系统");
     }
 }
