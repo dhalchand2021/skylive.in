@@ -720,7 +720,10 @@ def test_qwen_asr_venv_readiness_status_and_setup_script(files, monkeypatch, tmp
     assert "https://mirror.nju.edu.cn/pytorch/whl/" in raw
     assert "https://mirrors.aliyun.com/pytorch-wheels/" in raw
     assert "https://pypi.org/simple" in raw
+    assert "https://repo.huaweicloud.com/repository/pypi/simple" in raw
+    assert "https://mirror.nju.edu.cn/pypi/web/simple" in raw
     assert "https://pypi.tuna.tsinghua.edu.cn/simple" in raw
+    assert "--prefer-binary" in raw
     assert "https://www.python.org/ftp/python/" in raw
     assert "https://mirrors.huaweicloud.com/python/" in raw
     assert "https://registry.npmmirror.com/-/binary/python/" in raw

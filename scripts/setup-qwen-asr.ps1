@@ -23,8 +23,8 @@
     Official PyTorch -> Aliyun fallback, with resumable curl progress bar, SHA-256
     verification, and 100 KB/s low-speed auto-failover) so PyPI CPU torch versions
     never shadow CUDA wheels or trigger 403 errors.
-  - Installs qwen-asr and torch runtime dependencies from Aliyun PyPI -> Tsinghua TUNA
-    -> Official PyPI with torch pinned.
+  - Installs qwen-asr and torch runtime dependencies from Huawei Cloud PyPI -> NJU PyPI
+    -> USTC PyPI -> Tsinghua TUNA -> Official PyPI -> Aliyun PyPI with torch pinned.
   - Verifies `import torch, qwen_asr` (plus CUDA kernel smoke test when GPU is active)
     before writing `.freefall-qwen-asr-ready`.
 #>
@@ -1042,6 +1042,7 @@ function Invoke-PackageInstall {
             $argsList.Add("pip")
             $argsList.Add("install")
             $argsList.Add("--disable-pip-version-check")
+            $argsList.Add("--prefer-binary")
             $argsList.Add("--progress-bar")
             $argsList.Add("on")
             $argsList.Add("--retries")
@@ -1277,17 +1278,22 @@ try {
     Set-Content -LiteralPath $reqTmp -Value $pkgList.ToArray() -Encoding Ascii
 
     if ($MirrorPreference -eq "china" -or $winningTorch.IsMirror) {
-        # Aliyun PyPI first (fast and does not return 403 like TUNA on ML packages), then TUNA, then Official PyPI.
+        # Empirical China PyPI order: Huawei Cloud (~50 MB/s) -> NJU (~3 MB/s) -> USTC -> TUNA -> Official -> Aliyun.
         $pypiSources = @(
-            @{ Name = "Aliyun PyPI China Mirror"; IndexUrl = "https://mirrors.aliyun.com/pypi/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
+            @{ Name = "Huawei Cloud PyPI China Mirror"; IndexUrl = "https://repo.huaweicloud.com/repository/pypi/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
+            @{ Name = "NJU PyPI China Mirror"; IndexUrl = "https://mirror.nju.edu.cn/pypi/web/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
+            @{ Name = "USTC PyPI China Mirror"; IndexUrl = "https://pypi.mirrors.ustc.edu.cn/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
             @{ Name = "Tsinghua TUNA China Mirror"; IndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
-            @{ Name = "Official PyPI"; IndexUrl = "https://pypi.org/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false }
+            @{ Name = "Official PyPI"; IndexUrl = "https://pypi.org/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
+            @{ Name = "Aliyun PyPI China Mirror"; IndexUrl = "https://mirrors.aliyun.com/pypi/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false }
         )
     } else {
         $pypiSources = @(
             @{ Name = "Official PyPI"; IndexUrl = "https://pypi.org/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
-            @{ Name = "Aliyun PyPI China Mirror"; IndexUrl = "https://mirrors.aliyun.com/pypi/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
-            @{ Name = "Tsinghua TUNA China Mirror"; IndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false }
+            @{ Name = "Huawei Cloud PyPI China Mirror"; IndexUrl = "https://repo.huaweicloud.com/repository/pypi/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
+            @{ Name = "NJU PyPI China Mirror"; IndexUrl = "https://mirror.nju.edu.cn/pypi/web/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
+            @{ Name = "Tsinghua TUNA China Mirror"; IndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
+            @{ Name = "Aliyun PyPI China Mirror"; IndexUrl = "https://mirrors.aliyun.com/pypi/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false }
         )
     }
 
