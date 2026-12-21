@@ -432,6 +432,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn stdin_stays_open_after_the_token_line() {
+        // With FREEFALL_EXIT_WITH_APP the brain exits when its stdin closes, so
+        // the pipe must outlive the token. This stand-in also exits then.
+        let addr = free_addr();
+        let script = format!(
+            "exec python3 -c 'import socket, sys; print(\"note: token\", sys.stdin.readline().strip(), flush=True); \
+             s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); \
+             s.bind((\"127.0.0.1\", {})); s.listen(); sys.stdin.read()'",
+            addr.port()
+        );
+        let token = "a".repeat(64);
+        let mut brain =
+            StartedBrain::start_with_token(sh(&script), addr, Duration::from_secs(20), Some(&token)).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(brain.exited(), None, "stdin closed while the run was on");
+        assert_eq!(brain.notes(), [format!("note: token {token}")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_brain_that_dies_during_the_run_says_why() {
         let addr = free_addr();
         let script = format!(
