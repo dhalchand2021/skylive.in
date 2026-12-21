@@ -1,0 +1,9 @@
+[package]
+name = "freefall-tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+tinyasr = { git = "https://github.com/dkaraush/tinyasr.git", rev = "27a9038d667b49350b529dfcadb45c210f98be75" }

@@ -158,13 +158,17 @@ public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
     public let size: String
     public let note: String
 
+    public static let tinyASRID = "tinyasr:en-es-it-pt"
+
     public static let all: [LocalSpeechModel] = [
         .init(id: "parakeet:v3", name: "Parakeet v3", size: "670 MB",
               note: "Recommended. Accurate and quick, 25 European languages."),
         .init(id: "canary:180m-flash", name: "Canary 180M Flash", size: "580 MB",
-              note: "Fastest, but misses more words. English, French, German or Spanish. Uses your Mac's language by default."),
+              note: "Fast, but misses more words. English, French, German or Spanish. Uses your Mac's language by default."),
+        .init(id: tinyASRID, name: "TinyASR", size: "34 MB",
+              note: "Fast local transcription in Italian, English, Spanish or Portuguese."),
         .init(id: "whisper:small", name: "Whisper Small", size: "250 MB",
-              note: "Smallest, 99 languages. About 2 s a sentence on an Intel Mac; weak on single words."),
+              note: "Compact, 99 languages. About 2 s a sentence on an Intel Mac; weak on single words."),
         .init(id: "whisper:turbo", name: "Whisper Turbo", size: "1.1 GB",
               note: "Accurate, 99 languages. Slow without a recent Mac: about 10 s a sentence on Intel. Uses up to 4 GB of memory."),
     ]

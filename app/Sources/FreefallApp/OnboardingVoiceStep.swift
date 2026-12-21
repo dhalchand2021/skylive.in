@@ -69,7 +69,7 @@ extension OnboardingView {
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
             VStack(spacing: 0) {
-                ForEach(Array(LocalSpeechModel.all.enumerated()), id: \.element.id) { i, m in
+                ForEach(Array(speech.visibleModels.enumerated()), id: \.element.id) { i, m in
                     if i > 0 { Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 14) }
                     speechRow(m)
                 }
@@ -127,8 +127,8 @@ extension OnboardingView {
         case .missing, .failed:
             Button(s == .missing ? "Download" : "Try again") { download(m) }
                 .buttonStyle(OBSecondaryButton())
-                .disabled(speech.working != nil || speech.needsRuntime || !speech.available)
-                .obControl("Download \(m.name)", hint: "Downloads \(m.size) once from Hugging Face, checks every file, then keeps your voice on this Mac")
+                .disabled(!speech.canDownload(m))
+                .obControl("Download \(m.name)", hint: "Downloads \(m.size) once, checks every file, then keeps your voice on this Mac")
         case .downloading:
             Button("Cancel") { speech.cancel() }
                 .buttonStyle(OBSecondaryButton())

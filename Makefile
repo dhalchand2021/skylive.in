@@ -45,6 +45,12 @@ forget-signing:
 	rm -f "$(HOME)/Library/Application Support/Freefall/signing-keychain.pass"
 	@echo "Removed the local signing identity. The next make app creates a new one, or use make app-adhoc."
 
+# The optional GPL helper is compiled independently of the Freefall app.
+.PHONY: tinyasr
+tinyasr: $(PY)
+	cargo build --locked --release --manifest-path extras/tinyasr/Cargo.toml
+	install -m 755 extras/tinyasr/target/release/freefall-tinyasr .venv/bin/freefall-tinyasr
+
 brain-only:
 	scripts/install.sh --brain
 

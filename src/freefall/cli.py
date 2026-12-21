@@ -1565,13 +1565,15 @@ def build_parser() -> argparse.ArgumentParser:
         "FREEFALL_DECIDER / FREEFALL_STT or --decider / --stt), never just because its key is set",
     )
     serve.set_defaults(func=cmd_serve)
+    from .audio.local_speech import DEFAULT, MODELS
+
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
     speech.add_argument(
         "model",
         nargs="?",
-        default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        default=DEFAULT,
+        choices=tuple(MODELS),
     )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
@@ -1887,16 +1889,18 @@ def cmd_speech_model(args):
             return 1
         print("missing", flush=True)
         return 0
-    runtime = local_speech.runtime_available()
     if args.action == "status":
         if not local_speech.python_supported():
             print("unavailable", flush=True)
             print(local_speech.UNSUPPORTED, file=sys.stderr)
-            return 0
-        if not runtime:
+        elif not local_speech.runtime_available():
             print("needs-runtime", flush=True)
         for spec in local_speech.MODELS:
-            print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
+            if spec != local_speech.TINYASR and not local_speech.python_supported():
+                continue
+            if spec == local_speech.TINYASR and local_speech.runtime_problem(spec):
+                continue
+            print(spec, "ready" if local_speech.problem(spec) is None else "missing", flush=True)
         return 0
     # Cancel in the app is a SIGTERM: exit through the cleanup, which deletes
     # the partial file.
@@ -1911,10 +1915,8 @@ def cmd_speech_model(args):
             print(f"progress {p:.2f}", flush=True)
 
     try:
-        if not local_speech.python_supported():
-            raise local_speech.LocalSpeechError(local_speech.UNSUPPORTED)
-        if not runtime:
-            raise local_speech.LocalSpeechError(local_speech.NO_RUNTIME)
+        if why := local_speech.runtime_problem(args.model):
+            raise local_speech.LocalSpeechError(why)
         local_speech.install(args.model, progress)
     except local_speech.LocalSpeechError as exc:
         print(f"error {exc}", flush=True)

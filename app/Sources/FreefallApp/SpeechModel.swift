@@ -25,6 +25,16 @@ final class SpeechModels: ObservableObject {
     }
 
     func state(_ id: String) -> SpeechModelState { flow.state(id) }
+    var visibleModels: [LocalSpeechModel] {
+        LocalSpeechModel.all.filter {
+            $0.id != LocalSpeechModel.tinyASRID || state($0.id) != .checking && state($0.id) != .unavailable
+        }
+    }
+
+    func canDownload(_ model: LocalSpeechModel) -> Bool {
+        working == nil && (model.id == LocalSpeechModel.tinyASRID || available && !needsRuntime)
+    }
+
     /// The model being downloaded or removed.
     var working: String? { flow.working ?? removing }
 
@@ -135,7 +145,7 @@ struct SpeechRecognitionSection: View {
                     Text("On-device speech is not part of this brain. Freefall.dmg includes it; for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
-                ForEach(LocalSpeechModel.all) { row($0) }
+                ForEach(models.visibleModels) { row($0) }
             } else {
                 Text("On-device speech needs Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app")
                     .font(T.callout).foregroundStyle(P.ink2)
@@ -153,7 +163,7 @@ struct SpeechRecognitionSection: View {
                 case .checking, .unavailable: ProgressView().controlSize(.small)
                 case .missing, .failed:
                     Button("Download") { models.install(m.id) { state.speechModel = m.id } }
-                        .disabled(models.working != nil || models.needsRuntime)
+                        .disabled(!models.canDownload(m))
                 case .downloading(let p):
                     ProgressView(value: p).frame(width: 110)
                     Text("\(Int(p * 100)) %").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
@@ -175,7 +185,7 @@ struct SpeechRecognitionSection: View {
 
     var note: String {
         state.speechModel.isEmpty
-            ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
+            ? "Your voice goes to a cloud service. Download a model below to transcribe on this Mac instead, with no key."
             : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
     }
 }

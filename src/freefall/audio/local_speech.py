@@ -1,5 +1,5 @@
 """Speech-to-text on this computer: a small catalog of open models, run by
-ONNX Runtime on the CPU through onnx-asr.
+ONNX Runtime on the CPU through onnx-asr or the optional TinyASR helper.
 
 Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
 A model is fetched once with `freefall speech-model install <spec>`, pinned to
@@ -15,10 +15,12 @@ the model files are downloaded, each checked against its SHA-256.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import importlib.metadata
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -32,6 +34,8 @@ import httpx
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
+TINYASR = "tinyasr:en-es-it-pt"
+NO_TINYASR = "TinyASR needs its local helper. Run make tinyasr in the Freefall source folder."
 
 
 UNSUPPORTED = (
@@ -66,6 +70,7 @@ class LocalModel:
     kind: str  # onnx-asr's model type
     variant: str  # the file name suffix onnx-asr looks for
     languages: tuple[str, ...] = ()  # must be told the language, one of these; () detects it
+    host: str = "https://huggingface.co/{repo}/resolve/{revision}"
 
 
 MODELS = {
@@ -166,6 +171,27 @@ MODELS = {
         "whisper",
         "quantized",
     ),
+    TINYASR: LocalModel(
+        "tinyasr-en-es-it-pt",
+        "dkaraush/tinyasr",
+        "27a9038d667b49350b529dfcadb45c210f98be75",
+        {
+            "en-es-it-pt.tzf.gz": (
+                "models/en-es-it-pt.tzf.gz",
+                32201841,
+                "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+            ),
+            "silero_vad.onnx.gz": (
+                "models/silero_vad.onnx.gz",
+                1936861,
+                "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+            ),
+        },
+        "tinyasr",
+        "",
+        ("en", "es", "it", "pt"),
+        host="https://raw.githubusercontent.com/{repo}/{revision}",
+    ),
 }
 DEFAULT = "parakeet:v3"
 
@@ -208,14 +234,25 @@ def runtime_available() -> bool:
         return False
 
 
-def problem(spec: str) -> str | None:
-    """Why this model cannot run now and what to do about it, or None."""
-    fix = f"Download it in Settings > Voice, or run: freefall speech-model install {spec}"
+def tinyasr_helper() -> Path:
+    return Path(sys.executable).parent / ("freefall-tinyasr.exe" if os.name == "nt" else "freefall-tinyasr")
+
+
+def runtime_problem(spec: str) -> str | None:
+    if spec == TINYASR:
+        helper = tinyasr_helper()
+        return None if helper.is_file() and os.access(helper, os.X_OK) else NO_TINYASR
     if not python_supported():
         return UNSUPPORTED
-    if not runtime_available():
-        return NO_RUNTIME
+    return None if runtime_available() else NO_RUNTIME
+
+
+def problem(spec: str) -> str | None:
+    """Why this model cannot run now and what to do about it, or None."""
+    if why := runtime_problem(spec):
+        return why
     if not installed(spec):
+        fix = f"Download it in Settings > Voice, or run: freefall speech-model install {spec}"
         return f"The speech model {spec} is not downloaded. {fix}"
     return None
 
@@ -289,9 +326,8 @@ def install(
             try:
                 ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
                 if not ok:
-                    with client.stream(
-                        "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{remote}"
-                    ) as resp:
+                    base = model.host.format(repo=model.repo, revision=model.revision)
+                    with client.stream("GET", f"{base}/{remote}") as resp:
                         resp.raise_for_status()
                         ok = save(resp.iter_bytes(CHUNK))
             except httpx.HTTPError as exc:
@@ -366,7 +402,44 @@ class Model:
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
 
 
-_model: Model | None = None
+class TinyASRModel:
+    spec = TINYASR
+
+    def __init__(self) -> None:
+        self.folder = tempfile.TemporaryDirectory(prefix="freefall-tinyasr-")
+        self.paths = []
+        self.languages = MODELS[self.spec].languages
+        self.default_language = language(self.languages)
+        try:
+            for name in MODELS[self.spec].files:
+                target = Path(self.folder.name) / name.removesuffix(".gz")
+                with gzip.open(model_dir(self.spec) / name, "rb") as source, target.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+                self.paths.append(target)
+        except (OSError, EOFError) as exc:
+            self.folder.cleanup()
+            raise LocalSpeechError("TinyASR model could not be opened", "Remove and download TinyASR again.") from exc
+
+    def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
+        if len(pcm) < rate // 5:
+            return ""
+        chosen = language_hint if language_hint in self.languages else self.default_language
+        try:
+            result = subprocess.run(
+                [tinyasr_helper(), *self.paths, str(rate), chosen],
+                input=pcm,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+                check=True,
+                env={},  # The recognizer does not need the brain's provider credentials.
+            )
+            return result.stdout.decode("utf-8").strip()
+        except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+            raise LocalSpeechError("TinyASR could not transcribe", f"TinyASR failed ({type(exc).__name__}).") from exc
+
+
+_model: Model | TinyASRModel | None = None
 _lock = threading.Lock()  # one load, and one utterance at a time
 
 
@@ -377,7 +450,7 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
             if why := problem(spec):
                 raise LocalSpeechError(why)
             _model = None  # free the other one first
-            _model = Model(spec)
+            _model = TinyASRModel() if spec == TINYASR else Model(spec)
         return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
 
 
