@@ -1581,6 +1581,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_update_parser(sub)  # freefall update check|download (design: src/freefall/update.py)
 
+    history = sub.add_parser("history", help="search saved CLI tasks by title or note")
+    history.add_argument("query", nargs="?", default="", help="literal substring, ignoring case")
+    history.add_argument("--config", help="TOML config path")
+    history.add_argument("--status", choices=["active", "queued", "done"])
+    history.add_argument(
+        "--limit", type=int, choices=range(1, 101), metavar="N", default=20, help="1 to 100 tasks (default 20)"
+    )
+    history.add_argument("--json", action="store_true")
+    history.set_defaults(func=cmd_history)
+
     notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
     notes.add_argument("--config", help="TOML config path")
     notes.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
@@ -1611,6 +1621,12 @@ def _running_apps() -> list[tuple[str, str]]:
         if shown and url is not None:
             out.append((str(url.lastPathComponent()), str(shown)))
     return out
+
+
+def cmd_history(args) -> int:
+    from .tasks.history import show
+
+    return show(args, _config_from_args(args).data_dir)
 
 
 def cmd_notes(args) -> int:
