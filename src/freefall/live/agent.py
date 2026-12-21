@@ -316,7 +316,14 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        tools = list(TOOLS)
+        pool = await self.s.mcp_pool() if hasattr(self.s, "mcp_pool") else None
+        if pool is not None:  # external MCP tools, namespaced mcp__<server>__<tool>
+            try:
+                tools += await pool.tool_specs()
+            except Exception as exc:
+                self.metrics.errors.append(f"mcp tools: {type(exc).__name__}")
+        await self.backend.connect(LIVE_PROMPT, tools)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -568,6 +575,8 @@ class LiveAgent:
             "task": self.tool_task,
             "draw": self.tool_draw,
         }.get(ev.name)
+        if handler is None and ev.name.startswith("mcp__"):
+            handler = lambda **a: self.tool_external(ev.name, a)  # noqa: E731
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
@@ -602,6 +611,21 @@ class LiveAgent:
             await self.backend.send_tool_result(ev.call_id, ev.name, result)
         except Exception as exc:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
+
+    async def tool_external(self, name: str, args: dict) -> dict:
+        """An external MCP tool: policy-checked, confirmed with the user, result untrusted."""
+        from ..mcp_client import ExternalToolDenied, ExternalToolError
+
+        pool = await self.s.mcp_pool()
+        if pool is None:
+            return {"ok": False, "error": "no external tools are configured"}
+        try:
+            out = await pool.call(name, args, confirm=self.s.confirm_external)
+        except ExternalToolDenied as exc:
+            return {"ok": False, "error": f"not allowed: {exc}"}
+        except ExternalToolError as exc:
+            return {"ok": False, "error": str(exc)[:300]}
+        return {"ok": True, "untrusted_result": out}
 
     def _ref(self, found: Found) -> str:
         key = f"t{len(self.refs) + 1}"
