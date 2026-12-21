@@ -372,3 +372,178 @@ def test_speech_model_import_cli_without_extra_refuses(files, tmp_path, no_extra
     assert main(["speech-model", "import", SPEC, "--from", str(src)]) == 1
     out = capsys.readouterr().out
     assert out.startswith("error On-device speech is not part of this brain")
+
+
+def test_install_falls_back_to_china_mirror_and_sticks_to_it(files, monkeypatch):
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    seen, steps = [], []
+
+    def handler(request):
+        seen.append(str(request.url))
+        if request.url.host == "huggingface.co":
+            raise httpx.ConnectTimeout("official hub blocked")
+        name = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, content=files[name])
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    folder = local_speech.install(SPEC, steps.append, http=client)
+    assert local_speech.installed(SPEC)
+    assert (folder / "a.onnx").read_bytes() == files["a.onnx"]
+    # Official tried once on file 1 -> fell back to China mirror -> file 2 went straight to China mirror.
+    assert seen == [
+        "https://huggingface.co/org/tiny/resolve/abc123/onnx/a.onnx",
+        "https://hf-mirror.com/org/tiny/resolve/abc123/onnx/a.onnx",
+        "https://hf-mirror.com/org/tiny/resolve/abc123/vocab.txt",
+    ]
+    assert steps == sorted(steps) and steps[-1] == 1.0
+
+
+def test_install_falls_back_to_china_mirror_on_corrupt_or_503_official(files, monkeypatch):
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    seen = []
+
+    def handler_503(request):
+        seen.append(str(request.url))
+        if request.url.host == "huggingface.co":
+            return httpx.Response(503)
+        name = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, content=files[name])
+
+    local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_503)))
+    assert local_speech.installed(SPEC)
+    assert seen[0].startswith("https://huggingface.co/") and seen[1].startswith("https://hf-mirror.com/")
+    local_speech.remove(SPEC)
+
+    # Corrupted bytes from official fail SHA-256 and automatically recover from China mirror.
+    steps = []
+
+    def handler_corrupt(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        if request.url.host == "huggingface.co":
+            return httpx.Response(200, content=b"x" * len(files[name]))
+        return httpx.Response(200, content=files[name])
+
+    local_speech.install(SPEC, steps.append, http=httpx.Client(transport=httpx.MockTransport(handler_corrupt)))
+    assert local_speech.installed(SPEC)
+    assert steps == sorted(steps) and steps[-1] == 1.0
+
+
+def test_hf_endpoint_override_is_validated_and_ordered(monkeypatch):
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    assert local_speech.download_bases() == [local_speech.HF_OFFICIAL, local_speech.HF_MIRROR_CN]
+
+    monkeypatch.setenv("HF_ENDPOINT", "https://example.org/")
+    assert local_speech.download_bases() == [
+        "https://example.org",
+        local_speech.HF_OFFICIAL,
+        local_speech.HF_MIRROR_CN,
+    ]
+
+    # Loopback HTTP allowed for local mirror/test servers; remote cleartext HTTP or credentials ignored.
+    monkeypatch.setenv("HF_ENDPOINT", "http://127.0.0.1:8080/")
+    assert local_speech.download_bases()[0] == "http://127.0.0.1:8080"
+
+    for bad in ("http://example.org", "https://user:pass@example.org", "https://example.org?x=1"):
+        monkeypatch.setenv("HF_ENDPOINT", bad)
+        assert local_speech.download_bases() == [local_speech.HF_OFFICIAL, local_speech.HF_MIRROR_CN]
+
+
+def test_freedive_catalog_additions_and_whisper_alias():
+    from freefall.audio.stt import voice_stays_local
+    from freefall.cli import build_parser, serve_notes
+
+    for spec in ("whisper:medium", "qwen3-asr:0.6b", "qwen3-asr:1.7b"):
+        assert spec in local_speech.MODELS
+        assert local_speech.is_local(spec)
+        assert voice_stays_local(Config(stt=spec))
+        cfg = Config(provider="fake:demo", decider="local", stt=spec)
+        assert serve_notes(cfg) == [] and cfg.stt == spec
+        parsed = build_parser().parse_args(["speech-model", "install", spec])
+        assert parsed.model == spec
+
+    # Alias whisper:large-v3-turbo maps cleanly to whisper:turbo everywhere.
+    assert local_speech.canonical_spec("whisper:large-v3-turbo") == "whisper:turbo"
+    assert local_speech.is_local("whisper:large-v3-turbo")
+    assert voice_stays_local(Config(stt="whisper:large-v3-turbo"))
+    assert make_stt("whisper:large-v3-turbo", Config()).name == "whisper:turbo"
+    assert build_parser().parse_args(["speech-model", "install", "whisper:large-v3-turbo"]).model == (
+        "whisper:large-v3-turbo"
+    )
+
+
+def test_qwen3_asr_problem_and_worker_extract_text(monkeypatch, tmp_path):
+    from freefall.audio import qwen_asr_worker
+
+    monkeypatch.setenv("FREEFALL_MODELS_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(local_speech, "find_qwen_asr_python", lambda: None)
+
+    assert "not downloaded" in (local_speech.problem("qwen3-asr:0.6b") or "")
+    monkeypatch.setattr(local_speech, "installed", lambda spec: spec == "qwen3-asr:0.6b")
+    assert "torch and qwen-asr" in (local_speech.problem("qwen3-asr:0.6b") or "")
+
+    monkeypatch.setattr(local_speech, "find_qwen_asr_python", lambda: "/usr/bin/python3")
+    assert local_speech.problem("qwen3-asr:0.6b") is None
+
+    # Verify worker text extraction handles string, list of objects, dicts, and empty results.
+    class Seg:
+        def __init__(self, text):
+            self.text = text
+
+    assert qwen_asr_worker._extract_text([Seg("打开"), Seg("记事本")]) == "打开 记事本"
+    assert qwen_asr_worker._extract_text({"text": "  hello world  "}) == "hello world"
+    assert qwen_asr_worker._extract_text(" plain ") == "plain"
+    assert qwen_asr_worker._extract_text([]) == ""
+
+
+def test_windows_built_in_speech_offline(monkeypatch):
+    from types import SimpleNamespace
+
+    from freefall.audio import stt as stt_mod
+    from freefall.cli import serve_notes, voice_check
+
+    cfg = Config(provider="fake:demo", decider="local", stt="windows:zh-CN")
+    assert stt_mod.voice_stays_local(cfg)
+    assert stt_mod.is_windows_speech("windows:zh-CN")
+    rec = make_stt("windows:zh-CN", cfg)
+    assert rec.name == "windows:zh-CN" and not stt_mod.missing_key(rec)
+    assert make_stt("windows:auto", Config(stt_language="zh")).name == "windows:zh-CN"
+    assert make_stt("windows", Config()).name == "windows:auto"
+    notes = serve_notes(cfg)
+    assert len(notes) == 1 and "Windows built-in offline recognition" in notes[0]
+
+    # Reject command-injection / invalid locale strings.
+    with pytest.raises(ValueError, match="invalid Windows speech locale"):
+        make_stt("windows:zh-CN; calc.exe", cfg)
+
+    # Non-Windows host refuses execution cleanly.
+    monkeypatch.setattr(stt_mod.sys, "platform", "darwin")
+    with pytest.raises(RuntimeError, match="only available on Windows"):
+        asyncio.run(rec.transcribe(b"\x01\x00" * 1600, 16000))
+    line, fix = voice_check(cfg)
+    assert "unavailable on this OS" in line and fix is not None
+
+    # Mocked Windows subprocess passes wav path & locale via env vars (never interpolated) and cleans up temp wav.
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs["env"]
+        wav_path = Path(kwargs["env"]["FREEFALL_WIN_STT_WAV"])
+        assert wav_path.is_file() and wav_path.read_bytes().startswith(b"RIFF")
+        return SimpleNamespace(returncode=0, stdout="打开浏览器\n", stderr="")
+
+    monkeypatch.setattr(stt_mod.sys, "platform", "win32")
+    monkeypatch.setattr(stt_mod.subprocess, "run", fake_run)
+    text = asyncio.run(rec.transcribe(b"\x01\x00" * 2400, 24000))
+    assert text == "打开浏览器"
+    assert captured["env"]["FREEFALL_WIN_STT_LOCALE"] == "zh-CN"
+    assert not Path(captured["env"]["FREEFALL_WIN_STT_WAV"]).exists()
+
+    # Missing Windows speech pack yields an actionable message.
+    monkeypatch.setattr(
+        stt_mod.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=3, stdout="", stderr="NO_RECOGNIZER:en-US"),
+    )
+    with pytest.raises(RuntimeError, match="speech pack for zh-CN is not installed.*en-US"):
+        asyncio.run(rec.transcribe(b"\x01\x00" * 1600, 16000))

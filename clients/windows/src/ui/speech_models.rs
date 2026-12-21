@@ -93,19 +93,38 @@ impl SpeechInstall {
     }
 
     pub fn state(&self, id: &str) -> SpeechModelState {
+        if Self::find_model(id).is_some_and(|m| m.is_built_in()) {
+            return SpeechModelState::Ready;
+        }
         self.states.get(id).cloned().unwrap_or(SpeechModelState::Checking)
     }
 
     pub fn installed(&self) -> Vec<&'static str> {
         LOCAL_SPEECH_MODELS
             .iter()
-            .filter(|m| self.states.get(m.id) == Some(&SpeechModelState::Ready))
+            .filter(|m| !m.is_built_in() && self.states.get(m.id) == Some(&SpeechModelState::Ready))
             .map(|m| m.id)
             .collect()
     }
 
     pub fn find_model(id: &str) -> Option<&'static LocalSpeechModel> {
         LOCAL_SPEECH_MODELS.iter().find(|m| m.id == id)
+    }
+
+    /// True when model `id` can currently start a download or local import.
+    pub fn can_install(&self, id: &str) -> bool {
+        let Some(model) = Self::find_model(id) else {
+            return false;
+        };
+        if model.is_built_in()
+            || self.working.is_some()
+            || self.unavailable
+            || (self.needs_runtime && model.needs_onnx_runtime())
+            || self.states.get(id) == Some(&SpeechModelState::Ready)
+        {
+            return false;
+        }
+        true
     }
 
     /// Feed a `speech-model status` line: standalone `"unavailable"` / `"needs-runtime"`
@@ -115,7 +134,7 @@ impl SpeechInstall {
         if trimmed == "unavailable" {
             self.unavailable = true;
             for m in LOCAL_SPEECH_MODELS {
-                if self.working.as_deref() != Some(m.id) {
+                if !m.is_built_in() && self.working.as_deref() != Some(m.id) {
                     self.states.insert(
                         m.id.to_string(),
                         SpeechModelState::Unavailable("On-device speech needs Python 3.12 or 3.13".into()),
@@ -127,7 +146,7 @@ impl SpeechInstall {
         if trimmed == "needs-runtime" {
             self.needs_runtime = true;
             for m in LOCAL_SPEECH_MODELS {
-                if self.working.as_deref() != Some(m.id) {
+                if m.needs_onnx_runtime() && self.working.as_deref() != Some(m.id) {
                     self.states.insert(
                         m.id.to_string(),
                         SpeechModelState::NeedsRuntime(
@@ -144,11 +163,12 @@ impl SpeechInstall {
         if self.working.as_deref() == Some(id) {
             return;
         }
-        if Self::find_model(id).is_none() {
+        let Some(model) = Self::find_model(id) else { return };
+        if model.is_built_in() {
             return;
         }
         if let Some(st) = SpeechModelState::parse_line(rest) {
-            let final_state = if self.needs_runtime && st == SpeechModelState::Missing {
+            let final_state = if self.needs_runtime && model.needs_onnx_runtime() && st == SpeechModelState::Missing {
                 SpeechModelState::NeedsRuntime("Install the local-stt extra (onnx-asr) in the brain runtime".into())
             } else {
                 st
@@ -168,12 +188,7 @@ impl SpeechInstall {
     }
 
     fn begin_with(&mut self, id: &str, initial: SpeechModelState) -> bool {
-        if self.working.is_some()
-            || self.unavailable
-            || self.needs_runtime
-            || Self::find_model(id).is_none()
-            || self.states.get(id) == Some(&SpeechModelState::Ready)
-        {
+        if !self.can_install(id) {
             return false;
         }
         self.working = Some(id.to_string());
@@ -227,7 +242,7 @@ impl SpeechInstall {
     }
 
     pub fn removed(&mut self, id: &str) {
-        if self.working.as_deref() == Some(id) {
+        if self.working.as_deref() == Some(id) || Self::find_model(id).is_some_and(|m| m.is_built_in()) {
             return;
         }
         self.states.insert(id.to_string(), SpeechModelState::Missing);
@@ -491,13 +506,30 @@ mod tests {
         sm.begin_refresh();
         sm.feed_status("needs-runtime");
         sm.feed_status("parakeet:v3 missing");
+        sm.feed_status("whisper:medium missing");
+        sm.feed_status("qwen3-asr:0.6b missing");
         assert!(matches!(sm.state("parakeet:v3"), SpeechModelState::NeedsRuntime(_)));
+        assert!(matches!(sm.state("whisper:medium"), SpeechModelState::NeedsRuntime(_)));
         assert!(!sm.begin("parakeet:v3"));
+        assert!(!sm.begin("whisper:medium"));
+        // Qwen3-ASR does not depend on onnx-asr, so its verified weights can still download/import.
+        assert_eq!(sm.state("qwen3-asr:0.6b"), SpeechModelState::Missing);
+        assert!(sm.can_install("qwen3-asr:0.6b"));
+        // Built-in Windows Speech is always Ready and never downloadable or removable.
+        assert_eq!(sm.state("windows:zh-CN"), SpeechModelState::Ready);
+        assert!(!sm.can_install("windows:zh-CN"));
+        assert!(!sm.begin("windows:zh-CN"));
+        assert!(!sm.installed().contains(&"windows:zh-CN"));
 
         sm.begin_refresh();
         sm.feed_status("unavailable");
         assert!(matches!(sm.state("parakeet:v3"), SpeechModelState::Unavailable(_)));
+        assert!(matches!(sm.state("qwen3-asr:0.6b"), SpeechModelState::Unavailable(_)));
         assert!(!sm.begin("parakeet:v3"));
+        assert!(!sm.begin("qwen3-asr:0.6b"));
+        assert_eq!(sm.state("windows:zh-CN"), SpeechModelState::Ready);
+        sm.removed("windows:zh-CN");
+        assert_eq!(sm.state("windows:zh-CN"), SpeechModelState::Ready);
     }
 
     #[test]

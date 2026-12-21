@@ -1417,8 +1417,30 @@ const ZH: &[(&str, &str)] = &[
         "体积最小，支持含中文在内的 99 种语言。",
     ),
     (
+        "Balanced Chinese and multilingual accuracy on CPU.",
+        "CPU 即可运行，中文与多语种识别准确率均衡。",
+    ),
+    (
         "Best accuracy across 99 languages including Chinese.",
         "准确率最高，支持含中文在内的 99 种语言。",
+    ),
+    (
+        "Strong Chinese and dialects (needs optional PyTorch and qwen-asr runtime).",
+        "中文及方言识别表现优异（需额外配置 PyTorch 与 qwen-asr 运行环境）。",
+    ),
+    (
+        "Highest Chinese and multilingual accuracy (needs optional PyTorch and qwen-asr runtime).",
+        "中文及多语种识别准确率最高（需额外配置 PyTorch 与 qwen-asr 运行环境）。",
+    ),
+    ("Windows Speech (zh-CN)", "Windows 系统离线识别（中文）"),
+    ("Built-in", "系统内置"),
+    (
+        "Windows offline recognition, zero download, Chinese.",
+        "Windows 自带离线识别，免下载、零显存占用，支持中文。",
+    ),
+    (
+        "Downloads try Hugging Face first and fall back to a China mirror automatically, with SHA-256 verification.",
+        "下载时优先走 Hugging Face 官方源，失败自动切换国内镜像源兜底，并严格校验 SHA-256。",
     ),
     ("Download failed", "下载失败"),
     ("Not available on this PC", "此电脑暂不支持"),
@@ -1814,6 +1836,15 @@ mod tests {
         assert_eq!(
             z("SHA-256 mismatch for vocab.txt (got aabbcc..., expected 112233...)."),
             "文件 vocab.txt 的 SHA-256 校验失败（实际 aabbcc...，期望 112233...）。"
+        );
+        assert_eq!(z("Windows Speech (zh-CN)"), "Windows 系统离线识别（中文）");
+        assert_eq!(
+            z("Built-in \u{00B7} Windows offline recognition, zero download, Chinese."),
+            "系统内置 \u{00B7} Windows 自带离线识别，免下载、零显存占用，支持中文。"
+        );
+        assert!(
+            z("Downloads try Hugging Face first and fall back to a China mirror automatically, with SHA-256 verification.")
+                .contains("国内镜像源兜底")
         );
     }
 }

@@ -825,32 +825,27 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     };
                     let trailing = match st {
                         SpeechModelState::Ready => {
+                            let mut ctls = Vec::new();
                             if active {
-                                Trailing::Controls(vec![
-                                    Ctl::Status {
-                                        text: "Active",
-                                        dot: p.landed,
-                                    },
-                                    Ctl::Button {
-                                        text: "Remove",
-                                        hit: Hit::RemoveSpeechModel(idx),
-                                        enabled: true,
-                                    },
-                                ])
+                                ctls.push(Ctl::Status {
+                                    text: "Active",
+                                    dot: p.landed,
+                                });
                             } else {
-                                Trailing::Controls(vec![
-                                    Ctl::Button {
-                                        text: "Use",
-                                        hit: Hit::UseSpeechModel(idx),
-                                        enabled: true,
-                                    },
-                                    Ctl::Button {
-                                        text: "Remove",
-                                        hit: Hit::RemoveSpeechModel(idx),
-                                        enabled: true,
-                                    },
-                                ])
+                                ctls.push(Ctl::Button {
+                                    text: "Use",
+                                    hit: Hit::UseSpeechModel(idx),
+                                    enabled: true,
+                                });
                             }
+                            if !sm.is_built_in() {
+                                ctls.push(Ctl::Button {
+                                    text: "Remove",
+                                    hit: Hit::RemoveSpeechModel(idx),
+                                    enabled: true,
+                                });
+                            }
+                            Trailing::Controls(ctls)
                         }
                         SpeechModelState::Downloading(_) | SpeechModelState::Importing(_) => {
                             Trailing::Button("Cancel", Hit::CancelSpeechDownload)
@@ -875,6 +870,9 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     f.row(sm.name, Some(&note), trailing);
                 }
             });
+            f.y -= 8.0;
+            f.note("Downloads try Hugging Face first and fall back to a China mirror automatically, with SHA-256 verification.");
+            f.y += 12.0;
             if facts.speech.needs_runtime {
                 f.y -= 8.0;
                 f.note("On-device speech needs the local-stt runtime (onnx-asr, onnxruntime). In a source install, run: uv sync --extra local-stt");
@@ -1733,6 +1731,22 @@ mod tests {
         assert!(s2.texts().iter().any(|t| t.contains("Importing 50%")));
         assert!(!s2.hits.iter().any(|(_, h)| *h == Hit::DownloadSpeechModel(2)));
         assert!(!s2.hits.iter().any(|(_, h)| *h == Hit::ImportSpeechModel(2)));
+
+        // Built-in Windows Speech (zh-CN) offers Use without Download/Import/Remove.
+        let win_idx = LOCAL_SPEECH_MODELS
+            .iter()
+            .position(|m| m.id == "windows:zh-CN")
+            .expect("windows:zh-CN in LOCAL_SPEECH_MODELS");
+        let v_win = View {
+            tab: 1,
+            scroll: (s2.content_height - HEIGHT - 260.0).max(0.0),
+            ..View::default()
+        };
+        let s3 = layout(&Settings::default(), &m, &f2, &v_win, &Palette::light(), &Estimate);
+        assert!(s3.hits.iter().any(|(_, h)| *h == Hit::UseSpeechModel(win_idx)));
+        assert!(!s3.hits.iter().any(|(_, h)| *h == Hit::DownloadSpeechModel(win_idx)));
+        assert!(!s3.hits.iter().any(|(_, h)| *h == Hit::RemoveSpeechModel(win_idx)));
+        assert!(s3.texts().iter().any(|t| t.contains("China mirror")));
     }
 
     #[test]

@@ -101,7 +101,18 @@ pub const VOICE_LANGUAGES: [(&str, &str); 13] = [
     ("it", "Italian"),
 ];
 
-/// On-device speech models managed by `freefall speech-model`.
+/// How an on-device speech model runs and whether it needs downloading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalSpeechKind {
+    /// ONNX model run on CPU via the brain's `local-stt` (`onnx-asr`) extra.
+    Onnx,
+    /// Safetensors model run via an optional local Python environment with `torch` + `qwen-asr`.
+    QwenAsr,
+    /// Built into Windows (zero download, zero extra runtime).
+    BuiltIn,
+}
+
+/// On-device speech models managed by `freefall speech-model` or built into Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalSpeechModel {
     pub id: &'static str,
@@ -109,15 +120,27 @@ pub struct LocalSpeechModel {
     pub size: &'static str,
     pub note: &'static str,
     pub is_default: bool,
+    pub kind: LocalSpeechKind,
 }
 
-pub const LOCAL_SPEECH_MODELS: [LocalSpeechModel; 4] = [
+impl LocalSpeechModel {
+    pub const fn is_built_in(self) -> bool {
+        matches!(self.kind, LocalSpeechKind::BuiltIn)
+    }
+
+    pub const fn needs_onnx_runtime(self) -> bool {
+        matches!(self.kind, LocalSpeechKind::Onnx)
+    }
+}
+
+pub const LOCAL_SPEECH_MODELS: [LocalSpeechModel; 8] = [
     LocalSpeechModel {
         id: "parakeet:v3",
         name: "Parakeet v3",
         size: "670 MB",
         note: "Fast, accurate, 25 European languages.",
         is_default: true,
+        kind: LocalSpeechKind::Onnx,
     },
     LocalSpeechModel {
         id: "canary:180m-flash",
@@ -125,6 +148,7 @@ pub const LOCAL_SPEECH_MODELS: [LocalSpeechModel; 4] = [
         size: "580 MB",
         note: "Lightweight multilingual model (English, German, French, Spanish).",
         is_default: false,
+        kind: LocalSpeechKind::Onnx,
     },
     LocalSpeechModel {
         id: "whisper:small",
@@ -132,6 +156,15 @@ pub const LOCAL_SPEECH_MODELS: [LocalSpeechModel; 4] = [
         size: "250 MB",
         note: "Smallest download, 99 languages including Chinese.",
         is_default: false,
+        kind: LocalSpeechKind::Onnx,
+    },
+    LocalSpeechModel {
+        id: "whisper:medium",
+        name: "Whisper Medium",
+        size: "940 MB",
+        note: "Balanced Chinese and multilingual accuracy on CPU.",
+        is_default: false,
+        kind: LocalSpeechKind::Onnx,
     },
     LocalSpeechModel {
         id: "whisper:turbo",
@@ -139,6 +172,31 @@ pub const LOCAL_SPEECH_MODELS: [LocalSpeechModel; 4] = [
         size: "1.1 GB",
         note: "Best accuracy across 99 languages including Chinese.",
         is_default: false,
+        kind: LocalSpeechKind::Onnx,
+    },
+    LocalSpeechModel {
+        id: "qwen3-asr:0.6b",
+        name: "Qwen3-ASR 0.6B",
+        size: "1.8 GB",
+        note: "Strong Chinese and dialects (needs optional PyTorch and qwen-asr runtime).",
+        is_default: false,
+        kind: LocalSpeechKind::QwenAsr,
+    },
+    LocalSpeechModel {
+        id: "qwen3-asr:1.7b",
+        name: "Qwen3-ASR 1.7B",
+        size: "4.4 GB",
+        note: "Highest Chinese and multilingual accuracy (needs optional PyTorch and qwen-asr runtime).",
+        is_default: false,
+        kind: LocalSpeechKind::QwenAsr,
+    },
+    LocalSpeechModel {
+        id: "windows:zh-CN",
+        name: "Windows Speech (zh-CN)",
+        size: "Built-in",
+        note: "Windows offline recognition, zero download, Chinese.",
+        is_default: false,
+        kind: LocalSpeechKind::BuiltIn,
     },
 ];
 

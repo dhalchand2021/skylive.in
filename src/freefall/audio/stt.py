@@ -12,8 +12,11 @@
   doubao:<model>          alias for ark:<model> (default doubao-seed-2-2-turbo-261215)
   deepseek:asr            DeepSeek /v1/tools/asr (one model, up to 120 s per request;
                           only when DeepSeek is the model, see cli.serve_notes)
-  parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
+  parakeet:v3, canary:180m-flash, whisper:small, whisper:medium, whisper:turbo,
+  qwen3-asr:0.6b, qwen3-asr:1.7b
                           a speech model on this computer, no key (audio/local_speech.py)
+  windows[:<locale>]      Windows built-in offline speech recognition (e.g. windows:zh-CN),
+                          zero download and no API key
   fake:<text>             returns fixed text (tests)
 
 `stt_language` (config, `--stt-language`) is an ISO 639-1 code such as "es"
@@ -29,10 +32,15 @@ import io
 import ipaddress
 import json
 import math
+import os
 import re
 import ssl
+import subprocess
+import sys
+import tempfile
 import time
 import wave
+from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -44,11 +52,70 @@ from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK, Web
 from ..config import Config, qwen_realtime_base_url, realtime_ws_url, split_spec, ws_proxy
 from ..platforms import THIS_COMPUTER
 from ..providers._http import _safe_error_text, client
-from .local_speech import LocalTranscription, is_local
+from .local_speech import LocalTranscription, canonical_spec, is_local
 
 LOCAL_VENDOR = "whisper-local"
+WINDOWS_VENDOR = "windows"
 LOCAL_RATE = 16000  # what Whisper models take; resampling here keeps the server simple
 LOCAL_DEFAULT_MODEL = "whisper-1"  # whisper.cpp ignores the name; faster-whisper servers want a real one
+_LOCALE_TAG = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}$")
+_WIN_DEFAULT_LOCALE = {
+    "zh": "zh-CN",
+    "en": "en-US",
+    "ja": "ja-JP",
+    "ko": "ko-KR",
+    "de": "de-DE",
+    "fr": "fr-FR",
+    "es": "es-ES",
+    "pt": "pt-BR",
+    "ru": "ru-RU",
+    "it": "it-IT",
+}
+# Constant PowerShell script: wav path and culture tag come exclusively from
+# process environment variables (never interpolated into the command string).
+_WINDOWS_SPEECH_PS = """
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Speech
+$wav = $env:FREEFALL_WIN_STT_WAV
+$want = ($env:FREEFALL_WIN_STT_LOCALE | ForEach-Object { $_.Trim() })
+$installed = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
+if (-not $installed -or $installed.Count -eq 0) {
+    Write-Error 'NO_RECOGNIZER:none'
+    exit 3
+}
+$chosen = $null
+if ($want) {
+    $chosen = $installed | Where-Object { $_.Culture.Name -ieq $want } | Select-Object -First 1
+    if (-not $chosen) {
+        $prefix = $want.Split('-')[0]
+        $chosen = $installed | Where-Object { $_.Culture.TwoLetterISOLanguageName -ieq $prefix } | Select-Object -First 1
+    }
+    if (-not $chosen) {
+        $names = ($installed | ForEach-Object { $_.Culture.Name }) -join ','
+        Write-Error ("NO_RECOGNIZER:" + $names)
+        exit 3
+    }
+} else {
+    $ui = [System.Globalization.CultureInfo]::CurrentUICulture.Name
+    $chosen = $installed | Where-Object { $_.Culture.Name -ieq $ui } | Select-Object -First 1
+    if (-not $chosen) { $chosen = $installed[0] }
+}
+$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($chosen.Culture)
+try {
+    $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
+    $engine.SetInputToWaveFile($wav)
+    $parts = New-Object System.Collections.Generic.List[string]
+    while ($true) {
+        $res = $engine.Recognize()
+        if ($null -eq $res) { break }
+        if ($res.Text) { $parts.Add($res.Text.Trim()) }
+    }
+    [Console]::Out.Write(($parts -join ' ').Trim())
+} finally {
+    $engine.Dispose()
+}
+""".strip()
 
 # Codes for the languages the docs and the app offer. Any ISO 639-1 code works.
 LANGUAGES = {
@@ -865,6 +932,92 @@ class ArkTranscription:
         return "".join([part async for part in self.provider.responses(items, 2048, transcript=True)]).strip()
 
 
+class WindowsSpeechTranscription:
+    """Windows built-in offline speech recognition via .NET System.Speech.
+
+    Zero download, zero GPU/VRAM usage, and no API key. Requires an installed
+    Windows Speech Recognition language pack (e.g. zh-CN or en-US).
+    """
+
+    key_missing = False
+
+    def __init__(self, locale_tag: str = "", language: str = ""):
+        raw = (locale_tag or "").strip().replace("_", "-")
+        lang = normalize_language(language)
+        if not raw or raw.lower() in {"auto", "default"}:
+            self.locale = _WIN_DEFAULT_LOCALE.get(lang, "")
+            self.name = f"{WINDOWS_VENDOR}:{self.locale}" if self.locale else f"{WINDOWS_VENDOR}:auto"
+        else:
+            if not _LOCALE_TAG.match(raw):
+                raise ValueError(f"invalid Windows speech locale {locale_tag!r}: use a culture tag like zh-CN or en-US")
+            self.locale = raw
+            self.name = f"{WINDOWS_VENDOR}:{self.locale}"
+        self.last_ms = 0.0
+
+    def _run_sync(self, wav_bytes: bytes) -> str:
+        if sys.platform != "win32":
+            raise RuntimeError("Windows built-in offline speech recognition is only available on Windows.")
+        fd, temp_path = tempfile.mkstemp(prefix="freefall-win-stt-", suffix=".wav")
+        os.close(fd)
+        wav_path = Path(temp_path)
+        try:
+            wav_path.write_bytes(wav_bytes)
+            env = os.environ.copy()
+            env["FREEFALL_WIN_STT_WAV"] = str(wav_path)
+            env["FREEFALL_WIN_STT_LOCALE"] = self.locale
+            proc = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    _WINDOWS_SPEECH_PS,
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30.0,
+                env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("Windows PowerShell is not available for built-in speech recognition.") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Windows offline speech recognition timed out.") from exc
+        finally:
+            wav_path.unlink(missing_ok=True)
+        if proc.returncode != 0:
+            err = (proc.stderr or "").strip()
+            if "NO_RECOGNIZER:" in err:
+                avail = err.split("NO_RECOGNIZER:", 1)[1].splitlines()[0].strip()
+                want = self.locale or "your system language"
+                raise RuntimeError(
+                    f"Windows offline speech pack for {want} is not installed (installed: {avail or 'none'}). "
+                    "Install it in Windows Settings > Time & language > Speech, or pick a Whisper/Parakeet model."
+                )
+            safe = _safe_error_text(err.encode("utf-8", "replace"), 200)
+            raise RuntimeError(f"Windows offline speech recognition failed: {safe or f'exit {proc.returncode}'}")
+        return proc.stdout.strip()
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        if not pcm or len(pcm) % 2 or rate <= 0:
+            return ""
+        from .sources import resample
+
+        wav = pcm_to_wav(resample(pcm, rate, LOCAL_RATE), LOCAL_RATE)
+        t0 = time.perf_counter()
+        text = await asyncio.to_thread(self._run_sync, wav)
+        self.last_ms = (time.perf_counter() - t0) * 1000
+        return text
+
+
+def is_windows_speech(spec: str) -> bool:
+    return split_spec(spec)[0] == WINDOWS_VENDOR
+
+
 class FakeSTT:
     def __init__(self, text: str = ""):
         self.text = text
@@ -881,10 +1034,12 @@ class FakeSTT:
 
 
 def voice_stays_local(config: Config) -> bool:
-    """True when speech-to-text is the loopback Whisper server or a speech
-    model the brain runs itself ("Voice stays on this Mac"). Live mode, which
-    sends audio to its model, is refused then."""
-    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
+    """True when speech-to-text is the loopback Whisper server, Windows built-in
+    offline speech, or an on-device speech model the brain runs itself
+    ("Voice stays on this Mac"). Live mode, which sends audio to its model, is
+    refused then."""
+    vendor = split_spec(config.stt)[0]
+    return vendor in {LOCAL_VENDOR, WINDOWS_VENDOR} or is_local(config.stt)
 
 
 def make_stt(spec: str, config: Config) -> STT:
@@ -894,6 +1049,8 @@ def make_stt(spec: str, config: Config) -> STT:
         return FakeSTT(model)
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
+    if vendor == WINDOWS_VENDOR:
+        return WindowsSpeechTranscription(model, language)
     if vendor in {"openai", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.stt_api_key(vendor), config.stt_base_url_for(vendor), vendor, language)
     if vendor in {"qwen", "dashscope"}:
@@ -903,7 +1060,7 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == "deepseek":
         return DeepSeekTranscription(config.stt_api_key("deepseek"), config.stt_base_url_for("deepseek"))
     if is_local(spec):
-        return LocalTranscription(spec, normalize_language(language))
+        return LocalTranscription(canonical_spec(spec), normalize_language(language))
     if vendor == "gemini":
         return GeminiTranscription(model, config.stt_api_key("gemini"), config.stt_base_url_for("gemini"), language)
     raise ValueError(f"unknown STT {spec!r}")

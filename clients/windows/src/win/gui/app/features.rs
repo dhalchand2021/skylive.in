@@ -631,12 +631,8 @@ impl App {
     }
 
     pub(super) fn pick_speech_model_import(&mut self, page_idx: usize, idx: usize) {
-        if self.speech_picking
-            || self.speech_install.working.is_some()
-            || self.speech_install.unavailable
-            || self.speech_install.needs_runtime
-            || LOCAL_SPEECH_MODELS.get(idx).is_none()
-        {
+        let Some(sm) = LOCAL_SPEECH_MODELS.get(idx) else { return };
+        if self.speech_picking || !self.speech_install.can_install(sm.id) {
             return;
         }
         self.speech_picking = true;
@@ -723,6 +719,9 @@ impl App {
 
     pub(super) fn remove_speech_model(&mut self, idx: usize) {
         let Some(sm) = LOCAL_SPEECH_MODELS.get(idx) else { return };
+        if sm.is_built_in() {
+            return;
+        }
         let Some((py, flags)) = self.brain_python() else { return };
         let id = sm.id.to_string();
         let tx = self.bg_tx.clone();

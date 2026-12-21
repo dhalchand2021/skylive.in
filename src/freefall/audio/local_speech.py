@@ -1,43 +1,87 @@
-"""Speech-to-text on this computer: a small catalog of open models, run by
-ONNX Runtime on the CPU through onnx-asr.
+"""Speech-to-text on this computer: a catalog of open models run locally via
+ONNX Runtime (onnx-asr) or an optional local Qwen3-ASR PyTorch environment.
 
-Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
+Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:medium`,
+`whisper:turbo` (alias `whisper:large-v3-turbo`), `qwen3-asr:0.6b`,
+`qwen3-asr:1.7b`.
 A model is fetched once with `freefall speech-model install <spec>`, pinned to
-one revision and checked against the hashes below. After that nothing leaves
-the machine to transcribe.
+one revision and checked against the hashes below. Downloads try the official
+Hugging Face hub first and fall back to the China mirror (`hf-mirror.com`)
+automatically when the official source is unreachable or throttled. After that
+nothing leaves the machine to transcribe.
 
-Needs the `local-stt` extra (onnx-asr, onnxruntime, numpy). Freefall.dmg's
-brain ships with it (hashed in scripts/brain-lock.txt) and install.sh adds it
-on Python 3.12 or 3.13. Nothing installs Python packages at runtime: only
-the model files are downloaded, each checked against its SHA-256.
+ONNX models need the `local-stt` extra (onnx-asr, onnxruntime, numpy).
+Freefall.dmg's brain ships with it (hashed in scripts/brain-lock.txt) and
+install.sh adds it on Python 3.12 or 3.13. Qwen3-ASR models use an optional
+local Python environment with `torch` and `qwen-asr`
+(`FREEFALL_QWEN_ASR_PYTHON` or `~/.freefall/qwen-asr-venv`). Nothing installs
+Python packages at runtime: only the model files are downloaded, each checked
+against its SHA-256.
 """
 
 from __future__ import annotations
 
 import asyncio
+import atexit
 import hashlib
 import importlib
 import importlib.metadata
+import importlib.util
+import json
 import locale
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+import wave
 import zipfile
 import zlib
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Callable, Iterable
+from urllib.parse import urlsplit
 
 import httpx
+
+from ..config import _is_loopback
+from .sources import resample
 
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
+HF_OFFICIAL = "https://huggingface.co"
+HF_MIRROR_CN = "https://hf-mirror.com"
+_QWEN_ASR_KIND = "qwen3-asr"
+_QWEN_ASR_LANGUAGE = {
+    "zh": "Chinese",
+    "en": "English",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "de": "German",
+    "fr": "French",
+    "es": "Spanish",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "it": "Italian",
+    "ar": "Arabic",
+    "hi": "Hindi",
+    "nl": "Dutch",
+    "pl": "Polish",
+    "tr": "Turkish",
+    "uk": "Ukrainian",
+    "vi": "Vietnamese",
+    "th": "Thai",
+    "id": "Indonesian",
+}
+NO_QWEN_ASR_RUNTIME = (
+    "Qwen3-ASR requires an optional Python environment with torch and qwen-asr. "
+    "Point FREEFALL_QWEN_ASR_PYTHON to that python executable or place the environment at ~/.freefall/qwen-asr-venv."
+)
 
 
 if sys.platform == "win32":
@@ -147,6 +191,32 @@ MODELS = {
         "whisper",
         "quantized",
     ),
+    "whisper:medium": LocalModel(
+        "whisper-medium-quantized",
+        "onnx-community/whisper-medium-ONNX",
+        "d3978248a6b5de6df7ec29ddfbde3993845fa806",
+        {
+            "config.json": ("config.json", 1389, "6f05735b8279a8eaadf51b276909151687cb94dc6d1eb2a32e6e9bfd36ea1c49"),
+            "vocab.json": ("vocab.json", 1036584, "50d6a919f0a0601d56a04eb583c780d18553aa388254ba3158eb6a00f13e2c1a"),
+            "added_tokens.json": (
+                "added_tokens.json",
+                34604,
+                "9715fd2243b6f06a5858b5e32950d2853f73dd5bc201aafcf76f5082a2d8acd1",
+            ),
+            "encoder_model_quantized.onnx": (
+                "onnx/encoder_model_quantized.onnx",
+                313154567,
+                "2507d090bf9f1d468f4c1cef274aa34eda025894118f5476e24a0d80308a5315",
+            ),
+            "decoder_model_merged_quantized.onnx": (
+                "onnx/decoder_model_merged_quantized.onnx",
+                672556229,
+                "a524f9f1759143e1a8ec3ca3559594ced7282e2061e23ef2fd602bf1813bbde1",
+            ),
+        },
+        "whisper",
+        "quantized",
+    ),
     "whisper:turbo": LocalModel(
         "whisper-large-v3-turbo-quantized",
         "onnx-community/whisper-large-v3-turbo",
@@ -173,12 +243,139 @@ MODELS = {
         "whisper",
         "quantized",
     ),
+    "qwen3-asr:0.6b": LocalModel(
+        "qwen3-asr-0.6b",
+        "Qwen/Qwen3-ASR-0.6B",
+        "5eb144179a02acc5e5ba31e748d22b0cf3e303b0",
+        {
+            "config.json": ("config.json", 6193, "76d3ae4601ce939830b2517f4a6cadb86cc51316c3900af6b020b051c21a478c"),
+            "generation_config.json": (
+                "generation_config.json",
+                142,
+                "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c",
+            ),
+            "preprocessor_config.json": (
+                "preprocessor_config.json",
+                330,
+                "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d",
+            ),
+            "tokenizer_config.json": (
+                "tokenizer_config.json",
+                12487,
+                "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+            ),
+            "chat_template.json": (
+                "chat_template.json",
+                1161,
+                "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff",
+            ),
+            "vocab.json": ("vocab.json", 2776833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
+            "merges.txt": ("merges.txt", 1671853, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
+            "model.safetensors": (
+                "model.safetensors",
+                1876091704,
+                "79d6cbd4c98c7bbffe9db2edac07f56cd6637d0d5944b27f6c2b8353840323ea",
+            ),
+        },
+        _QWEN_ASR_KIND,
+        "safetensors",
+    ),
+    "qwen3-asr:1.7b": LocalModel(
+        "qwen3-asr-1.7b",
+        "Qwen/Qwen3-ASR-1.7B",
+        "7278e1e70fe206f11671096ffdd38061171dd6e5",
+        {
+            "config.json": ("config.json", 6194, "2e74a751548b8ad7d7526d29365ad8144c345d8b412b1152d25dc6698452712f"),
+            "generation_config.json": (
+                "generation_config.json",
+                142,
+                "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c",
+            ),
+            "preprocessor_config.json": (
+                "preprocessor_config.json",
+                330,
+                "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d",
+            ),
+            "tokenizer_config.json": (
+                "tokenizer_config.json",
+                12487,
+                "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+            ),
+            "chat_template.json": (
+                "chat_template.json",
+                1161,
+                "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff",
+            ),
+            "vocab.json": ("vocab.json", 2776833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
+            "merges.txt": ("merges.txt", 1671853, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
+            "model.safetensors.index.json": (
+                "model.safetensors.index.json",
+                64821,
+                "f994739fe38e5210b9e3e8ce6c6307315e2ceac3cb630e7b7414d69dce520f60",
+            ),
+            "model-00001-of-00002.safetensors": (
+                "model-00001-of-00002.safetensors",
+                4220320824,
+                "a4cd1f1a04d90b757dc7f7dd26254e69a013b19e80efe590a83c6a3bde8608d6",
+            ),
+            "model-00002-of-00002.safetensors": (
+                "model-00002-of-00002.safetensors",
+                478200688,
+                "6e0b9d9e09e2e0238e7ef3cc8a484ab387e91b90f1900bedf88bc92d7929ccfc",
+            ),
+        },
+        _QWEN_ASR_KIND,
+        "safetensors",
+    ),
+}
+ALIASES: dict[str, str] = {
+    "whisper:large-v3-turbo": "whisper:turbo",
 }
 DEFAULT = "parakeet:v3"
 
 
+def canonical_spec(spec: str) -> str:
+    s = spec.strip()
+    return ALIASES.get(s, s)
+
+
 def is_local(spec: str) -> bool:
-    return spec in MODELS
+    return canonical_spec(spec) in MODELS
+
+
+def is_qwen_asr(spec: str) -> bool:
+    key = canonical_spec(spec)
+    return key in MODELS and MODELS[key].kind == _QWEN_ASR_KIND
+
+
+def _clean_hf_base(raw: str) -> str | None:
+    """Validate an optional Hugging Face endpoint base URL (https or loopback http)."""
+    s = raw.strip().rstrip("/")
+    if not s or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        return None
+    try:
+        parts = urlsplit(s)
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in ("https", "http") or not parts.hostname:
+        return None
+    if parts.username or parts.password or parts.query or parts.fragment:
+        return None
+    if scheme == "http" and not _is_loopback(parts.hostname):
+        return None
+    return s
+
+
+def download_bases() -> list[str]:
+    """Ordered Hugging Face base URLs: optional HF_ENDPOINT, official hub, then China mirror."""
+    bases: list[str] = []
+    if custom := _clean_hf_base(os.environ.get("HF_ENDPOINT", "")):
+        bases.append(custom)
+    for base in (HF_OFFICIAL, HF_MIRROR_CN):
+        if base not in bases:
+            bases.append(base)
+    return bases
 
 
 def models_root() -> Path:
@@ -191,7 +388,35 @@ def models_root() -> Path:
 
 
 def model_dir(spec: str) -> Path:
-    return models_root() / MODELS[spec].folder
+    return models_root() / MODELS[canonical_spec(spec)].folder
+
+
+def find_qwen_asr_python() -> str | None:
+    """Return a Python executable capable of running qwen_asr_worker, or None."""
+    env_py = os.environ.get("FREEFALL_QWEN_ASR_PYTHON", "").strip()
+    if env_py:
+        p = Path(env_py).expanduser()
+        if p.is_file():
+            return str(p)
+        return None
+    venv_bin = "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
+    candidates = [
+        models_root().parent / "qwen-asr-venv" / venv_bin,
+        Path.home() / ".freefall" / "qwen-asr-venv" / venv_bin,
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    try:
+        if importlib.util.find_spec("qwen_asr") is not None and importlib.util.find_spec("torch") is not None:
+            return sys.executable
+    except Exception:
+        return None
+    return None
+
+
+def qwen_asr_runtime_available() -> bool:
+    return find_qwen_asr_python() is not None
 
 
 def other_copies() -> list[Path]:
@@ -237,21 +462,29 @@ def runtime_available() -> bool:
 
 def problem(spec: str) -> str | None:
     """Why this model cannot run now and what to do about it, or None."""
-    fix = f"Download it in Settings > Voice, or run: freefall speech-model install {spec}"
+    key = canonical_spec(spec)
+    fix = f"Download it in Settings > Voice, or run: freefall speech-model install {key}"
+    if is_qwen_asr(key):
+        if not installed(key):
+            return f"The speech model {key} is not downloaded. {fix}"
+        if not qwen_asr_runtime_available():
+            return NO_QWEN_ASR_RUNTIME
+        return None
     if not python_supported():
         return UNSUPPORTED
     if not runtime_available():
         return NO_RUNTIME
-    if not installed(spec):
-        return f"The speech model {spec} is not downloaded. {fix}"
+    if not installed(key):
+        return f"The speech model {key} is not downloaded. {fix}"
     return None
 
 
 def installed(spec: str) -> bool:
     """Sizes only: the hashes were checked when the files were written."""
-    folder = model_dir(spec)
+    key = canonical_spec(spec)
+    folder = model_dir(key)
     return all(
-        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in MODELS[spec].files.items()
+        (folder / n).is_file() and (folder / n).stat().st_size == size for n, (_, size, _) in MODELS[key].files.items()
     )
 
 
@@ -262,17 +495,33 @@ def install(
     copies: Iterable[Path] | None = None,
     http: httpx.Client | None = None,
 ) -> Path:
-    """Copy or download the model. A file appears under its name only after
-    its hash matched, so a stopped download never looks installed."""
-    model = MODELS[spec]
-    folder = model_dir(spec)
+    """Copy or download the model. Tries the official Hugging Face hub first and
+    falls back to the China mirror automatically on network/HTTP/integrity failure.
+    A file appears under its name only after its hash matched, so a stopped
+    download never looks installed."""
+    key = canonical_spec(spec)
+    model = MODELS[key]
+    folder = model_dir(key)
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     total = sum(size for _, size, _ in model.files.values())
     done = 0
-    client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+    high_water = 0.0
+
+    def report_progress(value: float) -> None:
+        nonlocal high_water
+        clamped = min(1.0, max(high_water, value))
+        if clamped > high_water or (high_water == 0.0 and clamped == 0.0):
+            high_water = clamped
+            progress(clamped)
+
+    bases = download_bases()
+    client = http or httpx.Client(
+        follow_redirects=True,
+        timeout=httpx.Timeout(connect=8.0, read=60.0, write=30.0, pool=30.0),
+    )
     try:
         for name, (remote, size, sha) in model.files.items():
             target = folder / name
@@ -290,7 +539,7 @@ def install(
                                 return False
                             f.write(chunk)
                             digest.update(chunk)
-                            progress(min(1.0, (done + got) / total))
+                            report_progress((done + got) / total)
                     if got != size or digest.hexdigest() != sha:
                         return False
                     _replace_file(part, target)
@@ -316,29 +565,50 @@ def install(
                     return False
 
             sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
-            try:
-                ok = any(usable_copy(path, size) and save(read_copy(path)) for path in sources)
-                if not ok:
-                    with client.stream(
-                        "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{remote}"
-                    ) as resp:
-                        resp.raise_for_status()
-                        ok = save(resp.iter_bytes(CHUNK))
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code in (404, 410):
-                    raise LocalSpeechError(
-                        f"Download failed (HTTP {exc.response.status_code}): model files were not found upstream. "
-                        "Update Freefall or choose another speech model."
-                    ) from exc
-                raise LocalSpeechError(
-                    f"Download failed (HTTP {exc.response.status_code}). Check your connection and try again."
-                ) from exc
-            except httpx.HTTPError as exc:
-                raise LocalSpeechError(
-                    f"Download failed ({type(exc).__name__}). Check your connection and try again."
-                ) from exc
+            ok = any(usable_copy(path, size) and save(read_copy(path)) for path in sources)
             if not ok:
-                raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
+                status_codes: list[int] = []
+                transport_errors: list[httpx.HTTPError] = []
+                integrity_failures = 0
+                for idx, base in enumerate(list(bases)):
+                    url = f"{base}/{model.repo}/resolve/{model.revision}/{remote}"
+                    try:
+                        with client.stream("GET", url) as resp:
+                            resp.raise_for_status()
+                            ok = save(resp.iter_bytes(CHUNK))
+                        if ok:
+                            if idx > 0:
+                                # Keep the reachable mirror first for remaining files in this install.
+                                bases.remove(base)
+                                bases.insert(0, base)
+                            break
+                        integrity_failures += 1
+                    except httpx.HTTPStatusError as exc:
+                        status_codes.append(exc.response.status_code)
+                    except httpx.HTTPError as exc:
+                        transport_errors.append(exc)
+                if not ok:
+                    if status_codes and not transport_errors and integrity_failures == 0:
+                        if all(code in (404, 410) for code in status_codes):
+                            raise LocalSpeechError(
+                                f"Download failed (HTTP {status_codes[0]}): model files were not found upstream. "
+                                "Update Freefall or choose another speech model."
+                            )
+                        raise LocalSpeechError(
+                            f"Download failed (HTTP {status_codes[0]}). Check your connection and try again."
+                        )
+                    if integrity_failures > 0 and not status_codes and not transport_errors:
+                        raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
+                    if transport_errors:
+                        exc = transport_errors[-1]
+                        raise LocalSpeechError(
+                            f"Download failed ({type(exc).__name__}). Check your connection and try again."
+                        ) from exc
+                    if status_codes:
+                        raise LocalSpeechError(
+                            f"Download failed (HTTP {status_codes[0]}). Check your connection and try again."
+                        )
+                    raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
             done += size
     except OSError as exc:
         raise LocalSpeechError(f"Cannot save the speech model: {exc.strerror or exc}") from exc
@@ -451,13 +721,14 @@ def import_model(
     atomically replacing any destination file, so a failed or partial import never corrupts
     the model directory.
     """
-    if spec not in MODELS:
+    key = canonical_spec(spec)
+    if key not in MODELS:
         raise LocalSpeechError(f"Unknown speech model: {spec}")
-    model = MODELS[spec]
+    model = MODELS[key]
     src = Path(source).expanduser()
     if not src.exists():
         raise LocalSpeechError("The selected path does not exist.")
-    folder = model_dir(spec)
+    folder = model_dir(key)
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -576,7 +847,7 @@ def import_model(
 
 
 def remove(spec: str) -> None:
-    folder = model_dir(spec)
+    folder = model_dir(canonical_spec(spec))
     for attempt in range(5):
         try:
             shutil.rmtree(folder)
@@ -653,20 +924,138 @@ def language(supported: tuple[str, ...]) -> str:
     return supported[0]
 
 
+def _write_pcm_wav(path: Path, pcm: bytes, rate: int) -> None:
+    even = pcm[: len(pcm) // 2 * 2]
+    audio_16k = resample(even, rate, RATE) if rate != RATE and even else even
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(RATE)
+        wf.writeframes(audio_16k)
+
+
+class Qwen3ASRModelRunner:
+    """Runs a verified local Qwen3-ASR model via the isolated worker process."""
+
+    def __init__(self, spec: str):
+        self.spec = canonical_spec(spec)
+        self._python = find_qwen_asr_python()
+        if not self._python:
+            raise LocalSpeechError(NO_QWEN_ASR_RUNTIME)
+        self._proc: subprocess.Popen[str] | None = None
+        self._start_and_load()
+
+    def _worker_script(self) -> Path:
+        return Path(__file__).with_name("qwen_asr_worker.py")
+
+    def _start_and_load(self) -> None:
+        self.close()
+        kwargs: dict[str, object] = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 1,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            self._proc = subprocess.Popen(
+                [self._python, str(self._worker_script())],
+                **kwargs,
+            )
+        except OSError as exc:
+            raise LocalSpeechError(f"Cannot start Qwen3-ASR worker: {exc.strerror or exc}") from exc
+        resp = self._request({"cmd": "load", "model_dir": str(model_dir(self.spec))})
+        if not resp.get("ok"):
+            self.close()
+            raise LocalSpeechError(f"Cannot load {self.spec}: {resp.get('error', 'unknown error')}")
+
+    def _request(self, payload: dict[str, object]) -> dict[str, object]:
+        proc = self._proc
+        if proc is None or proc.poll() is not None or proc.stdin is None or proc.stdout is None:
+            raise LocalSpeechError(f"Qwen3-ASR worker for {self.spec} is not running.")
+        try:
+            proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+        except OSError as exc:
+            raise LocalSpeechError(f"Qwen3-ASR worker communication failed: {exc.strerror or exc}") from exc
+        if not line:
+            err = ""
+            if proc.stderr is not None:
+                try:
+                    err = proc.stderr.read().strip()[-300:]
+                except OSError:
+                    err = ""
+            detail = f": {err}" if err else ""
+            raise LocalSpeechError(f"Qwen3-ASR worker exited unexpectedly{detail}")
+        try:
+            data = json.loads(line)
+        except ValueError as exc:
+            raise LocalSpeechError(f"Invalid response from Qwen3-ASR worker: {exc}") from exc
+        return data if isinstance(data, dict) else {"ok": False, "error": "unexpected worker reply"}
+
+    def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
+        even = pcm[: len(pcm) // 2 * 2]
+        if rate <= 0 or len(even) < max(2, rate * 2 // 10):
+            return ""
+        if self._proc is None or self._proc.poll() is not None:
+            self._start_and_load()
+        lang_name = _QWEN_ASR_LANGUAGE.get(language_hint.strip().lower(), "")
+        fd, temp_path = tempfile.mkstemp(prefix="freefall-qwen3-asr-", suffix=".wav")
+        os.close(fd)
+        wav_path = Path(temp_path)
+        try:
+            _write_pcm_wav(wav_path, even, rate)
+            resp = self._request({"cmd": "transcribe", "wav_path": str(wav_path), "language": lang_name})
+        finally:
+            wav_path.unlink(missing_ok=True)
+        if not resp.get("ok"):
+            raise LocalSpeechError(f"Qwen3-ASR transcription failed: {resp.get('error', 'unknown error')}")
+        return str(resp.get("text") or "").strip()
+
+    def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None and proc.stdin is not None:
+                proc.stdin.write('{"cmd": "quit"}\n')
+                proc.stdin.flush()
+                proc.wait(timeout=2.0)
+        except Exception:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
+
 class Model:
     def __init__(self, spec: str):
         import numpy as np
         import onnx_asr
         import onnxruntime as ort
 
-        m = MODELS[spec]
+        key = canonical_spec(spec)
+        m = MODELS[key]
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = min(THREADS, os.cpu_count() or 1)
         opts.log_severity_level = 3
-        self.np, self.spec = np, spec
+        self.np, self.spec = np, key
         self.options = {"language": language(m.languages)} if m.languages else {}
         self.asr = onnx_asr.load_model(
-            m.kind, str(model_dir(spec)), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
+            m.kind, str(model_dir(key)), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
         )
 
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
@@ -681,38 +1070,58 @@ class Model:
         options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
 
+    def close(self) -> None:
+        pass
 
-_model: Model | None = None
+
+_model: Model | Qwen3ASRModelRunner | None = None
 _lock = threading.Lock()  # one load, and one utterance at a time
+
+
+def _close_loaded_model() -> None:
+    global _model
+    if _model is not None:
+        try:
+            _model.close()
+        except Exception:
+            pass
+        _model = None
+
+
+atexit.register(_close_loaded_model)
 
 
 def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "") -> str:
     global _model
+    key = canonical_spec(spec)
     with _lock:
-        if _model is None or _model.spec != spec:
-            if why := problem(spec):
+        if _model is None or _model.spec != key:
+            if why := problem(key):
                 raise LocalSpeechError(why)
+            if _model is not None:
+                _model.close()
             _model = None  # free the other one first
-            _model = Model(spec)
+            _model = Qwen3ASRModelRunner(key) if is_qwen_asr(key) else Model(key)
         return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
 
 
 def preload(spec: str, *, on_problem: Callable[[str], None] | None = None) -> None:
     """Load the model in the background, so startup and the first request do not wait (#2533)."""
+    key = canonical_spec(spec)
 
     def load() -> None:
-        if why := problem(spec):
+        if why := problem(key):
             if on_problem is not None:
                 on_problem(why)
             return
-        _run(spec, None)
+        _run(key, None)
 
     threading.Thread(target=load, name="speech-model", daemon=True).start()
 
 
 class LocalTranscription:
     def __init__(self, spec: str, language_hint: str = ""):
-        self.name = spec
+        self.name = canonical_spec(spec)
         self.language_hint = language_hint
         self.last_ms = 0.0
 

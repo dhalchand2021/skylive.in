@@ -16,6 +16,8 @@ const OFFLINE: &[&str] = &[
     "parakeet",
     "canary",
     "whisper",
+    "qwen3-asr",
+    "windows",
 ];
 
 fn company(vendor: &str) -> Option<&'static str> {
@@ -378,5 +380,13 @@ mod tests {
         let old = created("ollama:qwen2.5vl:7b", "local", "off", false);
         assert_eq!(recipients(&old, &none), ["the Ollama server set in the brain's config"]);
         assert_eq!(recipients(&old, &lo), ["the Ollama server set in the brain's config"]);
+    }
+
+    #[test]
+    fn offline_speech_models_disclose_no_hosted_recipients() {
+        for stt in ["whisper:medium", "qwen3-asr:0.6b", "qwen3-asr:1.7b", "windows:zh-CN"] {
+            let c = created("fake:demo", "local", stt, false);
+            assert!(recipients(&c, &none).is_empty(), "{stt} should stay offline");
+        }
     }
 }

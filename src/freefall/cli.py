@@ -82,6 +82,8 @@ def _key_vendor(spec: str) -> str | None:
         "parakeet",
         "canary",
         "whisper",
+        "qwen3-asr",
+        "windows",
     }:
         return None
     if vendor == "structured":
@@ -586,6 +588,13 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         )
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
+    if vendor == "windows":
+        if sys.platform != "win32":
+            return (
+                f"{cfg.stt}, Windows built-in offline speech (unavailable on this OS){lang}",
+                "Windows built-in offline speech (windows:...) only runs on Windows. Choose another speech model.",
+            )
+        return f"{cfg.stt}, audio stays on {THIS_COMPUTER}: Windows built-in offline recognition{lang}", None
     if local_speech.is_local(cfg.stt):
         # Built-in on-device model: check the runtime and the weights, nothing is sent.
         issue = local_speech.problem(cfg.stt)
@@ -1462,6 +1471,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="read the launch owner token as one line from stdin instead of the environment",
     )
     serve.set_defaults(func=cmd_serve)
+    from .audio import local_speech as _local_speech
+
     speech = sub.add_parser(
         "speech-model", help="on-device speech-to-text: download, import, check or remove the model"
     )
@@ -1469,8 +1480,8 @@ def build_parser() -> argparse.ArgumentParser:
     speech.add_argument(
         "model",
         nargs="?",
-        default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        default=_local_speech.DEFAULT,
+        choices=[*_local_speech.MODELS, *_local_speech.ALIASES],
     )
     speech.add_argument(
         "--from",
@@ -1650,7 +1661,7 @@ def serve_notes(cfg: Config) -> list[str]:
         supplied = set(filter(None, (from_app or "").split(",")))
         where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
         notes.append(f"model {cfg.provider} uses {src}, {where}")
-    from .audio.stt import LOCAL_VENDOR, LocalURLError, is_local, language_name, loopback_url
+    from .audio.stt import LOCAL_VENDOR, WINDOWS_VENDOR, LocalURLError, is_local, language_name, loopback_url
 
     if split_spec(cfg.stt)[0] == LOCAL_VENDOR:
         try:
@@ -1660,6 +1671,8 @@ def serve_notes(cfg: Config) -> list[str]:
             )
         except LocalURLError as exc:
             notes.append(f"speech-to-text {cfg.stt} is refused: {exc}")
+    elif split_spec(cfg.stt)[0] == WINDOWS_VENDOR:
+        notes.append(f"speech-to-text {cfg.stt}: Windows built-in offline recognition, audio stays on {THIS_COMPUTER}")
     elif (
         split_spec(cfg.stt)[0] != "fake"
         and not is_local(cfg.stt)
@@ -1812,9 +1825,10 @@ def cmd_speech_model(args):
 
     from .audio import local_speech
 
+    spec = local_speech.canonical_spec(args.model)
     if args.action == "remove":
         try:
-            local_speech.remove(args.model)
+            local_speech.remove(spec)
         except local_speech.LocalSpeechError as exc:
             print(f"error {exc}", flush=True)
             return 1
@@ -1828,8 +1842,12 @@ def cmd_speech_model(args):
             return 0
         if not runtime:
             print("needs-runtime", flush=True)
-        for spec in local_speech.MODELS:
-            print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
+        for model_spec in local_speech.MODELS:
+            if local_speech.is_qwen_asr(model_spec):
+                ready = local_speech.installed(model_spec)
+            else:
+                ready = runtime and local_speech.installed(model_spec)
+            print(model_spec, "ready" if ready else "missing", flush=True)
         return 0
     # Cancel in the app is a SIGTERM (or SIGBREAK on Windows): exit through the
     # cleanup, which deletes the partial file.
@@ -1848,14 +1866,14 @@ def cmd_speech_model(args):
     try:
         if not local_speech.python_supported():
             raise local_speech.LocalSpeechError(local_speech.UNSUPPORTED)
-        if not runtime:
+        if not local_speech.is_qwen_asr(spec) and not runtime:
             raise local_speech.LocalSpeechError(local_speech.NO_RUNTIME)
         if args.action == "import":
             if not getattr(args, "source", None):
                 raise local_speech.LocalSpeechError("Provide --from PATH with a local model folder or .zip archive.")
-            local_speech.import_model(args.model, args.source, progress)
+            local_speech.import_model(spec, args.source, progress)
         else:
-            local_speech.install(args.model, progress)
+            local_speech.install(spec, progress)
     except local_speech.LocalSpeechError as exc:
         print(f"error {exc}", flush=True)
         return 1
