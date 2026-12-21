@@ -1793,7 +1793,7 @@ def test_mistral_live_brings_a_vision_decider_for_check(monkeypatch):
     [
         ("whisper:turbo", "whisper:turbo"),  # a speech model the brain runs
         ("whisper-local", "whisper-local:"),  # the Whisper server on this Mac
-        ("openai:gpt-4o-mini-transcribe", "mistral:voxtral-small-transcribe-3"),
+        ("openai:gpt-4o-mini-transcribe", "mistral:voxtral-small-transcribe-3-1"),
     ],
 )
 def test_mistral_live_keeps_the_voice_on_this_mac_with_a_local_speech_model(monkeypatch, stt, heard_by):
