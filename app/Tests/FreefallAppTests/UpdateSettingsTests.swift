@@ -12,7 +12,7 @@ import Testing
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
-    let state = AppState(store: store)
+    let state = AppState(store: store, history: testHistory())
     #expect(!state.updateDaily)
     let u = UpdateController(state: state, appURL: URL(fileURLWithPath: "/nonexistent/Freefall.app"), current: "0.2.0")
     u.dailyTick()
@@ -21,7 +21,7 @@ import Testing
 
     state.updateDaily = true
     #expect(store.bool(forKey: "updateDailyCheck"))
-    #expect(AppState(store: store).updateDaily)
+    #expect(AppState(store: store, history: testHistory()).updateDaily)
     // Checked within the last day: the tick still waits.
     store.set(Date(), forKey: "updateLastCheck")
     u.dailyTick()
@@ -34,7 +34,7 @@ import Testing
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
-    let u = UpdateController(state: AppState(store: store), appURL: URL(fileURLWithPath: "/nonexistent/Freefall.app"),
+    let u = UpdateController(state: AppState(store: store, history: testHistory()), appURL: URL(fileURLWithPath: "/nonexistent/Freefall.app"),
                              current: "0.2.0")
     #expect(u.menuTitle == "Check for Updates…" && u.menuEnabled)
 }
@@ -45,7 +45,7 @@ import Testing
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
-    let state = AppState(store: store)
+    let state = AppState(store: store, history: testHistory())
     state.tasks = []  // never the history.json of the Mac running the tests
     let u = UpdateController(state: state, appURL: URL(fileURLWithPath: "/nonexistent/Freefall.app"), current: "0.2.0")
 
@@ -69,7 +69,7 @@ import Testing
     guard let store = UserDefaults(suiteName: suite) else { return }
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
-    let state = AppState(store: store)
+    let state = AppState(store: store, history: testHistory())
     state.tasks = []  // never the history.json of the Mac running the tests
     let u = UpdateController(state: state, appURL: URL(fileURLWithPath: "/nonexistent/Freefall.app"), current: "0.2.0")
 
@@ -125,7 +125,7 @@ import Testing
 private func restingUpdate(_ suite: String) -> (AppState, UpdateController)? {
     guard let store = UserDefaults(suiteName: suite) else { return nil }
     store.removePersistentDomain(forName: suite)
-    let state = AppState(store: store)
+    let state = AppState(store: store, history: testHistory())
     state.tasks = []  // never the history.json of the Mac running the tests
     let u = UpdateController(state: state, appURL: URL(fileURLWithPath: "/nonexistent/Freefall.app"), current: "0.2.0")
     return (state, u)
