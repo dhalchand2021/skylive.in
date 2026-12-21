@@ -37,6 +37,10 @@ def test_ci_linux_e2e_pins_ubuntu_2204_and_glibc_ceiling():
 
 def test_build_appimage_enforces_max_glibc_when_configured():
     script = BUILD_SCRIPT.read_text(encoding="utf-8")
-    assert "FREEFALL_APPIMAGE_MAX_GLIBC" in script
-    assert "objdump -T" in script
-    assert "GLIBC_" in script
+    start = script.index('if [ -n "${FREEFALL_APPIMAGE_MAX_GLIBC:-}" ]; then')
+    end = script.index("\nfi\n", start) + 4
+    block = script[start:end]
+    assert "objdump -T" in block
+    assert "GLIBC_" in block
+    assert "if ! BAD_GLIBC=" in block
+    assert "|| true" not in block

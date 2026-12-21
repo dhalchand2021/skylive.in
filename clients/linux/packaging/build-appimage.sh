@@ -61,7 +61,7 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin"
 install -m 0755 "$CARGO_TARGET_DIR/release/freefall-linux" "$APPDIR/usr/bin/freefall-linux"
 if [ -n "${FREEFALL_APPIMAGE_MAX_GLIBC:-}" ]; then
-  BAD_GLIBC=$(
+  if ! BAD_GLIBC=$(
     objdump -T "$APPDIR/usr/bin/freefall-linux" \
       | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' \
       | sed 's/^GLIBC_//' \
@@ -76,8 +76,11 @@ if [ -n "${FREEFALL_APPIMAGE_MAX_GLIBC:-}" ]; then
             return 0;
           }
           cmp($0, max) > 0 { print "GLIBC_" $0 }
-        ' || true
-  )
+        '
+  ); then
+    echo "failed to inspect GLIBC symbols in freefall-linux" >&2
+    exit 1
+  fi
   if [ -n "$BAD_GLIBC" ]; then
     echo "freefall-linux requires newer GLIBC than $FREEFALL_APPIMAGE_MAX_GLIBC:" >&2
     echo "$BAD_GLIBC" >&2
