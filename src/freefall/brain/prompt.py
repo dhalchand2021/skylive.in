@@ -295,7 +295,7 @@ def system_prompt(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
         )
         if open_web:
-            prompt = prompt.replace("open \"Name\"               (", OPEN_WEB_LINE + "open \"Name\"               (", 1)
+            prompt = prompt.replace('open "Name"               (', OPEN_WEB_LINE + 'open "Name"               (', 1)
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":

@@ -99,8 +99,6 @@ def test_the_session_passes_the_capability_to_the_prompt(monkeypatch, capabiliti
 def test_a_page_is_never_the_app_expected_in_front(monkeypatch):
     """Drive: after open "gmail.com" Chrome is in front, as asked. The
     client said it opened a url, so no app called gmail.com is missing."""
-    told = asyncio.run(
-        task(monkeypatch, mode="drive", capabilities=["open.recent_browser"], observed={"open": "url"})
-    )
+    told = asyncio.run(task(monkeypatch, mode="drive", capabilities=["open.recent_browser"], observed={"open": "url"}))
     assert len(told) == 2  # done was accepted: no turn about a missing app
     assert not any('"gmail.com" is not in front' in t for t in told)
