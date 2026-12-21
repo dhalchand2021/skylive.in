@@ -248,6 +248,57 @@ def test_positional_words_inside_an_explicit_name_still_identify_the_control():
     assert match_ax("last Result List button", [button("Result List"), button("Result", y=80)])[0]["y"] == 20
 
 
+@pytest.mark.parametrize(("slot", "target"), [(7, "seventh Download"), (8, "last Download")])
+def test_a_taller_proxy_cannot_move_the_requested_position(slot, target):
+    rows = [dict(role="AXLink", title="Download", x=10, y=i * 20, w=80, h=12) for i in range(1, 9)]
+    # Same center, but this record sorts before the preceding link.
+    proxy = dict(rows[slot - 1], y=slot * 20 - 34, h=80)
+
+    async def run(controls):
+        agent = make_agent(controls)
+        assert (await agent.tool_find("Download"))["clarify"]
+        reply = await agent.tool_act(f'click @"{target}"')
+        assert reply["clarify"] and not reply["ok"]
+        assert not agent.refs and not agent.decider.calls
+        agent.resolver.grounder.locate.assert_not_awaited()
+        agent.s.live_act.assert_not_awaited()
+        assert (await agent.tool_act('click @"second Download"'))["ok"]
+        agent.s.live_act.assert_awaited_once_with(["click 50 46"])
+
+    for controls in (rows + [proxy], [proxy, *reversed(rows)]):
+        asyncio.run(run(controls))
+
+
+def test_equally_common_roles_do_not_break_a_position_tie_by_input_order():
+    links = [dict(role="AXLink", title="Result", x=10, y=i * 20, w=80, h=12) for i in range(1, 8)]
+    buttons = [dict(link, role="AXButton", x=140) for link in links]
+    for controls in (links + buttons, buttons + links):
+        agent = make_agent(controls)
+        assert asyncio.run(agent.tool_find("seventh result"))["clarify"]
+        assert not agent.refs and not agent.decider.calls
+        agent.resolver.grounder.locate.assert_not_awaited()
+    assert match_ax("seventh result", buttons[:-1] + links)[0] is links[-1]
+
+
+@pytest.mark.parametrize("size", [2, 4])
+def test_a_missing_position_stays_a_miss_even_if_two_roles_tie(size):
+    links = [dict(role="AXLink", title="Result", x=10, y=i * 20, w=80, h=12) for i in range(size)]
+    buttons = [dict(link, role="AXButton", x=140) for link in links]
+    for controls in (links + buttons, buttons + links):
+        resolver = Resolver(AsyncMock(return_value=controls), None, lambda: None)
+        assert asyncio.run(resolver.lookup("seventh result", wait_s=0)) is None
+
+
+def test_a_proxy_cannot_reenable_a_disabled_position():
+    rows = [button(y=i * 20) for i in range(3)]
+    disabled = dict(rows[1], enabled=False)
+    for controls in (rows + [disabled], [disabled, *reversed(rows)]):
+        agent = make_agent(controls)
+        assert asyncio.run(agent.tool_act('click @"second Save button"'))["clarify"]
+        agent.s.live_act.assert_not_awaited()
+        assert match_ax("last Save button", controls)[0] is rows[2]
+
+
 def test_ordered_rows_can_be_matched_but_do_not_supply_a_live_point():
     rows = [dict(role="AXLink", title=f"Result {i}", y=i * 20) for i in (3, 1, 2)]
     assert match_ax("second result", rows)[0] is rows[2]

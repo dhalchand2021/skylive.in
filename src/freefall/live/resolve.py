@@ -308,23 +308,48 @@ def _match_ax(
         if ordinal > len(rows):
             return None
         return rows[-1 if ordinal == -1 else ordinal - 1], best
-    # Count distinct positions per role so an AX proxy cannot become the
-    # second button. Keep the most common role, then count in reading order.
-    positions: dict[str, dict[tuple[int, int], dict]] = {}
+    # Prefer the most common role, counting each center once. If no
+    # leading role has enough records, this is still an ordinary miss.
+    by_role: dict[str, list[dict]] = {}
     for c in tied:
-        slots = positions.setdefault(c.get("role", ""), {})
-        xy = _center(c)
-        if xy not in slots or slots[xy].get("enabled") is False:
-            slots[xy] = c
-    role = max(positions, key=lambda r: (len(positions[r]), r in INTERACTIVE and r != "AXStaticText"))
-    group = sorted(positions[role].values(), key=lambda c: (round(c["y"] / 8), c["x"]))
-    i = len(group) - 1 if ordinal == -1 else ordinal - 1
-    if i >= len(group):
-        # Duplicate records don't authorize a fallback click on the first.
-        if sum(c.get("role", "") == role for c in tied) > i:
-            return Ambiguous(target)
+        by_role.setdefault(c.get("role", ""), []).append(c)
+    ranks = {
+        role: (len({_center(c) for c in rows}), role in INTERACTIVE and role != "AXStaticText")
+        for role, rows in by_role.items()
+    }
+    top = max(ranks.values())
+    leaders = [rows for role, rows in by_role.items() if ranks[role] == top]
+    if ordinal > max(map(len, leaders)):
         return None
-    return group[i], best
+    if len(leaders) > 1:
+        return Ambiguous(target)
+    return _at_position(target, leaders[0], ordinal, best)
+
+
+def _at_position(target: str, rows: list[dict], ordinal: int, score: float) -> tuple[dict, float] | Ambiguous:
+    """Proxies must agree on the requested position in reading order."""
+
+    def order(c: dict) -> tuple[int, float]:
+        return round(c["y"] / 8), c["x"]
+
+    positions: dict[tuple[int, int], list[dict]] = {}
+    for c in sorted(rows, key=order):
+        positions.setdefault(_center(c), []).append(c)
+    groups = list(positions.values())
+    i = len(groups) - 1 if ordinal == -1 else ordinal - 1
+    if i >= len(groups):
+        # Repeated records alone are not evidence of another control.
+        return Ambiguous(target)
+
+    # Each group spans its earliest and latest record in reading order.
+    # Only a crossing at the requested position can change its answer.
+    chosen = groups[i]
+    first, last = order(chosen[0]), order(chosen[-1])
+    if any(order(g[-1]) >= first for g in groups[:i]) or any(order(g[0]) <= last for g in groups[i + 1 :]):
+        return Ambiguous(target)
+    if len({c.get("enabled") is False for c in chosen}) > 1:
+        return Ambiguous(target)
+    return chosen[0], score
 
 
 def _counts_numbered_results(target: str, tied: list[dict]) -> bool | Ambiguous:
