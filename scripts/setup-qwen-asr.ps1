@@ -19,9 +19,12 @@
        directly into ~/.freefall/python-3.13 without touching Registry or PATH.
   - Auto-detects NVIDIA GPU + CUDA driver via nvidia-smi (cu128 for RTX 50 / CUDA 12.8+,
     cu124 / cu121 / cu118 for older drivers, CPU fallback).
-  - Defaults to China mirrors first (NJU / Aliyun / Tsinghua TUNA / Huawei / npmmirror)
-    with automatic fallback to official sources; pass -MirrorPreference official
-    (or FREEFALL_MIRROR_PREFERENCE=official) for official first.
+  - Installs PyTorch directly from isolated PyTorch wheel indexes (NJU China mirror ->
+    Official PyTorch -> Aliyun fallback, with resumable curl progress bar, SHA-256
+    verification, and 100 KB/s low-speed auto-failover) so PyPI CPU torch versions
+    never shadow CUDA wheels or trigger 403 errors.
+  - Installs qwen-asr and torch runtime dependencies from Aliyun PyPI -> Tsinghua TUNA
+    -> Official PyPI with torch pinned.
   - Verifies `import torch, qwen_asr` (plus CUDA kernel smoke test when GPU is active)
     before writing `.freefall-qwen-asr-ready`.
 #>
@@ -59,20 +62,23 @@ try {
     }
 } catch {}
 
+$script:LastNativeCode = 0
+
 function Invoke-Native([string]$Exe, [string[]]$ArgList = @()) {
-    # PowerShell 5.1 turns native stderr output into terminating errors when
-    # ErrorActionPreference=Stop, and leaks native stdout into the caller's
-    # return pipeline unless piped to Out-Host. Always capture exit code cleanly.
+    # Do NOT pipe through Out-Host and do NOT emit to the PowerShell output pipeline:
+    # keeping direct console inheritance preserves TTY detection so curl, pip and uv
+    # render live download progress bars & speeds while storing a clean [int] exit code.
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     $global:LASTEXITCODE = 0
+    $script:LastNativeCode = 0
     try {
         if ($ArgList -and $ArgList.Count -gt 0) {
-            & $Exe @ArgList | Out-Host
+            & $Exe @ArgList
         } else {
-            & $Exe | Out-Host
+            & $Exe
         }
-        return [int]$LASTEXITCODE
+        $script:LastNativeCode = [int]$LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prev
     }
@@ -475,29 +481,55 @@ function Install-PythonFromExe([string]$InstallerPath, [string]$TargetDir) {
     return $null
 }
 
-function Download-FileHttps([string]$Url, [string]$OutFile, [string]$Label) {
-    Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+function Download-FileHttps {
+    param(
+        [string]$Url,
+        [string]$OutFile,
+        [string]$Label,
+        [int]$MinBytesPerSec = 20480,
+        [int]$MaxTimeSec = 180,
+        [switch]$Resume
+    )
+    if (-not $Resume) {
+        Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+    }
     $curlExe = Find-SystemTool "curl.exe"
     if ($curlExe) {
-        # Strict HTTPS-only, 10s connect timeout, auto-abort if speed drops below 20 KB/s for 15s, live progress bar.
-        $rc = Invoke-Native $curlExe @(
-            "--fail",
-            "--location",
-            "--proto", "=https",
-            "--proto-redir", "=https",
-            "--connect-timeout", "10",
-            "--max-time", "180",
-            "--speed-limit", "20480",
-            "--speed-time", "15",
-            "--progress-bar",
-            "--output", $OutFile,
-            $Url
-        )
-        if ($rc -eq 0 -and (Test-Path -LiteralPath $OutFile -PathType Leaf)) {
+        # Strict HTTPS-only, 10s connect timeout, auto-abort if speed drops below MinBytesPerSec for 15s, live progress bar.
+        $curlArgs = New-Object System.Collections.Generic.List[string]
+        $curlArgs.Add("--fail")
+        $curlArgs.Add("--location")
+        $curlArgs.Add("--proto")
+        $curlArgs.Add("=https")
+        $curlArgs.Add("--proto-redir")
+        $curlArgs.Add("=https")
+        $curlArgs.Add("--connect-timeout")
+        $curlArgs.Add("10")
+        if ($MaxTimeSec -gt 0) {
+            $curlArgs.Add("--max-time")
+            $curlArgs.Add("$MaxTimeSec")
+        }
+        $curlArgs.Add("--speed-limit")
+        $curlArgs.Add("$MinBytesPerSec")
+        $curlArgs.Add("--speed-time")
+        $curlArgs.Add("15")
+        if ($Resume -and (Test-Path -LiteralPath $OutFile -PathType Leaf)) {
+            $curlArgs.Add("--continue-at")
+            $curlArgs.Add("-")
+        }
+        $curlArgs.Add("--progress-bar")
+        $curlArgs.Add("--output")
+        $curlArgs.Add($OutFile)
+        $curlArgs.Add($Url)
+
+        Invoke-Native $curlExe $curlArgs.ToArray()
+        if ($script:LastNativeCode -eq 0 -and (Test-Path -LiteralPath $OutFile -PathType Leaf)) {
             return $true
         }
-        Write-Warn "$Label failed or stalled (curl exit $rc); switching to next source..."
-        Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+        Write-Warn "$Label failed or too slow (< $([Math]::Round($MinBytesPerSec / 1024)) KB/s, curl exit $($script:LastNativeCode)); switching to next source..."
+        if (-not $Resume) {
+            Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+        }
         return $false
     }
 
@@ -508,10 +540,34 @@ function Download-FileHttps([string]$Url, [string]$OutFile, [string]$Label) {
         return (Test-Path -LiteralPath $OutFile -PathType Leaf)
     } catch {
         Write-Warn "$Label download failed: $($_.Exception.Message)"
-        Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+        if (-not $Resume) {
+            Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+        }
         return $false
     } finally {
         $ProgressPreference = $prevProgress
+    }
+}
+
+function Fetch-HttpsText([string]$Url) {
+    $curlExe = Find-SystemTool "curl.exe"
+    if ($curlExe) {
+        $res = Invoke-NativeCapture $curlExe @(
+            "--fail", "--silent", "--location",
+            "--proto", "=https", "--proto-redir", "=https",
+            "--connect-timeout", "10", "--max-time", "20",
+            $Url
+        )
+        if ($res.Code -eq 0 -and $res.Output) {
+            return ($res.Output -join "`n")
+        }
+        return ""
+    }
+    try {
+        $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 20
+        return [string]$resp.Content
+    } catch {
+        return ""
     }
 }
 
@@ -570,9 +626,9 @@ function Install-PortablePython313([string]$TargetDir, [string]$MirrorPref) {
         }
         New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
         Write-Info "Extracting portable Python 3.13.18 into $TargetDir..."
-        $rc = Invoke-Native $tarExe @("-xzf", $archiveTmp, "-C", $TargetDir)
-        if ($rc -ne 0) {
-            Write-Warn "tar.exe extraction failed (exit $rc)."
+        Invoke-Native $tarExe @("-xzf", $archiveTmp, "-C", $TargetDir)
+        if ($script:LastNativeCode -ne 0) {
+            Write-Warn "tar.exe extraction failed (exit $($script:LastNativeCode))."
             return $null
         }
         $found = Find-BasePython "" $true $TargetDir $true
@@ -589,7 +645,8 @@ function Install-PortablePython313([string]$TargetDir, [string]$MirrorPref) {
 function New-VenvWithUv([string]$UvExe, [string]$TargetVenv, $LocalPy, [string]$MirrorPref) {
     if ($LocalPy) {
         Write-Info "Creating venv with uv using Python $($LocalPy.Version) ($($LocalPy.Exe))..."
-        if ((Invoke-Native $UvExe @("venv", "--seed", "--python", $LocalPy.Exe, $TargetVenv)) -eq 0) {
+        Invoke-Native $UvExe @("venv", "--seed", "--python", $LocalPy.Exe, $TargetVenv)
+        if ($script:LastNativeCode -eq 0) {
             return $true
         }
         Write-Warn "uv venv with local Python failed; falling back to uv-managed Python 3.13 download..."
@@ -618,12 +675,12 @@ function New-VenvWithUv([string]$UvExe, [string]$TargetVenv, $LocalPy, [string]$
             if (Test-Path -LiteralPath $TargetVenv) {
                 Remove-Item -LiteralPath $TargetVenv -Recurse -Force -ErrorAction SilentlyContinue
             }
-            $rc = Invoke-Native $UvExe @("venv", "--seed", "--python", "3.13", $TargetVenv)
-            if ($rc -eq 0 -and (Test-Path -LiteralPath (Join-Path $TargetVenv "Scripts\python.exe") -PathType Leaf)) {
+            Invoke-Native $UvExe @("venv", "--seed", "--python", "3.13", $TargetVenv)
+            if ($script:LastNativeCode -eq 0 -and (Test-Path -LiteralPath (Join-Path $TargetVenv "Scripts\python.exe") -PathType Leaf)) {
                 Write-Info "Python 3.13 venv ready via $($m.Name)."
                 return $true
             }
-            Write-Warn "$($m.Name) failed (exit $rc); trying next source..."
+            Write-Warn "$($m.Name) failed (exit $($script:LastNativeCode)); trying next source..."
         }
     } finally {
         if ($null -ne $prevMirror -and $prevMirror -ne "") {
@@ -708,19 +765,19 @@ function Install-ManagedPython313([string]$TargetDir, [string]$Version, [string]
     $winget = Get-Command "winget.exe" -ErrorAction SilentlyContinue
     if ($winget) {
         Write-Info "Trying winget to install Python 3.13 for current user..."
-        $rc = Invoke-Native $winget.Source @(
+        Invoke-Native $winget.Source @(
             "install", "-e", "--id", "Python.Python.3.13",
             "--scope", "user", "--silent",
             "--accept-package-agreements", "--accept-source-agreements"
         )
-        if ($rc -eq 0) {
+        if ($script:LastNativeCode -eq 0) {
             $found = Find-BasePython "" $true $TargetDir $true
             if ($found) {
                 Write-Info "Python $($found.Version) installed via winget ($($found.Exe))."
                 return $found
             }
         } else {
-            Write-Warn "winget install exited with code $rc."
+            Write-Warn "winget install exited with code $($script:LastNativeCode)."
         }
     }
     return $null
@@ -779,48 +836,170 @@ function Detect-TorchFlavor([string]$Requested) {
 }
 
 function Build-TorchSources([string]$Tag, [string]$MirrorPref) {
-    $cnSources = @(
-        @{
-            Name = "NJU + Tsinghua TUNA China Mirror ($Tag)"
-            IsMirror = $true
-            IndexUrl = "https://mirror.nju.edu.cn/pytorch/whl/$Tag"
-            ExtraIndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"
-            FindLinksUrl = ""
-        },
-        @{
-            Name = "Aliyun China Mirror ($Tag)"
-            IsMirror = $true
-            IndexUrl = "https://mirrors.aliyun.com/pypi/simple"
-            ExtraIndexUrl = ""
-            FindLinksUrl = "https://mirrors.aliyun.com/pytorch-wheels/$Tag/"
-        }
-    )
-    $officialSources = @(
-        @{
-            Name = "Official PyTorch ($Tag)"
-            IsMirror = $false
-            IndexUrl = "https://download.pytorch.org/whl/$Tag"
-            ExtraIndexUrl = "https://pypi.org/simple"
-            FindLinksUrl = ""
-        }
-    )
-    if ($MirrorPref -eq "official") {
-        return ($officialSources + $cnSources)
+    # NEVER mix a PyPI --extra-index-url into torch installation: PyPI carries newer
+    # CPU-only torch version numbers (e.g. 2.16.0 > 2.9.1+cu128), which causes pip to
+    # shadow CUDA wheels or hit 403 on mirrors that block PyPI torch binaries.
+    $njuSource = @{
+        Name = "NJU China Mirror ($Tag)"
+        IsMirror = $true
+        IndexUrl = "https://mirror.nju.edu.cn/pytorch/whl/$Tag"
+        WheelPageUrl = "https://mirror.nju.edu.cn/pytorch/whl/$Tag/torch/"
+        ExtraIndexUrl = ""
+        FindLinksUrl = ""
+        NoIndex = $false
     }
-    return ($cnSources + $officialSources)
+    $officialSource = @{
+        Name = "Official PyTorch ($Tag)"
+        IsMirror = $false
+        IndexUrl = "https://download.pytorch.org/whl/$Tag"
+        WheelPageUrl = "https://download.pytorch.org/whl/$Tag/torch/"
+        ExtraIndexUrl = ""
+        FindLinksUrl = ""
+        NoIndex = $false
+    }
+    $aliyunSource = @{
+        Name = "Aliyun China Mirror ($Tag)"
+        IsMirror = $true
+        IndexUrl = ""
+        WheelPageUrl = "https://mirrors.aliyun.com/pytorch-wheels/$Tag/"
+        ExtraIndexUrl = ""
+        FindLinksUrl = "https://mirrors.aliyun.com/pytorch-wheels/$Tag/"
+        NoIndex = $true
+    }
+    if ($MirrorPref -eq "official") {
+        return @($officialSource, $njuSource, $aliyunSource)
+    }
+    # Empirical China speed order: NJU (multi-MB/s) -> Official PyTorch -> Aliyun (throttled fallback).
+    return @($njuSource, $officialSource, $aliyunSource)
+}
+
+function Resolve-BestTorchWheel([string]$PageUrl, [string]$Tag, [string]$PyTag, [string]$PlatTag) {
+    $html = Fetch-HttpsText $PageUrl
+    if (-not $html) { return $null }
+    $escTag = [regex]::Escape($Tag)
+    $escPy = [regex]::Escape($PyTag)
+    $escPlat = [regex]::Escape($PlatTag)
+    $pat = 'href="([^"]*torch-([0-9]+\.[0-9]+\.[0-9]+)(?:%2B|&#43;|\+)' + $escTag + '-' + $escPy + '-' + $escPy + '-' + $escPlat + '\.whl(?:#sha256=([0-9a-fA-F]{64}))?)"'
+    $ms = [regex]::Matches($html, $pat, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($ms.Count -eq 0) { return $null }
+
+    $best = $null
+    foreach ($m in $ms) {
+        try {
+            $ver = [Version]$m.Groups[2].Value
+        } catch {
+            continue
+        }
+        $rawHref = $m.Groups[1].Value -replace '&#43;', '%2B'
+        $sha = if ($m.Groups[3].Success) { $m.Groups[3].Value.ToLowerInvariant() } else { "" }
+        $hrefNoFrag = $rawHref.Split("#")[0]
+        $url = ([System.Uri]::new([System.Uri]$PageUrl, $hrefNoFrag)).AbsoluteUri
+        $fileName = [System.Uri]::UnescapeDataString(($hrefNoFrag.Split("/") | Select-Object -Last 1))
+        if (-not $best -or $ver -gt $best.Version) {
+            $best = @{ Version = $ver; Url = $url; FileName = $fileName; Sha256 = $sha }
+        }
+    }
+    return $best
+}
+
+function Install-TorchDirectWithResume {
+    param(
+        [string]$UvExe,
+        [string]$VenvPython,
+        [string]$Tag,
+        [array]$Sources
+    )
+    $abiRes = Invoke-NativeCapture $VenvPython @("-c", "import sys, platform; m = platform.machine().lower(); p = 'win_arm64' if 'arm' in m else 'win_amd64'; print(f'cp{sys.version_info[0]}{sys.version_info[1]}|{p}')")
+    if ($abiRes.Code -ne 0 -or -not $abiRes.Output) {
+        return $null
+    }
+    $abiParts = ($abiRes.Output | Select-Object -Last 1).ToString().Trim().Split("|", 2)
+    if ($abiParts.Count -ne 2) { return $null }
+    $pyTag = $abiParts[0]
+    $platTag = $abiParts[1]
+
+    $dlDir = Join-Path (Resolve-FreefallHome) "downloads"
+    New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+
+    foreach ($src in $Sources) {
+        if (-not $src.WheelPageUrl) { continue }
+        Write-Info "Checking $($src.Name) for torch ($Tag, $pyTag-$platTag)..."
+        $pick = Resolve-BestTorchWheel -PageUrl $src.WheelPageUrl -Tag $Tag -PyTag $pyTag -PlatTag $platTag
+        if (-not $pick) {
+            Write-Warn "$($src.Name) has no matching $pyTag-$platTag $Tag wheel; trying next source..."
+            continue
+        }
+        $localWhl = Join-Path $dlDir $pick.FileName
+        $needDownload = $true
+        if ((Test-Path -LiteralPath $localWhl -PathType Leaf) -and $pick.Sha256) {
+            $existingSha = (Get-FileHash -LiteralPath $localWhl -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($existingSha -eq $pick.Sha256) {
+                Write-Info "Reusing verified cached wheel: $($pick.FileName)"
+                $needDownload = $false
+            }
+        }
+        if ($needDownload) {
+            $canResume = [bool]$pick.Sha256
+            Write-Info "Downloading $($pick.FileName) from $($src.Name) (resumable=$canResume, auto-switch if < 100 KB/s)..."
+            $ok = Download-FileHttps -Url $pick.Url -OutFile $localWhl -Label $src.Name -MinBytesPerSec 102400 -MaxTimeSec 0 -Resume:$canResume
+            if (-not $ok) {
+                continue
+            }
+            if ($pick.Sha256) {
+                Write-Info "Verifying SHA-256 checksum for $($pick.FileName)..."
+                $actualSha = (Get-FileHash -LiteralPath $localWhl -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actualSha -ne $pick.Sha256) {
+                    Write-Warn "Cached/partial wheel SHA-256 mismatch; removing corrupt file and retrying once cleanly..."
+                    Remove-Item -LiteralPath $localWhl -Force -ErrorAction SilentlyContinue
+                    $ok2 = Download-FileHttps -Url $pick.Url -OutFile $localWhl -Label $src.Name -MinBytesPerSec 102400 -MaxTimeSec 0
+                    if (-not $ok2) { continue }
+                    $actualSha = (Get-FileHash -LiteralPath $localWhl -Algorithm SHA256).Hash.ToLowerInvariant()
+                    if ($actualSha -ne $pick.Sha256) {
+                        Write-Warn "$($src.Name) wheel SHA-256 verification failed; trying next source..."
+                        Remove-Item -LiteralPath $localWhl -Force -ErrorAction SilentlyContinue
+                        continue
+                    }
+                }
+                Write-Info "Verified wheel SHA-256."
+            }
+        }
+
+        Write-Info "Installing local wheel $($pick.FileName) (--no-deps)..."
+        if ($UvExe) {
+            Invoke-Native $UvExe @("pip", "install", "--python", $VenvPython, "--no-deps", $localWhl)
+        } else {
+            Invoke-Native $VenvPython @("-m", "pip", "install", "--disable-pip-version-check", "--no-deps", $localWhl)
+        }
+        if ($script:LastNativeCode -eq 0) {
+            # Remove the multi-GB wheel archive once unpacked into site-packages.
+            Remove-Item -LiteralPath $localWhl -Force -ErrorAction SilentlyContinue
+            Write-Info "Installed torch $($pick.Version)+$Tag via $($src.Name)."
+            return $src
+        }
+        Write-Warn "Local wheel install failed (exit $($script:LastNativeCode)); trying next source..."
+    }
+    return $null
 }
 
 function Invoke-PackageInstall {
     param(
         [string]$UvExe,
         [string]$VenvPython,
-        [string[]]$Packages,
+        [string[]]$Packages = @(),
         [array]$Sources,
         [string]$ConstraintFile = "",
+        [string]$RequirementsFile = "",
+        [switch]$NoDeps,
         [switch]$UnsafeBestMatch
     )
     foreach ($src in $Sources) {
-        $srcLabel = if ($src.FindLinksUrl) { "$($src.FindLinksUrl) + $($src.IndexUrl)" } else { $src.IndexUrl }
+        $srcLabel = if ($src.FindLinksUrl -and $src.IndexUrl) {
+            "$($src.FindLinksUrl) + $($src.IndexUrl)"
+        } elseif ($src.FindLinksUrl) {
+            $src.FindLinksUrl
+        } else {
+            $src.IndexUrl
+        }
         Write-Info "Trying $($src.Name): $srcLabel"
         $argsList = New-Object System.Collections.Generic.List[string]
         if ($UvExe) {
@@ -828,8 +1007,13 @@ function Invoke-PackageInstall {
             $argsList.Add("install")
             $argsList.Add("--python")
             $argsList.Add($VenvPython)
-            $argsList.Add("--index-url")
-            $argsList.Add($src.IndexUrl)
+            if ($NoDeps) { $argsList.Add("--no-deps") }
+            if ($src.NoIndex) {
+                $argsList.Add("--no-index")
+            } elseif ($src.IndexUrl) {
+                $argsList.Add("--index-url")
+                $argsList.Add($src.IndexUrl)
+            }
             if ($src.ExtraIndexUrl) {
                 $argsList.Add("--extra-index-url")
                 $argsList.Add($src.ExtraIndexUrl)
@@ -846,22 +1030,33 @@ function Invoke-PackageInstall {
                 $argsList.Add("-c")
                 $argsList.Add($ConstraintFile)
             }
+            if ($RequirementsFile) {
+                $argsList.Add("-r")
+                $argsList.Add($RequirementsFile)
+            }
             foreach ($pkg in $Packages) { $argsList.Add($pkg) }
             $env:UV_HTTP_TIMEOUT = "20"
-            $rc = Invoke-Native $UvExe $argsList.ToArray()
+            Invoke-Native $UvExe $argsList.ToArray()
         } else {
             $argsList.Add("-m")
             $argsList.Add("pip")
             $argsList.Add("install")
             $argsList.Add("--disable-pip-version-check")
+            $argsList.Add("--progress-bar")
+            $argsList.Add("on")
             $argsList.Add("--retries")
             $argsList.Add("1")
             $argsList.Add("--timeout")
             $argsList.Add("20")
             $argsList.Add("--upgrade-strategy")
             $argsList.Add("only-if-needed")
-            $argsList.Add("--index-url")
-            $argsList.Add($src.IndexUrl)
+            if ($NoDeps) { $argsList.Add("--no-deps") }
+            if ($src.NoIndex) {
+                $argsList.Add("--no-index")
+            } elseif ($src.IndexUrl) {
+                $argsList.Add("--index-url")
+                $argsList.Add($src.IndexUrl)
+            }
             if ($src.ExtraIndexUrl) {
                 $argsList.Add("--extra-index-url")
                 $argsList.Add($src.ExtraIndexUrl)
@@ -874,16 +1069,38 @@ function Invoke-PackageInstall {
                 $argsList.Add("-c")
                 $argsList.Add($ConstraintFile)
             }
+            if ($RequirementsFile) {
+                $argsList.Add("-r")
+                $argsList.Add($RequirementsFile)
+            }
             foreach ($pkg in $Packages) { $argsList.Add($pkg) }
-            $rc = Invoke-Native $VenvPython $argsList.ToArray()
+            Invoke-Native $VenvPython $argsList.ToArray()
         }
-        if ($rc -eq 0) {
+        if ($script:LastNativeCode -eq 0) {
             Write-Info "Succeeded via $($src.Name)."
             return $src
         }
-        Write-Warn "$($src.Name) failed (exit $rc); trying next mirror..."
+        Write-Warn "$($src.Name) failed (exit $($script:LastNativeCode)); trying next mirror..."
     }
     return $null
+}
+
+function Get-TorchRuntimeDeps([string]$VenvPython) {
+    $depCode = "import importlib.metadata as m; reqs = m.requires('torch') or []; print('\n'.join(r for r in reqs if 'extra' not in (r.split(';', 1)[1] if ';' in r else '')))"
+    $res = Invoke-NativeCapture $VenvPython @("-c", $depCode)
+    $out = New-Object System.Collections.Generic.List[string]
+    if ($res.Code -eq 0 -and $res.Output) {
+        foreach ($ln in $res.Output) {
+            $t = if ($ln) { $ln.ToString().Trim() } else { "" }
+            if ($t) { $out.Add($t) }
+        }
+    }
+    if ($out.Count -eq 0) {
+        foreach ($fallback in @("filelock", "typing-extensions", "sympy", "networkx", "jinja2", "fsspec", "setuptools")) {
+            $out.Add($fallback)
+        }
+    }
+    return $out.ToArray()
 }
 
 function Finish-Exit([int]$Code) {
@@ -900,6 +1117,7 @@ function Finish-Exit([int]$Code) {
 }
 
 $constraintTmp = $null
+$reqTmp = $null
 $verifyTmp = $null
 try {
     if (-not $VenvDir -or -not $VenvDir.Trim()) {
@@ -987,12 +1205,12 @@ try {
             }
             Write-Info "Creating venv with Python $($basePy.Version) ($($basePy.Exe))..."
             if ($uvExe) {
-                $rc = Invoke-Native $uvExe @("venv", "--seed", "--python", $basePy.Exe, $VenvDir)
+                Invoke-Native $uvExe @("venv", "--seed", "--python", $basePy.Exe, $VenvDir)
             } else {
-                $rc = Invoke-Native $basePy.Exe @("-m", "venv", $VenvDir)
+                Invoke-Native $basePy.Exe @("-m", "venv", $VenvDir)
             }
-            if ($rc -ne 0) {
-                throw "Failed to create Python virtual environment at $VenvDir (exit $rc)"
+            if ($script:LastNativeCode -ne 0) {
+                throw "Failed to create Python virtual environment at $VenvDir (exit $($script:LastNativeCode))"
             }
         }
     }
@@ -1001,54 +1219,80 @@ try {
     }
 
     $tag = $flavor.Tag
-    $torchSources = Build-TorchSources -Tag $tag -MirrorPref $MirrorPreference
+    $existingTorchRes = Invoke-NativeCapture $venvPy @("-c", "import importlib.metadata as m; print(m.version('torch'))")
+    $existingTorch = if ($existingTorchRes.Code -eq 0 -and $existingTorchRes.Output) {
+        ($existingTorchRes.Output | Select-Object -Last 1).ToString().Trim()
+    } else { "" }
 
-    $orderHint = if ($MirrorPreference -eq "official") { "official first, China mirror fallback" } else { "China mirrors first, official fallback" }
-    Write-Step "Installing PyTorch ($tag): $orderHint"
-    $winningTorch = Invoke-PackageInstall -UvExe $uvExe -VenvPython $venvPy -Packages @("torch") -Sources $torchSources
-    if (-not $winningTorch -and $tag -eq "cu128") {
-        Write-Warn "CUDA 12.8 PyTorch failed on all sources; retrying with CUDA 12.4..."
-        $cu124Sources = Build-TorchSources -Tag "cu124" -MirrorPref $MirrorPreference
-        $winningTorch = Invoke-PackageInstall -UvExe $uvExe -VenvPython $venvPy -Packages @("torch") -Sources $cu124Sources
-    }
-    if (-not $winningTorch -and $tag -ne "cpu") {
-        Write-Warn "CUDA PyTorch ($tag) failed on all sources; retrying with CPU PyTorch..."
-        $cpuSources = Build-TorchSources -Tag "cpu" -MirrorPref $MirrorPreference
-        $winningTorch = Invoke-PackageInstall -UvExe $uvExe -VenvPython $venvPy -Packages @("torch") -Sources $cpuSources
-    }
-    if (-not $winningTorch) {
-        throw "Could not install PyTorch from China mirrors or official sources. Check your network and try again."
+    $winningTorch = $null
+    if ($existingTorch -and (($tag -eq "cpu") -or ($existingTorch -like "*+$tag"))) {
+        Write-Step "Reusing already-installed PyTorch ($existingTorch)"
+        $winningTorch = @{ Name = "Existing venv"; IsMirror = ($MirrorPreference -eq "china") }
+    } else {
+        $torchSources = Build-TorchSources -Tag $tag -MirrorPref $MirrorPreference
+        $orderHint = if ($MirrorPreference -eq "official") { "official first, China mirror fallback" } else { "NJU China mirror first, official/Aliyun fallback" }
+        Write-Step "Installing PyTorch ($tag): $orderHint"
+
+        $winningTorch = Install-TorchDirectWithResume -UvExe $uvExe -VenvPython $venvPy -Tag $tag -Sources $torchSources
+        if (-not $winningTorch) {
+            $winningTorch = Invoke-PackageInstall -UvExe $uvExe -VenvPython $venvPy -Packages @("torch") -Sources $torchSources -NoDeps
+        }
+        if (-not $winningTorch -and $tag -eq "cu128") {
+            Write-Warn "CUDA 12.8 PyTorch failed on all sources; retrying with CUDA 12.4..."
+            $cu124Sources = Build-TorchSources -Tag "cu124" -MirrorPref $MirrorPreference
+            $winningTorch = Install-TorchDirectWithResume -UvExe $uvExe -VenvPython $venvPy -Tag "cu124" -Sources $cu124Sources
+            if (-not $winningTorch) {
+                $winningTorch = Invoke-PackageInstall -UvExe $uvExe -VenvPython $venvPy -Packages @("torch") -Sources $cu124Sources -NoDeps
+            }
+        }
+        if (-not $winningTorch -and $tag -ne "cpu") {
+            Write-Warn "CUDA PyTorch ($tag) failed on all sources; retrying with CPU PyTorch..."
+            $cpuSources = Build-TorchSources -Tag "cpu" -MirrorPref $MirrorPreference
+            $winningTorch = Install-TorchDirectWithResume -UvExe $uvExe -VenvPython $venvPy -Tag "cpu" -Sources $cpuSources
+            if (-not $winningTorch) {
+                $winningTorch = Invoke-PackageInstall -UvExe $uvExe -VenvPython $venvPy -Packages @("torch") -Sources $cpuSources -NoDeps
+            }
+        }
+        if (-not $winningTorch) {
+            throw "Could not install PyTorch from China mirrors or official sources. Check your network and try again."
+        }
     }
 
-    # Pin the installed torch build (preserving +cu128/+cu124/+cpu) AND keep the winning
-    # PyTorch wheel index/find-links so uv/pip never overwrite CUDA torch with a CPU wheel.
-    $verRes = Invoke-NativeCapture $venvPy @("-c", "import torch; print(torch.__version__)")
+    # Pin the installed torch version (preserving +cu128/+cu124/+cpu) via metadata so PyPI
+    # never overwrites CUDA torch with a CPU wheel while installing torch deps & qwen-asr.
+    $verRes = Invoke-NativeCapture $venvPy @("-c", "import importlib.metadata as m; print(m.version('torch'))")
     if ($verRes.Code -ne 0 -or -not $verRes.Output) {
         throw "PyTorch installed but failed to report its version."
     }
     $installedTorch = ($verRes.Output | Select-Object -Last 1).ToString().Trim()
-    Write-Info "Installed torch==$installedTorch"
+    Write-Info "Pinned torch==$installedTorch"
     $constraintTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("freefall-torch-pin-" + $PID + ".txt")
     Set-Content -LiteralPath $constraintTmp -Value "torch==$installedTorch" -Encoding Ascii
 
-    $torchExtraIdx = if ($winningTorch.FindLinksUrl) { "" } else { $winningTorch.IndexUrl }
-    $torchFindLinks = $winningTorch.FindLinksUrl
+    $torchDeps = Get-TorchRuntimeDeps -VenvPython $venvPy
+    $pkgList = New-Object System.Collections.Generic.List[string]
+    foreach ($d in $torchDeps) { $pkgList.Add($d) }
+    $pkgList.Add("qwen-asr")
+    $reqTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("freefall-qwen-reqs-" + $PID + ".txt")
+    Set-Content -LiteralPath $reqTmp -Value $pkgList.ToArray() -Encoding Ascii
+
     if ($MirrorPreference -eq "china" -or $winningTorch.IsMirror) {
+        # Aliyun PyPI first (fast and does not return 403 like TUNA on ML packages), then TUNA, then Official PyPI.
         $pypiSources = @(
-            @{ Name = "Tsinghua TUNA China Mirror"; IndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"; ExtraIndexUrl = $torchExtraIdx; FindLinksUrl = $torchFindLinks },
-            @{ Name = "Aliyun China Mirror"; IndexUrl = "https://mirrors.aliyun.com/pypi/simple"; ExtraIndexUrl = $torchExtraIdx; FindLinksUrl = $torchFindLinks },
-            @{ Name = "Official PyPI"; IndexUrl = "https://pypi.org/simple"; ExtraIndexUrl = $torchExtraIdx; FindLinksUrl = $torchFindLinks }
+            @{ Name = "Aliyun PyPI China Mirror"; IndexUrl = "https://mirrors.aliyun.com/pypi/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
+            @{ Name = "Tsinghua TUNA China Mirror"; IndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
+            @{ Name = "Official PyPI"; IndexUrl = "https://pypi.org/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false }
         )
     } else {
         $pypiSources = @(
-            @{ Name = "Official PyPI"; IndexUrl = "https://pypi.org/simple"; ExtraIndexUrl = $torchExtraIdx; FindLinksUrl = $torchFindLinks },
-            @{ Name = "Tsinghua TUNA China Mirror"; IndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"; ExtraIndexUrl = $torchExtraIdx; FindLinksUrl = $torchFindLinks },
-            @{ Name = "Aliyun China Mirror"; IndexUrl = "https://mirrors.aliyun.com/pypi/simple"; ExtraIndexUrl = $torchExtraIdx; FindLinksUrl = $torchFindLinks }
+            @{ Name = "Official PyPI"; IndexUrl = "https://pypi.org/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
+            @{ Name = "Aliyun PyPI China Mirror"; IndexUrl = "https://mirrors.aliyun.com/pypi/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false },
+            @{ Name = "Tsinghua TUNA China Mirror"; IndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"; ExtraIndexUrl = ""; FindLinksUrl = ""; NoIndex = $false }
         )
     }
 
-    Write-Step "Installing qwen-asr (preserving torch==$installedTorch)"
-    $winningQwen = Invoke-PackageInstall -UvExe $uvExe -VenvPython $venvPy -Packages @("qwen-asr") -Sources $pypiSources -ConstraintFile $constraintTmp -UnsafeBestMatch
+    Write-Step "Installing qwen-asr and runtime dependencies (preserving torch==$installedTorch)"
+    $winningQwen = Invoke-PackageInstall -UvExe $uvExe -VenvPython $venvPy -Sources $pypiSources -ConstraintFile $constraintTmp -RequirementsFile $reqTmp
     if (-not $winningQwen) {
         throw "Could not install qwen-asr from China mirrors or official PyPI. Check your network and try again."
     }
@@ -1087,6 +1331,9 @@ print(f"torch={torch.__version__} cuda={ok_cuda}")
 } finally {
     if ($constraintTmp) {
         Remove-Item -LiteralPath $constraintTmp -Force -ErrorAction SilentlyContinue
+    }
+    if ($reqTmp) {
+        Remove-Item -LiteralPath $reqTmp -Force -ErrorAction SilentlyContinue
     }
     if ($verifyTmp) {
         Remove-Item -LiteralPath $verifyTmp -Force -ErrorAction SilentlyContinue
