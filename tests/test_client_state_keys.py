@@ -58,12 +58,19 @@ def test_many_undeclared_keys_do_not_accumulate() -> None:
 def test_the_planner_hint_stays_small() -> None:
     async def run():
         async with client() as (ws, s):
-            await state(ws, held=[], **{f"k_{i}": 0 for i in range(5000)})
+            await state(ws, held=["cmd"], frontmost_app="Mail", **{f"k_{i}": 0 for i in range(5000)})
             hints = [h for h in s.brain(planning=True).hints if h.startswith("Client state")]
+            # Assert there is a hint and that the real state is in it before
+            # looking for what should not be: a loop over an empty list
+            # passes for the wrong reason, and so does a hint with nothing
+            # left in it (reported on the PR).
+            assert len(hints) == 1, hints
+            hint = hints[0]
+            assert '"frontmost_app": "Mail"' in hint and '"held": ["cmd"]' in hint, hint[:200]
             # The hint was built by json.dumps of the whole dict and then cut
             # to 1024, so junk could push the real state out of it.
-            for h in hints:
-                assert "k_0" not in h, h[:200]
+            assert "k_0" not in hint, hint[:200]
+            assert len(hint) < 1024, len(hint)
 
     asyncio.run(run())
 
