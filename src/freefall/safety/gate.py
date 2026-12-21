@@ -189,8 +189,21 @@ _REMOTE_SCRIPT = (
     rf"|{_FETCH}\s++[^|\s](?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_INTERP_TARGET}"
     rf"|{_INTERP_RUNS}"
 )
+# `rm` is read by what its flags mean, not by their spelling: a recursive
+# flag and a force flag anywhere on the same command line (`-rf`, `-r -f`,
+# `--recursive --force`, `-R  -F`, in either order) delete without asking. The
+# two lookaheads sit on the same position and stop at `|`, `;` and `&`, so a
+# flag belonging to a later command on the line does not count.
+_RM_RECURSIVE = r"(?:-[A-Za-z]*[rR][A-Za-z]*|--recursive\b)"
+_RM_FORCE = r"(?:-[A-Za-z]*[fF][A-Za-z]*|--force\b)"
+_RM_DELETES = (
+    rf"(?<![A-Za-z0-9_])rm(?=\s)(?=[^|;&\r\n]*\s+{_RM_RECURSIVE})"
+    rf"(?=[^|;&\r\n]*\s+{_RM_FORCE})"
+)
+# A fork bomb writes itself either closed up or spaced out.
+_FORK_BOMB = r":\s*\(\s*\)\s*\{\s*:\s*\|"
 DENY_TEXT = re.compile(
-    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
+    rf"({_RM_DELETES}|{_FORK_BOMB}|\bsudo\b|\bmkfs\b|\bdd\s+if=|"
     rf"{_REMOTE_SCRIPT}|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I | re.M,
 )

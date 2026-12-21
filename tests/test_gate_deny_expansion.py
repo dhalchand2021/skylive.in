@@ -39,6 +39,18 @@ DENIED = [
     r"$(printf '\x73\x75\x64\x6f') rm -rf /",
     # Both at once: braces in the printf argument.
     r"printf '\x7b\x72\x6d,-rf,/\x7d' | sh",
+    # The same delete spelled with its flags apart, in either order, long or
+    # short, and in any case.
+    "rm -r -f /",
+    "rm -f -r /",
+    "rm --recursive --force /",
+    "rm --force --recursive /",
+    "rm -r --force /",
+    "rm --recursive -f /",
+    "rm  -r  -f /",
+    "RM -R -F /",
+    # A fork bomb writes itself closed up or spaced out.
+    ": ( ) { : | : & } ; :",
 ]
 
 
@@ -75,6 +87,12 @@ ALLOWED = [
     # An escaped quote inside a double-quoted span does not end the span, so
     # the braces in it stay literal.
     'echo "say \\"{rm,-rf,/}\\""',
+    # Prose, and a delete that is not recursive-and-force, stay undecided.
+    "please format the report",
+    "remove the old file",
+    "rm notes.txt",
+    "rm -r notes",
+    "rm --force notes.txt",
 ]
 
 
@@ -105,3 +123,40 @@ def test_expansion_stays_linear_on_a_long_line(gate):
     """A typed line is short; a long one with many groups must not be slow."""
     text = "cp " + "{a,b}/x " * 400
     assert gate.text_rules(text) is None
+
+
+def test_a_fork_bomb_typed_in_pieces_is_denied_at_return():
+    """Nothing runs before Return, so the pieces are allowed one at a time and
+    the whole line is decided when Return comes (line_check)."""
+    from freefall.commands import Command
+
+    gate = SafetyGate(platform="linux")
+    for piece in [":(){ ", ":|:& }", " ; "]:
+        command = Command("type", {"text": piece}, raw="")
+        assert gate.rule_check(command) is None
+        gate.track_line(command)
+    verdict = gate.line_check(Command("press", {"keys": ["return"]}, raw=""))
+    assert verdict is not None and verdict.action == "deny"
+
+
+def test_a_delete_split_across_two_type_commands_is_denied_at_return():
+    from freefall.commands import Command
+
+    gate = SafetyGate(platform="linux")
+    for piece in ["rm -r ", "-f /"]:
+        command = Command("type", {"text": piece}, raw="")
+        assert gate.rule_check(command) is None
+        gate.track_line(command)
+    verdict = gate.line_check(Command("press", {"keys": ["return"]}, raw=""))
+    assert verdict is not None and verdict.action == "deny"
+
+
+def test_prose_typed_in_pieces_stays_undecided_at_return():
+    from freefall.commands import Command
+
+    gate = SafetyGate(platform="linux")
+    for piece in ["please format ", "the report"]:
+        command = Command("type", {"text": piece}, raw="")
+        assert gate.rule_check(command) is None
+        gate.track_line(command)
+    assert gate.line_check(Command("press", {"keys": ["return"]}, raw="")) is None
