@@ -219,6 +219,8 @@ struct App {
     barge_in_flag: Arc<AtomicBool>,
     mic_auto_stop_gen: Arc<AtomicU64>,
     mic_listen_gen: u64,
+    mic_chunks_sent: Arc<AtomicU32>,
+    mic_vad_snapshot: Arc<std::sync::Mutex<Option<crate::ui::aec::VadSnapshot>>>,
     draw_board: DrawBoard,
     draw_overlay: Option<DrawOverlay>,
     voice_player: VoicePlayer,
@@ -431,6 +433,8 @@ unsafe fn setup() -> Result<(), String> {
         let file_search_mode = Arc::new(AtomicU8::new(settings.file_search.as_u8()));
         let barge_in_flag = Arc::new(AtomicBool::new(false));
         let mic_auto_stop_gen = Arc::new(AtomicU64::new(0));
+        let mic_chunks_sent = Arc::new(AtomicU32::new(0));
+        let mic_vad_snapshot = Arc::new(std::sync::Mutex::new(None));
         let vocab_entries = vocab::load_entries(&vocab::brain_data_dir());
 
         let app = App {
@@ -496,6 +500,8 @@ unsafe fn setup() -> Result<(), String> {
             barge_in_flag,
             mic_auto_stop_gen,
             mic_listen_gen: 0,
+            mic_chunks_sent,
+            mic_vad_snapshot,
             draw_paused,
             draw_board,
             draw_overlay,

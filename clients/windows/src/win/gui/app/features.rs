@@ -458,7 +458,13 @@ impl App {
         self.mic_listen_gen = self.mic_listen_gen.wrapping_add(1).max(1);
         let listen_gen = self.mic_listen_gen;
         self.mic_auto_stop_gen.store(0, Ordering::Release);
+        self.mic_chunks_sent.store(0, Ordering::Release);
+        if let Ok(mut snap) = self.mic_vad_snapshot.lock() {
+            *snap = None;
+        }
         let auto_stop_gen = self.mic_auto_stop_gen.clone();
+        let chunks_sent = self.mic_chunks_sent.clone();
+        let vad_snap = self.mic_vad_snapshot.clone();
         let hwnd = self.popover.0 as isize;
         let mut vad = (!hold_key).then(crate::ui::aec::ClickToTalkVad::new);
         match MicCapture::start_with_aec(
@@ -468,9 +474,15 @@ impl App {
             Some(barge_cb),
             Box::new(move |pcm, lv| {
                 level_ref.store(lv.to_bits(), Ordering::Relaxed);
-                let should_stop = vad
-                    .as_mut()
-                    .is_some_and(|v| v.feed_pcm16(&pcm, audio::SAMPLE_RATE) != crate::ui::aec::VadDecision::Continue);
+                chunks_sent.fetch_add(1, Ordering::Relaxed);
+                let mut should_stop = false;
+                if let Some(ref mut v) = vad {
+                    let dec = v.feed_pcm16(&pcm, audio::SAMPLE_RATE);
+                    if let Ok(mut g) = vad_snap.lock() {
+                        *g = Some(v.snapshot());
+                    }
+                    should_stop = dec != crate::ui::aec::VadDecision::Continue;
+                }
                 let _ = tx.send(WorkerCmd::AudioChunk(pcm));
                 if should_stop {
                     auto_stop_gen.store(listen_gen, Ordering::Release);
@@ -498,17 +510,40 @@ impl App {
     }
 
     pub(super) fn stop_listening(&mut self) {
+        self.stop_listening_with_reason("manual");
+    }
+
+    pub(super) fn stop_listening_with_reason(&mut self, reason: &str) {
         if !self.model.listening {
             return;
         }
+        let mode = if self.talk_held { "hold" } else { "click" };
         self.talk_held = false;
+        self.mic_listen_gen = self.mic_listen_gen.wrapping_add(1).max(1);
         self.mic_auto_stop_gen.store(0, Ordering::Release);
         self.model.listening = false;
         self.model.mic_level = 0.0;
         self.mic_level_bits.store(0, Ordering::Relaxed);
         if !self.model.live {
+            // Dropping `self.mic` flushes the final partial WinMM buffer into `worker_tx`
+            // strictly before `WorkerCmd::AudioEnd` is queued.
             self.mic = None;
             let _ = self.send_worker(WorkerCmd::AudioEnd);
+            let chunks = self.mic_chunks_sent.load(Ordering::Acquire);
+            let vad_snap = self.mic_vad_snapshot.lock().ok().and_then(|g| *g);
+            let effective_reason = vad_snap
+                .and_then(|s| s.decision.map(|d| d.as_str()))
+                .filter(|_| reason == "vad")
+                .unwrap_or(reason);
+            let line = crate::ui::aec::format_voice_diag_line(
+                unix_now(),
+                mode,
+                effective_reason,
+                self.settings.echo_cancel,
+                chunks,
+                vad_snap,
+            );
+            append_voice_diag_log(&line);
             self.model
                 .set_buddy(crate::ui::theme::BuddyState::Thinking, "Thinking", self.now());
         }
@@ -592,7 +627,7 @@ impl App {
             && !self.model.live
         {
             self.mic_auto_stop_gen.store(0, Ordering::Release);
-            self.stop_listening();
+            self.stop_listening_with_reason("vad");
         }
     }
 
@@ -616,7 +651,7 @@ impl App {
             // SAFETY: plain read of key state.
             let still_down = unsafe { GetAsyncKeyState(self.talk_vk as i32) < 0 };
             if !still_down {
-                self.stop_listening();
+                self.stop_listening_with_reason("key_release");
             }
         }
     }
@@ -1805,4 +1840,25 @@ fn register_spec(hwnd: HWND, id: i32, spec: ShortcutSpec) -> windows::core::Resu
     }
     // SAFETY: register a hotkey on our own message window.
     unsafe { RegisterHotKey(Some(hwnd), id, HOT_KEY_MODIFIERS(mods.0), spec.vk as u32) }
+}
+
+/// Append one privacy-safe numeric diagnostic line to `%APPDATA%\Freefall\voice_diag.log`,
+/// keeping the file strictly bounded (<= 256 KiB).
+fn append_voice_diag_log(line: &str) {
+    use std::io::Write;
+    const MAX_LOG_BYTES: u64 = 256 * 1024;
+    let dir = system::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("voice_diag.log");
+    let truncate = std::fs::metadata(&path).is_ok_and(|m| m.len() >= MAX_LOG_BYTES);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true);
+    if truncate {
+        opts.truncate(true);
+    } else {
+        opts.append(true);
+    }
+    if let Ok(mut f) = opts.open(&path) {
+        let _ = writeln!(f, "{line}");
+    }
 }

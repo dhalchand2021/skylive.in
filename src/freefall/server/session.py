@@ -23,6 +23,7 @@ from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, LocalURLError, MissingSTTKey, is_windows_speech, make_stt, voice_stays_local
 from ..audio.utterance import guard_transcript, heard_speech, is_stop
+from ..audio.vad import rms_dbfs
 from ..audio.vocab import apply_vocab, load_vocab
 from ..brain import BrainConfig
 from ..brain.prompt import background_hint
@@ -660,6 +661,10 @@ class Session:
         self.early.feed(payload, self.audio)
 
     async def listen(self, pcm, early=None):
+        t_start = time.perf_counter()
+        audio_s = (len(pcm) // 2) / 24000.0
+        audio_db = rms_dbfs(pcm)
+        early_status = "none"
         try:
             failure = None
             text = None
@@ -667,15 +672,33 @@ class Session:
                 # Started in the pause before release; None when they spoke
                 # again after it, or it failed: then transcribe it all.
                 text = await early.take()
+                early_status = getattr(early, "last_drop_reason", "used" if text is not None else "discarded")
                 if text is not None and self.telemetry:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await self.speech().transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
+                voiced = heard_speech(pcm, 24000)
+                if not voiced:
+                    print(
+                        f"voice_diag: no_speech_heard raw={audio_s:.2f}s rms={audio_db:.1f}dB early={early_status}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    text = ""
+                else:
+                    text = await self.speech().transcribe(pcm, 24000)
             # Drop noise tags, ASR silent-audio outro hallucinations, and decode loops
             # so background chatter never launches a desktop task.
+            raw_chars = len((text or "").strip())
             text, dropped = guard_transcript(text)
+            elapsed_ms = (time.perf_counter() - t_start) * 1000.0
             if not text:
+                print(
+                    f"voice_diag: dropped reason={dropped} raw={audio_s:.2f}s rms={audio_db:.1f}dB "
+                    f"raw_chars={raw_chars} early={early_status} total={elapsed_ms:.0f}ms",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 msg = (
                     "Ignored background speech noise"
                     if dropped in ("hallucination", "repetition")
@@ -684,6 +707,12 @@ class Session:
                 await self.emit("error", code="audio", message=msg)
                 return
             text = apply_vocab(text, load_vocab(getattr(self.cfg, "data_dir", None)))
+            print(
+                f"voice_diag: accepted raw={audio_s:.2f}s rms={audio_db:.1f}dB chars={len(text)} "
+                f"early={early_status} total={elapsed_ms:.0f}ms",
+                file=sys.stderr,
+                flush=True,
+            )
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
@@ -720,6 +749,7 @@ class Session:
             await self.emit("error", code="audio", message=exc.short)
         except LocalSpeechError as exc:
             self.last_error = str(exc)
+            print(f"voice_diag: stt_error type=LocalSpeechError raw={audio_s:.2f}s", file=sys.stderr, flush=True)
             await self.emit("error", code="audio", message=str(exc))
         except MissingKey as exc:
             # Speech was recognized; the model has no key. Same code and words
@@ -728,6 +758,7 @@ class Session:
             await self.emit("error", code="missing_key", message=str(exc))
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
+            print(f"voice_diag: stt_error type={type(exc).__name__} raw={audio_s:.2f}s", file=sys.stderr, flush=True)
             await self.emit("error", code="audio", message=failure or _transcription_error(self.cfg.stt, exc))
 
     async def receive(self, msg):
@@ -781,10 +812,19 @@ class Session:
                 # tap shorter than the mic's start-up sends no PCM, and a
                 # second utterance can end while the first is transcribing.
                 if self.transcription and not self.transcription.done():
+                    dropped_s = (len(self.audio) // 2) / 24000.0
+                    print(
+                        f"voice_diag: audio_busy dropped={dropped_s:.2f}s (previous transcription still active)",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     self.drop_audio()  # never prepend it to the next utterance
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
                     return
                 if not self.audio:
+                    print(
+                        "voice_diag: audio_empty (0 bytes received before input.audio.end)", file=sys.stderr, flush=True
+                    )
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys

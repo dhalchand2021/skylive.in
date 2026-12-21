@@ -117,8 +117,29 @@ fn slice_rms(samples: &[f32]) -> f32 {
     (sum_sq / samples.len() as f64).sqrt() as f32
 }
 
-/// Adaptive Normalized LMS acoustic echo canceller with double-talk freeze
-/// and sustained voice barge-in detection.
+/// Residual echo suppression only engages when the adaptive NLMS filter
+/// actually cancelled correlated speaker echo (ERLE >= ~2.8 dB: err_rms < 0.72 * mic_rms).
+const ERLE_SUPPRESS_RATIO: f32 = 0.72;
+/// Normalized lag-peak cross-correlation threshold confirming real acoustic coupling
+/// between speaker playback and the microphone (prevents a long NLMS filter from
+/// overfitting uncorrelated headphone music / low-volume audio to cancel human vowels).
+const ECHO_CORR_LOCK: f32 = 0.34;
+const ECHO_CORR_HOLD: f32 = 0.24;
+/// Decimation factor for fast lag-peak acoustic coupling detection (24 kHz -> 6 kHz).
+const CORR_DECIM: usize = 4;
+
+/// Privacy-safe numeric statistics for one microphone session's AEC pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AecStats {
+    pub chunks: u32,
+    pub active_ref_chunks: u32,
+    pub correlated_chunks: u32,
+    pub attenuated_chunks: u32,
+    pub barge_in_count: u32,
+}
+
+/// Adaptive Normalized LMS acoustic echo canceller with acoustic-coupling gate,
+/// double-talk freeze, and sustained voice barge-in detection.
 pub struct AecFilter {
     weights: Vec<f32>,
     /// Mirrored circular delay line (`2 * taps` entries) so `&delay_line[head..head + taps]`
@@ -126,7 +147,11 @@ pub struct AecFilter {
     delay_line: Vec<f32>,
     head: usize,
     ref_queue: VecDeque<f32>,
+    /// Recent playback reference tail (`taps` samples) for lag-peak cross-correlation.
+    ref_hist: Vec<f32>,
+    echo_coupled: bool,
     barge_streak: u8,
+    stats: AecStats,
 }
 
 impl Default for AecFilter {
@@ -143,7 +168,10 @@ impl AecFilter {
             delay_line: vec![0.0; n * 2],
             head: 0,
             ref_queue: VecDeque::with_capacity(SAMPLE_RATE as usize / 4),
+            ref_hist: vec![0.0; n],
+            echo_coupled: false,
             barge_streak: 0,
+            stats: AecStats::default(),
         }
     }
 
@@ -153,7 +181,77 @@ impl AecFilter {
         self.delay_line.fill(0.0);
         self.head = 0;
         self.ref_queue.clear();
+        self.ref_hist.fill(0.0);
+        self.echo_coupled = false;
         self.barge_streak = 0;
+        self.stats = AecStats::default();
+    }
+
+    /// Current session AEC diagnostics snapshot.
+    pub fn stats(&self) -> AecStats {
+        self.stats
+    }
+
+    /// Estimate peak normalized cross-correlation between `mic` and `ref_hist || ref_chunk`
+    /// over acoustic lags `0..taps` using 4x decimation (~0.03 ms per 40 ms chunk).
+    fn max_lag_correlation(&self, mic: &[f32], ref_chunk: &[f32]) -> f32 {
+        let taps = self.weights.len();
+        let n = mic.len();
+        if n < CORR_DECIM * 8 || ref_chunk.len() < n {
+            return 0.0;
+        }
+        let dec_n = n / CORR_DECIM;
+        let dec_lags = (taps / CORR_DECIM).max(1);
+        let mut mic_d = Vec::with_capacity(dec_n);
+        let mut mic_energy = 0.0f64;
+        for i in 0..dec_n {
+            let v = f64::from(mic[i * CORR_DECIM]);
+            mic_d.push(v);
+            mic_energy += v * v;
+        }
+        if mic_energy <= 1e-10 {
+            return 0.0;
+        }
+        let hist_len = self.ref_hist.len();
+        let ref_total = dec_lags + dec_n;
+        let mut ref_d = Vec::with_capacity(ref_total);
+        for d in 0..dec_lags {
+            let pos = hist_len.saturating_sub((dec_lags - d) * CORR_DECIM);
+            ref_d.push(f64::from(self.ref_hist.get(pos).copied().unwrap_or(0.0)));
+        }
+        for i in 0..dec_n {
+            ref_d.push(f64::from(ref_chunk[i * CORR_DECIM]));
+        }
+
+        let mut max_corr = 0.0f64;
+        for lag in 0..=dec_lags {
+            let start = dec_lags - lag;
+            let mut dot = 0.0f64;
+            let mut ref_e = 0.0f64;
+            for i in 0..dec_n {
+                let r = ref_d[start + i];
+                dot += mic_d[i] * r;
+                ref_e += r * r;
+            }
+            if ref_e > 1e-10 {
+                let c = dot.abs() / (mic_energy * ref_e).sqrt();
+                if c > max_corr {
+                    max_corr = c;
+                }
+            }
+        }
+        max_corr as f32
+    }
+
+    fn update_ref_hist(&mut self, ref_chunk: &[f32]) {
+        let cap = self.ref_hist.len();
+        if ref_chunk.len() >= cap {
+            self.ref_hist.copy_from_slice(&ref_chunk[ref_chunk.len() - cap..]);
+        } else {
+            let keep = cap - ref_chunk.len();
+            self.ref_hist.copy_within(ref_chunk.len().., 0);
+            self.ref_hist[keep..].copy_from_slice(ref_chunk);
+        }
     }
 
     /// Append 24 kHz mono `f32` playback reference samples into the bounded RAM queue.
@@ -207,17 +305,55 @@ impl AecFilter {
         }
 
         let ref_rms = slice_rms(&ref_chunk);
+        self.stats.chunks = self.stats.chunks.saturating_add(1);
         if ref_rms < REF_ACTIVE_RMS {
             // No active playback reference: keep delay line updated with zeros and
             // pass microphone speech through transparently without coloration.
             self.barge_streak = 0;
+            self.echo_coupled = false;
             self.delay_line.fill(0.0);
+            self.ref_hist.fill(0.0);
             self.head = 0;
             return (mic_pcm16[..even].to_vec(), false);
         }
+        self.stats.active_ref_chunks = self.stats.active_ref_chunks.saturating_add(1);
 
         let mic_rms = slice_rms(&mic);
-        let double_talk = mic_rms > ref_rms * 2.2;
+        let lag_corr = self.max_lag_correlation(&mic, &ref_chunk);
+        self.update_ref_hist(&ref_chunk);
+        let corr_thresh = if self.echo_coupled {
+            ECHO_CORR_HOLD
+        } else {
+            ECHO_CORR_LOCK
+        };
+        let coupled_now = lag_corr >= corr_thresh;
+        if coupled_now {
+            self.echo_coupled = true;
+            self.stats.correlated_chunks = self.stats.correlated_chunks.saturating_add(1);
+        } else if !self.echo_coupled {
+            // Playback is active digitally (e.g. headphones or muted speakers) with zero
+            // measurable acoustic echo in the mic: never run NLMS adaptation against
+            // uncorrelated music/video audio so near-end human speech passes 100% untouched.
+            for w in &mut self.weights {
+                *w *= 0.9;
+            }
+            let breakthrough = mic_rms > BARGE_IN_RMS && mic_rms > ref_rms * 0.65;
+            if breakthrough {
+                self.barge_streak = self.barge_streak.saturating_add(1);
+            } else {
+                self.barge_streak = 0;
+            }
+            let barge_in = self.barge_streak >= BARGE_IN_CHUNKS;
+            if barge_in {
+                self.barge_streak = 0;
+                self.stats.barge_in_count = self.stats.barge_in_count.saturating_add(1);
+            }
+            return (mic_pcm16[..even].to_vec(), barge_in);
+        }
+
+        // Freeze NLMS weight updates during double-talk (strong near-end speech) or when
+        // instantaneous correlation dips below ECHO_CORR_HOLD while already locked.
+        let double_talk = mic_rms > ref_rms * 2.2 || !coupled_now;
         let taps = self.weights.len();
         let mut err_buf = Vec::with_capacity(n);
         let mut unstable = false;
@@ -269,15 +405,20 @@ impl AecFilter {
             // Reset streak after emitting barge-in so sustained speech does not
             // spam UI wakeup messages on every 40 ms chunk.
             self.barge_streak = 0;
+            self.stats.barge_in_count = self.stats.barge_in_count.saturating_add(1);
         }
 
-        // Gentle residual echo attenuation when speakers are active and no near-end
-        // voice breakthrough is detected, preventing TTS bleed from triggering ASR.
-        if !barge_in && !double_talk && err_rms < ref_rms * 0.50 {
+        // ERLE-gated residual echo suppression: only attenuate when the adaptive
+        // filter actually removed correlated speaker echo (`err_rms < mic_rms * 0.72`).
+        // When playback is on headphones or speakers are quiet/muted, `ref` is
+        // uncorrelated with `mic` (`err_rms ~= mic_rms`) so near-end speech passes untouched.
+        let correlated_echo = mic_rms > 1e-5 && err_rms < mic_rms * ERLE_SUPPRESS_RATIO;
+        if correlated_echo && !barge_in && !double_talk && err_rms < ref_rms * 0.50 {
             let gain = if err_rms < ref_rms * 0.25 { 0.15 } else { 0.35 };
             for s in &mut err_buf {
                 *s *= gain;
             }
+            self.stats.attenuated_chunks = self.stats.attenuated_chunks.saturating_add(1);
         }
 
         (f32_to_pcm16(&err_buf), barge_in)
@@ -291,24 +432,78 @@ pub enum VadDecision {
     Continue,
     /// Speech was heard and followed by sustained silence: end the utterance now.
     EndOfSpeech,
+    /// Post-speech sound stayed flat and well below peak speech (e.g. laptop fan ramped up).
+    SteadyNoiseEscape,
     /// No speech was detected for the entire initial listening window.
     NoSpeechTimeout,
 }
 
-/// Adaptive endpoint detector for click-to-talk (toggle Mic button) recordings.
+impl VadDecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Continue => "continue",
+            Self::EndOfSpeech => "end_of_speech",
+            Self::SteadyNoiseEscape => "steady_noise_escape",
+            Self::NoSpeechTimeout => "no_speech_timeout",
+        }
+    }
+}
+
+/// Privacy-safe numeric diagnostics snapshot from [`ClickToTalkVad`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct VadSnapshot {
+    pub chunks: u32,
+    pub elapsed_ms: u64,
+    pub speech_ms: u64,
+    pub silence_ms: u64,
+    pub noise_dbfs: f32,
+    pub peak_speech_dbfs: f32,
+    pub last_dbfs: f32,
+    pub heard_speech: bool,
+    pub decision: Option<VadDecision>,
+}
+
+/// Format a single privacy-safe diagnostic line for `voice_diag.log` (never contains speech text).
+pub fn format_voice_diag_line(
+    unix_ts: i64,
+    mode: &str,
+    stop_reason: &str,
+    echo_cancel: bool,
+    chunks_sent: u32,
+    vad: Option<VadSnapshot>,
+) -> String {
+    match vad {
+        Some(v) => format!(
+            "ts={unix_ts} mode={mode} stop={stop_reason} aec={echo_cancel} chunks={chunks_sent} \
+             elapsed_ms={} speech_ms={} silence_ms={} heard={} noise_db={:.1} peak_db={:.1} last_db={:.1}",
+            v.elapsed_ms, v.speech_ms, v.silence_ms, v.heard_speech, v.noise_dbfs, v.peak_speech_dbfs, v.last_dbfs,
+        ),
+        None => format!("ts={unix_ts} mode={mode} stop={stop_reason} aec={echo_cancel} chunks={chunks_sent}"),
+    }
+}
+
+/// Adaptive speech-band endpoint detector for click-to-talk (toggle Mic button) recordings.
 ///
-/// Hold-to-talk shortcuts stop on key release; clicking the Mic button previously
-/// recorded indefinitely until clicked a second time. This state machine calibrates
-/// to the room noise floor, ignores initial button-click transients, waits for
-/// sustained voice onset, and automatically ends the utterance once the speaker
-/// has been quiet for [`Self::SILENCE_HANGOVER_MS`].
+/// Applies a continuous 1-pole ~100 Hz high-pass filter before measuring chunk
+/// energy so DC bias, mains hum, and laptop fan rumble cannot mask speech or keep
+/// utterances open. Includes speech-safe initial floor calibration, hysteresis
+/// silence hangover, and steady-noise escape when a laptop fan spins up mid-utterance.
 pub struct ClickToTalkVad {
     noise_dbfs: f32,
+    peak_speech_dbfs: f32,
+    last_dbfs: f32,
+    chunks: u32,
     elapsed_ms: u64,
     speech_ms: u64,
     silence_ms: u64,
+    steady_ms: u64,
+    steady_lo_db: f32,
+    steady_hi_db: f32,
+    hp_prev_x: f32,
+    hp_prev_y: f32,
     heard_speech: bool,
     finished: bool,
+    decision: Option<VadDecision>,
 }
 
 impl Default for ClickToTalkVad {
@@ -318,31 +513,119 @@ impl Default for ClickToTalkVad {
 }
 
 impl ClickToTalkVad {
-    /// Ignore the first 160 ms after clicking the Mic icon so mouse-up transients
+    /// Ignore the first 80 ms after clicking the Mic icon so mouse-up transients
     /// never arm speech onset while the noise floor calibrates.
-    pub const ARM_SETTLE_MS: u64 = 160;
+    pub const ARM_SETTLE_MS: u64 = 80;
     /// Cumulative voice duration required before silence can auto-end the utterance.
-    pub const MIN_SPEECH_MS: u64 = 160;
+    pub const MIN_SPEECH_MS: u64 = 120;
     /// Continuous quiet time after speech before ending the utterance.
     pub const SILENCE_HANGOVER_MS: u64 = 800;
+    /// Steady post-speech noise well below peak speech ends the utterance (fan spin-up).
+    pub const STEADY_ESCAPE_MS: u64 = 850;
     /// Stop automatically if the user clicked Mic and never spoke.
     pub const NO_SPEECH_TIMEOUT_MS: u64 = 10_000;
+    /// High-pass cutoff (Hz) removing DC offset and laptop fan/desk rumble before VAD energy.
+    const HPF_CUTOFF_HZ: f32 = 100.0;
     /// Absolute voice onset floor (dBFS) and margin above adaptive room noise.
-    const VOICE_MIN_DBFS: f32 = -44.0;
+    const VOICE_MIN_DBFS: f32 = -46.0;
     const VOICE_MARGIN_DB: f32 = 10.0;
     /// Hysteresis ceiling (dBFS) for quiet frames after voice onset.
-    const QUIET_MIN_DBFS: f32 = -47.0;
+    const QUIET_MIN_DBFS: f32 = -49.0;
     const QUIET_MARGIN_DB: f32 = 6.0;
+    /// Steady noise escape bounds (mirrors Python `EnergyVAD`).
+    const STEADY_BELOW_PEAK_DB: f32 = 10.0;
+    const STEADY_BAND_DB: f32 = 5.0;
 
     pub fn new() -> Self {
         Self {
             noise_dbfs: -58.0,
+            peak_speech_dbfs: -96.0,
+            last_dbfs: -96.0,
+            chunks: 0,
             elapsed_ms: 0,
             speech_ms: 0,
             silence_ms: 0,
+            steady_ms: 0,
+            steady_lo_db: 0.0,
+            steady_hi_db: 0.0,
+            hp_prev_x: 0.0,
+            hp_prev_y: 0.0,
             heard_speech: false,
             finished: false,
+            decision: None,
         }
+    }
+
+    /// Snapshot of current VAD metrics for privacy-safe diagnostic logging.
+    pub fn snapshot(&self) -> VadSnapshot {
+        VadSnapshot {
+            chunks: self.chunks,
+            elapsed_ms: self.elapsed_ms,
+            speech_ms: self.speech_ms,
+            silence_ms: self.silence_ms,
+            noise_dbfs: self.noise_dbfs,
+            peak_speech_dbfs: self.peak_speech_dbfs,
+            last_dbfs: self.last_dbfs,
+            heard_speech: self.heard_speech,
+            decision: self.decision,
+        }
+    }
+
+    /// Compute 1-pole high-pass filtered RMS dBFS, preserving filter state across chunks.
+    fn hp_rms_dbfs(&mut self, pcm16: &[u8], sample_rate: u32) -> f32 {
+        let samples = pcm16.len() / 2;
+        if samples == 0 || sample_rate == 0 {
+            return -96.0;
+        }
+        let alpha = 1.0_f32 / (1.0 + 2.0 * core::f32::consts::PI * Self::HPF_CUTOFF_HZ / sample_rate as f32);
+        let mut prev_x = self.hp_prev_x;
+        let mut prev_y = self.hp_prev_y;
+        let mut sum_sq = 0.0_f64;
+        for pair in pcm16.chunks_exact(2) {
+            let x = f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0;
+            let y = alpha * (prev_y + x - prev_x);
+            prev_x = x;
+            prev_y = y;
+            let yd = f64::from(y);
+            sum_sq += yd * yd;
+        }
+        self.hp_prev_x = prev_x;
+        self.hp_prev_y = prev_y;
+        let rms = (sum_sq / samples as f64).sqrt();
+        if rms <= 1e-6 {
+            return -96.0;
+        }
+        (20.0 * rms.log10()) as f32
+    }
+
+    fn track_steady_escape(&mut self, db: f32, chunk_ms: u64) -> Option<VadDecision> {
+        if db <= self.peak_speech_dbfs - Self::STEADY_BELOW_PEAK_DB {
+            if self.steady_ms == 0 {
+                self.steady_lo_db = db;
+                self.steady_hi_db = db;
+                self.steady_ms = chunk_ms;
+            } else {
+                let lo = self.steady_lo_db.min(db);
+                let hi = self.steady_hi_db.max(db);
+                if hi - lo <= Self::STEADY_BAND_DB {
+                    self.steady_lo_db = lo;
+                    self.steady_hi_db = hi;
+                    self.steady_ms = self.steady_ms.saturating_add(chunk_ms);
+                    if self.steady_ms >= Self::STEADY_ESCAPE_MS {
+                        self.finished = true;
+                        self.decision = Some(VadDecision::SteadyNoiseEscape);
+                        return Some(VadDecision::SteadyNoiseEscape);
+                    }
+                } else {
+                    self.steady_lo_db = db;
+                    self.steady_hi_db = db;
+                    self.steady_ms = chunk_ms;
+                }
+            }
+        } else {
+            self.steady_ms = 0;
+        }
+        None
     }
 
     /// Feed one mono 16-bit LE PCM chunk at `sample_rate` Hz.
@@ -355,15 +638,19 @@ impl ClickToTalkVad {
             return VadDecision::Continue;
         }
         let chunk_ms = ((samples as u64).saturating_mul(1_000) / u64::from(sample_rate)).max(1);
-        let db = pcm16_rms_dbfs(&pcm16[..samples * 2]);
+        let db = self.hp_rms_dbfs(&pcm16[..samples * 2], sample_rate);
         let first_chunk = self.elapsed_ms == 0;
+        self.chunks = self.chunks.saturating_add(1);
+        self.last_dbfs = db;
         self.elapsed_ms = self.elapsed_ms.saturating_add(chunk_ms);
 
-        // During the initial settle window (right after clicking the Mic icon), take
-        // the minimum ambient level so steady fan noise calibrates the floor while
-        // a single mouse-click transient on chunk 1 does not raise it.
+        // During the brief initial settle window (80 ms), calibrate room noise floor
+        // using the minimum ambient chunk. If the user is already speaking loudly
+        // (> -28 dBFS) right as they click Mic, cap the seeded floor at -42 dBFS so
+        // immediate speech never poisons the room floor.
         if self.elapsed_ms <= Self::ARM_SETTLE_MS {
-            let clamped = db.clamp(-72.0, -30.0);
+            let ceiling = if db > -28.0 { -42.0 } else { -30.0 };
+            let clamped = db.clamp(-72.0, ceiling);
             self.noise_dbfs = if first_chunk {
                 clamped
             } else {
@@ -386,8 +673,16 @@ impl ClickToTalkVad {
         if is_voice {
             self.speech_ms = self.speech_ms.saturating_add(chunk_ms);
             self.silence_ms = 0;
+            if db > self.peak_speech_dbfs {
+                self.peak_speech_dbfs = db;
+            }
             if self.speech_ms >= Self::MIN_SPEECH_MS {
                 self.heard_speech = true;
+            }
+            if self.heard_speech
+                && let Some(dec) = self.track_steady_escape(db, chunk_ms)
+            {
+                return dec;
             }
             return VadDecision::Continue;
         }
@@ -400,40 +695,30 @@ impl ClickToTalkVad {
             }
             if self.elapsed_ms >= Self::NO_SPEECH_TIMEOUT_MS {
                 self.finished = true;
+                self.decision = Some(VadDecision::NoSpeechTimeout);
                 return VadDecision::NoSpeechTimeout;
             }
             return VadDecision::Continue;
         }
 
         if is_quiet {
+            self.steady_ms = 0;
             self.silence_ms = self.silence_ms.saturating_add(chunk_ms);
             if self.silence_ms >= Self::SILENCE_HANGOVER_MS {
                 self.finished = true;
+                self.decision = Some(VadDecision::EndOfSpeech);
                 return VadDecision::EndOfSpeech;
             }
         } else {
-            // Soft trailing syllable between quiet and full voice keeps the utterance open.
+            // Soft trailing syllable between quiet and full voice keeps the utterance open,
+            // unless it is flat steady fan noise well below peak speech.
             self.silence_ms = 0;
+            if let Some(dec) = self.track_steady_escape(db, chunk_ms) {
+                return dec;
+            }
         }
         VadDecision::Continue
     }
-}
-
-fn pcm16_rms_dbfs(pcm16: &[u8]) -> f32 {
-    let samples = pcm16.len() / 2;
-    if samples == 0 {
-        return -96.0;
-    }
-    let mut sum_sq = 0.0f64;
-    for pair in pcm16.chunks_exact(2) {
-        let s = f64::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0;
-        sum_sq += s * s;
-    }
-    let rms = (sum_sq / samples as f64).sqrt();
-    if rms <= 1e-6 {
-        return -96.0;
-    }
-    (20.0 * rms.log10()) as f32
 }
 
 #[cfg(test)]
@@ -617,7 +902,7 @@ mod tests {
             assert_eq!(vad.feed_pcm16(&speech, SAMPLE_RATE), VadDecision::Continue);
         }
 
-        // Trailing silence reaches SILENCE_HANGOVER_MS (800 ms = 20 chunks of 40 ms).
+        // Trailing silence reaches SILENCE_HANGOVER_MS (800 ms, plus <= 1 chunk for 1-pole HPF ring-down).
         let mut ended_at = None;
         for idx in 1..=30 {
             if vad.feed_pcm16(&quiet, SAMPLE_RATE) == VadDecision::EndOfSpeech {
@@ -625,7 +910,10 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(ended_at, Some(800));
+        assert!(
+            matches!(ended_at, Some(800..=880)),
+            "expected EndOfSpeech in 800..=880 ms, got {ended_at:?}"
+        );
         // Latches finished so duplicate stop signals are never emitted.
         assert_eq!(vad.feed_pcm16(&quiet, SAMPLE_RATE), VadDecision::Continue);
     }
@@ -680,5 +968,105 @@ mod tests {
             }
         }
         assert!(ended, "expected EndOfSpeech when returning to steady fan noise");
+    }
+
+    #[test]
+    fn headphones_playback_uncorrelated_with_mic_never_attenuates_near_end_voice() {
+        // Simulates background music (e.g. SodaMusic on headphones at ref_rms ~= 0.25)
+        // while the user speaks moderately into the mic (mic_rms ~= 0.05) with zero
+        // acoustic echo coupling between playback and mic. ERLE-gated suppression
+        // MUST preserve near-end speech instead of crushing it by 0.15x.
+        let mut aec = AecFilter::new(128);
+        let chunk_samples = 960;
+        let reference = synthetic_reference(chunk_samples * 6);
+        let mut total_in_rms = 0.0f32;
+        let mut total_out_rms = 0.0f32;
+        for c in 0..6 {
+            let r_slice: Vec<f32> = reference[c * chunk_samples..(c + 1) * chunk_samples]
+                .iter()
+                .map(|&v| (v * 1.6).clamp(-0.95, 0.95))
+                .collect();
+            aec.push_reference_f32(&r_slice);
+            // Uncorrelated pure near-end human voice at ~ -26 dBFS.
+            let voice: Vec<f32> = (0..chunk_samples)
+                .map(|i| ((c * chunk_samples + i) as f32 * 0.075).sin() * 0.07)
+                .collect();
+            let (out_bytes, _) = aec.process_chunk(&f32_to_pcm16(&voice));
+            let out_f32 = pcm16_to_f32(&out_bytes);
+            if c >= 2 {
+                total_in_rms += slice_rms(&voice);
+                total_out_rms += slice_rms(&out_f32);
+            }
+        }
+        let ratio = total_out_rms / total_in_rms.max(1e-6);
+        assert!(
+            ratio >= 0.85,
+            "uncorrelated headphone playback must not crush near-end voice (preserved ratio={ratio:.2})"
+        );
+        assert_eq!(aec.stats().attenuated_chunks, 0);
+    }
+
+    #[test]
+    fn click_to_talk_vad_handles_immediate_speech_low_rumble_and_fan_ramp_up() {
+        // 1. Speaking immediately on chunk 0 right as Mic is clicked must NOT poison noise floor.
+        let mut vad = ClickToTalkVad::new();
+        let voice = tone_chunk_pcm16(0.28, 40);
+        let quiet = tone_chunk_pcm16(0.0005, 40);
+        for _ in 0..8 {
+            assert_eq!(vad.feed_pcm16(&voice, SAMPLE_RATE), VadDecision::Continue);
+        }
+        assert!(vad.snapshot().heard_speech, "immediate speech must register");
+        let mut ended = false;
+        for _ in 0..25 {
+            if vad.feed_pcm16(&quiet, SAMPLE_RATE) == VadDecision::EndOfSpeech {
+                ended = true;
+                break;
+            }
+        }
+        assert!(ended);
+
+        // 2. Heavy DC bias + 30 Hz desk/fan rumble must be stripped by 100 Hz HPF.
+        let mut vad_rumble = ClickToTalkVad::new();
+        let rumble_samples: Vec<f32> = (0..960)
+            .map(|i| 0.12 + 0.04 * (2.0 * core::f32::consts::PI * 30.0 * i as f32 / SAMPLE_RATE as f32).sin())
+            .collect();
+        let rumble = f32_to_pcm16(&rumble_samples);
+        for _ in 0..20 {
+            assert_eq!(vad_rumble.feed_pcm16(&rumble, SAMPLE_RATE), VadDecision::Continue);
+        }
+        assert!(
+            !vad_rumble.snapshot().heard_speech,
+            "DC bias + 30 Hz rumble must not trigger speech onset"
+        );
+
+        // 3. Laptop fan ramps up mid-utterance above initial quiet floor -> SteadyNoiseEscape ends cleanly.
+        let mut vad_escape = ClickToTalkVad::new();
+        for _ in 0..3 {
+            assert_eq!(vad_escape.feed_pcm16(&quiet, SAMPLE_RATE), VadDecision::Continue);
+        }
+        for _ in 0..8 {
+            assert_eq!(vad_escape.feed_pcm16(&voice, SAMPLE_RATE), VadDecision::Continue);
+        }
+        // Sudden fan noise at ~ -33 dBFS (above quiet_thresh -47, but > 10 dB below peak voice ~ -14 dBFS).
+        let louder_fan = tone_chunk_pcm16(0.032, 40);
+        let mut escaped = false;
+        for _ in 0..30 {
+            if vad_escape.feed_pcm16(&louder_fan, SAMPLE_RATE) == VadDecision::SteadyNoiseEscape {
+                escaped = true;
+                break;
+            }
+        }
+        assert!(escaped, "steady post-speech fan spin-up must trigger SteadyNoiseEscape");
+
+        // 4. Privacy-safe diagnostic formatting never requires or emits speech text.
+        let line = format_voice_diag_line(
+            1_700_000_000,
+            "click",
+            "steady_noise_escape",
+            true,
+            41,
+            Some(vad_escape.snapshot()),
+        );
+        assert!(line.contains("mode=click") && line.contains("stop=steady_noise_escape") && line.contains("chunks=41"));
     }
 }

@@ -99,6 +99,7 @@ class EarlyTranscriber:
     after_min_db: float = SILENCE_DBFS + 3.0  # ... or at most this loud
     noise_db: float = -60.0
     stats: EarlyStats = field(default_factory=EarlyStats)
+    last_drop_reason: str = "none"  # none | no_snapshot | continued_speech | tail_sound | empty | error
     _seed_windows: int = 0  # initial pre-speech windows used for fast room-noise calibration
     _heard: bool = False
     _silent: int = 0  # samples of quiet since the last voiced window
@@ -184,10 +185,12 @@ class EarlyTranscriber:
         task, valid = self._task, self._valid
         self._task, self._valid, self._snap_len = None, False, None
         if task is None:
+            self.last_drop_reason = "no_snapshot"
             return None
         if not valid:
             # Superseded. A local model cannot be interrupted mid-run (it holds
             # one lock), so the full transcription simply queues behind it.
+            self.last_drop_reason = "continued_speech"
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             return None
@@ -196,6 +199,7 @@ class EarlyTranscriber:
             # Bytes feed() never judged (no window formed after the
             # snapshot). If they carry speech, the early transcript misses
             # it: drop it, the caller transcribes everything.
+            self.last_drop_reason = "tail_sound"
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             self.stats.discarded += 1
@@ -206,9 +210,12 @@ class EarlyTranscriber:
         except asyncio.CancelledError:
             raise
         except Exception:
+            self.last_drop_reason = "error"
             return None
         if not (text or "").strip():
+            self.last_drop_reason = "empty"
             return None
+        self.last_drop_reason = "used"
         self.stats.used += 1
         self.stats.wait_ms = (time.perf_counter() - t0) * 1000
         return text

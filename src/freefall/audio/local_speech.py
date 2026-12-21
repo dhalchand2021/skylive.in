@@ -54,6 +54,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..config import _is_loopback
+from .preprocess import AudioReport, preprocess_for_asr
 from .sources import resample
 
 RATE = 16_000
@@ -1694,14 +1695,17 @@ def language(supported: tuple[str, ...]) -> str:
     return supported[0]
 
 
-def _write_pcm_wav(path: Path, pcm: bytes, rate: int) -> None:
+def _write_pcm_wav(path: Path, pcm: bytes, rate: int) -> AudioReport:
     even = pcm[: len(pcm) // 2 * 2]
-    audio_16k = resample(even, rate, RATE) if rate != RATE and even else even
+    audio_16k, report = preprocess_for_asr(even, rate, RATE)
+    if not audio_16k and even:
+        audio_16k = resample(even, rate, RATE) if rate != RATE else even
     with wave.open(str(path), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(RATE)
         wf.writeframes(audio_16k)
+    return report
 
 
 _SECRET_ENV_EXACT = frozenset(
@@ -1912,7 +1916,7 @@ class Qwen3ASRModelRunner:
         wav_path = Path(temp_path)
         t0 = time.perf_counter()
         try:
-            _write_pcm_wav(wav_path, even, rate)
+            report = _write_pcm_wav(wav_path, even, rate)
             resp = self._request(
                 {"cmd": "transcribe", "wav_path": str(wav_path), "language": lang_name},
                 timeout_s=self.TRANSCRIBE_TIMEOUT_S,
@@ -1928,7 +1932,7 @@ class Qwen3ASRModelRunner:
         rtf = (worker_ms / 1000.0 / audio_s) if audio_s > 0 else 0.0
         print(
             f"local_speech: {self.spec} transcribed {audio_s:.2f}s audio in {worker_ms:.0f} ms "
-            f"(wall={wall_ms:.0f} ms, device={dev}, rtf={rtf:.2f}, chars={len(text)})",
+            f"(wall={wall_ms:.0f} ms, device={dev}, rtf={rtf:.2f}, chars={len(text)}; {report.format_diag()})",
             file=sys.stderr,
             flush=True,
         )
@@ -2011,10 +2015,13 @@ class Model:
 
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
         np = self.np
-        wave = np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
-        if rate != RATE and len(wave):
-            at = np.arange(int(len(wave) * RATE / rate)) * rate / RATE
-            wave = np.interp(at, np.arange(len(wave)), wave).astype(np.float32)
+        even = pcm[: len(pcm) // 2 * 2]
+        if rate <= 0 or len(even) < max(2, rate * 2 // 10):
+            return ""
+        audio_16k, report = preprocess_for_asr(even, rate, RATE)
+        if not audio_16k:
+            return ""
+        wave = np.frombuffer(audio_16k, np.int16).astype(np.float32) / 32768
         if len(wave) < RATE // 10:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
@@ -2036,7 +2043,7 @@ class Model:
         rtf = (ms / 1000.0 / audio_s) if audio_s > 0 else 0.0
         print(
             f"local_speech: {self.spec} transcribed {audio_s:.2f}s audio in {ms:.0f} ms "
-            f"(device=cpu, rtf={rtf:.2f}, chars={len(text)})",
+            f"(device=cpu, rtf={rtf:.2f}, chars={len(text)}; {report.format_diag()})",
             file=sys.stderr,
             flush=True,
         )

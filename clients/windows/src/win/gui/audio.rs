@@ -416,16 +416,19 @@ impl MicCapture {
             }
             let _ = ready_tx.send(Ok(()));
 
-            while !stop_bg.load(Ordering::Relaxed) {
-                unsafe {
-                    WaitForSingleObject(ev, 60);
-                }
-                for (i, hdr) in hdrs.iter_mut().enumerate() {
-                    if (hdr.dwFlags & WHDR_DONE) != 0 {
-                        let got = (hdr.dwBytesRecorded as usize).min(bufs[i].len());
-                        if got >= 2 && !stop_bg.load(Ordering::Relaxed) {
+            let mut emit_done_buffers =
+                |hdrs: &mut [WAVEHDR], bufs: &[Vec<u8>], next_idx: &mut usize, requeue: bool| {
+                    // Drain strictly in circular FIFO order starting at `next_idx` so two
+                    // buffers completing during one wakeup are never emitted out of order.
+                    for _ in 0..hdrs.len() {
+                        let idx = *next_idx;
+                        if (hdrs[idx].dwFlags & WHDR_DONE) == 0 {
+                            break;
+                        }
+                        let got = (hdrs[idx].dwBytesRecorded as usize).min(bufs[idx].len());
+                        if got >= 2 {
                             let even = got - (got % 2);
-                            let raw_chunk = &bufs[i][..even];
+                            let raw_chunk = &bufs[idx][..even];
                             let (chunk, barge_in) = if let Some(ref aec) = aec_for_thread
                                 && let Ok(mut guard) = aec.lock()
                             {
@@ -433,25 +436,44 @@ impl MicCapture {
                             } else {
                                 (raw_chunk.to_vec(), false)
                             };
-                            if barge_in && let Some(ref mut cb) = on_barge_in {
+                            if requeue
+                                && barge_in
+                                && let Some(ref mut cb) = on_barge_in
+                            {
                                 cb();
                             }
                             let level = rms_level(&chunk);
                             on_chunk(chunk, level);
                         }
-                        if !stop_bg.load(Ordering::Relaxed) {
-                            hdr.dwBytesRecorded = 0;
+                        hdrs[idx].dwBytesRecorded = 0;
+                        if requeue {
                             unsafe {
-                                let _ = waveInAddBuffer(hwi, hdr, size_of::<WAVEHDR>() as u32);
+                                let _ = waveInAddBuffer(hwi, &mut hdrs[idx], size_of::<WAVEHDR>() as u32);
                             }
                         }
+                        *next_idx = (idx + 1) % hdrs.len();
                     }
+                };
+
+            let mut next_idx: usize = 0;
+            while !stop_bg.load(Ordering::Relaxed) {
+                unsafe {
+                    WaitForSingleObject(ev, 60);
                 }
+                if stop_bg.load(Ordering::Relaxed) {
+                    break;
+                }
+                emit_done_buffers(&mut hdrs, &bufs, &mut next_idx, true);
             }
 
+            // Stop capture and flush the partially-filled current WinMM buffer so the
+            // user's final 40-120 ms syllable is never clipped when releasing the key.
             unsafe {
                 let _ = waveInStop(hwi);
                 let _ = waveInReset(hwi);
+            }
+            emit_done_buffers(&mut hdrs, &bufs, &mut next_idx, false);
+            unsafe {
                 for hdr in &mut hdrs {
                     let _ = waveInUnprepareHeader(hwi, hdr, size_of::<WAVEHDR>() as u32);
                 }
