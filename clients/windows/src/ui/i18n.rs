@@ -1490,6 +1490,10 @@ const ZH: &[(&str, &str)] = &[
         "正在 PowerShell 窗口中自动补全 Python 3.13、PyTorch 与 qwen-asr（官方源优先，国内镜像兜底）。",
     ),
     (
+        "Auto-provisioning Python 3.13, PyTorch and qwen-asr in a PowerShell window (China mirrors first, official fallback).",
+        "正在 PowerShell 窗口中自动配置 Python 3.13、PyTorch 与 qwen-asr（国内镜像优先，官方源兜底）。",
+    ),
+    (
         "Isolated environment in ~/.freefall/qwen-asr-venv (PyTorch + qwen-asr).",
         "独立隔离环境已就绪：~/.freefall/qwen-asr-venv（PyTorch + qwen-asr）。",
     ),
@@ -1504,6 +1508,10 @@ const ZH: &[(&str, &str)] = &[
     (
         "Auto-installs Python 3.13 and detects NVIDIA GPU or CPU (official first, China mirror fallback).",
         "缺少时自动补全 Python 3.13，自动识别 NVIDIA 显卡或 CPU 创建独立环境（官方源优先，国内镜像兜底）。",
+    ),
+    (
+        "Reuses local Python 3.13 or auto-installs via China mirrors first (official fallback), detecting GPU or CPU.",
+        "自动复用本地 Python 3.13 或安装包，国内镜像优先下载（官方源兜底），自动识别显卡或 CPU。",
     ),
     (
         "Optional isolated runtime for Qwen3-ASR models (PyTorch + qwen-asr).",

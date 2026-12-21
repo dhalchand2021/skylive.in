@@ -711,8 +711,9 @@ def test_qwen_asr_venv_readiness_status_and_setup_script(files, monkeypatch, tmp
     assert main(["speech-model", "status"]) == 0
     assert "qwen-asr-runtime missing\n" in capsys.readouterr().out
 
-    # Setup script exists, is pure ASCII (PowerShell 5.1 safe), and uses HTTPS official->CN mirrors only,
-    # including automatic Python 3.13 provisioning and PSF Authenticode verification.
+    # Setup script exists, is pure ASCII (PowerShell 5.1 safe), defaults to China mirrors first
+    # with HTTPS-only official fallback, auto-detects local PSF-signed Python 3.13 installers,
+    # and aborts stalled downloads via curl --speed-limit.
     script = Path(__file__).parents[1] / "scripts" / "setup-qwen-asr.ps1"
     raw = script.read_text(encoding="ascii")
     assert "https://download.pytorch.org/whl/" in raw
@@ -726,6 +727,11 @@ def test_qwen_asr_venv_readiness_status_and_setup_script(files, monkeypatch, tmp
     assert "UV_PYTHON_INSTALL_MIRROR" in raw
     assert "Get-AuthenticodeSignature" in raw
     assert "Python Software Foundation" in raw
+    assert "Find-LocalPythonInstaller" in raw
+    assert "Test-VerifiedPythonInstaller" in raw
+    assert '[string]$MirrorPreference = "china"' in raw
+    assert '"--speed-limit"' in raw
+    assert '"=https"' in raw
     assert "http://" not in raw
     assert local_speech.QWEN_ASR_READY_MARKER in raw
 

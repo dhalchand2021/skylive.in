@@ -940,7 +940,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 }
                 let (qwen_note, qwen_trailing) = if facts.speech.qwen_setup_running {
                     (
-                        "Auto-provisioning Python 3.13, PyTorch and qwen-asr in a PowerShell window (official first, China mirror fallback).",
+                        "Auto-provisioning Python 3.13, PyTorch and qwen-asr in a PowerShell window (China mirrors first, official fallback).",
                         Trailing::Controls(vec![Ctl::Status {
                             text: "Setting up\u{2026}",
                             dot: p.hold,
@@ -957,7 +957,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 } else if facts.speech.qwen_runtime_ready == Some(false) {
                     (
                         facts.speech.qwen_setup_error.as_deref().unwrap_or(
-                            "Auto-installs Python 3.13 and detects NVIDIA GPU or CPU (official first, China mirror fallback).",
+                            "Reuses local Python 3.13 or auto-installs via China mirrors first (official fallback), detecting GPU or CPU.",
                         ),
                         Trailing::Controls(vec![Ctl::Button {
                             text: "Auto setup",
