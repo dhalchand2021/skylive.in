@@ -1772,14 +1772,9 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
     prefix = prefix or sys.prefix
     base_prefix = base_prefix or sys.base_prefix
     p = Path(prefix)
-    if p.name == "python" and p.parent.name == "brain" and (p.parent / "manifest.json").exists():
-        origin = "bundled in Freefall.app"
-    elif prefix != base_prefix:
-        origin = f"venv {prefix}"
-    elif p.name == "python" and (p.parent / "AppRun").is_file() and (p.parent / "usr/bin/freefall-linux").is_file():
-        origin = "bundled in Freefall AppImage"
-    elif (
-        p.name == "python"
+    if (
+        prefix == base_prefix
+        and p.name == "python"
         and p.parent.name == "brain"
         and (p.parent.parent / "bin" / "freefall-windows.exe").is_file()
         and (p.parent.parent / "freefall-brain.cmd").is_file()
@@ -1787,6 +1782,12 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
         # The Windows MSI layout: INSTALLDIR\brain\python next to
         # INSTALLDIR\bin\freefall-windows.exe and INSTALLDIR\freefall-brain.cmd.
         origin = "bundled in the Freefall Windows install"
+    elif p.name == "python" and p.parent.name == "brain" and (p.parent / "manifest.json").exists():
+        origin = "bundled in Freefall.app"
+    elif prefix != base_prefix:
+        origin = f"venv {prefix}"
+    elif p.name == "python" and (p.parent / "AppRun").is_file() and (p.parent / "usr/bin/freefall-linux").is_file():
+        origin = "bundled in Freefall AppImage"
     else:
         origin = "not bundled"
     return f"brain python: {exe} (Python {platform.python_version()}, {origin})"
