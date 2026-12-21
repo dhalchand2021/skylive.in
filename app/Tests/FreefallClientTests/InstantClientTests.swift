@@ -94,6 +94,23 @@ import Testing
         #expect(opens.calls.last?.0 == .link(url: page, browser: nil))
     }
 
+    @Test func theOpenedBrowserEndsWithItsTask() {
+        let owner = ClientSession.linkBrowserOwner
+        // A new task starts without a remembered browser.
+        #expect(owner(nil, "1", "active") == ("1", true))
+        #expect(owner("1", "1", "active") == ("1", false))
+        // Another task ending leaves task 1's browser alone.
+        #expect(owner("1", "2", "done") == ("1", false))
+        #expect(owner("1", "2", "stopped") == ("1", false))
+        // Task 1 ending forgets it, so a later direct link uses the default.
+        #expect(owner("1", "1", "done") == (nil, true))
+        #expect(owner("1", "1", "stopped") == (nil, true))
+        // stopped, then active again with the same id, starts empty.
+        #expect(owner(nil, "1", "active") == ("1", true))
+        // Queued updates change nothing.
+        #expect(owner("1", "2", "queued") == ("1", false))
+    }
+
     @Test func invalidLinksNeverReachTheWorkspace() {
         let opens = Opens()
         let e = executor(.drive, opens: opens)
