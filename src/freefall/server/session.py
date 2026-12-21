@@ -32,7 +32,7 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
-from ..providers import get_provider
+from ..providers import _http, get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
@@ -315,6 +315,7 @@ class Session:
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
+        self.net_warming = None  # connections opening for the next request (warm_connections)
         self.display = 0
         self.live = None
         # Live start attempts so far: a late stop of an older Live reports its
@@ -507,6 +508,7 @@ class Session:
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
+        self.warm_connections()
 
     async def warm_provider(self):
         """Get the configured planner ready while the user is still speaking:
@@ -520,6 +522,34 @@ class Session:
             raise
         except Exception as exc:
             log(f"provider warm-up skipped: {type(exc).__name__}")
+
+    def warm_connections(self) -> None:
+        """Open the HTTPS connections the next request will use (speech to
+        text, planner, decider) while the user is still talking, so it skips
+        the TCP and TLS handshake. Only services this config uses and holds a
+        key for; one HEAD per host with no key and no content (_http.warm)."""
+        if self.net_warming is not None and not self.net_warming.done():
+            return
+        try:
+            self.net_warming = asyncio.get_running_loop().create_task(self._warm_connections())
+        except RuntimeError:
+            pass  # no event loop (a synchronous caller): the request opens its own connection
+
+    async def _warm_connections(self) -> None:
+        # Read from the config: building a provider or decider here would
+        # break the rule that an instant command never builds a model.
+        urls = set()
+        for spec in (self.cfg.stt, self.cfg.provider, self.cfg.decider):
+            vendor, rest = split_spec(spec)
+            if vendor == "structured":  # a structured decider asks a provider
+                vendor = split_spec(rest)[0]
+            try:
+                url = self.cfg.base_url(vendor)
+            except Exception:
+                continue
+            if url and self.cfg.api_key(vendor):
+                urls.add(url)
+        await asyncio.gather(*(_http.warm(u) for u in urls))
 
     def media(self, msg):
         kind, ts, seq = HEADER.unpack_from(msg)
@@ -543,6 +573,8 @@ class Session:
                 self.drop_audio()
                 self.audio_overflow = True
                 return
+            if not self.audio:
+                self.warm_connections()  # push to talk started
             self.audio.extend(payload)
             self.feed_early(payload)
             return
@@ -1709,6 +1741,10 @@ class Session:
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):
                     await self.warming
+            if self.net_warming and not self.net_warming.done():
+                self.net_warming.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self.net_warming
             await self.stop(False)
 
     async def call(self, op, **args):

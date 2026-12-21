@@ -36,12 +36,15 @@ USER_AGENT = "freefall/0.1"
 # between two spoken requests, so most requests paid a new TCP and TLS
 # handshake (median 1,373 -> 1,040 ms per OpenRouter call after a pause).
 KEEPALIVE_S = 90.0
+WARM_TIMEOUT = httpx.Timeout(5.0)
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),
 # so a client from a finished loop must never be handed to the next one: the
 # CLI runs several asyncio.run() blocks in one process.
 _clients: dict[str, tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
+# base URL -> loop time of its last client() call, for warm().
+_used: dict[str, float] = {}
 
 
 def _origin(url: str) -> str:
@@ -65,7 +68,28 @@ def client(base_url: str = "") -> httpx.AsyncClient:
         _clients[base_url] = (loop, c)
     else:
         c = entry[1]
+    _used[base_url] = loop.time()
     return c
+
+
+async def warm(base_url: str) -> None:
+    """Open the pooled connection to a remote `base_url` before the request
+    that needs it, with a HEAD that carries no key and no content. Skipped
+    for a server on this computer and while the last request is recent enough
+    for its connection to still be open. Errors are left for that request."""
+    try:
+        host = httpx.URL(base_url).host if base_url else ""
+    except Exception:
+        return
+    if not host or _is_loopback(host):
+        return
+    last = _used.get(base_url)
+    if last is not None and asyncio.get_running_loop().time() - last < KEEPALIVE_S - 15:
+        return
+    try:
+        await client(base_url).head(base_url, timeout=WARM_TIMEOUT)
+    except Exception:
+        pass
 
 
 async def aclose_all() -> None:
