@@ -75,10 +75,10 @@ if [ -z "$REGISTRY" ]; then
   exit 2
 fi
 
-# Fedora's session bus can route the registry service through systemd, which
-# is unavailable inside dbus-run-session. Start the accessibility bus and
-# registry directly, then give GTK the address of that private bus.
-"$LAUNCHER" --launch-immediately --a11y=1 >"$SCRATCH/atspi.log" 2>&1 &
+# The session bus on Fedora and Arch can route registry activation through
+# systemd, which is unavailable inside dbus-run-session. Start the accessibility
+# bus and registry directly, then give GTK the address of that private bus.
+"$LAUNCHER" --launch-immediately >"$SCRATCH/atspi.log" 2>&1 &
 PIDS+=($!)
 AT_SPI_BUS_ADDRESS=""
 for _ in $(seq 100); do
@@ -95,9 +95,34 @@ fi
 export AT_SPI_BUS_ADDRESS
 AT_SPI_BUS_ADDRESS="$AT_SPI_BUS_ADDRESS" "$REGISTRY" --dbus-name org.a11y.atspi.Registry \
   >"$SCRATCH/atspi-registry.log" 2>&1 &
-PIDS+=($!)
+registry_pid=$!
+PIDS+=("$registry_pid")
+
+# A bus address does not mean the registry is ready. Probe the private bus
+# daemon directly so the check cannot trigger registry service activation.
+registry_ready=false
+deadline=$((SECONDS + 5))
+while (( SECONDS < deadline )); do
+  if ! kill -0 "$registry_pid" 2>/dev/null; then
+    echo "at-spi registry exited before becoming ready" >&2
+    cat "$SCRATCH/atspi-registry.log" >&2
+    exit 1
+  fi
+  if dbus-send --bus="$AT_SPI_BUS_ADDRESS" --print-reply --reply-timeout=200 \
+    --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+    org.freedesktop.DBus.NameHasOwner string:org.a11y.atspi.Registry 2>/dev/null \
+    | grep -q '^[[:space:]]*boolean true$'; then
+    registry_ready=true
+    break
+  fi
+  sleep 0.05
+done
+if [ "$registry_ready" != true ]; then
+  echo "at-spi registry did not acquire org.a11y.atspi.Registry before timeout" >&2
+  cat "$SCRATCH/atspi-registry.log" >&2
+  exit 1
+fi
 export NO_AT_BRIDGE=0 GTK_A11Y=atspi
-sleep 0.5
 
 start_fixture() { # status name color x y
   rm -f "$1"
