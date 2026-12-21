@@ -248,6 +248,35 @@ class AdapterTests(IsolatedAsyncioTestCase):
             ["input_audio_buffer.append"] * 2 + ["input_audio_buffer.commit", "response.create"],
         )
 
+    async def test_realtime_missing_key_is_a_provider_error_before_connection(self):
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("freefall.providers.openai_realtime.connect") as connect,
+        ):
+            stream = OpenAIRealtime().stream([])
+            with self.assertRaisesRegex(ProviderError, "OPENAI_API_KEY"):
+                await anext(stream)
+            connect.assert_not_called()
+
+    async def test_realtime_malformed_events_are_provider_errors(self):
+        cases = [
+            ("not json at all", "not JSON"),
+            ('["an", "array"]', "without a type"),
+            ('{"delta":"no type"}', "without a type"),
+            ('{"type":"error","error":"bad key"}', "Realtime error: bad key"),
+            ('{"type":"error","error":{"code":"invalid_request"}}', "Realtime error: invalid_request"),
+            ('{"type":"error"}', "Realtime error: None"),
+        ]
+        for raw, message in cases:
+            with self.subTest(raw=raw):
+                ws = AsyncMock()
+                ws.recv.side_effect = [raw]
+                with patch("freefall.providers.openai_realtime.connect") as connect:
+                    connect.return_value.__aenter__.return_value = ws
+                    stream = OpenAIRealtime(api_key="test").stream([])
+                    with self.assertRaisesRegex(ProviderError, message):
+                        await anext(stream)
+
     async def test_responses_missing_key_is_a_provider_error_before_connection(self):
         with patch.dict("os.environ", {}, clear=True), patch("httpx.AsyncClient") as client:
             stream = OpenAIResponses().stream([Message("user", "Hello")])

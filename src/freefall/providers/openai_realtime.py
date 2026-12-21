@@ -35,7 +35,9 @@ class OpenAIRealtime:
     async def stream(self, messages, *, images=(), tools=(), max_tokens=800, audio=None):
         """Supply a finite async iterable of PCM chunks via audio to stream an utterance."""
         self.timing = StreamTiming()
-        key = self.api_key or os.environ["OPENAI_API_KEY"]
+        key = self.api_key or os.environ.get("OPENAI_API_KEY")
+        if not key:
+            raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
         url = self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
         async with connect(
             url,
@@ -104,12 +106,21 @@ class OpenAIRealtime:
                 # as a message arrives.
                 async with asyncio.timeout(60):
                     raw = await ws.recv()
-                event = json.loads(raw)
+                try:
+                    event = json.loads(raw)
+                except ValueError:
+                    raise ProviderError("Realtime sent a message that is not JSON") from None
+                if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                    raise ProviderError("Realtime sent an event without a type")
                 if event["type"] == "response.output_text.delta":
                     self.timing.mark_token()
                     yield event["delta"]
                 elif event["type"] == "error":
-                    raise ProviderError(f"Realtime error: {event['error'].get('code')}")
+                    # The error field is an object in the documented events, but
+                    # a string has been seen from the API; name whichever came.
+                    err = event.get("error")
+                    detail = err.get("code") if isinstance(err, dict) else str(err)
+                    raise ProviderError(f"Realtime error: {detail}")
                 elif event["type"] == "response.done":
                     self.timing.mark_done()
                     status = event["response"]["status"]
