@@ -1487,7 +1487,9 @@ def search_or_address_field(el: dict) -> bool:
     ident = el.get("id")
     if isinstance(ident, str) and ident.strip().lower() in ADDRESS_BAR_IDS:
         return True
-    return any(n.lower().replace("\u2019", "'") in ADDRESS_BAR_NAMES for n in element_names(el))
+    return any(
+        n.lower().replace("\u2019", "'") in ADDRESS_BAR_NAMES for n in element_names(el)
+    )
 
 
 # Document and editor apps (macOS bundle ids, lowercase), where Return in a
