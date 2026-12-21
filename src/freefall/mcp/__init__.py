@@ -176,6 +176,33 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         return await bridge.call("act", lines=lines)
 
     @m.tool()
+    async def freefall_check_lines(lines: list[str], width: int, height: int) -> dict:
+        """Check command syntax against supplied JPEG dimensions, without capture or input.
+        Return one-based invalid line numbers and parsed verbs only. No element table is
+        available. Parsing never grants approval or predicts the runtime safety decision."""
+        from ..commands import Command, parse_line
+
+        if not (1 <= width <= 65536 and 1 <= height <= 65536):
+            raise ValueError("width and height must be between 1 and 65536")
+        if not 1 <= len(lines) <= 100 or any(len(line) > 4096 for line in lines):
+            raise ValueError("supply 1 to 100 lines of at most 4096 characters each")
+        verbs: list[str | None] = []
+        invalid = []
+        for number, line in enumerate(lines, 1):
+            command = None
+            if "\n" not in line and "\r" not in line:
+                try:
+                    command = parse_line(line, width=width, height=height)
+                except (ValueError, OverflowError):
+                    pass
+            if isinstance(command, Command):
+                verbs.append(command.verb)
+            else:
+                verbs.append(None)
+                invalid.append(number)
+        return {"verbs": verbs, "invalid_lines": invalid}
+
+    @m.tool()
     async def freefall_point(instruction: str) -> list[str]:
         """Hand one short mouse step, e.g. 'Click the "Apply" button', to the pointer lane (Dexter).
         Its clicks, moves and scrolls run through safety in the current mode. Needs FREEFALL_POINTER
