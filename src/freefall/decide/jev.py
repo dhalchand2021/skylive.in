@@ -42,7 +42,7 @@ def systemone_answers(questions, reply, backend, start):
         if row.get("type") == "noul":
             if "noul" not in row:
                 raise ValueError("Missing noul in decision answer")
-            row = {"type": "predicate", "probability": row["noul"]}
+            row = {**row, "type": "predicate", "probability": row["noul"]}
         rows.append(dict(row, name=name))
     return answers(questions, rows, backend, start)
 
