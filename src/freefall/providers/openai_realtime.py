@@ -113,8 +113,11 @@ class OpenAIRealtime:
                 if not isinstance(event, dict) or not isinstance(event.get("type"), str):
                     raise ProviderError("Realtime sent an event without a type")
                 if event["type"] == "response.output_text.delta":
+                    delta = event.get("delta")
+                    if not isinstance(delta, str):
+                        raise ProviderError("Realtime sent a text delta without text")
                     self.timing.mark_token()
-                    yield event["delta"]
+                    yield delta
                 elif event["type"] == "error":
                     # The error field is an object in the documented events, but
                     # a string has been seen from the API; name whichever came.
@@ -122,8 +125,11 @@ class OpenAIRealtime:
                     detail = err.get("code") if isinstance(err, dict) else str(err)
                     raise ProviderError(f"Realtime error: {detail}")
                 elif event["type"] == "response.done":
+                    response = event.get("response")
+                    if not isinstance(response, dict) or not isinstance(response.get("status"), str):
+                        raise ProviderError("Realtime sent a done event without a status")
                     self.timing.mark_done()
-                    status = event["response"]["status"]
+                    status = response["status"]
                     if status != "completed":
                         raise ProviderError(f"Realtime response: {status}")
                     return

@@ -266,6 +266,12 @@ class AdapterTests(IsolatedAsyncioTestCase):
             ('{"type":"error","error":"bad key"}', "Realtime error: bad key"),
             ('{"type":"error","error":{"code":"invalid_request"}}', "Realtime error: invalid_request"),
             ('{"type":"error"}', "Realtime error: None"),
+            ('{"type":"response.output_text.delta"}', "text delta without text"),
+            ('{"type":"response.output_text.delta","delta":5}', "text delta without text"),
+            ('{"type":"response.done"}', "done event without a status"),
+            ('{"type":"response.done","response":{}}', "done event without a status"),
+            ('{"type":"response.done","response":"completed"}', "done event without a status"),
+            ('{"type":"response.done","response":{"status":5}}', "done event without a status"),
         ]
         for raw, message in cases:
             with self.subTest(raw=raw):
