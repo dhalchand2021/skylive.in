@@ -132,6 +132,21 @@ def describe(c: dict) -> str:
     return f"{c.get('role', '')} '{name}'".strip()
 
 
+def placed(c: dict) -> bool:
+    """Whether `Resolver._found` can turn this row into a point.
+
+    `_found` reads `c["x"]`, `c["y"]`, `c["w"]` and `c["h"]` with no default
+    and does arithmetic on all four, so every one has to be there and be a
+    real number. A bool is an int in Python and is not a coordinate. A zero
+    or negative size is a row that is not on screen.
+    """
+    for k in ("x", "y", "w", "h"):
+        v = c.get(k)
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            return False
+    return c["w"] > 0 and c["h"] > 0
+
+
 def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
     cw = set(words(candidate_text(c)))
     if not target_words:
@@ -148,13 +163,10 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
         s *= 0.8
     elif role not in INTERACTIVE:
         s *= 0.6
-    # A row _found cannot place is no use, however well its text matches:
-    # it reads c["x"], c["y"], c["w"] and c["h"] with no default. The choice
-    # tier already drops these rows (`c.get("w", 0) > 0`); scoring them as a
-    # positive size here let a geometry-less duplicate beat the laid-out copy.
-    if any(not isinstance(c.get(k), (int, float)) or isinstance(c.get(k), bool) for k in ("x", "y", "w", "h")):
-        s = 0.0
-    elif c["w"] <= 0 or c["h"] <= 0:
+    # A row that cannot be placed is no use, however well its text matches.
+    # Scoring one as though it had a positive size let a geometry-less
+    # duplicate beat the laid-out copy.
+    if not placed(c):
         s = 0.0
     return min(s, 1.0)
 
@@ -295,7 +307,11 @@ class Resolver:
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
         from ..decide.base import Question
 
-        usable = [c for c in cands if c.get("w", 0) > 0 and c.get("h", 0) > 0][: self.max_choices]
+        # The same rule as the scorer: this tier returns its answer through
+        # `_found` too, and a row the question offers can be the one chosen.
+        # Checking the size alone let a row with a width and a height but no
+        # x or y be offered, picked, and then raise KeyError out of `find`.
+        usable = [c for c in cands if placed(c)][: self.max_choices]
         if not usable:
             return None
         # Reading order, numbered, so "second" and "below X" are answerable.
