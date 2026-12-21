@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
+from freefall.brain.loop import Brain
 from freefall.config import Config
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
@@ -150,6 +151,28 @@ def test_changed_label_hands_only_the_remaining_work_to_normal_planning(tmp_path
             assert "actions already completed" not in client.session.telemetry.path.read_text()
 
     asyncio.run(run())
+
+
+def test_a_typed_routine_handed_to_the_planner_is_still_typed(tmp_path, monkeypatch):
+    typed = []
+    run_brain = Brain.run
+
+    async def record(self, task):
+        typed.append(self.typed_task)
+        return await run_brain(self, task)
+
+    monkeypatch.setattr(Brain, "run", record)
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            planner = FakeProvider(script=['press #5\ndone "found"\n'])
+            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+            await client.register()
+            client.after = lambda app: app.frame(dict(BUTTON, n=5, title="Find"))
+            assert (await client.ask())["state"] == "done"
+
+    asyncio.run(run())
+    assert typed == [True]
 
 
 def send_plan():

@@ -646,10 +646,15 @@ def test_session_create_rejects_malformed_displays(display):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(("spoken", "typed"), [(False, True), (True, False)])
-def test_the_text_box_marks_its_task_typed_and_speech_does_not(spoken, typed, monkeypatch):
+@pytest.mark.parametrize(
+    ("source", "typed"),
+    [({}, True), ({"spoken": True}, False), ({"replay": True}, False)],
+    ids=["text box", "speech", "history replay"],
+)
+def test_only_the_text_box_marks_its_task_typed(source, typed, monkeypatch):
     # Grounding cuts off long typed tasks only (#1953): the brain must know
-    # whether the app's text came from the text box or from push to talk.
+    # whether the app's text came from the text box. A History replay may
+    # repeat a spoken title, so it is not marked typed.
     made = []
     original = Session.brain
 
@@ -662,7 +667,7 @@ def test_the_text_box_marks_its_task_typed_and_speech_does_not(spoken, typed, mo
 
     async def run():
         async with client() as (ws, s):
-            await send(ws, "input.text.append", text="open this", spoken=spoken)
+            await send(ws, "input.text.append", text="open this", **source)
             async with asyncio.timeout(3):
                 while s.job is None:
                     await asyncio.sleep(0.01)

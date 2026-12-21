@@ -474,7 +474,8 @@ class Brain:
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         # True when the task text was typed (CLI --text, the app's text box),
-        # not spoken: a long typed task is not grounded to the pointer.
+        # not spoken or replayed from History (a replayed title may have been
+        # spoken): a long typed task is not grounded to the pointer.
         self.typed_task = False
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).

@@ -381,6 +381,7 @@ class Session:
         # here; it reaches only the planner prompt.
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
+        self.typed_tasks = set()  # task ids whose text came from the text box (grounding)
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
@@ -811,7 +812,8 @@ class Session:
                     self.request_pointer = _point(d.get("pointer"))
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
-                    await self.start(d["text"], user=not replay, typed=True)
+                    # It may also have been spoken, so it is not marked typed.
+                    await self.start(d["text"], user=not replay, typed=not replay)
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -1097,7 +1099,8 @@ class Session:
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not.
-        typed=True: the text came from the text box, not speech (grounding)."""
+        typed=True: the text came from the text box, not speech or a History
+        replay, whose title may have been spoken (grounding)."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -1134,12 +1137,15 @@ class Session:
         except Exception:
             self.mode = previous
             raise
-        b.typed_task = typed
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
             self.user_tasks.add(t.id)
+        if typed:
+            self.typed_tasks.add(t.id)
+        # From the task, not the argument: a re-activated typed task is still typed.
+        b.typed_task = t.id in self.typed_tasks
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
@@ -1244,6 +1250,7 @@ class Session:
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
                             b = self.planning = self.brain(planning=True)
+                            b.typed_task = t.id in self.typed_tasks
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)
