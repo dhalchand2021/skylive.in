@@ -455,6 +455,12 @@ impl App {
         let level_ref = self.mic_level_bits.clone();
         let pref = self.settings.microphone.as_deref().unwrap_or("");
         let barge_cb = self.make_barge_in_callback();
+        self.mic_listen_gen = self.mic_listen_gen.wrapping_add(1).max(1);
+        let listen_gen = self.mic_listen_gen;
+        self.mic_auto_stop_gen.store(0, Ordering::Release);
+        let auto_stop_gen = self.mic_auto_stop_gen.clone();
+        let hwnd = self.popover.0 as isize;
+        let mut vad = (!hold_key).then(crate::ui::aec::ClickToTalkVad::new);
         match MicCapture::start_with_aec(
             pref,
             self.settings.echo_cancel,
@@ -462,7 +468,17 @@ impl App {
             Some(barge_cb),
             Box::new(move |pcm, lv| {
                 level_ref.store(lv.to_bits(), Ordering::Relaxed);
+                let should_stop = vad
+                    .as_mut()
+                    .is_some_and(|v| v.feed_pcm16(&pcm, audio::SAMPLE_RATE) != crate::ui::aec::VadDecision::Continue);
                 let _ = tx.send(WorkerCmd::AudioChunk(pcm));
+                if should_stop {
+                    auto_stop_gen.store(listen_gen, Ordering::Release);
+                    // SAFETY: wakes UI thread on our own window to end click-to-talk cleanly.
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+                    }
+                }
             }),
         ) {
             Ok(cap) => {
@@ -486,6 +502,7 @@ impl App {
             return;
         }
         self.talk_held = false;
+        self.mic_auto_stop_gen.store(0, Ordering::Release);
         self.model.listening = false;
         self.model.mic_level = 0.0;
         self.mic_level_bits.store(0, Ordering::Relaxed);
@@ -567,11 +584,24 @@ impl App {
         self.relayout();
     }
 
+    pub(super) fn check_mic_auto_stop(&mut self) {
+        if self.mic_listen_gen != 0
+            && self.mic_auto_stop_gen.load(Ordering::Acquire) == self.mic_listen_gen
+            && self.model.listening
+            && !self.talk_held
+            && !self.model.live
+        {
+            self.mic_auto_stop_gen.store(0, Ordering::Release);
+            self.stop_listening();
+        }
+    }
+
     pub(super) fn tick_voice(&mut self) {
         if self.barge_in_flag.swap(false, Ordering::AcqRel) {
             self.stop_speech();
             self.voice_player.flush();
         }
+        self.check_mic_auto_stop();
         let bits = self.mic_level_bits.load(Ordering::Relaxed);
         self.model.mic_level = f32::from_bits(bits);
         if self.mic_test.is_recording()

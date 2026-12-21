@@ -284,6 +284,158 @@ impl AecFilter {
     }
 }
 
+/// Decision returned by [`ClickToTalkVad::feed_pcm16`] after each microphone chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VadDecision {
+    /// Keep recording.
+    Continue,
+    /// Speech was heard and followed by sustained silence: end the utterance now.
+    EndOfSpeech,
+    /// No speech was detected for the entire initial listening window.
+    NoSpeechTimeout,
+}
+
+/// Adaptive endpoint detector for click-to-talk (toggle Mic button) recordings.
+///
+/// Hold-to-talk shortcuts stop on key release; clicking the Mic button previously
+/// recorded indefinitely until clicked a second time. This state machine calibrates
+/// to the room noise floor, ignores initial button-click transients, waits for
+/// sustained voice onset, and automatically ends the utterance once the speaker
+/// has been quiet for [`Self::SILENCE_HANGOVER_MS`].
+pub struct ClickToTalkVad {
+    noise_dbfs: f32,
+    elapsed_ms: u64,
+    speech_ms: u64,
+    silence_ms: u64,
+    heard_speech: bool,
+    finished: bool,
+}
+
+impl Default for ClickToTalkVad {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClickToTalkVad {
+    /// Ignore the first 160 ms after clicking the Mic icon so mouse-up transients
+    /// never arm speech onset while the noise floor calibrates.
+    pub const ARM_SETTLE_MS: u64 = 160;
+    /// Cumulative voice duration required before silence can auto-end the utterance.
+    pub const MIN_SPEECH_MS: u64 = 160;
+    /// Continuous quiet time after speech before ending the utterance.
+    pub const SILENCE_HANGOVER_MS: u64 = 1_100;
+    /// Stop automatically if the user clicked Mic and never spoke.
+    pub const NO_SPEECH_TIMEOUT_MS: u64 = 10_000;
+    /// Absolute voice onset floor (dBFS) and margin above adaptive room noise.
+    const VOICE_MIN_DBFS: f32 = -44.0;
+    const VOICE_MARGIN_DB: f32 = 10.0;
+    /// Hysteresis ceiling (dBFS) for quiet frames after voice onset.
+    const QUIET_MIN_DBFS: f32 = -47.0;
+    const QUIET_MARGIN_DB: f32 = 6.0;
+
+    pub fn new() -> Self {
+        Self {
+            noise_dbfs: -58.0,
+            elapsed_ms: 0,
+            speech_ms: 0,
+            silence_ms: 0,
+            heard_speech: false,
+            finished: false,
+        }
+    }
+
+    /// Feed one mono 16-bit LE PCM chunk at `sample_rate` Hz.
+    pub fn feed_pcm16(&mut self, pcm16: &[u8], sample_rate: u32) -> VadDecision {
+        if self.finished || sample_rate == 0 {
+            return VadDecision::Continue;
+        }
+        let samples = pcm16.len() / 2;
+        if samples == 0 {
+            return VadDecision::Continue;
+        }
+        let chunk_ms = ((samples as u64).saturating_mul(1_000) / u64::from(sample_rate)).max(1);
+        let db = pcm16_rms_dbfs(&pcm16[..samples * 2]);
+        let first_chunk = self.elapsed_ms == 0;
+        self.elapsed_ms = self.elapsed_ms.saturating_add(chunk_ms);
+
+        // During the initial settle window (right after clicking the Mic icon), take
+        // the minimum ambient level so steady fan noise calibrates the floor while
+        // a single mouse-click transient on chunk 1 does not raise it.
+        if self.elapsed_ms <= Self::ARM_SETTLE_MS {
+            let clamped = db.clamp(-72.0, -30.0);
+            self.noise_dbfs = if first_chunk {
+                clamped
+            } else {
+                self.noise_dbfs.min(clamped)
+            };
+            return VadDecision::Continue;
+        }
+
+        let voice_thresh = Self::VOICE_MIN_DBFS.max(self.noise_dbfs + Self::VOICE_MARGIN_DB);
+        let quiet_thresh = Self::QUIET_MIN_DBFS.max(self.noise_dbfs + Self::QUIET_MARGIN_DB);
+        let is_voice = db > voice_thresh;
+        let is_quiet = db <= quiet_thresh;
+
+        // Track room noise on quiet frames, and before speech onset on moderate ambient noise.
+        if is_quiet || (!self.heard_speech && !is_voice) {
+            let clamped = db.clamp(-72.0, -30.0);
+            self.noise_dbfs = (0.92 * self.noise_dbfs + 0.08 * clamped).clamp(-72.0, -30.0);
+        }
+
+        if is_voice {
+            self.speech_ms = self.speech_ms.saturating_add(chunk_ms);
+            self.silence_ms = 0;
+            if self.speech_ms >= Self::MIN_SPEECH_MS {
+                self.heard_speech = true;
+            }
+            return VadDecision::Continue;
+        }
+
+        if !self.heard_speech {
+            // Transient click/bump shorter than MIN_SPEECH_MS resets on quiet so
+            // scattered noise bursts cannot accumulate into a false onset.
+            if is_quiet {
+                self.speech_ms = 0;
+            }
+            if self.elapsed_ms >= Self::NO_SPEECH_TIMEOUT_MS {
+                self.finished = true;
+                return VadDecision::NoSpeechTimeout;
+            }
+            return VadDecision::Continue;
+        }
+
+        if is_quiet {
+            self.silence_ms = self.silence_ms.saturating_add(chunk_ms);
+            if self.silence_ms >= Self::SILENCE_HANGOVER_MS {
+                self.finished = true;
+                return VadDecision::EndOfSpeech;
+            }
+        } else {
+            // Soft trailing syllable between quiet and full voice keeps the utterance open.
+            self.silence_ms = 0;
+        }
+        VadDecision::Continue
+    }
+}
+
+fn pcm16_rms_dbfs(pcm16: &[u8]) -> f32 {
+    let samples = pcm16.len() / 2;
+    if samples == 0 {
+        return -96.0;
+    }
+    let mut sum_sq = 0.0f64;
+    for pair in pcm16.chunks_exact(2) {
+        let s = f64::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0;
+        sum_sq += s * s;
+    }
+    let rms = (sum_sq / samples as f64).sqrt();
+    if rms <= 1e-6 {
+        return -96.0;
+    }
+    (20.0 * rms.log10()) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,5 +586,99 @@ mod tests {
         }
         // Fires on chunks 1 and 3 (every BARGE_IN_CHUNKS=2 chunks), not on consecutive chunks 1,2,3.
         assert_eq!(triggers, vec![false, true, false, true]);
+    }
+
+    fn tone_chunk_pcm16(amp: f32, ms: u32) -> Vec<u8> {
+        let n = (SAMPLE_RATE as usize * ms as usize) / 1_000;
+        let samples: Vec<f32> = (0..n).map(|i| (i as f32 * 0.14).sin() * amp).collect();
+        f32_to_pcm16(&samples)
+    }
+
+    #[test]
+    fn click_to_talk_vad_stops_after_speech_and_silence_hangover() {
+        let mut vad = ClickToTalkVad::new();
+        let quiet = tone_chunk_pcm16(0.0005, 40);
+        let speech = tone_chunk_pcm16(0.18, 40);
+
+        // Initial settle + mouse click impulse must NOT trigger speech onset.
+        assert_eq!(vad.feed_pcm16(&speech, SAMPLE_RATE), VadDecision::Continue);
+        for _ in 0..4 {
+            assert_eq!(vad.feed_pcm16(&quiet, SAMPLE_RATE), VadDecision::Continue);
+        }
+
+        // Real speech (400 ms), short mid-sentence breath pause (480 ms), then more speech (240 ms).
+        for _ in 0..10 {
+            assert_eq!(vad.feed_pcm16(&speech, SAMPLE_RATE), VadDecision::Continue);
+        }
+        for _ in 0..12 {
+            assert_eq!(vad.feed_pcm16(&quiet, SAMPLE_RATE), VadDecision::Continue);
+        }
+        for _ in 0..6 {
+            assert_eq!(vad.feed_pcm16(&speech, SAMPLE_RATE), VadDecision::Continue);
+        }
+
+        // Trailing silence reaches SILENCE_HANGOVER_MS (~1100 ms = 28 chunks of 40 ms).
+        let mut ended_at = None;
+        for idx in 1..=35 {
+            if vad.feed_pcm16(&quiet, SAMPLE_RATE) == VadDecision::EndOfSpeech {
+                ended_at = Some(idx * 40);
+                break;
+            }
+        }
+        assert_eq!(ended_at, Some(1_120));
+        // Latches finished so duplicate stop signals are never emitted.
+        assert_eq!(vad.feed_pcm16(&quiet, SAMPLE_RATE), VadDecision::Continue);
+    }
+
+    #[test]
+    fn click_to_talk_vad_ignores_brief_clicks_and_times_out_on_silence() {
+        let mut vad = ClickToTalkVad::new();
+        let quiet = tone_chunk_pcm16(0.0005, 40);
+        let click = tone_chunk_pcm16(0.25, 40);
+
+        // Settle period.
+        for _ in 0..5 {
+            assert_eq!(vad.feed_pcm16(&quiet, SAMPLE_RATE), VadDecision::Continue);
+        }
+        // One isolated 40 ms click (< MIN_SPEECH_MS) followed by quiet must NOT count as speech.
+        assert_eq!(vad.feed_pcm16(&click, SAMPLE_RATE), VadDecision::Continue);
+        for _ in 0..40 {
+            assert_eq!(vad.feed_pcm16(&quiet, SAMPLE_RATE), VadDecision::Continue);
+        }
+
+        // Prolonged silence eventually hits NO_SPEECH_TIMEOUT_MS.
+        let mut timed_out = false;
+        for _ in 0..240 {
+            if vad.feed_pcm16(&quiet, SAMPLE_RATE) == VadDecision::NoSpeechTimeout {
+                timed_out = true;
+                break;
+            }
+        }
+        assert!(timed_out, "expected no-speech timeout on prolonged silence");
+    }
+
+    #[test]
+    fn click_to_talk_vad_adapts_to_steady_fan_noise() {
+        let mut vad = ClickToTalkVad::new();
+        // Steady laptop fan hum (~ -36 dBFS, amp ~ 0.022).
+        let fan = tone_chunk_pcm16(0.022, 40);
+        let voice = tone_chunk_pcm16(0.25, 40);
+
+        // 2 seconds of pure fan noise must NOT falsely trigger speech onset.
+        for _ in 0..50 {
+            assert_eq!(vad.feed_pcm16(&fan, SAMPLE_RATE), VadDecision::Continue);
+        }
+        // Clear speech over fan noise followed by return to fan noise triggers EndOfSpeech.
+        for _ in 0..8 {
+            assert_eq!(vad.feed_pcm16(&voice, SAMPLE_RATE), VadDecision::Continue);
+        }
+        let mut ended = false;
+        for _ in 0..35 {
+            if vad.feed_pcm16(&fan, SAMPLE_RATE) == VadDecision::EndOfSpeech {
+                ended = true;
+                break;
+            }
+        }
+        assert!(ended, "expected EndOfSpeech when returning to steady fan noise");
     }
 }

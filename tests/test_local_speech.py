@@ -1280,3 +1280,160 @@ def test_resume_round1_to_round3_audit_fixes(files, monkeypatch):
 
     local_speech.install(SPEC, http=httpx.Client(transport=httpx.MockTransport(handler_promote_200)))
     assert local_speech.installed(SPEC) and promoted_ranges[0] == "bytes=3200-"
+
+
+def test_qwen_asr_worker_gpu_selection_kwarg_fallback_and_runtime_logging(monkeypatch, tmp_path, capsys):
+    import sys
+    from types import SimpleNamespace
+
+    from freefall.audio import early, qwen_asr_worker
+
+    # 1. Multi-GPU selection prefers discrete NVIDIA GPU with largest free VRAM and supports env overrides.
+    class FakeCuda:
+        def __init__(self, avail=True):
+            self._avail = avail
+
+        def is_available(self):
+            return self._avail
+
+        def device_count(self):
+            return 2
+
+        def get_device_name(self, idx):
+            return ["Integrated Graphics", "NVIDIA GeForce RTX 5060 Laptop GPU"][idx]
+
+        def get_device_capability(self, idx):
+            return [(8, 0), (12, 0)][idx]
+
+        def mem_get_info(self, idx):
+            mb = 1024 * 1024
+            return [(512 * mb, 1024 * mb), (7800 * mb, 8151 * mb)][idx]
+
+        def memory_allocated(self, idx):
+            return 4500 * 1024 * 1024
+
+        def memory_reserved(self, idx):
+            return 4800 * 1024 * 1024
+
+    fake_torch = SimpleNamespace(__version__="2.11.0+cu128", version=SimpleNamespace(cuda="12.8"), cuda=FakeCuda(True))
+    monkeypatch.delenv("FREEFALL_QWEN_ASR_DEVICE", raising=False)
+    idx, summaries, reason = qwen_asr_worker._select_cuda_device(fake_torch)
+    assert idx == 1 and reason == "" and len(summaries) == 2 and "RTX 5060" in summaries[1]
+
+    monkeypatch.setenv("FREEFALL_QWEN_ASR_DEVICE", "cuda:0")
+    idx_forced, _, _ = qwen_asr_worker._select_cuda_device(fake_torch)
+    assert idx_forced == 0
+
+    monkeypatch.setenv("FREEFALL_QWEN_ASR_DEVICE", "cpu")
+    idx_cpu, _, reason_cpu = qwen_asr_worker._select_cuda_device(fake_torch)
+    assert idx_cpu is None and "FREEFALL_QWEN_ASR_DEVICE=cpu" in reason_cpu
+
+    monkeypatch.delenv("FREEFALL_QWEN_ASR_DEVICE", raising=False)
+    fake_cpu_torch = SimpleNamespace(__version__="2.11.0+cpu", version=SimpleNamespace(cuda=None), cuda=FakeCuda(False))
+    idx_none, _, reason_none = qwen_asr_worker._select_cuda_device(fake_cpu_torch)
+    assert idx_none is None and "2.11.0+cpu" in reason_none
+
+    # 2. _from_pretrained_local strips unsupported attn_implementation / local_files_only and maps dtype -> torch_dtype.
+    calls: list[dict[str, object]] = []
+
+    class FakeModelCls:
+        @classmethod
+        def from_pretrained(cls, path, **kwargs):
+            calls.append(dict(kwargs))
+            if "attn_implementation" in kwargs:
+                raise ValueError("attn_implementation='sdpa' is not supported")
+            if "local_files_only" in kwargs:
+                raise TypeError("unexpected keyword argument 'local_files_only'")
+            if "dtype" in kwargs:
+                raise TypeError("unexpected keyword argument 'dtype'")
+            return SimpleNamespace(
+                model=SimpleNamespace(
+                    parameters=lambda: [SimpleNamespace(device="cuda:1", dtype="torch.bfloat16")],
+                    config=SimpleNamespace(_attn_implementation="sdpa"),
+                )
+            )
+
+    loaded = qwen_asr_worker._from_pretrained_local(
+        FakeModelCls,
+        tmp_path,
+        {"dtype": "bf16", "device_map": "cuda:1", "attn_implementation": "sdpa", "local_files_only": True},
+    )
+    assert len(calls) == 4 and calls[-1].get("torch_dtype") == "bf16" and calls[-1].get("device_map") == "cuda:1"
+    runtime = qwen_asr_worker._inspect_model_runtime(loaded, fake_torch, "cuda:1", "torch.bfloat16")
+    assert runtime["device"] == "cuda:1"
+    assert runtime["gpu_name"] == "NVIDIA GeForce RTX 5060 Laptop GPU"
+    assert runtime["dtype"] == "torch.bfloat16"
+    assert runtime["attn"] == "sdpa"
+    assert runtime["vram_allocated_mb"] == 4500.0
+
+    # 3. Qwen3ASRModelRunner logs GPU telemetry, keeps speech text out of stderr logs, and unlocks CUDA early_enabled.
+    cuda_worker = tmp_path / "cuda_worker.py"
+    cuda_worker.write_text(
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req['cmd'] == 'load':\n"
+        "        print(json.dumps({\n"
+        "            'ok': True, 'device': 'cuda:0', 'gpu_name': 'NVIDIA GeForce RTX 5060 Laptop GPU',\n"
+        "            'dtype': 'torch.bfloat16', 'attn': 'sdpa', 'torch_version': '2.11.0+cu128',\n"
+        "            'cuda_version': '12.8', 'cuda_available': True,\n"
+        "            'cuda_devices': ['cuda:0: NVIDIA GeForce RTX 5060 Laptop GPU (free=7800MiB/total=8151MiB, sm_120)'],\n"
+        "            'vram_allocated_mb': 4620.0, 'vram_reserved_mb': 4800.0,\n"
+        "            'load_ms': 2850.0, 'warmup_ms': 420.0, 'fallback_reason': ''\n"
+        "        }), flush=True)\n"
+        "    elif req['cmd'] == 'transcribe':\n"
+        "        print(json.dumps({'ok': True, 'text': '秘密口令测试', 'device': 'cuda:0', 'transcribe_ms': 190.0}), flush=True)\n"
+        "    elif req['cmd'] == 'quit':\n"
+        "        print(json.dumps({'ok': True}), flush=True)\n"
+        "        break\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(local_speech, "find_qwen_asr_python", lambda: sys.executable)
+    monkeypatch.setattr(local_speech.Qwen3ASRModelRunner, "_worker_script", lambda self: cuda_worker)
+    capsys.readouterr()
+    runner = local_speech.Qwen3ASRModelRunner("qwen3-asr:1.7b")
+    try:
+        assert runner.is_cuda is True
+        monkeypatch.setattr(local_speech, "_model", runner)
+        assert early.early_enabled(Config(stt="qwen3-asr:1.7b", stt_early="auto")) is True
+        assert runner.transcribe(b"\x01\x00" * 3200, 16000, "zh") == "秘密口令测试"
+    finally:
+        monkeypatch.setattr(local_speech, "_model", None)
+        runner.close()
+    err_cuda = capsys.readouterr().err
+    assert "ready on cuda:0" in err_cuda and "RTX 5060" in err_cuda and "warmup=420 ms" in err_cuda
+    assert "transcribed 0.20s audio in 190 ms" in err_cuda and "chars=6" in err_cuda
+    assert "秘密口令测试" not in err_cuda  # never leak user speech into brain.log
+
+    # 4. CPU fallback worker logs clear WARNING + fallback reason and keeps early_enabled False.
+    cpu_worker = tmp_path / "cpu_worker.py"
+    cpu_worker.write_text(
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req['cmd'] == 'load':\n"
+        "        sys.stderr.write('qwen_asr_worker: CUDA load on cuda:0 failed (OutOfMemoryError: OOM), falling back to CPU\\n')\n"
+        "        sys.stderr.flush()\n"
+        "        print(json.dumps({\n"
+        "            'ok': True, 'device': 'cpu', 'gpu_name': '', 'dtype': 'torch.float32',\n"
+        "            'attn': 'sdpa', 'torch_version': '2.11.0+cu128', 'cuda_version': '12.8',\n"
+        "            'cuda_available': True, 'cuda_devices': [], 'load_ms': 4100.0, 'warmup_ms': 0.0,\n"
+        "            'fallback_reason': 'OutOfMemoryError: OOM'\n"
+        "        }), flush=True)\n"
+        "    elif req['cmd'] == 'quit':\n"
+        "        print(json.dumps({'ok': True}), flush=True)\n"
+        "        break\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(local_speech.Qwen3ASRModelRunner, "_worker_script", lambda self: cpu_worker)
+    cpu_runner = local_speech.Qwen3ASRModelRunner("qwen3-asr:1.7b")
+    try:
+        assert cpu_runner.is_cuda is False
+        monkeypatch.setattr(local_speech, "_model", cpu_runner)
+        assert early.early_enabled(Config(stt="qwen3-asr:1.7b", stt_early="auto")) is False
+    finally:
+        monkeypatch.setattr(local_speech, "_model", None)
+        cpu_runner.close()
+    err_cpu = capsys.readouterr().err
+    assert "WARNING qwen3-asr:1.7b running on cpu" in err_cpu
+    assert "OutOfMemoryError: OOM" in err_cpu

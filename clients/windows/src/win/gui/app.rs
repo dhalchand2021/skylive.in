@@ -217,6 +217,8 @@ struct App {
     cursor_speed_bits: Arc<AtomicU64>,
     file_search_mode: Arc<AtomicU8>,
     barge_in_flag: Arc<AtomicBool>,
+    mic_auto_stop_gen: Arc<AtomicU64>,
+    mic_listen_gen: u64,
     draw_board: DrawBoard,
     draw_overlay: Option<DrawOverlay>,
     voice_player: VoicePlayer,
@@ -428,6 +430,7 @@ unsafe fn setup() -> Result<(), String> {
         let cursor_speed_bits = Arc::new(AtomicU64::new(settings.cursor_speed.factor().to_bits()));
         let file_search_mode = Arc::new(AtomicU8::new(settings.file_search.as_u8()));
         let barge_in_flag = Arc::new(AtomicBool::new(false));
+        let mic_auto_stop_gen = Arc::new(AtomicU64::new(0));
         let vocab_entries = vocab::load_entries(&vocab::brain_data_dir());
 
         let app = App {
@@ -491,6 +494,8 @@ unsafe fn setup() -> Result<(), String> {
             cursor_speed_bits,
             file_search_mode,
             barge_in_flag,
+            mic_auto_stop_gen,
+            mic_listen_gen: 0,
             draw_paused,
             draw_board,
             draw_overlay,
@@ -1162,6 +1167,7 @@ impl App {
                     self.worker_mode = None;
                     self.mic = None;
                     self.talk_held = false;
+                    self.mic_auto_stop_gen.store(0, Ordering::Release);
                     self.mic_level_bits.store(0, Ordering::Relaxed);
                     self.wants_live = false;
                     self.voice_player.flush();
@@ -1200,6 +1206,7 @@ impl App {
         if ended {
             self.store.save_history(&self.model.history);
         }
+        self.check_mic_auto_stop();
         self.relayout_pages();
         self.refresh_tray();
         self.relayout();
@@ -1957,6 +1964,7 @@ impl App {
         self.stop_speech();
         self.mic = None;
         self.talk_held = false;
+        self.mic_auto_stop_gen.store(0, Ordering::Release);
         self.model.listening = false;
         self.mic_level_bits.store(0, Ordering::Relaxed);
         self.model.confirm = None;

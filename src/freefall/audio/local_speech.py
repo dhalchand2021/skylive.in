@@ -1748,7 +1748,21 @@ class Qwen3ASRModelRunner:
         self._proc: subprocess.Popen[str] | None = None
         self._stdout_q: queue.Queue[str | None] = queue.Queue()
         self._stderr_tail: deque[str] = deque(maxlen=40)
+        self.device: str = "unknown"
+        self.gpu_name: str = ""
+        self.dtype: str = ""
+        self.attn: str = ""
+        self.load_ms: float = 0.0
+        self.warmup_ms: float = 0.0
+        self.vram_allocated_mb: float = 0.0
+        self.vram_reserved_mb: float = 0.0
+        self.fallback_reason: str = ""
+        self.cuda_devices: list[str] = []
         self._start_and_load()
+
+    @property
+    def is_cuda(self) -> bool:
+        return self.device.startswith("cuda")
 
     def _worker_script(self) -> Path:
         return Path(__file__).with_name("qwen_asr_worker.py")
@@ -1801,15 +1815,57 @@ class Qwen3ASRModelRunner:
                         text = line.strip()
                         if text:
                             err_tail.append(text)
+                            if text.startswith("qwen_asr_worker:"):
+                                print(f"local_speech: {text[:400]}", file=sys.stderr, flush=True)
             except OSError:
                 pass
 
         threading.Thread(target=_pump_stdout, name="qwen-asr-out", daemon=True).start()
         threading.Thread(target=_drain_stderr, name="qwen-asr-err", daemon=True).start()
+        t0 = time.perf_counter()
         resp = self._request({"cmd": "load", "model_dir": str(model_dir(self.spec))}, timeout_s=self.LOAD_TIMEOUT_S)
         if not resp.get("ok"):
             self.close()
             raise LocalSpeechError(f"Cannot load {self.spec}: {resp.get('error', 'unknown error')}")
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        self.device = str(resp.get("device") or "unknown")
+        self.gpu_name = str(resp.get("gpu_name") or "")
+        self.dtype = str(resp.get("dtype") or "")
+        self.attn = str(resp.get("attn") or "")
+        self.load_ms = float(resp.get("load_ms") or wall_ms)
+        self.warmup_ms = float(resp.get("warmup_ms") or 0.0)
+        self.vram_allocated_mb = float(resp.get("vram_allocated_mb") or 0.0)
+        self.vram_reserved_mb = float(resp.get("vram_reserved_mb") or 0.0)
+        self.fallback_reason = str(resp.get("fallback_reason") or "")
+        raw_devs = resp.get("cuda_devices")
+        self.cuda_devices = [str(d) for d in raw_devs] if isinstance(raw_devs, list) else []
+        torch_ver = str(resp.get("torch_version") or "")
+        cuda_ver = str(resp.get("cuda_version") or "")
+        cuda_avail = resp.get("cuda_available")
+        if self.cuda_devices:
+            print(
+                f"local_speech: detected CUDA GPU(s): {'; '.join(self.cuda_devices)}",
+                file=sys.stderr,
+                flush=True,
+            )
+        if self.is_cuda:
+            gpu_part = f"{self.gpu_name}, " if self.gpu_name else ""
+            print(
+                f"local_speech: {self.spec} ready on {self.device} ({gpu_part}dtype={self.dtype}, "
+                f"attn={self.attn}, vram={self.vram_allocated_mb:.0f}/{self.vram_reserved_mb:.0f} MiB, "
+                f"load={self.load_ms:.0f} ms, warmup={self.warmup_ms:.0f} ms, torch={torch_ver}, cuda={cuda_ver})",
+                file=sys.stderr,
+                flush=True,
+            )
+        else:
+            reason_part = f", reason={self.fallback_reason}" if self.fallback_reason else ""
+            print(
+                f"local_speech: WARNING {self.spec} running on {self.device} "
+                f"(dtype={self.dtype or 'unknown'}, load={self.load_ms:.0f} ms, "
+                f"cuda_available={cuda_avail}, torch={torch_ver}, cuda={cuda_ver}{reason_part})",
+                file=sys.stderr,
+                flush=True,
+            )
 
     def _stderr_summary(self) -> str:
         if not self._stderr_tail:
@@ -1850,9 +1906,11 @@ class Qwen3ASRModelRunner:
         if self._proc is None or self._proc.poll() is not None:
             self._start_and_load()
         lang_name = _QWEN_ASR_LANGUAGE.get(language_hint.strip().lower(), "")
+        audio_s = len(even) / (rate * 2)
         fd, temp_path = tempfile.mkstemp(prefix="freefall-qwen3-asr-", suffix=".wav")
         os.close(fd)
         wav_path = Path(temp_path)
+        t0 = time.perf_counter()
         try:
             _write_pcm_wav(wav_path, even, rate)
             resp = self._request(
@@ -1863,7 +1921,18 @@ class Qwen3ASRModelRunner:
             wav_path.unlink(missing_ok=True)
         if not resp.get("ok"):
             raise LocalSpeechError(f"Qwen3-ASR transcription failed: {resp.get('error', 'unknown error')}")
-        return str(resp.get("text") or "").strip()
+        text = str(resp.get("text") or "").strip()
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        worker_ms = float(resp.get("transcribe_ms") or wall_ms)
+        dev = str(resp.get("device") or self.device)
+        rtf = (worker_ms / 1000.0 / audio_s) if audio_s > 0 else 0.0
+        print(
+            f"local_speech: {self.spec} transcribed {audio_s:.2f}s audio in {worker_ms:.0f} ms "
+            f"(wall={wall_ms:.0f} ms, device={dev}, rtf={rtf:.2f}, chars={len(text)})",
+            file=sys.stderr,
+            flush=True,
+        )
+        return text
 
     def close(self) -> None:
         proc = self._proc
@@ -1917,6 +1986,7 @@ class Model:
         opts.log_severity_level = 3
         self.np, self.spec = np, key
         self.options = {"language": language(m.languages)} if m.languages else {}
+        t0 = time.perf_counter()
         try:
             self.asr = onnx_asr.load_model(
                 m.kind,
@@ -1932,6 +2002,12 @@ class Model:
             raise LocalSpeechError(
                 f"Could not load speech model {key}. Re-download or re-import it in Settings > Voice."
             ) from exc
+        load_ms = (time.perf_counter() - t0) * 1000.0
+        print(
+            f"local_speech: {key} ready on cpu (ONNX CPUExecutionProvider, threads={opts.intra_op_num_threads}, load={load_ms:.0f} ms)",
+            file=sys.stderr,
+            flush=True,
+        )
 
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
         np = self.np
@@ -1943,8 +2019,10 @@ class Model:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
         options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
+        audio_s = len(wave) / RATE
+        t0 = time.perf_counter()
         try:
-            return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
+            text = str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
         except LocalSpeechError:
             raise
         except Exception as exc:
@@ -1954,6 +2032,15 @@ class Model:
                 flush=True,
             )
             raise LocalSpeechError(f"On-device speech model {self.spec} failed. Try again or switch models.") from exc
+        ms = (time.perf_counter() - t0) * 1000.0
+        rtf = (ms / 1000.0 / audio_s) if audio_s > 0 else 0.0
+        print(
+            f"local_speech: {self.spec} transcribed {audio_s:.2f}s audio in {ms:.0f} ms "
+            f"(device=cpu, rtf={rtf:.2f}, chars={len(text)})",
+            file=sys.stderr,
+            flush=True,
+        )
+        return text
 
     def close(self) -> None:
         self.asr = None
@@ -1961,6 +2048,15 @@ class Model:
 
 _model: Model | Qwen3ASRModelRunner | None = None
 _lock = threading.Lock()  # one load, and one utterance at a time
+
+
+def qwen_asr_on_cuda(spec: str) -> bool:
+    """True when ``spec`` is currently loaded in a live Qwen3-ASR worker on CUDA."""
+    key = canonical_spec(spec)
+    if not is_qwen_asr(key):
+        return False
+    loaded = _model
+    return isinstance(loaded, Qwen3ASRModelRunner) and loaded.spec == key and loaded.is_cuda
 
 
 def unload() -> None:

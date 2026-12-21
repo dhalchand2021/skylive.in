@@ -36,7 +36,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from .local_speech import is_qwen_asr
+from .local_speech import is_qwen_asr, qwen_asr_on_cuda
 from .stt import STT, is_windows_speech, voice_stays_local
 from .utterance import SILENCE_DBFS
 from .vad import rms_dbfs
@@ -62,9 +62,13 @@ def early_enabled(config) -> bool:
         return True
     try:
         # Skip speculative early runs for cold-spawn Windows PowerShell speech
-        # and heavyweight local Qwen3-ASR unless explicitly opted in via "on".
+        # and CPU-bound Qwen3-ASR; unlock automatically once Qwen3-ASR is on CUDA GPU.
         spec = getattr(config, "stt", "")
-        return voice_stays_local(config) and not is_windows_speech(spec) and not is_qwen_asr(spec)
+        if is_windows_speech(spec):
+            return False
+        if is_qwen_asr(spec) and not qwen_asr_on_cuda(spec):
+            return False
+        return voice_stays_local(config)
     except Exception:
         return False
 
