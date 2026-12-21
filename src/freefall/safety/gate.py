@@ -302,10 +302,11 @@ WINDOWS_DENY_TEXT = re.compile(
     r"""
         @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;"']|$)
+          | cipher(?:\.exe)?\s++/w(?=[\s:;"']|$)
           | (?:invoke-expression|iex)\s*+\(
           | \[scriptblock\]::create\s*+\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
@@ -505,10 +506,11 @@ def windows_asks(text: str) -> bool:
 _WIN_COMMAND = r"""
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
+          | cipher(?:\.exe)?\s++/w(?=[\s:;&"']|$)
           | (?:invoke-expression|iex)\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
           | sc(?:\.exe)?\s+delete\b

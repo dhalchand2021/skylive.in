@@ -160,3 +160,48 @@ def test_prose_typed_in_pieces_stays_undecided_at_return():
         assert gate.rule_check(command) is None
         gate.track_line(command)
     assert gate.line_check(Command("press", {"keys": ["return"]}, raw="")) is None
+
+
+WINDOWS_DENIED = [
+    # cipher /w is the free-space wipe, and Windows takes the drive attached
+    # to the switch: cipher /w:C, with the colon, a double space, upper case,
+    # the .exe form and behind cmd /c all wipe C:'s free space.
+    "cipher /w:C",
+    "cipher /w:C:",
+    "CIPHER /W:C",
+    "cipher  /w:C",
+    "cipher.exe /w:C",
+    "cmd /c cipher /w:C",
+    "cipher /w:C:\\Windows",
+    # The separated form the rule already read.
+    "cipher /w C:",
+    "cipher /w",
+]
+
+WINDOWS_ALLOWED = [
+    # cipher without /w encrypts, decrypts or names a key; it wipes nothing.
+    "cipher /e C:",
+    "cipher /d C:",
+    "cipher",
+    "cipher /k",
+]
+
+
+@pytest.fixture()
+def win_gate(monkeypatch):
+    from brain_host import as_brain_host
+
+    as_brain_host(monkeypatch, "windows")
+    return SafetyGate(platform="windows")
+
+
+@pytest.mark.parametrize("text", WINDOWS_DENIED)
+def test_windows_denied(win_gate, text):
+    verdict = win_gate.text_rules(text)
+    assert verdict is not None and verdict.action == "deny", (text, verdict)
+
+
+@pytest.mark.parametrize("text", WINDOWS_ALLOWED)
+def test_windows_allowed(win_gate, text):
+    verdict = win_gate.text_rules(text)
+    assert verdict is None or verdict.action != "deny", (text, verdict)
