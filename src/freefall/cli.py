@@ -1299,6 +1299,15 @@ def cmd_replay(args) -> int:
             print(safe, file=file)
 
     path = Path(args.run)
+    if getattr(args, "compare", None) is not None:
+        from .replay_compare import compare
+
+        try:
+            emit(compare(Path(args.compare), path))
+        except ValueError as exc:
+            emit(f"cannot compare runs: {exc}", file=sys.stderr)
+            return 1
+        return 0
     if path.exists() and not path.is_dir() and not path.is_file():
         emit(f"cannot replay {path}: not a regular file", file=sys.stderr)
         return 1
@@ -1515,6 +1524,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
+    rp.add_argument(
+        "--compare", metavar="BASELINE", help="compare action latency against a previous log, without command text"
+    )
     rp.set_defaults(func=cmd_replay)
 
     b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
