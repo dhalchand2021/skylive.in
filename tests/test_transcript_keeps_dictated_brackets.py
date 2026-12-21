@@ -112,6 +112,16 @@ def test_an_annotation_beside_speech_leaves_the_speech():
     assert clean_transcript("(coughs) translate (hello)") == "translate (hello)"
 
 
+def test_a_two_word_group_that_names_a_sound_is_an_annotation():
+    """The two-word rule is what makes "(upbeat music)" an annotation, and it
+    cannot tell "upbeat" from "the": a dictated "(the music)" is dropped with it.
+    Written down here so the trade is a choice rather than a surprise; a group of
+    three words or more that mentions a sound keeps every word."""
+    assert clean_transcript("(the music)") == ""
+    assert clean_transcript("play (the music) now") == "play now"
+    assert clean_transcript("(the music theory)") == "(the music theory)"
+
+
 def test_an_annotation_is_not_a_stop_word():
     # "" is what a recording of nothing but noise becomes: no request, and no
     # stop either (the brain would pause the session for a cough).
