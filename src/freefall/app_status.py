@@ -70,10 +70,13 @@ def read_status(path: Path) -> dict | None:
         if key in data:
             data[key] = one_line(data[key])
     talk = data.get("talk_shortcut_problem")
-    if talk is not None and talk is not False:
+    if talk:
         # A problem that cannot be read is still a problem: saying "ok" here
         # would be the one wrong answer, since this row exists to tell the
-        # user the talk key does not work.
+        # user the talk key does not work. A falsy value is not a problem that
+        # cannot be read, it is the app saying there is none, and report()
+        # already words that row as ok, so null, False, 0 and "" keep the
+        # answer they have on main rather than gaining a problem.
         data["talk_shortcut_problem"] = one_line(talk) or "the app reported a problem it did not describe"
     if not data["microphone"]:
         return None
