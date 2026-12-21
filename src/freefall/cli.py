@@ -761,6 +761,12 @@ def _port_open(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+def cmd_planner_fit(args) -> int:
+    from .planner_fit import show
+
+    return show(args)
+
+
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
@@ -1503,6 +1509,13 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.set_defaults(func=cmd_doctor)
+
+    fit = sub.add_parser("planner-fit", help="filter packaged planner results by cost, latency and success")
+    fit.add_argument("--provider", required=True, help="one benchmark provider, e.g. openrouter")
+    fit.add_argument("--max-usd", required=True, type=float, help="maximum measured USD per task")
+    fit.add_argument("--max-ms", type=int, help="maximum median task time in milliseconds")
+    fit.add_argument("--min-success", type=int, default=0, help="minimum task success percentage")
+    fit.set_defaults(func=cmd_planner_fit)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
     m.add_argument("--config", help="TOML config path")
