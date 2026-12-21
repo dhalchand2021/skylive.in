@@ -1,7 +1,10 @@
 """Only simultaneous decisions for one frame share its JPEG encoding."""
 
 import asyncio
+import pickle
+from copy import copy, deepcopy
 from dataclasses import replace
+from weakref import ref
 
 import httpx
 import pytest
@@ -97,3 +100,23 @@ def test_new_frame_and_new_pixels_are_independent(monkeypatch, change):
         assert encoded == [b"fixture", current.jpeg]
 
     asyncio.run(run())
+
+
+class _SlottedDecisions(decisions.OpenAIDecisions):
+    __slots__ = ("label",)
+
+
+@pytest.mark.parametrize("factory", [decisions.OpenAIDecisions, _SlottedDecisions])
+def test_copies_keep_configuration_but_not_the_pending_image(factory):
+    decider = factory(base_url="https://fixture.invalid")
+    decider.label = "fixture"
+    idle = pickle.dumps(decider)
+    _, owner = decider._images([Frame(b"sample", 16, 16, 0)])
+    decider._pending = ref(owner)
+
+    assert pickle.dumps(decider) == idle
+    for other in (copy(decider), deepcopy(decider)):
+        assert other._pending is None
+        assert other.label == "fixture"
+        assert pickle.dumps(other) == idle
+    assert decider._pending() is owner

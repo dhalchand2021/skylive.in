@@ -36,6 +36,15 @@ class OpenAIDecisions:
         self.base_url = base_url.rstrip("/")
         self._pending: ReferenceType[_PendingImage] | None = None
 
+    def __getstate__(self):
+        # A copy must not inherit a request's weak reference. Slotted
+        # subclasses can have a second dictionary for their slot values.
+        def idle(fields):
+            return {**fields, "_pending": None} if fields and "_pending" in fields else fields
+
+        state = super().__getstate__()
+        return tuple(map(idle, state)) if isinstance(state, tuple) else idle(state)
+
     def _images(self, images):
         if not isinstance(images, (list, tuple)) or len(images) != 1:
             return [image_part(frame) for frame in images], None
