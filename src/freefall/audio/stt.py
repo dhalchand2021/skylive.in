@@ -8,7 +8,7 @@
   openai-compatible:<model> a local or self-hosted server; the key is optional
   deepseek:asr            DeepSeek /v1/tools/asr (one model, up to 120 s per request;
                           only when DeepSeek is the model, see cli.serve_notes)
-  mistral:<model>         Mistral Voxtral /v1/audio/transcriptions (e.g. voxtral-small-transcribe-3;
+  mistral:<model>         Mistral Voxtral /v1/audio/transcriptions (e.g. voxtral-small-transcribe-3-1;
                           picked by itself only when Mistral is the model, see cli.serve_notes)
   parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
                           a speech model on this computer, no key (audio/local_speech.py)
@@ -168,14 +168,14 @@ class OpenAITranscription:
 
 
 class MistralTranscription(OpenAITranscription):
-    """Voxtral Transcribe 3 takes 40+ languages, Polish among them. An older
+    """Voxtral Transcribe 3.1 takes 54 languages, Polish among them. An older
     Voxtral the user names (voxtral-mini-latest takes 13) answers HTTP 400
     for a language it lacks: after that refusal, speech goes to `LANGUAGES`,
     told the language. Transcribing through chat instead had voxtral-small
     answer short words: "Kalkulator" came back as "I cannot see or hear
     what you say", in Polish."""
 
-    LANGUAGES = "voxtral-small-transcribe-3"
+    LANGUAGES = "voxtral-small-transcribe-3-1"
 
     def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
         super().__init__(model, api_key, base_url, "mistral", language)

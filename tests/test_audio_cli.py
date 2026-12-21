@@ -361,15 +361,20 @@ def test_hosted_openai_stt_still_needs_a_key(monkeypatch):
 
 
 def test_mistral_stt_posts_to_voxtral(monkeypatch):
-    text, seen = _stt_capture(monkeypatch, "mistral:voxtral-small-transcribe-3", {"MISTRAL_API_KEY": "test-key"})
+    text, seen = _stt_capture(monkeypatch, "mistral:voxtral-small-transcribe-3-1", {"MISTRAL_API_KEY": "test-key"})
     assert text == "open notes"
     assert seen["url"] == "https://api.mistral.ai/v1/audio/transcriptions"
     assert seen["auth"] == "Bearer test-key"
 
 
-def _voxtral(monkeypatch, spec: str, refuse: str):
+# Mistral's answers, verbatim.
+NO_POLISH = {"detail": "Model 'voxtral-mini-transcribe-2602' does not support language 'pl', should be one of: ['en']"}
+NOT_AUDIO = {"object": "error", "message": "Audio input could not be decoded. ", "type": "invalid_request_file"}
+
+
+def _voxtral(monkeypatch, spec: str, refuse: str, answer: dict = NO_POLISH):
     """Transcribe twice with `language=pl`; the model named `refuse` answers
-    as Mistral does for a language it lacks. Returns texts, models asked, name."""
+    HTTP 400 with `answer`. Returns texts, models asked, name."""
     from unittest.mock import patch
 
     import httpx
@@ -383,13 +388,11 @@ def _voxtral(monkeypatch, spec: str, refuse: str):
     def handler(req: httpx.Request) -> httpx.Response:
         assert req.url.path == "/v1/audio/transcriptions"
         form = req.content.decode("latin-1")
-        model = next(m for m in ("voxtral-mini-latest", "voxtral-small-transcribe-3") if f"\r\n\r\n{m}\r\n" in form)
+        model = next(m for m in ("voxtral-mini-latest", "voxtral-small-transcribe-3-1") if f"\r\n\r\n{m}\r\n" in form)
         assert "\r\n\r\npl\r\n" in form  # the language goes with every request
         models.append(model)
         if model == refuse:
-            # Mistral's answer, verbatim
-            detail = "Model 'voxtral-mini-transcribe-2602' does not support language 'pl', should be one of: ['en']"
-            return httpx.Response(400, json={"detail": detail})
+            return httpx.Response(400, json=answer)
         return httpx.Response(200, json={"text": " Otwórz notatki. "})
 
     async def run():
@@ -409,22 +412,32 @@ def _voxtral(monkeypatch, spec: str, refuse: str):
 
 
 def test_mistral_stt_moves_to_voxtral_3_when_an_older_voxtral_refuses_the_language(monkeypatch):
-    """voxtral-mini-latest takes 13 languages; Voxtral Transcribe 3 takes
+    """voxtral-mini-latest takes 13 languages; Voxtral Transcribe 3.1 takes
     Polish. Chat, the old way round, answered short words instead."""
     texts, models, name = _voxtral(monkeypatch, "mistral:voxtral-mini-latest", refuse="voxtral-mini-latest")
     assert texts == ["Otwórz notatki.", "Otwórz notatki."]
     # refused once, then straight to Voxtral 3
-    assert models == ["voxtral-mini-latest", "voxtral-small-transcribe-3", "voxtral-small-transcribe-3"]
-    assert name == "mistral:voxtral-small-transcribe-3"
+    assert models == ["voxtral-mini-latest", "voxtral-small-transcribe-3-1", "voxtral-small-transcribe-3-1"]
+    assert name == "mistral:voxtral-small-transcribe-3-1"
 
 
 def test_mistral_stt_reports_a_language_voxtral_3_refuses(monkeypatch):
     texts, models, name = _voxtral(
-        monkeypatch, "mistral:voxtral-small-transcribe-3", refuse="voxtral-small-transcribe-3"
+        monkeypatch, "mistral:voxtral-small-transcribe-3-1", refuse="voxtral-small-transcribe-3-1"
     )
     assert all(t.startswith("STT HTTP 400") for t in texts)
-    assert models == ["voxtral-small-transcribe-3"] * 2  # no retry loop
-    assert name == "mistral:voxtral-small-transcribe-3"
+    assert models == ["voxtral-small-transcribe-3-1"] * 2  # no retry loop
+    assert name == "mistral:voxtral-small-transcribe-3-1"
+
+
+def test_mistral_stt_reports_any_other_refusal_and_keeps_the_model(monkeypatch):
+    """Only a refused language moves speech to another Voxtral."""
+    texts, models, name = _voxtral(
+        monkeypatch, "mistral:voxtral-mini-latest", refuse="voxtral-mini-latest", answer=NOT_AUDIO
+    )
+    assert all(t.startswith("STT HTTP 400") and "could not be decoded" in t for t in texts)
+    assert models == ["voxtral-mini-latest"] * 2
+    assert name == "mistral:voxtral-mini-latest"
 
 
 def test_deepseek_stt_mocked(monkeypatch):
