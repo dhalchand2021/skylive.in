@@ -96,3 +96,94 @@ def test_plain_text_is_unchanged() -> None:
     for word in ("send", "delete", "pay now"):
         assert risky(word), word
     assert readings("Send")[0] == "send"
+
+
+# Raised on review: ordinary prose, which is what the fold runs over all day
+# and what a wrong entry in the table would quietly change. A sentence can
+# only move in one direction here, since the fold adds a reading and never
+# replaces one, so the thing to pin is that nothing becomes risky and nothing
+# stops being understood.
+ORDINARY = [
+    "The quick brown fox jumps over the lazy dog.",
+    "Find the search box and put the order number in it.",
+    "Open the notes file and read me the first line.",
+    "Scroll down until you can see the table of contents.",
+    "Tell me what is on screen right now.",
+    "Count how many unread messages there are.",
+    "Zoom in on the chart in the top right corner.",
+    "The agenda has a gap between item four and item five.",
+    "Jo asked for a copy of the January figures.",
+    "a",
+    "",
+]
+
+# Ordinary prose that is risky on its own merits, with no lookalike in it.
+# "Reply" and "Send" are risk words and were before this change, so these
+# pin that the control above is measuring the fold and not measuring the
+# risk list: a sentence is not expected to be safe just because it is plain.
+ORDINARY_AND_RISKY = [
+    "Reply to Ada about the Tuesday meeting.",
+    "Send the file to the printer.",
+    "Delete the draft when you are done.",
+]
+
+
+@pytest.mark.parametrize("text", ORDINARY, ids=[repr(s[:28]) for s in ORDINARY])
+def test_an_ordinary_sentence_keeps_its_verdict(text: str) -> None:
+    """The control the file was missing. Every reading of a sentence with no
+    lookalike in it is the reading it had before, so the fold cannot be what
+    makes one risky."""
+    assert not risky(text), text
+    assert readings(text) == [r.translate(_LOOKALIKES) for r in readings(text)], text
+    assert text.translate(_LOOKALIKES) == text, "a plain character is being translated"
+
+
+@pytest.mark.parametrize("text", ORDINARY, ids=[repr(s[:28]) for s in ORDINARY])
+def test_an_ordinary_sentence_is_unchanged_by_the_table(text: str) -> None:
+    """The stronger form: the table leaves every character of plain prose
+    alone, so this holds whatever `readings` goes on to do with it."""
+    assert text.translate(_LOOKALIKES) == text
+
+
+# Text that genuinely contains these letters. A linguistics note and a
+# small-capitals heading are the honest uses of the shapes, and both now read
+# as their ASCII spellings. That is the price of the change and it is the
+# right way round: "ʀᴇᴘʟʏ" is a Reply button far more often than it is a
+# typographic flourish, and a false risk word costs one decider call while a
+# missed one costs a confirmation nobody was asked for.
+WITH_THE_LETTERS = [
+    ("The vowel \u0251 is an open back unrounded vowel.", False),
+    ("\u1d00\u0299\u1d04\u1d05\u1d07", False),
+    ("\u1d05\u1d07\u029f\u1d07\u1d1b\u1d07", True),
+    ("\u0299\u1d1c\u028f \u0274\u1d0f\u1d21", True),
+]
+
+
+@pytest.mark.parametrize("text,expected", WITH_THE_LETTERS, ids=["IPA prose", "small caps abcde", "DELETE", "BUY NOW"])
+def test_text_that_really_uses_these_letters(text: str, expected: bool) -> None:
+    """Named rather than hidden: a heading set in small capitals now reads as
+    the word it spells, which is the whole point when the word is Delete and
+    the cost when it is not."""
+    assert risky(text) is expected, (text, risky(text))
+
+
+@pytest.mark.parametrize("text", ORDINARY_AND_RISKY, ids=[repr(s[:22]) for s in ORDINARY_AND_RISKY])
+def test_ordinary_prose_that_is_risky_stays_risky(text: str) -> None:
+    """The other side of the control. These carry no lookalike at all, so
+    they say the risk list still works on plain text, and they stop the test
+    above from reading as "plain prose is safe", which it is not."""
+    assert risky(text), text
+    assert text.translate(_LOOKALIKES) == text
+
+
+def test_the_table_only_maps_single_characters_to_ascii() -> None:
+    """The guard on the table itself: every entry turns one non-ASCII
+    character into one lowercase ASCII character, so no entry can lengthen a
+    string, introduce a character of its own, or touch something that was
+    already ASCII. A digit is allowed because one entry predates this change
+    and is a digit shape rather than a letter one (Cyrillic ze to 3)."""
+    for cp, to in _LOOKALIKES.items():
+        source = chr(cp)
+        assert isinstance(to, str) and len(to) == 1, (source, to)
+        assert to.isascii() and to == to.lower() and (to.isalpha() or to.isdigit()), (source, to)
+        assert not source.isascii(), source
