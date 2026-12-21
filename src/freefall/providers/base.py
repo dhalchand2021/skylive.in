@@ -162,9 +162,9 @@ def unreadable_reply(exc: BaseException) -> bool:
 
 @dataclass
 class StreamTiming:
-    """Wall-clock marks (time.monotonic seconds) for one streamed request."""
+    """Marks for one streamed request, on SessionClock's clock (time.perf_counter seconds)."""
 
-    request_start: float = field(default_factory=time.monotonic)
+    request_start: float = field(default_factory=time.perf_counter)
     headers_at: float | None = None  # response headers received (transport done)
     first_token_at: float | None = None  # first non-empty text delta
     done_at: float | None = None
@@ -176,14 +176,14 @@ class StreamTiming:
 
     def mark_headers(self) -> None:
         if self.headers_at is None:
-            self.headers_at = time.monotonic()
+            self.headers_at = time.perf_counter()
 
     def mark_token(self) -> None:
         if self.first_token_at is None:
-            self.first_token_at = time.monotonic()
+            self.first_token_at = time.perf_counter()
 
     def mark_done(self) -> None:
-        self.done_at = time.monotonic()
+        self.done_at = time.perf_counter()
 
 
 @runtime_checkable
