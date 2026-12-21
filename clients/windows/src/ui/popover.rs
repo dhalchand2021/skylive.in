@@ -210,9 +210,9 @@ fn ask_field(s: &mut Scene, m: &Model, p: &Palette, y: f32) -> f32 {
     } else {
         s.stroke(r.inset(0.25, 0.25), radius::FIELD, p.hairline, 0.5);
     }
-    // The mic: an outlined canopy circle (filled while listening).
+    // The mic: an outlined canopy circle (filled only while the mic is genuinely open).
     let (cx, cy) = (PAD + 6.0 + 14.0, r.mid_y());
-    let listening = m.listening || m.buddy == BuddyState::Listening;
+    let listening = m.listening;
     if listening {
         s.circle(cx, cy, 14.0, Some(p.canopy), None);
     } else {

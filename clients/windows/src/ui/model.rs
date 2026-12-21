@@ -538,6 +538,15 @@ impl Model {
             }
             SessionEvent::Label { label, detail } => {
                 let s = BuddyState::from_label(&label);
+                // Protocol label "Listening" means the brain is idle and ready for
+                // the next request, NOT that the user's microphone is open. Only show
+                // BuddyState::Listening ("正在聆听") while mic capture or Live is active.
+                if s == BuddyState::Listening && !self.listening && !self.live {
+                    if !matches!(self.buddy, BuddyState::Done | BuddyState::Error) {
+                        self.set_buddy(BuddyState::Idle, "", now);
+                    }
+                    return;
+                }
                 if self.current.is_some() || self.live || s != BuddyState::Idle {
                     let text = detail
                         .filter(|d| !d.trim().is_empty())
@@ -1175,6 +1184,67 @@ mod tests {
             1004,
         );
         assert_eq!(m.buddy, BuddyState::Idle);
+    }
+
+    #[test]
+    fn brain_idle_listening_label_never_fakes_active_mic_state() {
+        let mut m = Model::new("Ctrl+Space", true, Vec::new());
+        m.apply(
+            SessionEvent::Connected {
+                brain: "freefall/0.2".into(),
+                voice_local: true,
+            },
+            1.0,
+            1000,
+        );
+        // Brain emits protocol label "Listening" when idle/ready; mic is NOT open.
+        m.apply(
+            SessionEvent::Label {
+                label: "Listening".into(),
+                detail: None,
+            },
+            1.1,
+            1000,
+        );
+        assert_eq!(m.buddy, BuddyState::Idle);
+        assert_eq!(m.status_word().0, "Ready");
+
+        // After a task ends with Done, trailing brain "Listening" must not overwrite Done.
+        m.apply(SessionEvent::Submitted { text: "hi".into() }, 2.0, 1001);
+        m.apply(
+            SessionEvent::Ended {
+                error: None,
+                stopped: false,
+            },
+            3.0,
+            1002,
+        );
+        assert_eq!(m.buddy, BuddyState::Done);
+        m.apply(
+            SessionEvent::Label {
+                label: "Listening".into(),
+                detail: None,
+            },
+            3.1,
+            1002,
+        );
+        assert_eq!(m.buddy, BuddyState::Done);
+        m.tick(6.0);
+        assert_eq!(m.buddy, BuddyState::Idle);
+        assert_eq!(m.status_word().0, "Ready");
+
+        // When Live or active mic listening IS on, BuddyState::Listening is preserved.
+        m.listening = true;
+        m.apply(
+            SessionEvent::Label {
+                label: "Listening".into(),
+                detail: None,
+            },
+            7.0,
+            1006,
+        );
+        assert_eq!(m.buddy, BuddyState::Listening);
+        assert_eq!(m.status_word().0, "Listening");
     }
 
     #[test]
