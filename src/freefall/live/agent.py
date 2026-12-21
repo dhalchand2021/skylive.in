@@ -15,6 +15,7 @@ the screen; its function calls become Freefall line commands.
 from __future__ import annotations
 
 import asyncio
+from asyncio import to_thread as _to_thread
 import json
 import re
 import sys
@@ -404,23 +405,45 @@ class LiveAgent:
             if self.frame_held(f):
                 self.metrics.frames_skipped += 1
                 continue
-            try:
-                with Image.open(BytesIO(f.jpeg)) as im:
-                    img = im.convert("RGB")
-            except Exception:
+            prepared = await _to_thread(self._prepare_frame, f, prev)
+            if prepared == "invalid":
                 continue
-            frac, box = diff_box(prev, img)
-            if box is None:
+            if prepared is None:
                 self.metrics.frames_skipped += 1
                 continue
-            send, note = f, ""
-            if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
-                send, note = self._crop(f, img, box)
+            img, send, note, is_crop = prepared
+            # Re-check after the worker thread returns in case a hold started mid-decode.
+            if self.frame_held(f):
+                self.metrics.frames_skipped += 1
+                continue
+            if is_crop:
                 self.metrics.crops_sent += 1
             if await self.backend.send_frame(send, note):
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
                 prev = img
+
+    def _prepare_frame(
+        self, f: Frame, prev: Image.Image | None
+    ) -> tuple[Image.Image, Frame, str, bool] | str | None:
+        """Decode, diff and optionally crop a frame off the event loop thread.
+
+        Returns `(img, outgoing_frame, note, is_crop)`, `None` when unchanged,
+        or `"invalid"` when the JPEG cannot be decoded.
+        """
+        try:
+            with Image.open(BytesIO(f.jpeg)) as im:
+                img = im.convert("RGB")
+        except Exception:
+            return "invalid"
+        frac, box = diff_box(prev, img)
+        if box is None:
+            return None
+        send, note, is_crop = f, "", False
+        if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
+            send, note = self._crop(f, img, box)
+            is_crop = True
+        return img, send, note, is_crop
 
     def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box
