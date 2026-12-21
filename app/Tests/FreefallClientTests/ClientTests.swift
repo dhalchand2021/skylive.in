@@ -1792,4 +1792,196 @@ import Testing
         #expect(clicks == 0)
         #expect(poster.log.isEmpty)
     }
+
+    @Test func axTypeHandlesPartialSelectionEqualToTypedText() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+
+        // Typing the selected character replaces it in place; the unchanged
+        // value is verified by the collapsed caret, never kAXValueAttribute.
+        let same = AXSelectionFixture("10", range: NSRange(location: 1, length: 1))
+        let sameOut = ex.axType("0", field: same.field, planned: [])
+        #expect(sameOut?.ok == true && sameOut?.via == "ax-insert")
+        #expect(sameOut?.observed["value"] == "10")
+        #expect(same.value == "10")
+        #expect(same.sets.count == 1 && same.sets[0].0 == kAXSelectedTextAttribute)
+
+        // Full-field and interior same-text selections also verify in place.
+        let full = AXSelectionFixture("hello", range: NSRange(location: 0, length: 5))
+        let fullOut = ex.axType("hello", field: full.field, planned: [])
+        #expect(fullOut?.ok == true && fullOut?.via == "ax-insert" && full.value == "hello")
+
+        let interior = AXSelectionFixture("101", range: NSRange(location: 1, length: 1))
+        let interiorOut = ex.axType("0", field: interior.field, planned: [])
+        #expect(interiorOut?.ok == true && interiorOut?.via == "ax-insert" && interior.value == "101")
+
+        // Replacing the same selection with different text still verifies.
+        let replaced = AXSelectionFixture("10", range: NSRange(location: 1, length: 1))
+        let replacedOut = ex.axType("2", field: replaced.field, planned: [])
+        #expect(replacedOut?.ok == true && replacedOut?.via == "ax-insert")
+        #expect(replacedOut?.observed["value"] == "12")
+        #expect(replaced.value == "12")
+
+        // An empty caret at the end inserts normally.
+        let caret = AXSelectionFixture("10", range: NSRange(location: 2, length: 0))
+        let caretOut = ex.axType("0", field: caret.field, planned: [])
+        #expect(caretOut?.ok == true && caretOut?.via == "ax-insert")
+        #expect(caretOut?.observed["value"] == "100")
+        #expect(caret.value == "100")
+
+        // When only kAXValueAttribute is settable and a selection is active,
+        // axType skips whole-value append so key-event fallback can replace it.
+        let valueOnly = AXSelectionFixture("10", range: NSRange(location: 1, length: 1))
+        valueOnly.settable = [kAXValueAttribute]
+        #expect(ex.axType("0", field: valueOnly.field, planned: []) == nil)
+        #expect(valueOnly.sets.isEmpty && valueOnly.value == "10")
+    }
+
+    @Test func axTypeFailsClosedWhenSameTextSelectionReplacementIsAmbiguous() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+
+        func check(_ fixture: AXSelectionFixture) {
+            let out = ex.axType("0", field: fixture.field, planned: [])
+            #expect(out?.ok == false && out?.error == "type_unverified" && out?.via == "ax-insert")
+            #expect(fixture.value == "10")
+            #expect(fixture.sets.count == 1 && fixture.sets[0].0 == kAXSelectedTextAttribute)
+        }
+
+        // Selection range does not collapse after the write.
+        let stuck = AXSelectionFixture("10", range: NSRange(location: 1, length: 1))
+        stuck.onSet = { fixture, text in
+            fixture.value = (fixture.value as NSString).replacingCharacters(in: fixture.range!, with: text)
+        }
+        check(stuck)
+
+        // Value readback becomes nil after the write.
+        let unreadable = AXSelectionFixture("10", range: NSRange(location: 1, length: 1))
+        unreadable.nilReadAfterSet = true
+        check(unreadable)
+
+        // Range readback becomes nil after the write while value stays "10".
+        let nilRange = AXSelectionFixture("10", range: NSRange(location: 1, length: 1))
+        nilRange.onSet = { fixture, text in
+            fixture.value = (fixture.value as NSString).replacingCharacters(in: fixture.range!, with: text)
+            fixture.range = nil
+        }
+        check(nilRange)
+
+        // Caret resets to the start of the field instead of after the selection.
+        let reset = AXSelectionFixture("10", range: NSRange(location: 1, length: 1))
+        reset.onSet = { fixture, text in
+            fixture.value = (fixture.value as NSString).replacingCharacters(in: fixture.range!, with: text)
+            fixture.range = NSRange(location: 0, length: 0)
+        }
+        check(reset)
+    }
+
+    @Test func didReplaceSameTextSelectionChecksExactCaretAndNormalization() {
+        // Interior selection ("101", middle "0"): caret must land at 2, not 1 or 3.
+        let mid = NSRange(location: 1, length: 1)
+        #expect(Executor.didReplaceSameTextSelection("0", before: "101", beforeRange: mid,
+                                                     after: "101", afterRange: NSRange(location: 2, length: 0)))
+        #expect(!Executor.didReplaceSameTextSelection("0", before: "101", beforeRange: mid,
+                                                      after: "101", afterRange: NSRange(location: 1, length: 0)))
+        #expect(!Executor.didReplaceSameTextSelection("0", before: "101", beforeRange: mid,
+                                                      after: "101", afterRange: NSRange(location: 3, length: 0)))
+        // Normalized typography: "..." replacing "…" (both kept as "…" and expanded to "..."), and reverse.
+        #expect(Executor.didReplaceSameTextSelection("...", before: "a\u{2026}b", beforeRange: NSRange(location: 1, length: 1),
+                                                     after: "a...b", afterRange: NSRange(location: 4, length: 0)))
+        #expect(Executor.didReplaceSameTextSelection("...", before: "a\u{2026}b", beforeRange: NSRange(location: 1, length: 1),
+                                                     after: "a\u{2026}b", afterRange: NSRange(location: 2, length: 0)))
+        #expect(Executor.didReplaceSameTextSelection("\u{2026}", before: "a...b", beforeRange: NSRange(location: 1, length: 3),
+                                                     after: "a\u{2026}b", afterRange: NSRange(location: 2, length: 0)))
+        #expect(Executor.didReplaceSameTextSelection("don't", before: "don\u{2019}t", beforeRange: NSRange(location: 0, length: 5),
+                                                     after: "don't", afterRange: NSRange(location: 5, length: 0)))
+    }
+
+    @Test func backgroundTypeFallbackHandlesSameTextSelectionReplacement() {
+        final class SelectionPoster: EventPoster {
+            let fixture: AXSelectionFixture
+            let collapseCaret: Bool
+            init(_ fixture: AXSelectionFixture, collapseCaret: Bool) {
+                self.fixture = fixture
+                self.collapseCaret = collapseCaret
+            }
+            func post(_ e: OSEvent, to target: PostTarget) throws {
+                guard e.kind == .unicode, let text = e.text, let range = fixture.range else { return }
+                fixture.value = (fixture.value as NSString).replacingCharacters(in: range, with: text)
+                fixture.range = collapseCaret ? NSRange(location: range.location + text.utf16.count, length: 0) : range
+            }
+        }
+
+        func run(collapseCaret: Bool) -> ExecOutcome {
+            let fixture = AXSelectionFixture("10", range: NSRange(location: 1, length: 1))
+            let ex = Executor(mode: .background, poster: SelectionPoster(fixture, collapseCaret: collapseCaret))
+            ex.isAccessibilityTrusted = { true }
+            ex.fallbackTypeTimeout = { _ in 0.02 }
+            ex.axTypeSleep = { _ in }
+            return ex.backgroundTypeFallback("0", planned: [OSEvent(.unicode, text: "0")],
+                                             pid: 42, field: fixture.field)
+        }
+
+        let collapsed = run(collapseCaret: true)
+        #expect(collapsed.ok && collapsed.via == "pid-events")
+        #expect(collapsed.observed["value"] == "10")
+
+        let ignored = run(collapseCaret: false)
+        #expect(!ignored.ok && ignored.error == "type_not_delivered" && ignored.via == "pid-events")
+    }
+
+    @Test func selectedSubstringIsUTF16Safe() {
+        #expect(Executor.selectedSubstring(in: "10", range: NSRange(location: 1, length: 1)) == "0")
+        #expect(Executor.selectedSubstring(in: "10", range: NSRange(location: 0, length: 2)) == "10")
+        #expect(Executor.selectedSubstring(in: "10", range: NSRange(location: -1, length: 1)) == nil)
+        #expect(Executor.selectedSubstring(in: "10", range: NSRange(location: 1, length: 2)) == nil)
+        #expect(Executor.selectedSubstring(in: "10", range: NSRange(location: 2, length: 1)) == nil)
+        #expect(Executor.selectedSubstring(in: "10", range: NSRange(location: 0, length: 0)) == nil)
+        #expect(Executor.selectedSubstring(in: "10", range: NSRange(location: 1, length: 0)) == nil)
+        let emoji = "😀"
+        #expect(emoji.utf16.count == 2)
+        #expect(Executor.selectedSubstring(in: emoji, range: NSRange(location: 0, length: 1)) == nil)
+        #expect(Executor.selectedSubstring(in: emoji, range: NSRange(location: 1, length: 1)) == nil)
+        #expect(Executor.selectedSubstring(in: emoji, range: NSRange(location: 0, length: 2)) == "😀")
+    }
+}
+
+/// Mutable backing state for `Executor.AXTextField` selection tests: a
+/// `kAXSelectedTextAttribute` write replaces the selected UTF-16 range and
+/// collapses the caret after the typed text, unless a test overrides it.
+private final class AXSelectionFixture {
+    var value: String
+    var range: NSRange?
+    var settable: Set<String> = [kAXSelectedTextAttribute, kAXValueAttribute]
+    var sets: [(String, String)] = []
+    var onSet: ((AXSelectionFixture, String) -> Void)?
+    var nilReadAfterSet = false
+    private var wrote = false
+
+    init(_ value: String, range: NSRange?) {
+        self.value = value
+        self.range = range
+    }
+
+    var field: Executor.AXTextField {
+        Executor.AXTextField(
+            readValue: { self.nilReadAfterSet && self.wrote ? nil : self.value },
+            isSettable: { self.settable.contains($0) },
+            set: { attr, text in
+                self.sets.append((attr, text))
+                guard attr == kAXSelectedTextAttribute else { return true }
+                self.wrote = true
+                if let onSet = self.onSet {
+                    onSet(self, text)
+                } else if let range = self.range {
+                    self.value = (self.value as NSString).replacingCharacters(in: range, with: text)
+                    self.range = NSRange(location: range.location + text.utf16.count, length: 0)
+                }
+                return true
+            },
+            readRange: { self.range }
+        )
+    }
 }

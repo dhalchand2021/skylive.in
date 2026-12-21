@@ -572,10 +572,16 @@ public final class Executor {
         }
         let timeout = fallbackTypeTimeout?(text.count) ?? Self.backgroundTypeTimeout(forLength: text.count)
         let requireCountIncrease = (beforeRange?.length ?? 0) == 0
+        let replacingSameText = Self.isSameTextSelection(text, before: before, beforeRange: beforeRange)
         var fuzzyCandidate: String?
         guard let after = waitForAXValue(field, timeout: timeout, matching: { value in
             if Self.didAXInsertVerbatim(text, before: before, after: value,
                                         requireCountIncrease: requireCountIncrease) {
+                return true
+            }
+            if replacingSameText,
+               Self.didReplaceSameTextSelection(text, before: before, beforeRange: beforeRange,
+                                                after: value, afterRange: field.readRange()) {
                 return true
             }
             guard Self.didAXInsertFuzzy(text, before: before, after: value) else {
@@ -730,6 +736,19 @@ public final class Executor {
             .replacingOccurrences(of: "\u{2026}", with: "...")
     }
 
+    /// The UTF-16 substring of `text` covered by `range`, or nil when the
+    /// range is invalid or its endpoints split a character.
+    static func selectedSubstring(in text: String, range: NSRange) -> String? {
+        let utf16 = text.utf16
+        guard range.location >= 0, range.length > 0,
+              range.location <= utf16.count, range.length <= utf16.count - range.location else { return nil }
+        let startOffset = utf16.index(utf16.startIndex, offsetBy: range.location)
+        let endOffset = utf16.index(startOffset, offsetBy: range.length)
+        guard let start = String.Index(startOffset, within: text),
+              let end = String.Index(endOffset, within: text) else { return nil }
+        return String(text[start..<end])
+    }
+
     static func occurrenceCount(of needle: String, in haystack: String) -> Int {
         guard !needle.isEmpty else { return 0 }
         var count = 0
@@ -756,6 +775,27 @@ public final class Executor {
             return occurrenceCount(of: normText, in: normAfter) > occurrenceCount(of: normText, in: normBefore)
         }
         return true
+    }
+
+    /// True when `beforeRange` selects a substring of `before` whose normalized
+    /// text already equals `text`.
+    static func isSameTextSelection(_ text: String, before: String, beforeRange: NSRange?) -> Bool {
+        guard let beforeRange, let selected = selectedSubstring(in: before, range: beforeRange) else { return false }
+        return normalizeAXText(selected) == normalizeAXText(text)
+    }
+
+    /// True when `after` shows `text` replacing a selection whose normalized
+    /// text already matched it: the normalized value is unchanged and the
+    /// selection collapsed to a caret at the exact end of the replaced span.
+    static func didReplaceSameTextSelection(_ text: String, before: String, beforeRange: NSRange?,
+                                            after: String, afterRange: NSRange?) -> Bool {
+        guard let beforeRange,
+              isSameTextSelection(text, before: before, beforeRange: beforeRange),
+              normalizeAXText(after) == normalizeAXText(before),
+              let afterRange,
+              afterRange.length == 0 else { return false }
+        let expectedCaret = beforeRange.location + beforeRange.length + (after.utf16.count - before.utf16.count)
+        return afterRange.location == expectedCaret
     }
 
     /// True when `after` looks like an autocorrect / typographic substitution
@@ -798,8 +838,13 @@ public final class Executor {
 
     /// AX setter writes (`axType`) verify verbatim/normalized delivery only;
     /// keyboard autocorrect fuzzy matching stays scoped to `backgroundTypeFallback`.
+    /// When `beforeRange` selects text already matching `text`, an unconfirmed
+    /// unchanged readback returns `.unverified` rather than `.unchanged` so
+    /// `axType` fails closed instead of appending a duplicate via `kAXValueAttribute`.
     func waitForAXInsertVerification(_ text: String, before: String, field: AXTextField,
-                                     requireCountIncrease: Bool) -> AXInsertVerification {
+                                     requireCountIncrease: Bool,
+                                     beforeRange: NSRange? = nil) -> AXInsertVerification {
+        let replacingSameText = Self.isSameTextSelection(text, before: before, beforeRange: beforeRange)
         let settle = axTypeSettleTimeout
         let stepUs: useconds_t = 10_000  // 10 ms
         let maxPolls = max(0, Int((settle * 1000 / 10).rounded()))
@@ -813,12 +858,17 @@ public final class Executor {
             let after = field.readValue()
             lastRead = after
             if let after,
-               Self.didAXInsertVerbatim(text, before: before, after: after, requireCountIncrease: requireCountIncrease) {
+               Self.didAXInsertVerbatim(text, before: before, after: after, requireCountIncrease: requireCountIncrease)
+                || (replacingSameText && Self.didReplaceSameTextSelection(
+                    text, before: before, beforeRange: beforeRange,
+                    after: after, afterRange: field.readRange())) {
                 return .verified(after)
             }
         }
         guard let lastRead else { return .unverified }
-        return Self.normalizeAXText(lastRead) == Self.normalizeAXText(before) ? .unchanged : .changed(lastRead)
+        let normLast = Self.normalizeAXText(lastRead)
+        if normLast != Self.normalizeAXText(before) { return .changed(lastRead) }
+        return replacingSameText ? .unverified : .unchanged
     }
 
     func waitForAXValue(_ field: AXTextField, timeout: TimeInterval? = nil, matching accept: (String) -> Bool) -> String? {
@@ -861,9 +911,11 @@ public final class Executor {
         // A failed read does not prove the field is empty: overwriting a draft
         // we could not read would destroy it.
         guard let before = field.readValue() else { return nil }
+        let beforeRange = field.readRange()
         // 1) Replace the selection (inserts at the caret, like typing).
         if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, text) {
-            switch waitForAXInsertVerification(text, before: before, field: field, requireCountIncrease: false) {
+            switch waitForAXInsertVerification(text, before: before, field: field, requireCountIncrease: false,
+                                               beforeRange: beforeRange) {
             case .verified(let after):
                 var obs = field.summary()
                 obs["value"] = String(after.prefix(200))
@@ -882,9 +934,13 @@ public final class Executor {
                 break
             }
         }
-        // 2) Set the whole value. Empty Chromium/Electron `contenteditable`
-        // fields report `"\n"` as their empty-block sentinel; drop it so we do
-        // not prepend a stray leading newline/space before the dictated text.
+        // 2) Set the whole value only when no non-empty selection is active;
+        // appending `before + text` over a selection would corrupt the draft
+        // instead of replacing the selected range (let key events handle it).
+        guard (beforeRange?.length ?? 0) == 0 else { return nil }
+        // Empty Chromium/Electron `contenteditable` fields report `"\n"` as
+        // their empty-block sentinel; drop it so we do not prepend a stray
+        // leading newline/space before the dictated text.
         let nextValue = (before == "\n" || before == "\r\n") && !text.hasPrefix("\n") ? text : before + text
         if field.isSettable(kAXValueAttribute), field.set(kAXValueAttribute, nextValue) {
             switch waitForAXInsertVerification(text, before: before, field: field, requireCountIncrease: true) {
