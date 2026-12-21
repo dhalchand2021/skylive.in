@@ -192,10 +192,23 @@ def action_key(cmd: "Command") -> str:
 
     The repeated-step guard compares these rather than the lines themselves,
     because one action has many spellings. `click 10 20`, `click 10, 20`,
-    `click  10  20`, `CLICK 10 20`, `click 10 20 left` and `click \u0661\u0660 \u0662\u0660`
+    `click  10  20`, `CLICK 10 20`, `click 10 20 left` and `click ١٠ ٢٠`
     (\\d matches any Unicode decimal digit) all parse to the same arguments.
+
+    Two of an element line's arguments are bookkeeping rather than action and
+    are left out, or one request would read as a new one every turn: `table`,
+    whose id changes on every accessibility refresh, and the rest of the
+    captured row, whose `value` is what typing into the field changes. The
+    target is kept as its role and name, which is what `#27` stood for.
     """
-    return f"{cmd.verb} {sorted((k, repr(v)) for k, v in cmd.args.items())!r}"
+    args: dict[str, Any] = {}
+    for k, v in cmd.args.items():
+        if k == "table":
+            continue
+        if k == "element" and isinstance(v, dict):
+            v = (v.get("role"), element_name(v))
+        args[k] = v
+    return f"{cmd.verb} {sorted((k, repr(v)) for k, v in args.items())!r}"
 
 
 def describe_command(cmd: "Command") -> str:

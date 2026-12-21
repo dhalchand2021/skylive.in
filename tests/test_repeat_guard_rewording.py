@@ -55,3 +55,36 @@ def test_a_genuinely_different_action_still_resets() -> None:
 def test_a_different_button_is_a_different_action() -> None:
     keys = {action_key(parse_line(s, width=1280, height=800)) for s in ("click 1 1", "click 1 1 right")}
     assert len(keys) == 2
+
+
+# An element line carries two arguments that change on their own. Reported on
+# the PR with the first of these cases, which failed on its first head.
+def _el_key(table: str, title: str, value: str = "") -> str:
+    from freefall.elements import ElementTable
+
+    field = dict(role="field", title=title, value=value, x=10, y=10, w=300, h=40)
+    elements = ElementTable(table, 1, 800, 600, {27: field})
+    return action_key(parse_line('type #27 "sample"', elements=elements))
+
+
+def test_a_refreshed_table_does_not_change_the_action() -> None:
+    # The table id changes on every accessibility refresh. The request does not.
+    assert _el_key("t1", "Search") == _el_key("t2", "Search")
+
+
+def test_the_field_filling_up_does_not_change_the_action() -> None:
+    # The captured row holds the field's current value, so typing into it
+    # changes the row. Three turns of the same request while it fills:
+    assert _el_key("t1", "Search", "") == _el_key("t2", "Search", "sample") == _el_key("t3", "Search", "samplesample")
+
+
+def test_a_different_field_is_still_a_different_action() -> None:
+    # The control: dropping the volatile parts must not blur the target.
+    assert _el_key("t1", "Search") != _el_key("t2", "City")
+    assert _el_key("t1", "Search") != action_key(parse_line('type #27 "other"', elements=_table("Search")))
+
+
+def _table(title: str):
+    from freefall.elements import ElementTable
+
+    return ElementTable("t1", 1, 800, 600, {27: dict(role="field", title=title, x=10, y=10, w=300, h=40)})
