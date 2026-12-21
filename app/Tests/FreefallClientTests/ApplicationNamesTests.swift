@@ -40,6 +40,13 @@ import Testing
         #expect(resolve("Writer", [Running(localizedName: "Writer")]) == .app(path: "/Fixture/Fallback.app"))
         #expect(resolve("Writer", [Running(localizedName: "Writer"), Running(localizedName: "Writer")]) == nil)
         #expect(resolve("Unknown", [one]) == .app(path: "/Fixture/Fallback.app"))
+
+        let missing = Running(bundleIdentifier: "demo.writer")
+        let alias = Running(localizedName: "demo.writer", bundleURL: a)
+        #expect(resolve("demo.writer", [missing, two, alias]) == nil)
+        #expect(resolve("demo.writer", [alias, two, missing]) == nil)
+        #expect(resolve("demo.writer", [missing, two]) == .app(path: b.path))
+        #expect(resolve("Writer", [Running(localizedName: "Writer"), two]) == .app(path: b.path))
     }
 
     /// A locale this Mac does not use, so the name is only in another language.

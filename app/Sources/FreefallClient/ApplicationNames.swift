@@ -18,9 +18,13 @@ enum ApplicationNames {
     static func running<App: Running>(_ name: String, in apps: [App],
                                       otherwise installed: () -> OpenTarget?) -> OpenTarget? {
         let q = name.lowercased()
+        // A lone process without a bundle cannot decide this level. A tie still stops the search.
+        func keepLooking(_ hits: [App]) -> Bool {
+            hits.count <= 1 && hits.first?.bundleURL == nil
+        }
         var hits = apps.filter { $0.bundleIdentifier?.lowercased() == q }
-        if hits.isEmpty { hits = apps.filter { $0.localizedName?.lowercased() == q } }
-        if hits.isEmpty { hits = apps.filter { $0.executableURL?.lastPathComponent.lowercased() == q } }
+        if keepLooking(hits) { hits = apps.filter { $0.localizedName?.lowercased() == q } }
+        if keepLooking(hits) { hits = apps.filter { $0.executableURL?.lastPathComponent.lowercased() == q } }
         guard let first = hits.first else { return installed() }
         let path = first.bundleURL?.path
         guard hits.dropFirst().allSatisfy({ $0.bundleURL?.path == path }) else { return nil }
