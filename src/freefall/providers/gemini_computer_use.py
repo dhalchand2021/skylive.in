@@ -26,7 +26,13 @@ DEFAULT_MODEL = "gemini-4-neon"
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_ENVIRONMENT = "ENVIRONMENT_DESKTOP"
 GRID_SIZE = 1000
-DEFAULT_SCROLL_MAGNITUDE = 300
+# Google documents the scroll argument as `magnitude_in_pixels`: an int in
+# 0-999, "scrolls ... by a pixel distance", default 300 (Gemini API docs,
+# Computer use > Supported environments). It is a distance in pixels, not a
+# 0-999 grid value, so it is used as pixels. The older `magnitude` key is a
+# grid value and is scaled to the axis, the way click coordinates are.
+DEFAULT_SCROLL_PIXELS = 300
+MAX_SCROLL_PIXELS = 999
 
 # Extra key aliases emitted by Gemini Computer Use (X11 / Playwright / W3C names)
 # mapped into canonical `freefall.act.keys` names.
@@ -108,6 +114,20 @@ def denormalize_magnitude(magnitude: int | float, axis_size: int) -> int:
         raise ValueError(f"invalid scroll magnitude: {magnitude!r}")
     clamped = max(0.0, min(float(GRID_SIZE), abs(float(magnitude))))
     return max(1, int(round((clamped / float(GRID_SIZE)) * axis_size)))
+
+
+def scroll_pixels(magnitude: int | float, axis_size: int) -> int:
+    """A `magnitude_in_pixels` value as whole pixels, 1..min(axis, 999).
+
+    Google documents the range as 0-999, so a larger value (or one on a short
+    axis) is clamped instead of scrolling several screens. Zero still asks for
+    a scroll, and one pixel is the smallest that does anything."""
+    if axis_size <= 0:
+        raise ValueError(f"axis dimension must be positive, got {axis_size}")
+    if isinstance(magnitude, bool) or not isinstance(magnitude, (int, float)) or not math.isfinite(magnitude):
+        raise ValueError(f"invalid scroll magnitude: {magnitude!r}")
+    px = int(round(min(float(MAX_SCROLL_PIXELS), abs(float(magnitude)))))
+    return max(1, min(axis_size, px))
 
 
 def normalize_gemini_key(raw: str) -> str | None:
@@ -236,16 +256,26 @@ def action_to_lines(
             if pt is None:
                 pt = denormalize_point(500, 500, width, height)
         direction = str(data.get("direction", "down")).strip().lower()
-        raw_mag = data.get("magnitude_in_pixels", data.get("magnitude", DEFAULT_SCROLL_MAGNITUDE))
+
+        def distance(axis_size: int) -> int:
+            """Pixels to scroll on that axis. `magnitude_in_pixels` is already
+            pixels, `magnitude` is a 0-999 grid value, and with neither the
+            documented default is 300 pixels."""
+            if "magnitude_in_pixels" in data:
+                return scroll_pixels(data["magnitude_in_pixels"], axis_size)
+            if data.get("magnitude") is not None:
+                return denormalize_magnitude(data["magnitude"], axis_size)
+            return scroll_pixels(DEFAULT_SCROLL_PIXELS, axis_size)
+
         try:
             if direction == "down":
-                dx, dy = 0, denormalize_magnitude(raw_mag, height)
+                dx, dy = 0, distance(height)
             elif direction == "up":
-                dx, dy = 0, -denormalize_magnitude(raw_mag, height)
+                dx, dy = 0, -distance(height)
             elif direction == "right":
-                dx, dy = denormalize_magnitude(raw_mag, width), 0
+                dx, dy = distance(width), 0
             elif direction == "left":
-                dx, dy = -denormalize_magnitude(raw_mag, width), 0
+                dx, dy = -distance(width), 0
             else:
                 return [_unsupported_say(action, data, f"unknown scroll direction {direction!r}")]
         except ValueError as exc:
