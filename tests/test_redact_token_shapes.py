@@ -94,3 +94,35 @@ def test_a_key_shape_reaches_a_log_line_scrubbed():
 def test_a_provider_message_is_scrubbed_before_it_is_shown():
     text = "Incorrect API key provided: AKIA" + AWS_BODY
     assert "AKIA" + AWS_BODY not in redact_provider_text(text)
+
+
+def test_a_key_next_to_text_without_spaces_is_scrubbed():
+    """A key sitting against a script that has no case, with no space after it.
+
+    The GitLab shape had no end condition of its own and keeps none: with one
+    word boundary after the whole group it went unscrubbed here, because the
+    character after the token is a word character in Python's reading of
+    Chinese text, so the boundary never matched and the key was printed whole
+    (jiangjiangshishi123's follow-up on #2742).
+    """
+    gitlab = "glpat-" + GITLAB_BODY
+    assert redact(f"密钥 {gitlab}已失效") == f"密钥 {MARK}已失效"
+
+
+def test_a_key_glued_to_text_on_both_sides_keeps_the_old_reading():
+    """The leading boundary is the one every shape already had.
+
+    A key with Chinese text on both sides matches neither the shapes here nor
+    the rules before the grouping, because the boundary before the prefix is
+    between two word characters. Pinned so it cannot change silently: masking
+    this one needs a lookbehind rather than a boundary, which is a change to
+    what matches and not a grouping question.
+    """
+    gitlab = "glpat-" + GITLAB_BODY
+    assert redact(f"密钥{gitlab}已失效") == f"密钥{gitlab}已失效"
+
+
+def test_a_gitlab_key_followed_by_a_dash_keeps_the_same_span():
+    """The run is taken as long as it goes, as it was before the grouping."""
+    secret = "glpat-" + GITLAB_BODY
+    assert redact(f"the key is {secret}- and that is all") == f"the key is {MARK} and that is all"
