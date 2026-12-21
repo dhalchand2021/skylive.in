@@ -1448,7 +1448,7 @@ struct ClientStateReports {
             // Retire the check even for a non-text result. Idle sessions
             // should not keep looking up the process on every timer tick.
             refreshAfter = nil
-            if let role = state.ax_focus?.role, ["AXTextField", "AXTextArea", "AXSearchField"].contains(role) {
+            if let role = state.ax_focus?.role, AXNode.textRoles.contains(role) {
                 return true
             }
         }

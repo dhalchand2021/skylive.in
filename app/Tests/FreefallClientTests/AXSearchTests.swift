@@ -5,24 +5,26 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct AXSearchTests {
-    @Test func restingOnAButtonDoesNotRepeatReportsOrProcessLookups() {
+    @Test(arguments: ["AXButton", "AXSecureTextField"])
+    func restingOnAButtonOrSecureFieldDoesNotRepeatReportsOrProcessLookups(_ role: String) {
         var reports = ClientStateReports()
         let id = "c_000000000001"
         let app = ProcessIdentity(pid: 42, startSec: 1, startUsec: 0)
-        let button = ClientState(held: [], frontmostApp: "Fixture", pointerX: 0, pointerY: 0,
-                                 axFocus: ("AXButton", "Submit"), focusAfterCmd: id)
+        let state = ClientState(held: [], frontmostApp: "Fixture", pointerX: 0, pointerY: 0,
+                                axFocus: (role, "Submit"), focusAfterCmd: id)
         reports.finished(id, at: 1)
-        reports.last = button
+        reports.last = state
         reports.read(started: 3, app: app)
-        let sent = reports.shouldSend(button, focusApp: app)
+        let sent = reports.shouldSend(state, focusApp: app)
         #expect(!sent)
         #expect(!reports.needsIdentity(at: 4))
     }
 
-    @Test func aStableTextFieldGetsOneSettledFocusReport() {
+    @Test(arguments: ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"])
+    func aStableTextFieldGetsOneSettledFocusReport(_ role: String) {
         let id = "c_000000000001"
         let field = ClientState(held: [], frontmostApp: "Fixture", pointerX: 0, pointerY: 0,
-                                axFocus: ("AXTextField", "Name"), focusAfterCmd: id)
+                                axFocus: (role, "Name"), focusAfterCmd: id)
         var reports = ClientStateReports()
         let app = ProcessIdentity(pid: 42, startSec: 1, startUsec: 0)
         func sends() -> Bool { reports.shouldSend(field, focusApp: app) }
@@ -127,6 +129,7 @@ import Testing
 
     @Test func secureFieldsAreNeverListed() {
         #expect(AXSearch.isSecure(role: "AXTextField", subrole: "AXSecureTextField"))
+        #expect(AXSearch.isSecure(role: "AXComboBox", subrole: "AXSecureTextField"))
         #expect(AXSearch.isSecure(role: "AXSecureTextField", subrole: ""))
         #expect(!AXSearch.isSecure(role: "AXTextField", subrole: ""))
     }
