@@ -85,3 +85,82 @@ def test_a_malformed_entry_is_named_rather_than_crashing(tmp_path) -> None:
     path = _file(tmp_path, {"Mail": "not a list"})
     with pytest.raises(AppNotesError, match="not a list of notes"):
         AppNotes(path).add("Mail", "x")
+
+
+def test_a_null_note_stays_on_disk_and_is_not_handed_back(tmp_path) -> None:
+    """A hand-edited file can hold a note no reader will show. The file keeps
+    it, because this branch stopped the write path from pruning; the caller
+    must not be handed it, because what `add` returns is what gets printed."""
+    path = _file(tmp_path, {"Mail": ["first", None]})
+    assert AppNotes(path).add("Mail", "second") == ("Mail", ["first", "second"])
+    assert _apps(path) == {"Mail": ["first", None, "second"]}
+    assert AppNotes(path).all() == {"Mail": ["first", "second"]}
+
+
+@pytest.mark.parametrize(
+    "note",
+    ["", "   ", "two\nlines", "x" * 500, 7, [], {}],
+    ids=["empty", "spaces", "a newline", "too long", "a number", "a list", "a table"],
+)
+def test_a_note_no_reader_shows_is_kept_but_not_returned(tmp_path, note) -> None:
+    """The same rule for every kind of note `_check_line` refuses."""
+    path = _file(tmp_path, {"Mail": ["first", note]})
+    assert AppNotes(path).add("Mail", "second") == ("Mail", ["first", "second"])
+    assert _apps(path) == {"Mail": ["first", note, "second"]}
+
+
+DUPLICATED = '{"version": 1, "apps": {"Mail": ["a", "b"], "Mail": ["c"]}}'
+
+
+@pytest.fixture
+def duplicated(tmp_path):
+    """A file naming one app twice. `json.loads` keeps `["c"]` and drops
+    `["a", "b"]` without a word, and the write path then saved the truncated
+    table over the original, which is the loss this branch is about arriving
+    by another route."""
+    path = tmp_path / "app-notes.json"
+    path.write_text(DUPLICATED, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("op", ["all", "add", "remove"])
+def test_a_duplicated_app_is_refused_rather_than_half_read(duplicated, op) -> None:
+    before = duplicated.read_bytes()
+    n = AppNotes(duplicated)
+    calls = {"all": n.all, "add": lambda: n.add("Mail", "z"), "remove": lambda: n.remove("Mail")}
+    with pytest.raises(AppNotesError, match="'Mail' is listed twice"):
+        calls[op]()
+    assert duplicated.read_bytes() == before, "the file was rewritten"
+
+
+def test_the_planner_still_sees_no_notes_rather_than_an_error(duplicated) -> None:
+    """`for_app` is documented as never raising, because a broken file means
+    no notes rather than a failed task, and it is the prompt path. So the
+    refusal reaches the person running `notes add`, where they can act on it,
+    and not the turn they were in the middle of."""
+    assert AppNotes(duplicated).for_app("Mail") is None
+
+
+def test_both_readers_refuse_the_same_files(tmp_path) -> None:
+    """The read path and the write path go through one decoder, so a file one
+    of them will not take is not quietly taken by the other."""
+    cases = {
+        "not json at all": "{",
+        "no apps table": '{"version": 1}',
+        "apps is a list": '{"version": 1, "apps": []}',
+        "a later version": '{"version": 2, "apps": {}}',
+        "version is a string": '{"version": "1", "apps": {}}',
+        "one app named twice": DUPLICATED,
+        "version named twice": '{"version": 1, "version": 1, "apps": {}}',
+    }
+    for label, text in cases.items():
+        path = tmp_path / f"{label}.json"
+        path.write_text(text, encoding="utf-8")
+        n = AppNotes(path)
+        with pytest.raises(AppNotesError):
+            n.all()
+        with pytest.raises(AppNotesError):
+            n.add("Mail", "x")
+        with pytest.raises(AppNotesError):
+            n.remove("Mail")
+        assert path.read_text(encoding="utf-8") == text, label

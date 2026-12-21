@@ -116,6 +116,33 @@ def _check_line(line: str) -> str:
     return line
 
 
+def _kept(lines: Any) -> list[str]:
+    """The notes of one app that a reader shows: the ones `_check_line`
+    accepts, up to MAX_LINES. The file may hold more or worse."""
+    if not isinstance(lines, list):
+        return []
+    kept: list[str] = []
+    for line in lines:
+        try:
+            kept.append(_check_line(line))
+        except AppNotesError:
+            continue
+    return kept[:MAX_LINES]
+
+
+def _one_of_each(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """`json` keeps the last of two equal keys and drops the first without a
+    word. In this file that is a silent loss of notes, and the write path
+    would then save the truncated table over the original, so refuse the file
+    instead: nothing can say which of the two the person meant."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"{key!r} is listed twice")
+        out[key] = value
+    return out
+
+
 class AppNotes:
     def __init__(self, path: str | Path):
         self.path = Path(path).expanduser()
@@ -125,10 +152,13 @@ class AppNotes:
         return cls(Path(data_dir).expanduser() / FILE_NAME)
 
     # ------------------------------------------------------------------ read
-    def _read(self) -> dict[str, list[str]]:
-        """The stored notes; raises AppNotesError when the file is unreadable."""
+    def _load(self) -> dict[str, Any]:
+        """The apps table exactly as the file holds it, or {} when there is no
+        file yet. Both readers come through here, so whatever one of them
+        refuses the other refuses too, with the same message.
+        Raises AppNotesError when the file is unreadable."""
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = json.loads(self.path.read_text(encoding="utf-8"), object_pairs_hook=_one_of_each)
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as exc:
@@ -139,23 +169,22 @@ class AppNotes:
         version = raw.get("version", 1)
         if type(version) is not int or version != 1:
             raise AppNotesError(f"cannot read {self.path}: unsupported app-notes version")
+        return apps
+
+    def _read(self) -> dict[str, list[str]]:
+        """The stored notes; raises AppNotesError when the file is unreadable."""
         # The file can be edited by hand: keep only what the caps allow.
         out: dict[str, list[str]] = {}
-        for name, lines in apps.items():
-            if len(out) >= MAX_APPS or not isinstance(lines, list):
+        for name, lines in self._load().items():
+            if len(out) >= MAX_APPS:
                 continue
             try:
                 name = _check_app(name)
             except AppNotesError:
                 continue
-            kept = []
-            for line in lines:
-                try:
-                    kept.append(_check_line(line))
-                except AppNotesError:
-                    continue
+            kept = _kept(lines)
             if kept:
-                out[name] = kept[:MAX_LINES]
+                out[name] = kept
         return out
 
     def _stored(self) -> dict[str, Any]:
@@ -164,21 +193,8 @@ class AppNotes:
         `_check_line` refuses. Only for the write path. `add` and `remove`
         write back what they read, so reading through the caps there deleted a
         hand-edited file's extra apps instead of ignoring them, while `add`
-        itself refuses to go past the same caps ("remove one first").
-        Raises AppNotesError when the file is unreadable, as `_read` does."""
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError) as exc:
-            raise AppNotesError(f"cannot read {self.path}: {exc}") from exc
-        apps = raw.get("apps") if isinstance(raw, dict) else None
-        if not isinstance(apps, dict):
-            raise AppNotesError(f"cannot read {self.path}: no apps table")
-        version = raw.get("version", 1)
-        if type(version) is not int or version != 1:
-            raise AppNotesError(f"cannot read {self.path}: unsupported app-notes version")
-        return dict(apps)
+        itself refuses to go past the same caps ("remove one first")."""
+        return dict(self._load())
 
     def all(self) -> dict[str, list[str]]:
         return self._read()
@@ -267,7 +283,12 @@ class AppNotes:
                 raise AppNotesError(f"{stored} already has {MAX_LINES} notes; remove some first")
             notes[stored].append(line)
             self._write(notes)
-        return stored, notes[stored]
+        # What the file keeps and what the caller is shown are different
+        # questions now that the write path reads through the caps. The file
+        # keeps the whole list; the caller gets the notes `all()` would show,
+        # so a hand-edited null in the middle stays on disk and never reaches
+        # whoever printed the result.
+        return stored, _kept(notes[stored])
 
     def remove(self, app: str) -> str | None:
         """Forget every note for `app`; returns its stored name, or None when
