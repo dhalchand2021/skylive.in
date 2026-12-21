@@ -36,7 +36,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from .stt import STT, voice_stays_local
+from .local_speech import is_qwen_asr
+from .stt import STT, is_windows_speech, voice_stays_local
 from .utterance import SILENCE_DBFS
 from .vad import rms_dbfs
 
@@ -60,7 +61,10 @@ def early_enabled(config) -> bool:
     if mode == "on":
         return True
     try:
-        return voice_stays_local(config)
+        # Skip speculative early runs for cold-spawn Windows PowerShell speech
+        # and heavyweight local Qwen3-ASR unless explicitly opted in via "on".
+        spec = getattr(config, "stt", "")
+        return voice_stays_local(config) and not is_windows_speech(spec) and not is_qwen_asr(spec)
     except Exception:
         return False
 

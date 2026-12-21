@@ -39,14 +39,26 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Messages delivered from background helper threads to the UI thread.
 pub(super) enum BgMsg {
-    SpeechStatus(String),
-    SpeechInstallLine(String),
-    SpeechInstallEnded,
+    SpeechStatus {
+        epoch: u64,
+        line: String,
+    },
+    SpeechInstallLine {
+        job_id: u64,
+        line: String,
+    },
+    SpeechInstallEnded {
+        job_id: u64,
+    },
     SpeechImportPicked {
         idx: usize,
         path: Option<std::path::PathBuf>,
     },
-    SpeechRemoved(String),
+    SpeechRemoved {
+        id: String,
+        error: Option<String>,
+        restart_brain: bool,
+    },
     AppNotes(Result<app_notes::Answer, String>),
     UpdateChecked {
         manual: bool,
@@ -595,6 +607,8 @@ impl App {
 
     pub(super) fn refresh_speech_models(&mut self) {
         self.speech_install.begin_refresh();
+        self.speech_status_gen = self.speech_status_gen.wrapping_add(1);
+        let epoch = self.speech_status_gen;
         let Some((py, flags)) = self.brain_python() else { return };
         let tx = self.bg_tx.clone();
         let hwnd = self.popover.0 as isize;
@@ -606,7 +620,10 @@ impl App {
                 .output();
             if let Ok(o) = out {
                 for line in String::from_utf8_lossy(&o.stdout).lines() {
-                    let _ = tx.send(BgMsg::SpeechStatus(line.to_string()));
+                    let _ = tx.send(BgMsg::SpeechStatus {
+                        epoch,
+                        line: line.to_string(),
+                    });
                 }
                 unsafe {
                     let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
@@ -672,6 +689,8 @@ impl App {
             self.speech_install.cancel();
             return;
         };
+        self.speech_job_id = self.speech_job_id.wrapping_add(1);
+        let job_id = self.speech_job_id;
         let tx = self.bg_tx.clone();
         let hwnd = self.popover.0 as isize;
         let child = Command::new(&py)
@@ -687,16 +706,29 @@ impl App {
                 self.speech_child = Some(ch);
                 std::thread::spawn(move || {
                     if let Some(out) = stdout {
-                        let reader = BufReader::new(out);
-                        for line in reader.lines().map_while(Result::ok) {
-                            let _ = tx.send(BgMsg::SpeechInstallLine(line));
-                            // SAFETY: wakes UI thread on our own window.
-                            unsafe {
-                                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+                        let mut reader = BufReader::new(out);
+                        let mut buf = Vec::new();
+                        loop {
+                            buf.clear();
+                            match reader.read_until(b'\n', &mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {
+                                    let line = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_string();
+                                    let _ = tx.send(BgMsg::SpeechInstallLine { job_id, line });
+                                    // SAFETY: wakes UI thread on our own window.
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            Some(HWND(hwnd as *mut _)),
+                                            WM_APP_EVENT,
+                                            WPARAM(0),
+                                            LPARAM(0),
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
-                    let _ = tx.send(BgMsg::SpeechInstallEnded);
+                    let _ = tx.send(BgMsg::SpeechInstallEnded { job_id });
                     // SAFETY: wakes UI thread on our own window.
                     unsafe {
                         let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
@@ -710,6 +742,7 @@ impl App {
     }
 
     pub(super) fn cancel_speech_download(&mut self) {
+        self.speech_job_id = self.speech_job_id.wrapping_add(1);
         if let Some(mut ch) = self.speech_child.take() {
             let _ = ch.kill();
             let _ = ch.wait();
@@ -719,20 +752,59 @@ impl App {
 
     pub(super) fn remove_speech_model(&mut self, idx: usize) {
         let Some(sm) = LOCAL_SPEECH_MODELS.get(idx) else { return };
-        if sm.is_built_in() {
+        if sm.is_built_in() || self.speech_install.working.is_some() {
             return;
         }
         let Some((py, flags)) = self.brain_python() else { return };
         let id = sm.id.to_string();
+        // If the brain we started currently uses this model, switch away and stop it
+        // BEFORE deleting files so Windows releases open ONNX / worker file handles.
+        let mut restart_brain = false;
+        if self.settings.speech_model == id {
+            let fallback = self
+                .speech_install
+                .installed()
+                .into_iter()
+                .find(|other| *other != id.as_str())
+                .unwrap_or_default()
+                .to_string();
+            self.settings.speech_model = fallback;
+            self.store.save_settings(&self.settings);
+            self.refresh_disclosure();
+            if self.brain.is_some() {
+                self.reset_session();
+                self.stop_brain();
+                restart_brain = true;
+            }
+        }
         let tx = self.bg_tx.clone();
         let hwnd = self.popover.0 as isize;
         std::thread::spawn(move || {
-            let _ = Command::new(&py)
+            let res = Command::new(&py)
                 .args(&flags)
                 .args(["-m", "freefall.cli", "speech-model", "remove", &id])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
-            let _ = tx.send(BgMsg::SpeechRemoved(id));
+            let error = match res {
+                Ok(o) if o.status.success() => None,
+                Ok(o) => {
+                    let stdout = String::from_utf8_lossy(&o.stdout);
+                    let msg = stdout
+                        .lines()
+                        .find_map(|l| l.trim().strip_prefix("error "))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Could not remove the speech model.")
+                        .to_string();
+                    Some(msg)
+                }
+                Err(e) => Some(e.to_string()),
+            };
+            let _ = tx.send(BgMsg::SpeechRemoved {
+                id,
+                error,
+                restart_brain,
+            });
             unsafe {
                 let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
             }
@@ -872,17 +944,33 @@ impl App {
         }
         while let Ok(msg) = self.bg_rx.try_recv() {
             match msg {
-                BgMsg::SpeechStatus(line) => self.speech_install.feed_status(&line),
-                BgMsg::SpeechInstallLine(line) => self.speech_install.feed_install(&line),
-                BgMsg::SpeechInstallEnded => {
+                BgMsg::SpeechStatus { epoch, line } => {
+                    if epoch == self.speech_status_gen {
+                        self.speech_install.feed_status(&line);
+                    }
+                }
+                BgMsg::SpeechInstallLine { job_id, line } => {
+                    if job_id == self.speech_job_id {
+                        self.speech_install.feed_install(&line);
+                    }
+                }
+                BgMsg::SpeechInstallEnded { job_id } => {
+                    if job_id != self.speech_job_id {
+                        continue;
+                    }
                     if let Some(mut ch) = self.speech_child.take() {
                         let _ = ch.wait();
                     }
                     if let Some(ready_id) = self.speech_install.ended() {
+                        let was_same = self.settings.speech_model == ready_id;
                         self.settings.speech_model = ready_id;
                         self.store.save_settings(&self.settings);
                         if self.model.live {
                             self.set_live(false);
+                        }
+                        if was_same && self.brain.is_some() {
+                            // Force a clean reload & preload of freshly installed/re-imported weights.
+                            self.brain_fingerprint = None;
                         }
                         self.brain_settings_changed();
                     }
@@ -893,21 +981,24 @@ impl App {
                         self.start_speech_import(idx, dir);
                     }
                 }
-                BgMsg::SpeechRemoved(id) => {
-                    self.speech_install.removed(&id);
-                    if self.settings.speech_model == id {
-                        let fallback = self
-                            .speech_install
-                            .installed()
-                            .into_iter()
-                            .next()
-                            .unwrap_or_default()
-                            .to_string();
-                        self.settings.speech_model = fallback;
-                        self.store.save_settings(&self.settings);
-                        // Active on-device speech_model changed (even when voice_local is false),
-                        // so always restart the brain instead of leaving it bound to deleted weights.
-                        self.brain_settings_changed();
+                BgMsg::SpeechRemoved {
+                    id,
+                    error,
+                    restart_brain,
+                } => {
+                    if let Some(msg) = error {
+                        self.speech_install.remove_failed(&id, msg);
+                        self.refresh_speech_models();
+                    } else {
+                        self.speech_install.removed(&id);
+                    }
+                    if restart_brain {
+                        self.brain_failed = false;
+                        self.brain_why = None;
+                        self.model.brain_note = None;
+                        if self.settings.start_brain {
+                            self.check_brain();
+                        }
                     }
                 }
                 BgMsg::AppNotes(Ok(ans)) => {

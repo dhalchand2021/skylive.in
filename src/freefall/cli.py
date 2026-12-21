@@ -1812,6 +1812,8 @@ def cmd_serve(args):
             raise
     except KeyboardInterrupt:
         return 0
+    finally:
+        local_speech.unload()
 
 
 def cmd_speech_model(args):

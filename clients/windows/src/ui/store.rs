@@ -448,6 +448,7 @@ impl Settings {
                 .unwrap_or_default();
         self.custom_model_alias = super::brain::sanitize_custom_alias(&self.custom_model_alias);
         self.custom_model_name = super::brain::sanitize_custom_model_name(&self.custom_model_name);
+        self.speech_model = sanitize_speech_model(&self.speech_model);
         if super::brain::is_custom_provider(&self.provider) {
             let clean_model = super::brain::sanitize_custom_model_name(&self.model);
             if clean_model.is_empty() && !self.custom_model_name.is_empty() {
@@ -595,6 +596,46 @@ impl Settings {
     }
 }
 
+fn sanitize_speech_model(raw: &str) -> String {
+    let clean = super::brain::sanitize_stt_model(raw);
+    if clean.is_empty() {
+        return String::new();
+    }
+    let canonical = if clean.eq_ignore_ascii_case("whisper:large-v3-turbo") {
+        "whisper:turbo"
+    } else {
+        clean.as_str()
+    };
+    if let Some(m) = super::brain::LOCAL_SPEECH_MODELS
+        .iter()
+        .find(|m| m.id.eq_ignore_ascii_case(canonical))
+    {
+        return m.id.to_string();
+    }
+    if let Some(rest) = canonical.strip_prefix("windows:").or_else(|| {
+        canonical
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("windows:"))
+            .then(|| &canonical[8..])
+    }) {
+        let loc = rest.trim().replace('_', "-");
+        if loc.eq_ignore_ascii_case("auto") {
+            return "windows:auto".into();
+        }
+        let parts: Vec<&str> = loc.split('-').collect();
+        if (1..=3).contains(&parts.len())
+            && (2..=3).contains(&parts[0].len())
+            && parts[0].chars().all(|c| c.is_ascii_alphabetic())
+            && parts[1..]
+                .iter()
+                .all(|p| (2..=8).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric()))
+        {
+            return format!("windows:{loc}");
+        }
+    }
+    String::new()
+}
+
 pub struct Store {
     dir: PathBuf,
 }
@@ -730,6 +771,53 @@ mod tests {
         .sanitized();
         assert!((bad.speed - 0.5).abs() < 1e-6);
         assert!((bad.voice_rate - 0.5).abs() < 1e-6);
+
+        // Local speech_model sanitization: canonicalizes alias, keeps known models and valid Windows locales, rejects garbage/injection.
+        assert_eq!(
+            Settings {
+                speech_model: "  whisper:large-v3-turbo\r\n".into(),
+                ..Settings::default()
+            }
+            .sanitized()
+            .speech_model,
+            "whisper:turbo"
+        );
+        assert_eq!(
+            Settings {
+                speech_model: "QWEN3-ASR:0.6B".into(),
+                ..Settings::default()
+            }
+            .sanitized()
+            .speech_model,
+            "qwen3-asr:0.6b"
+        );
+        assert_eq!(
+            Settings {
+                speech_model: "windows:zh_CN".into(),
+                ..Settings::default()
+            }
+            .sanitized()
+            .speech_model,
+            "windows:zh-CN"
+        );
+        assert_eq!(
+            Settings {
+                speech_model: "windows:zh-CN; calc.exe".into(),
+                ..Settings::default()
+            }
+            .sanitized()
+            .speech_model,
+            ""
+        );
+        assert_eq!(
+            Settings {
+                speech_model: "unknown:model".into(),
+                ..Settings::default()
+            }
+            .sanitized()
+            .speech_model,
+            ""
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

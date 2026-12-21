@@ -248,6 +248,13 @@ impl SpeechInstall {
         self.states.insert(id.to_string(), SpeechModelState::Missing);
     }
 
+    pub fn remove_failed(&mut self, id: &str, msg: String) {
+        if self.working.as_deref() == Some(id) || Self::find_model(id).is_some_and(|m| m.is_built_in()) {
+            return;
+        }
+        self.states.insert(id.to_string(), SpeechModelState::Failed(msg));
+    }
+
     pub fn progress(&self, id: &str) -> Option<f64> {
         match self.states.get(id) {
             Some(SpeechModelState::Downloading(p) | SpeechModelState::Importing(p)) => Some(*p),
@@ -530,6 +537,15 @@ mod tests {
         assert_eq!(sm.state("windows:zh-CN"), SpeechModelState::Ready);
         sm.removed("windows:zh-CN");
         assert_eq!(sm.state("windows:zh-CN"), SpeechModelState::Ready);
+
+        // Failed removal records Failed state without dropping a downloadable model silently to Missing.
+        let mut sm2 = SpeechInstall::new();
+        sm2.feed_status("whisper:medium ready");
+        sm2.remove_failed("whisper:medium", "Cannot remove: in use".into());
+        assert!(matches!(
+            sm2.state("whisper:medium"),
+            SpeechModelState::Failed(m) if m.contains("in use")
+        ));
     }
 
     #[test]

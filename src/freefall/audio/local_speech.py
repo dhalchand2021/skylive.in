@@ -30,6 +30,7 @@ import importlib.util
 import json
 import locale
 import os
+import queue
 import shutil
 import stat
 import subprocess
@@ -40,6 +41,7 @@ import time
 import wave
 import zipfile
 import zlib
+from collections import deque
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -355,6 +357,7 @@ def _clean_hf_base(raw: str) -> str | None:
         return None
     try:
         parts = urlsplit(s)
+        _ = parts.port  # validates 1..=65535 when an explicit port is present
     except ValueError:
         return None
     scheme = parts.scheme.lower()
@@ -365,6 +368,79 @@ def _clean_hf_base(raw: str) -> str | None:
     if scheme == "http" and not _is_loopback(parts.hostname):
         return None
     return s
+
+
+def _verify_download_redirect(response: httpx.Response) -> None:
+    """Refuse HTTPS -> cleartext remote HTTP downgrade redirects during model downloads."""
+    if not response.is_redirect:
+        return
+    location = response.headers.get("location", "").strip()
+    if not location:
+        return
+    target = response.url.join(location)
+    scheme = target.scheme.lower()
+    if scheme not in ("https", "http") or not target.host:
+        raise httpx.UnsupportedProtocol(f"Refused redirect to unsupported URL scheme: {scheme!r}")
+    if response.url.scheme.lower() == "https" and scheme == "http" and not _is_loopback(target.host):
+        raise httpx.UnsupportedProtocol("Refused cleartext HTTP downgrade redirect during speech model download")
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong(0)
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return False
+                return code.value == STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _cleanup_stale_parts(folder: Path) -> None:
+    """Delete orphaned `.pid<N>.part` files left behind by hard-killed installers (e.g. Windows Cancel)."""
+    try:
+        entries = list(folder.glob("*.part"))
+    except OSError:
+        return
+    for part in entries:
+        stem = part.name[:-5]  # strip ".part"
+        marker = ".pid"
+        idx = stem.rfind(marker)
+        if idx < 0:
+            continue
+        pid_str = stem[idx + len(marker) :].split(".", 1)[0]
+        if not pid_str.isdigit():
+            continue
+        if not _pid_alive(int(pid_str)):
+            if part.is_file():
+                try:
+                    part.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def download_bases() -> list[str]:
@@ -506,13 +582,15 @@ def install(
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
+    _cleanup_stale_parts(folder)
     total = sum(size for _, size, _ in model.files.values())
     done = 0
     high_water = 0.0
 
-    def report_progress(value: float) -> None:
+    def report_progress(value: float, *, allow_complete: bool = False) -> None:
         nonlocal high_water
-        clamped = min(1.0, max(high_water, value))
+        ceiling = 1.0 if allow_complete else 0.99
+        clamped = min(ceiling, max(high_water, value))
         if clamped > high_water or (high_water == 0.0 and clamped == 0.0):
             high_water = clamped
             progress(clamped)
@@ -520,8 +598,11 @@ def install(
     bases = download_bases()
     client = http or httpx.Client(
         follow_redirects=True,
+        headers={"User-Agent": "freefall-speech-model/1.0"},
+        event_hooks={"response": [_verify_download_redirect]},
         timeout=httpx.Timeout(connect=8.0, read=60.0, write=30.0, pool=30.0),
     )
+    pid = os.getpid()
     try:
         for name, (remote, size, sha) in model.files.items():
             target = folder / name
@@ -529,7 +610,7 @@ def install(
             # The helper runs within this iteration with these file values.
             def save(chunks: Iterable[bytes], target=target, size=size, sha=sha, done=done) -> bool:
                 digest, got = hashlib.sha256(), 0
-                fd, temp_path = tempfile.mkstemp(prefix=f"{target.name}.", suffix=".part", dir=folder)
+                fd, temp_path = tempfile.mkstemp(prefix=f"{target.name}.pid{pid}.", suffix=".part", dir=folder)
                 part = Path(temp_path)
                 try:
                     with os.fdopen(fd, "wb") as f:
@@ -539,10 +620,11 @@ def install(
                                 return False
                             f.write(chunk)
                             digest.update(chunk)
-                            report_progress((done + got) / total)
+                            report_progress((done + got) / total, allow_complete=False)
                     if got != size or digest.hexdigest() != sha:
                         return False
                     _replace_file(part, target)
+                    report_progress((done + size) / total, allow_complete=True)
                     return True
                 finally:
                     part.unlink(missing_ok=True)
@@ -570,11 +652,22 @@ def install(
                 status_codes: list[int] = []
                 transport_errors: list[httpx.HTTPError] = []
                 integrity_failures = 0
+                last_error: tuple[str, object] | None = None
                 for idx, base in enumerate(list(bases)):
                     url = f"{base}/{model.repo}/resolve/{model.revision}/{remote}"
                     try:
                         with client.stream("GET", url) as resp:
                             resp.raise_for_status()
+                            # Reject obvious captive-portal / wrong-length uncompressed responses immediately.
+                            cl = resp.headers.get("content-length")
+                            if cl is not None and not resp.headers.get("content-encoding"):
+                                try:
+                                    if int(cl.strip()) != size:
+                                        integrity_failures += 1
+                                        last_error = ("integrity", None)
+                                        continue
+                                except ValueError:
+                                    pass
                             ok = save(resp.iter_bytes(CHUNK))
                         if ok:
                             if idx > 0:
@@ -583,10 +676,14 @@ def install(
                                 bases.insert(0, base)
                             break
                         integrity_failures += 1
+                        last_error = ("integrity", None)
                     except httpx.HTTPStatusError as exc:
-                        status_codes.append(exc.response.status_code)
+                        code = exc.response.status_code
+                        status_codes.append(code)
+                        last_error = ("status", code)
                     except httpx.HTTPError as exc:
                         transport_errors.append(exc)
+                        last_error = ("transport", exc)
                 if not ok:
                     if status_codes and not transport_errors and integrity_failures == 0:
                         if all(code in (404, 410) for code in status_codes):
@@ -595,10 +692,14 @@ def install(
                                 "Update Freefall or choose another speech model."
                             )
                         raise LocalSpeechError(
-                            f"Download failed (HTTP {status_codes[0]}). Check your connection and try again."
+                            f"Download failed (HTTP {status_codes[-1]}). Check your connection and try again."
                         )
                     if integrity_failures > 0 and not status_codes and not transport_errors:
                         raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
+                    if last_error is not None and last_error[0] == "status":
+                        raise LocalSpeechError(
+                            f"Download failed (HTTP {last_error[1]}). Check your connection and try again."
+                        )
                     if transport_errors:
                         exc = transport_errors[-1]
                         raise LocalSpeechError(
@@ -606,7 +707,7 @@ def install(
                         ) from exc
                     if status_codes:
                         raise LocalSpeechError(
-                            f"Download failed (HTTP {status_codes[0]}). Check your connection and try again."
+                            f"Download failed (HTTP {status_codes[-1]}). Check your connection and try again."
                         )
                     raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
             done += size
@@ -632,7 +733,7 @@ def _stage_verified_file(
     Caller owns committing (`_replace_file`) or unlinking the returned `.part` path.
     """
     digest, got = hashlib.sha256(), 0
-    fd, temp_path = tempfile.mkstemp(prefix=f"{name}.", suffix=".part", dir=folder)
+    fd, temp_path = tempfile.mkstemp(prefix=f"{name}.pid{os.getpid()}.", suffix=".part", dir=folder)
     part = Path(temp_path)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -733,6 +834,7 @@ def import_model(
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
+    _cleanup_stale_parts(folder)
 
     total = sum(size for _, size, _ in model.files.values())
     done = 0
@@ -934,8 +1036,41 @@ def _write_pcm_wav(path: Path, pcm: bytes, rate: int) -> None:
         wf.writeframes(audio_16k)
 
 
+_SECRET_ENV_EXACT = frozenset(
+    {
+        "FREEFALL_OWNER_TOKEN",
+        "FREEFALL_APP_KEYS",
+        "FREEFALL_STT_API_KEY",
+        "CUSTOM_OPENAPI_KEY",
+        "HF_TOKEN",
+        "HUGGING_FACE_HUB_TOKEN",
+    }
+)
+
+
+def sanitized_subprocess_env() -> dict[str, str]:
+    """Copy os.environ for local speech helpers with API keys and auth tokens scrubbed."""
+    app_keys = {k.strip() for k in os.environ.get("FREEFALL_APP_KEYS", "").split(",") if k.strip()}
+    out: dict[str, str] = {}
+    for k, v in os.environ.items():
+        ku = k.upper()
+        if k in app_keys or ku in _SECRET_ENV_EXACT or ku.endswith(("_API_KEY", "_SECRET_KEY", "_ACCESS_TOKEN")):
+            continue
+        out[k] = v
+    out["PYTHONUTF8"] = "1"
+    return out
+
+
 class Qwen3ASRModelRunner:
-    """Runs a verified local Qwen3-ASR model via the isolated worker process."""
+    """Runs a verified local Qwen3-ASR model via the isolated worker process.
+
+    Drains worker stderr on a background daemon thread into a bounded ring so
+    noisy torch/transformers logs can never fill the OS pipe buffer and deadlock,
+    and reads stdout responses through a queue with explicit timeouts.
+    """
+
+    LOAD_TIMEOUT_S = 120.0
+    TRANSCRIBE_TIMEOUT_S = 60.0
 
     def __init__(self, spec: str):
         self.spec = canonical_spec(spec)
@@ -943,6 +1078,8 @@ class Qwen3ASRModelRunner:
         if not self._python:
             raise LocalSpeechError(NO_QWEN_ASR_RUNTIME)
         self._proc: subprocess.Popen[str] | None = None
+        self._stdout_q: queue.Queue[str | None] = queue.Queue()
+        self._stderr_tail: deque[str] = deque(maxlen=40)
         self._start_and_load()
 
     def _worker_script(self) -> Path:
@@ -950,6 +1087,11 @@ class Qwen3ASRModelRunner:
 
     def _start_and_load(self) -> None:
         self.close()
+        self._stdout_q = queue.Queue()
+        self._stderr_tail = deque(maxlen=40)
+        env = sanitized_subprocess_env()
+        env["HF_HUB_OFFLINE"] = "1"
+        env["TRANSFORMERS_OFFLINE"] = "1"
         kwargs: dict[str, object] = {
             "stdin": subprocess.PIPE,
             "stdout": subprocess.PIPE,
@@ -958,43 +1100,78 @@ class Qwen3ASRModelRunner:
             "encoding": "utf-8",
             "errors": "replace",
             "bufsize": 1,
+            "env": env,
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             self._proc = subprocess.Popen(
-                [self._python, str(self._worker_script())],
+                [self._python, "-u", "-X", "utf8", str(self._worker_script())],
                 **kwargs,
             )
         except OSError as exc:
             raise LocalSpeechError(f"Cannot start Qwen3-ASR worker: {exc.strerror or exc}") from exc
-        resp = self._request({"cmd": "load", "model_dir": str(model_dir(self.spec))})
+        out_stream = self._proc.stdout
+        err_stream = self._proc.stderr
+        out_q = self._stdout_q
+        err_tail = self._stderr_tail
+
+        def _pump_stdout() -> None:
+            try:
+                if out_stream is not None:
+                    for line in out_stream:
+                        out_q.put(line)
+            except OSError:
+                pass
+            finally:
+                out_q.put(None)
+
+        def _drain_stderr() -> None:
+            try:
+                if err_stream is not None:
+                    for line in err_stream:
+                        text = line.strip()
+                        if text:
+                            err_tail.append(text)
+            except OSError:
+                pass
+
+        threading.Thread(target=_pump_stdout, name="qwen-asr-out", daemon=True).start()
+        threading.Thread(target=_drain_stderr, name="qwen-asr-err", daemon=True).start()
+        resp = self._request({"cmd": "load", "model_dir": str(model_dir(self.spec))}, timeout_s=self.LOAD_TIMEOUT_S)
         if not resp.get("ok"):
             self.close()
             raise LocalSpeechError(f"Cannot load {self.spec}: {resp.get('error', 'unknown error')}")
 
-    def _request(self, payload: dict[str, object]) -> dict[str, object]:
+    def _stderr_summary(self) -> str:
+        if not self._stderr_tail:
+            return ""
+        return " | ".join(list(self._stderr_tail)[-4:])[-300:]
+
+    def _request(self, payload: dict[str, object], *, timeout_s: float) -> dict[str, object]:
         proc = self._proc
-        if proc is None or proc.poll() is not None or proc.stdin is None or proc.stdout is None:
+        if proc is None or proc.poll() is not None or proc.stdin is None:
             raise LocalSpeechError(f"Qwen3-ASR worker for {self.spec} is not running.")
         try:
             proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
             proc.stdin.flush()
-            line = proc.stdout.readline()
         except OSError as exc:
+            self.close()
             raise LocalSpeechError(f"Qwen3-ASR worker communication failed: {exc.strerror or exc}") from exc
-        if not line:
-            err = ""
-            if proc.stderr is not None:
-                try:
-                    err = proc.stderr.read().strip()[-300:]
-                except OSError:
-                    err = ""
-            detail = f": {err}" if err else ""
-            raise LocalSpeechError(f"Qwen3-ASR worker exited unexpectedly{detail}")
+        try:
+            line = self._stdout_q.get(timeout=timeout_s)
+        except queue.Empty:
+            self.close()
+            raise LocalSpeechError(f"Qwen3-ASR worker timed out after {int(timeout_s)}s.") from None
+        if line is None:
+            detail = self._stderr_summary()
+            self.close()
+            suffix = f": {detail}" if detail else ""
+            raise LocalSpeechError(f"Qwen3-ASR worker exited unexpectedly{suffix}")
         try:
             data = json.loads(line)
         except ValueError as exc:
+            self.close()
             raise LocalSpeechError(f"Invalid response from Qwen3-ASR worker: {exc}") from exc
         return data if isinstance(data, dict) else {"ok": False, "error": "unexpected worker reply"}
 
@@ -1010,7 +1187,10 @@ class Qwen3ASRModelRunner:
         wav_path = Path(temp_path)
         try:
             _write_pcm_wav(wav_path, even, rate)
-            resp = self._request({"cmd": "transcribe", "wav_path": str(wav_path), "language": lang_name})
+            resp = self._request(
+                {"cmd": "transcribe", "wav_path": str(wav_path), "language": lang_name},
+                timeout_s=self.TRANSCRIBE_TIMEOUT_S,
+            )
         finally:
             wav_path.unlink(missing_ok=True)
         if not resp.get("ok"):
@@ -1023,10 +1203,25 @@ class Qwen3ASRModelRunner:
         if proc is None:
             return
         try:
-            if proc.poll() is None and proc.stdin is not None:
-                proc.stdin.write('{"cmd": "quit"}\n')
-                proc.stdin.flush()
-                proc.wait(timeout=2.0)
+            if proc.poll() is None:
+                if proc.stdin is not None:
+                    try:
+                        proc.stdin.write('{"cmd": "quit"}\n')
+                        proc.stdin.flush()
+                    except OSError:
+                        pass
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        pass
         except Exception:
             try:
                 proc.kill()
@@ -1054,9 +1249,21 @@ class Model:
         opts.log_severity_level = 3
         self.np, self.spec = np, key
         self.options = {"language": language(m.languages)} if m.languages else {}
-        self.asr = onnx_asr.load_model(
-            m.kind, str(model_dir(key)), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
-        )
+        try:
+            self.asr = onnx_asr.load_model(
+                m.kind,
+                str(model_dir(key)),
+                quantization=m.variant,
+                sess_options=opts,
+                providers=["CPUExecutionProvider"],
+            )
+        except LocalSpeechError:
+            raise
+        except Exception as exc:
+            print(f"local_speech: failed to load {key}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            raise LocalSpeechError(
+                f"Could not load speech model {key}. Re-download or re-import it in Settings > Voice."
+            ) from exc
 
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
         np = self.np
@@ -1068,27 +1275,43 @@ class Model:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
         options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
-        return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
+        try:
+            return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
+        except LocalSpeechError:
+            raise
+        except Exception as exc:
+            print(
+                f"local_speech: recognize failed for {self.spec}: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            raise LocalSpeechError(f"On-device speech model {self.spec} failed. Try again or switch models.") from exc
 
     def close(self) -> None:
-        pass
+        self.asr = None
 
 
 _model: Model | Qwen3ASRModelRunner | None = None
 _lock = threading.Lock()  # one load, and one utterance at a time
 
 
-def _close_loaded_model() -> None:
+def unload() -> None:
+    """Release the loaded local speech model and stop any worker process cleanly."""
     global _model
-    if _model is not None:
-        try:
-            _model.close()
-        except Exception:
-            pass
-        _model = None
+    acquired = _lock.acquire(timeout=2.0)
+    try:
+        loaded, _model = _model, None
+        if loaded is not None:
+            try:
+                loaded.close()
+            except Exception:
+                pass
+    finally:
+        if acquired:
+            _lock.release()
 
 
-atexit.register(_close_loaded_model)
+atexit.register(unload)
 
 
 def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "") -> str:
@@ -1114,7 +1337,19 @@ def preload(spec: str, *, on_problem: Callable[[str], None] | None = None) -> No
             if on_problem is not None:
                 on_problem(why)
             return
-        _run(key, None)
+        try:
+            _run(key, None)
+        except LocalSpeechError as exc:
+            if on_problem is not None:
+                on_problem(str(exc))
+            else:
+                print(f"local_speech: preload failed for {key}: {exc}", file=sys.stderr, flush=True)
+        except Exception as exc:
+            msg = f"Could not preload speech model {key} ({type(exc).__name__})."
+            if on_problem is not None:
+                on_problem(msg)
+            else:
+                print(f"local_speech: {msg}: {exc}", file=sys.stderr, flush=True)
 
     threading.Thread(target=load, name="speech-model", daemon=True).start()
 

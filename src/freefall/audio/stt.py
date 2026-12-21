@@ -52,7 +52,7 @@ from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK, Web
 from ..config import Config, qwen_realtime_base_url, realtime_ws_url, split_spec, ws_proxy
 from ..platforms import THIS_COMPUTER
 from ..providers._http import _safe_error_text, client
-from .local_speech import LocalTranscription, canonical_spec, is_local
+from .local_speech import LocalSpeechError, LocalTranscription, canonical_spec, is_local, sanitized_subprocess_env
 
 LOCAL_VENDOR = "whisper-local"
 WINDOWS_VENDOR = "windows"
@@ -956,13 +956,13 @@ class WindowsSpeechTranscription:
 
     def _run_sync(self, wav_bytes: bytes) -> str:
         if sys.platform != "win32":
-            raise RuntimeError("Windows built-in offline speech recognition is only available on Windows.")
+            raise LocalSpeechError("Windows built-in offline speech recognition is only available on Windows.")
         fd, temp_path = tempfile.mkstemp(prefix="freefall-win-stt-", suffix=".wav")
         os.close(fd)
         wav_path = Path(temp_path)
         try:
             wav_path.write_bytes(wav_bytes)
-            env = os.environ.copy()
+            env = sanitized_subprocess_env()
             env["FREEFALL_WIN_STT_WAV"] = str(wav_path)
             env["FREEFALL_WIN_STT_LOCALE"] = self.locale
             proc = subprocess.run(
@@ -984,9 +984,9 @@ class WindowsSpeechTranscription:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except FileNotFoundError as exc:
-            raise RuntimeError("Windows PowerShell is not available for built-in speech recognition.") from exc
+            raise LocalSpeechError("Windows PowerShell is not available for built-in speech recognition.") from exc
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError("Windows offline speech recognition timed out.") from exc
+            raise LocalSpeechError("Windows offline speech recognition timed out.") from exc
         finally:
             wav_path.unlink(missing_ok=True)
         if proc.returncode != 0:
@@ -994,20 +994,21 @@ class WindowsSpeechTranscription:
             if "NO_RECOGNIZER:" in err:
                 avail = err.split("NO_RECOGNIZER:", 1)[1].splitlines()[0].strip()
                 want = self.locale or "your system language"
-                raise RuntimeError(
+                raise LocalSpeechError(
                     f"Windows offline speech pack for {want} is not installed (installed: {avail or 'none'}). "
                     "Install it in Windows Settings > Time & language > Speech, or pick a Whisper/Parakeet model."
                 )
             safe = _safe_error_text(err.encode("utf-8", "replace"), 200)
-            raise RuntimeError(f"Windows offline speech recognition failed: {safe or f'exit {proc.returncode}'}")
-        return proc.stdout.strip()
+            raise LocalSpeechError(f"Windows offline speech recognition failed: {safe or f'exit {proc.returncode}'}")
+        return proc.stdout.lstrip("\ufeff").strip()
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
-        if not pcm or len(pcm) % 2 or rate <= 0:
+        even = pcm[: len(pcm) // 2 * 2]
+        if rate <= 0 or len(even) < max(2, rate * 2 // 10):
             return ""
         from .sources import resample
 
-        wav = pcm_to_wav(resample(pcm, rate, LOCAL_RATE), LOCAL_RATE)
+        wav = pcm_to_wav(resample(even, rate, LOCAL_RATE), LOCAL_RATE)
         t0 = time.perf_counter()
         text = await asyncio.to_thread(self._run_sync, wav)
         self.last_ms = (time.perf_counter() - t0) * 1000

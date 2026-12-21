@@ -1642,6 +1642,7 @@ const ZH: &[(&str, &str)] = &[
     ("Import", "导入"),
     ("Choose speech model folder", "选择本机语音模型文件夹"),
     ("Import stopped. Try again.", "导入已中断，请重试。"),
+    ("Could not remove the speech model.", "无法移除该语音模型。"),
     ("The selected path does not exist.", "所选路径不存在。"),
     (
         "Select a folder containing the model files or a .zip archive.",

@@ -16,6 +16,7 @@ Protocol (UTF-8 JSON lines on stdin -> stdout; diagnostics go to stderr):
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
@@ -23,8 +24,11 @@ from pathlib import Path
 
 
 def _emit(out_stream, payload: dict[str, object]) -> None:
-    out_stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    out_stream.flush()
+    try:
+        out_stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        out_stream.flush()
+    except BrokenPipeError:
+        raise SystemExit(0) from None
 
 
 def _extract_text(result: object) -> str:
@@ -49,40 +53,61 @@ def _extract_text(result: object) -> str:
     return str(result).strip() if result else ""
 
 
+def _from_pretrained_local(cls, path: Path, kwargs: dict[str, object]):
+    try:
+        return cls.from_pretrained(str(path), **kwargs)
+    except TypeError:
+        # Older qwen-asr releases may not forward local_files_only; local path +
+        # HF_HUB_OFFLINE=1 still keeps loading completely offline.
+        fallback_kwargs = {k: v for k, v in kwargs.items() if k != "local_files_only"}
+        return cls.from_pretrained(str(path), **fallback_kwargs)
+
+
 def _load_model(model_dir: str):
     path = Path(model_dir)
     if not path.is_dir():
         raise FileNotFoundError(f"Qwen3-ASR model folder not found: {model_dir}")
     # Keep transformers/HF strictly offline during local inference.
-    os.environ.setdefault("HF_HUB_OFFLINE", "1")
-    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
     import torch
     from qwen_asr import Qwen3ASRModel
 
-    has_cuda = bool(torch.cuda.is_available())
-    if has_cuda:
-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-        device_map = "cuda:0"
-    else:
-        dtype = torch.float32
-        device_map = "cpu"
-    kwargs: dict[str, object] = {
-        "dtype": dtype,
-        "device_map": device_map,
+    base_kwargs: dict[str, object] = {
         "max_inference_batch_size": 1,
         "max_new_tokens": 512,
         "local_files_only": True,
     }
-    try:
-        return Qwen3ASRModel.from_pretrained(str(path), **kwargs)
-    except TypeError:
-        # Older qwen-asr releases may not forward local_files_only; local path +
-        # HF_HUB_OFFLINE=1 still keeps loading completely offline.
-        kwargs.pop("local_files_only", None)
-        return Qwen3ASRModel.from_pretrained(str(path), **kwargs)
+    if bool(torch.cuda.is_available()):
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        try:
+            return _from_pretrained_local(
+                Qwen3ASRModel,
+                path,
+                {**base_kwargs, "dtype": dtype, "device_map": "cuda:0"},
+            )
+        except Exception as exc:
+            # Fall back to CPU automatically on CUDA OOM / unsupported GPU kernels.
+            print(
+                f"qwen_asr_worker: CUDA load failed ({type(exc).__name__}: {exc}), falling back to CPU",
+                file=sys.stderr,
+                flush=True,
+            )
+            try:
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
+    return _from_pretrained_local(
+        Qwen3ASRModel,
+        path,
+        {**base_kwargs, "dtype": torch.float32, "device_map": "cpu"},
+    )
 
 
 def main() -> int:
+    if isinstance(sys.stdin, io.TextIOWrapper):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.flush()
     # Reserve real stdout exclusively for JSON protocol frames; route any library
     # print output from torch/transformers to stderr so it never corrupts JSON.
     proto_fd = os.dup(sys.stdout.fileno())
@@ -100,6 +125,9 @@ def main() -> int:
                 req = json.loads(line)
             except ValueError as exc:
                 _emit(proto_out, {"ok": False, "error": f"invalid request JSON: {exc}"})
+                continue
+            if not isinstance(req, dict):
+                _emit(proto_out, {"ok": False, "error": "request must be a JSON object"})
                 continue
             cmd = req.get("cmd")
             if cmd == "quit":
@@ -136,7 +164,10 @@ def main() -> int:
             _emit(proto_out, {"ok": False, "error": f"unknown command: {cmd!r}"})
         return 0
     finally:
-        proto_out.close()
+        try:
+            proto_out.close()
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

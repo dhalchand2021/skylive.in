@@ -125,15 +125,16 @@ pub fn brain_command(exe: &Path) -> Option<(PathBuf, Vec<&'static str>, bool)> {
         let bundled = root.join("brain").join("python").join("python.exe");
         if bundled.is_file() {
             // -I: isolated, so user site-packages and PYTHONPATH cannot load code
-            // into the brain; -u keeps its log unbuffered (-I ignores PYTHONUNBUFFERED).
-            return Some((bundled, vec!["-I", "-B", "-u"], true));
+            // into the brain; -u keeps its log unbuffered (-I ignores PYTHONUNBUFFERED);
+            // -X utf8 guarantees UTF-8 pipes on Chinese/non-UTF-8 Windows code pages.
+            return Some((bundled, vec!["-I", "-B", "-u", "-X", "utf8"], true));
         }
     }
     dir.ancestors()
         .take(5)
         .map(|d| d.join(".venv").join("Scripts").join("python.exe"))
         .find(|p| p.is_file())
-        .map(|p| (p, vec!["-B", "-u"], false))
+        .map(|p| (p, vec!["-B", "-u", "-X", "utf8"], false))
 }
 
 /// The brain's own config file (`~/.config/freefall/config.toml`), where a

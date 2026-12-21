@@ -21,7 +21,7 @@ from ..act.events import sync_held
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
-from ..audio.stt import AudioTooLong, LocalURLError, MissingSTTKey, make_stt, voice_stays_local
+from ..audio.stt import AudioTooLong, LocalURLError, MissingSTTKey, is_windows_speech, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import background_hint
@@ -147,7 +147,7 @@ def _transcription_error(spec: str, exc: Exception) -> str:
 
     from ..audio.voice import stt_failure_reason
 
-    if is_local(spec):
+    if is_local(spec) or is_windows_speech(spec):
         return "On-device speech failed. Try typing."
     # Local Whisper wraps transport errors with the server address.
     if isinstance(exc.__cause__, httpx.TransportError):
@@ -1441,7 +1441,11 @@ class Session:
                     raise LiveStartError(str(exc)) from None
             if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
                 if spec == ARK_SEED:
-                    why = f"{cfg.stt} is in use on this Mac" if is_local(cfg.stt) else '"Voice stays on this Mac" is on'
+                    why = (
+                        f"{cfg.stt} is in use on this Mac"
+                        if (is_local(cfg.stt) or is_windows_speech(cfg.stt))
+                        else '"Voice stays on this Mac" is on'
+                    )
                     error = f"{why}. Doubao Live would send a voice clip to Volcengine Ark after you pause."
                     await self.emit("live.state", on=False, provider=spec, error=error)
                     raise LiveStartError("Doubao Live is off while voice stays on this Mac")

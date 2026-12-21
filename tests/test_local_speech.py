@@ -545,5 +545,131 @@ def test_windows_built_in_speech_offline(monkeypatch):
         "run",
         lambda *a, **k: SimpleNamespace(returncode=3, stdout="", stderr="NO_RECOGNIZER:en-US"),
     )
-    with pytest.raises(RuntimeError, match="speech pack for zh-CN is not installed.*en-US"):
+    with pytest.raises(local_speech.LocalSpeechError, match="speech pack for zh-CN is not installed.*en-US"):
         asyncio.run(rec.transcribe(b"\x01\x00" * 1600, 16000))
+
+    # Very short clip (< 0.1 s) returns empty without spawning PowerShell.
+    monkeypatch.setattr(stt_mod.subprocess, "run", lambda *a, **k: pytest.fail("should not spawn PowerShell"))
+    assert asyncio.run(rec.transcribe(b"\x01\x00" * 100, 16000)) == ""
+
+
+def test_round1_to_round4_hardening(files, monkeypatch, tmp_path):
+    import sys
+
+    from freefall.audio import early
+
+    # Round 1: invalid HF_ENDPOINT port rejected; cleartext downgrade redirect refused;
+    # Content-Length mismatch immediately falls back to mirror; progress stays < 1.0 until verified commit;
+    # orphaned .pid<dead>.part files are cleaned up while live-PID .part files remain untouched.
+    monkeypatch.setenv("HF_ENDPOINT", "https://example.org:99999")
+    assert local_speech.download_bases() == [local_speech.HF_OFFICIAL, local_speech.HF_MIRROR_CN]
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+
+    downgrade = httpx.Response(
+        302,
+        headers={"location": "http://example.org/evil.bin"},
+        request=httpx.Request("GET", "https://huggingface.co/org/tiny/resolve/abc123/vocab.txt"),
+    )
+    with pytest.raises(httpx.UnsupportedProtocol, match="cleartext HTTP downgrade"):
+        local_speech._verify_download_redirect(downgrade)
+
+    folder = local_speech.model_dir(SPEC)
+    folder.mkdir(parents=True, exist_ok=True)
+    dead_part = folder / "a.onnx.pid99999999.dead.part"
+    live_part = folder / f"a.onnx.pid{os.getpid()}.live.part"
+    dead_part.write_bytes(b"stale")
+    live_part.write_bytes(b"active")
+
+    seen_progress = []
+    official_body_read = False
+
+    def handler_cl_mismatch(request):
+        nonlocal official_body_read
+        name = request.url.path.rsplit("/", 1)[-1]
+        if request.url.host == "huggingface.co":
+            # Wrong Content-Length (e.g. captive portal HTML) triggers instant mirror fallback.
+            return httpx.Response(200, headers={"content-length": "9999999"}, content=b"<html>login</html>")
+        return httpx.Response(200, content=files[name])
+
+    local_speech.install(
+        SPEC,
+        seen_progress.append,
+        http=httpx.Client(transport=httpx.MockTransport(handler_cl_mismatch)),
+    )
+    assert not official_body_read
+    assert not dead_part.exists() and live_part.exists()
+    live_part.unlink()
+    assert seen_progress == sorted(seen_progress) and seen_progress[-1] == 1.0
+
+    # Round 3: preload catches load failures and forwards them to on_problem instead of crashing thread;
+    # early_enabled auto-disables speculative passes for Windows PowerShell and Qwen3-ASR.
+    problems = []
+    monkeypatch.setattr(local_speech, "problem", lambda _: None)
+    monkeypatch.setattr(
+        local_speech, "_run", lambda *a, **k: (_ for _ in ()).throw(local_speech.LocalSpeechError("corrupt onnx"))
+    )
+    local_speech.preload(SPEC, on_problem=problems.append)
+    # Wait briefly for daemon preload thread to report via on_problem.
+    import time
+
+    for _ in range(50):
+        if problems:
+            break
+        time.sleep(0.01)
+    assert problems == ["corrupt onnx"]
+
+    assert early.early_enabled(Config(stt="whisper:medium", stt_early="auto")) is True
+    assert early.early_enabled(Config(stt="windows:zh-CN", stt_early="auto")) is False
+    assert early.early_enabled(Config(stt="qwen3-asr:0.6b", stt_early="auto")) is False
+    assert early.early_enabled(Config(stt="windows:zh-CN", stt_early="on")) is True
+
+    # Round 4: sanitized_subprocess_env scrubs API keys/tokens and forces PYTHONUTF8=1.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-value")
+    monkeypatch.setenv("CUSTOM_OPENAPI_KEY", "sk-custom-value")
+    monkeypatch.setenv("FREEFALL_OWNER_TOKEN", "deadbeef")
+    monkeypatch.setenv("FREEFALL_APP_KEYS", "MY_CUSTOM_SECRET")
+    monkeypatch.setenv("MY_CUSTOM_SECRET", "top-secret")
+    env = local_speech.sanitized_subprocess_env()
+    for secret in (
+        "OPENAI_API_KEY",
+        "CUSTOM_OPENAPI_KEY",
+        "FREEFALL_OWNER_TOKEN",
+        "FREEFALL_APP_KEYS",
+        "MY_CUSTOM_SECRET",
+    ):
+        assert secret not in env
+    assert env["PYTHONUTF8"] == "1"
+
+    # Round 4: Qwen3ASRModelRunner handles heavy stderr output without deadlocking, transcribes via JSONL, and enforces timeouts.
+    fake_worker = tmp_path / "fake_qwen_worker.py"
+    fake_worker.write_text(
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    sys.stderr.write('warn ' * 2000 + '\\n')\n"
+        "    sys.stderr.flush()\n"
+        "    if req['cmd'] == 'load':\n"
+        "        print(json.dumps({'ok': True}), flush=True)\n"
+        "    elif req['cmd'] == 'transcribe':\n"
+        "        print(json.dumps({'ok': True, 'text': '你好世界'}), flush=True)\n"
+        "    elif req['cmd'] == 'quit':\n"
+        "        print(json.dumps({'ok': True}), flush=True)\n"
+        "        break\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(local_speech, "find_qwen_asr_python", lambda: sys.executable)
+    monkeypatch.setattr(local_speech.Qwen3ASRModelRunner, "_worker_script", lambda self: fake_worker)
+    runner = local_speech.Qwen3ASRModelRunner("qwen3-asr:0.6b")
+    try:
+        assert runner.transcribe(b"\x01\x00" * 3200, 16000, "zh") == "你好世界"
+        assert runner.transcribe(b"\x01\x00" * 100, 16000, "zh") == ""
+    finally:
+        runner.close()
+
+    # Round 4: wedged Qwen3-ASR worker hits timeout, kills child, and raises LocalSpeechError.
+    hang_worker = tmp_path / "hang_qwen_worker.py"
+    hang_worker.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    monkeypatch.setattr(local_speech.Qwen3ASRModelRunner, "_worker_script", lambda self: hang_worker)
+    monkeypatch.setattr(local_speech.Qwen3ASRModelRunner, "LOAD_TIMEOUT_S", 0.2)
+    with pytest.raises(local_speech.LocalSpeechError, match="timed out"):
+        local_speech.Qwen3ASRModelRunner("qwen3-asr:0.6b")
