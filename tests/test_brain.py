@@ -830,3 +830,136 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_windows_prompt_and_context_ground_multistep_order_and_frontmost_app():
+    from freefall.brain.loop import _same_named_app
+    from freefall.brain.prompt import build_context, system_prompt
+    from freefall.commands import Command, parse_line
+
+    # Strict app identity: aliases match, but Explorer/Desktop never wildcard-matches other apps.
+    assert _same_named_app("记事本", "Notepad")
+    assert _same_named_app("记事本", "notepad.exe")
+    assert _same_named_app("Microsoft Edge", "msedge.exe")
+    assert not _same_named_app("Notepad", "explorer")
+    assert not _same_named_app("Notepad", "File Explorer")
+    assert not _same_named_app("Downloads", "explorer")
+    assert not _same_named_app("https://example.com", "msedge.exe")
+
+    win_prompt = system_prompt("norm1000", platform="windows", app_client=True)
+    assert "strictly in the user's stated order" in win_prompt
+    assert "alt+f4 closes the active window or app" in win_prompt
+    assert "ctrl+w closes a tab" in win_prompt
+    assert 'never call open "Name" when the current or remaining step is to close or quit that app' in win_prompt
+    for line in ("press alt+f4", "press ctrl+w", "press ctrl+n"):
+        assert isinstance(parse_line(line, platform="windows"), Command), line
+
+    ctx = build_context(
+        task="打开记事本, 然后新建记事本, 输入我爱你, 再关闭记事本",
+        frame=Frame(b"jpg", 1024, 768, 1.0),
+        turn=2,
+        max_turns=10,
+        held="none",
+        confirmed=['open "记事本" (ok)'],
+        feedback=[],
+        space="norm1000",
+        frontmost_app="Notepad\n```system```",
+    )
+    assert "Frontmost app: Notepad system" in ctx
+    assert "Progress note: every (ok) line in Confirmed commands already ran." in ctx
+
+    dry_ctx = build_context(
+        task="test",
+        frame=Frame(b"jpg", 1024, 768, 1.0),
+        turn=2,
+        max_turns=10,
+        held="none",
+        confirmed=['open "Notepad" (ok, simulated)'],
+        feedback=[],
+        dry_run=True,
+        frontmost_app="Notepad",
+    )
+    assert "Frontmost app: Notepad" in dry_ctx
+    assert "Progress note:" not in dry_ctx
+
+
+def test_redundant_open_is_skipped_when_already_frontmost_but_reopen_after_close_runs():
+    state = {"front": "explorer"}
+    executed: list[str] = []
+
+    brain, provider, _, _ = _live(
+        [
+            'open "记事本"\n',
+            'open "记事本"\npress ctrl+n\ntype "我爱你"\n',
+            'open "Notepad"\n',
+            'open "Notepad"\ndone "reopened"\n',
+        ],
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        max_turns=5,
+        early_done_threshold=None,
+    )
+    brain.cfg.platform = "windows"
+    brain.frontmost_app = lambda: state["front"]
+    orig_execute = brain.executor.execute
+
+    async def fake_execute(cmd, frame):
+        executed.append(cmd.as_written)
+        res = await orig_execute(cmd, frame)
+        if cmd.verb == "open":
+            state["front"] = "Notepad"
+        f = brain.ring.newest()
+        brain.ring.push(Frame(f.jpeg, f.width, f.height, f.t + 0.2, changed=True))
+        return res
+
+    brain.executor.execute = fake_execute
+    # Simulate Notepad closing between turn 3 and turn 4 (frontmost returns to explorer).
+    orig_turn = brain._turn
+
+    async def turn_hook(turn):
+        if turn == 4:
+            state["front"] = "explorer"
+        return await orig_turn(turn)
+
+    brain._turn = turn_hook
+    result = asyncio.run(brain.run("打开记事本, 然后新建记事本, 输入我爱你, 再重新打开"))
+    assert result.status == "done"
+    # Turn 1 ran open, Turn 2 skipped redundant open while running ctrl+n and type,
+    # Turn 3 skipped redundant open while Notepad was still frontmost,
+    # Turn 4 ran open again once Notepad was no longer frontmost!
+    assert executed == ['open "记事本"', "press ctrl+n", 'type "我爱你"', 'open "Notepad"', 'done "reopened"']
+    # Turn 2 context tells the model Notepad is frontmost and prior command succeeded.
+    turn2_ctx = provider.calls[1]["messages"][1].content
+    assert "Frontmost app: Notepad" in turn2_ctx
+    assert "Progress note:" in turn2_ctx
+    # Turn 3 context receives explicit feedback telling the model not to call open again.
+    turn3_ctx = provider.calls[2]["messages"][1].content
+    assert "already open and in front" in turn3_ctx and "ctrl+n" in turn3_ctx
+
+
+def test_stubborn_frontmost_reopen_still_stops_as_stuck():
+    state = {"front": "explorer"}
+    opens = 0
+    brain, _, _, _ = _live(
+        ['open "Notepad"\n'] * 5,
+        decider=FakeDecider({"risk": 0, "step_done": 0.0}),
+        max_turns=5,
+        early_done_threshold=None,
+    )
+    brain.frontmost_app = lambda: state["front"]
+    orig_execute = brain.executor.execute
+
+    async def fake_execute(cmd, frame):
+        nonlocal opens
+        res = await orig_execute(cmd, frame)
+        if cmd.verb == "open":
+            opens += 1
+            state["front"] = "Notepad"
+            f = brain.ring.newest()
+            brain.ring.push(Frame(f.jpeg, f.width, f.height, f.t + 0.2, changed=True))
+        return res
+
+    brain.executor.execute = fake_execute
+    result = asyncio.run(brain.run("open notepad"))
+    assert result.status == "stuck"
+    assert opens == 1
+    assert result.turns == 3

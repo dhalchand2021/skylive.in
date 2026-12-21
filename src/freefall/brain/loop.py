@@ -72,7 +72,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import build_context, plain_note, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -435,6 +435,18 @@ def _repeat_key(cmd: Command) -> str:
     return cmd.as_written
 
 
+def _same_named_app(target: str, front: str) -> bool:
+    """True when `target` and `front` name the exact same app (or known alias),
+    without the folder-in-Explorer wildcard of `same_app`."""
+    t = target.strip()
+    f = front.strip()
+    if not (t and f) or SCHEME.match(t):
+        return False
+    a = _canonical_open_target(t)
+    b = _canonical_open_target(f)
+    return bool(a and b and a == b)
+
+
 def same_app(opened: str, front: str) -> bool:
     """Is `front` (the frontmost app's name) what `open "opened"` asked for?
     Loose: "Chrome" matches "Google Chrome", "Microsoft Edge" matches "msedge";
@@ -671,6 +683,7 @@ class Brain:
         self._turn_keys: list[str] = []
         self._prev_keys: list[str] = []
         self._turn_opened: set[str] = set()
+        self._task_opened: set[str] = set()
         self._repeat_streak = 0
         self._early_done_failed = False
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
@@ -1577,6 +1590,31 @@ class Brain:
                 self._log("repeat_skipped", line=cmd.raw, reason="duplicate_open_same_turn")
                 self._finish_timing(timing)
                 return
+            target = cmd.args["text"].strip()
+            front = self.frontmost_app() if not self.cfg.background and not self.cfg.dry_run else None
+            if open_key in self._task_opened and front and _same_named_app(target, front):
+                self._not_run(cmd)
+                if assessment is not None:
+                    assessment.cancel()
+                await self.gate.finalize(cmd, Verdict("deny", "app already open and in front"))
+                timing.dispatched_t = self.clock.now()
+                timing.extra["verdict"] = "deny"
+                timing.extra["repeat_skipped"] = True
+                self._turn_actions.append(cmd.as_written)
+                self._turn_keys.append(open_key)
+                if self._repeat_streak >= 1:
+                    self._repeat_blocked.append(cmd.as_written)
+                clean_front = plain_note(front) or front
+                new_doc = "cmd+n" if resolve_platform(self.cfg.platform) == "macos" else "ctrl+n"
+                self.confirmed.append(f"{cmd.as_written} (skipped: {clean_front} is already open and in front)")
+                self.feedback.append(
+                    f"{cmd.as_written} was skipped because {clean_front} is already open and in front. "
+                    f"Do not call open again: use {new_doc} for a new document/window or proceed to the next step."
+                )
+                self.print(f"  SKIPPED {cmd.raw}: already open and in front ({clean_front})")
+                self._log("repeat_skipped", line=cmd.raw, reason="already_open_frontmost")
+                self._finish_timing(timing)
+                return
         if not self._releasing and cmd.verb in MUTATING and self._repeats(cmd):
             self._not_run(cmd)
             if assessment is not None:
@@ -1769,11 +1807,13 @@ class Brain:
         if cmd.verb in ("answer", "el_answer") and res.error is None:
             self._answered = True
         if cmd.verb == "open" and res.error is None:
-            self._turn_opened.add(_repeat_key(cmd))
+            open_key = _repeat_key(cmd)
+            self._turn_opened.add(open_key)
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
                 self._opened = None
             else:
+                self._task_opened.add(open_key)
                 self._opened = res.opened_app or cmd.args["text"]
         if res.error:
             timing.extra["error"] = res.error
@@ -2073,6 +2113,7 @@ class Brain:
             app_notes=self.app_notes.for_app(self.notes_app(), windows=resolve_platform(self.cfg.platform) == "windows")
             if self.app_notes
             else None,
+            frontmost_app=self.frontmost_app() if not self.cfg.background else None,
         )
         context = build_context(**parts)
         # Private hints (the user's memory), per-app notes, and raw OCR screen snippets
@@ -2703,6 +2744,7 @@ class Brain:
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
         self._action_acknowledged = False
+        self._task_opened = set()
         result = RunResult("max_turns")
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)

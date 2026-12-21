@@ -67,7 +67,7 @@ done "summary"            (the whole task is complete)
 How to work:
 - Start with the single most useful command immediately; speed matters.
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
-- Check Confirmed commands and the latest screenshot: do not repeat actions that already took effect; once the screenshot shows the task is complete, write done "summary" immediately.
+- Follow multi-step tasks strictly in the user's stated order, one stage at a time. Check Confirmed commands and the latest screenshot: do not repeat actions (especially open or type) that already succeeded (ok) unless the screenshot clearly shows they had no effect; once the screenshot shows the task is complete, write done "summary" immediately.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
 - To open a specific web page or article, open its exact URL directly (for example open "https://de.wikipedia.org/wiki/One_Piece"). Never open a site home page or use its search box when the user named a specific page or article, and only write done once the screenshot shows that page loaded.
 {shortcuts}
@@ -144,7 +144,10 @@ _WINDOWS_START_LINE = (
 _WINDOWS_OPEN_LINES = (
     '- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Edge", open "Downloads"). '
     "Never use the Windows key (win) or alt+tab for that: system-wide shortcuts do not reach the app you are working in.\n"
-    "- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a new window or document."
+    '- When the app is already open and in front, do NOT call open "Name" again to make a new file or tab '
+    '(use ctrl+n or ctrl+t); never call open "Name" when the current or remaining step is to close or quit that app.\n'
+    "- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, "
+    "ctrl+n a new window or document, ctrl+w closes a tab, and alt+f4 closes the active window or app."
 )
 WINDOWS_OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
@@ -351,6 +354,7 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    frontmost_app: str | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -389,6 +393,10 @@ def build_context(
         if grid:
             cx, cy = round(cx * 1000 / max(1, frame.width)), round(cy * 1000 / max(1, frame.height))
         lines.append(f"Cursor at: {cx} {cy}")
+    if frontmost_app:
+        clean_app = plain_note(frontmost_app)
+        if clean_app:
+            lines.append(f"Frontmost app: {clean_app}")
     if elements:
         where = "0-1000 grid" if grid else "px"
         more = ", more not listed" if elements_truncated else ""
@@ -396,6 +404,12 @@ def build_context(
         lines.extend(elements)
     lines.append(f"Held modifiers: {held}")
     lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
+    if confirmed and not dry_run and not guide:
+        lines.append(
+            "Progress note: every (ok) line in Confirmed commands already ran. "
+            "Do NOT repeat completed steps (such as open or type); continue strictly with the next "
+            'remaining step, or write done "summary" if every step of the task is finished.'
+        )
     if feedback:
         lines.append("Feedback: " + " | ".join(feedback[-6:]))
     for h in hints or []:
