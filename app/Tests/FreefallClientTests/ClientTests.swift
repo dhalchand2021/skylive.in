@@ -1139,14 +1139,17 @@ import Testing
         ex.axTypeSettleTimeout = 0.02
         ex.axTypeSleep = { _ in }
 
-        // Field already contains "hello"; if AXValue stays "hello!" without adding a second "hello", do not falsely accept.
+        // Field already contains "hello"; if AXValue becomes "hello!" without adding a second "hello",
+        // do not falsely accept it or fall through to a second write.
         var changed = false
         let field = Executor.AXTextField(
             readValue: { changed ? "hello!" : "hello" },
             isSettable: { $0 == kAXValueAttribute },
             set: { _, _ in changed = true; return true }
         )
-        #expect(ex.axType("hello", field: field, planned: []) == nil)
+        let mismatch = ex.axType("hello", field: field, planned: [])
+        #expect(mismatch?.ok == false && mismatch?.error == "type_unverified" && mismatch?.via == "ax-value")
+        #expect(mismatch?.observed["value"] == "hello!")
 
         // When it truly appends a second "hello", accept it.
         var appended = false
@@ -1576,7 +1579,8 @@ import Testing
         #expect(out?.observed["value"] == "aXb")
         #expect(reads == 3)  // before ("ab"), mismatch ("aYb"), then verbatim ("aXb")
 
-        // A persistent wrong character must not pass axType via fuzzy length matching.
+        // A persistent wrong character must not pass axType via fuzzy length matching,
+        // and must fail closed so callers do not write a second copy on top of the mutation.
         var wrongReads = 0
         let persistentMismatch = Executor.AXTextField(
             readValue: {
@@ -1586,6 +1590,206 @@ import Testing
             isSettable: { $0 == kAXSelectedTextAttribute },
             set: { attr, _ in attr == kAXSelectedTextAttribute }
         )
-        #expect(ex.axType("X", field: persistentMismatch, planned: [OSEvent(.unicode, text: "X")]) == nil)
+        let wrongOut = ex.axType("X", field: persistentMismatch, planned: [OSEvent(.unicode, text: "X")])
+        #expect(wrongOut?.ok == false && wrongOut?.error == "type_unverified" && wrongOut?.via == "ax-insert")
+        #expect(wrongOut?.observed["value"] == "aYb")
+    }
+
+    @Test func axTypeDoesNotOverwriteDraftWhenInitialReadIsNil() {
+        final class DraftPoster: EventPoster {
+            var value: String
+            init(_ value: String) { self.value = value }
+            func post(_ e: OSEvent, to target: PostTarget) throws {
+                if e.kind == .unicode, let t = e.text { value += t }
+            }
+        }
+        let poster = DraftPoster("10")
+        let ex = Executor(mode: .background, poster: poster)
+        ex.isAccessibilityTrusted = { true }
+        ex.axTypeSettleTimeout = 0.02
+        ex.fallbackTypeTimeout = { _ in 0.02 }
+        ex.axTypeSleep = { _ in }
+
+        // An unreadable initial value must not be treated as `""`: overwriting
+        // would destroy the existing draft.
+        var initialRead = true
+        var sets = 0
+        let field = Executor.AXTextField(
+            readValue: {
+                if initialRead { initialRead = false; return nil }
+                return poster.value
+            },
+            isSettable: { $0 == kAXValueAttribute },
+            set: { _, value in sets += 1; poster.value = value; return true }
+        )
+        #expect(ex.axType("0", field: field, planned: []) == nil)
+        #expect(sets == 0)
+        #expect(poster.value == "10")
+
+        // When both selection and whole-value attributes are settable, a nil
+        // initial read still performs zero AX writes.
+        var bothSets = 0
+        let bothField = Executor.AXTextField(
+            readValue: { nil },
+            isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
+            set: { _, _ in bothSets += 1; return true }
+        )
+        #expect(ex.axType("0", field: bothField, planned: []) == nil)
+        #expect(bothSets == 0)
+
+        // Control: a readable empty field still accepts whole-value typing.
+        var empty = ""
+        let emptyField = Executor.AXTextField(
+            readValue: { empty },
+            isSettable: { $0 == kAXValueAttribute },
+            set: { _, value in empty = value; return true }
+        )
+        let control = ex.axType("0", field: emptyField, planned: [])
+        #expect(control?.ok == true && control?.via == "ax-value")
+        #expect(empty == "0")
+
+        // Background fallback reads the preserved draft and posts keys onto it.
+        let fallback = ex.backgroundTypeFallback("0", planned: [OSEvent(.unicode, text: "0")],
+                                                pid: 42, field: field)
+        #expect(fallback.ok && fallback.via == "pid-events")
+        #expect(fallback.observed["value"] == "100")
+        #expect(poster.value == "100")
+    }
+
+    @Test func axTypeDoesNotFallThroughToSecondWriteWhenSelectionInsertIsUnverified() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+
+        var reads = 0
+        var setCalls: [(String, String)] = []
+        let field = Executor.AXTextField(
+            readValue: {
+                reads += 1
+                return reads == 1 ? "10" : nil
+            },
+            isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
+            set: { attr, value in
+                setCalls.append((attr, value))
+                return true
+            }
+        )
+        let out = ex.axType("0", field: field, planned: [])
+        #expect(out?.ok == false && out?.error == "type_unverified" && out?.via == "ax-insert")
+        #expect(setCalls.count == 1 && setCalls[0].0 == kAXSelectedTextAttribute)
+
+        // An unfocused field must not be focused and retried after an
+        // unverified selection insert.
+        var bgReads = 0
+        var focusCalls = 0
+        var bgSetCalls: [(String, String)] = []
+        let unfocused = Executor.AXTextField(
+            readValue: {
+                bgReads += 1
+                return bgReads == 1 ? "10" : nil
+            },
+            isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
+            set: { attr, value in
+                bgSetCalls.append((attr, value))
+                return true
+            },
+            isFocused: { false },
+            focus: { focusCalls += 1; return true }
+        )
+        let bgOut = ex.backgroundAXType("0", focusedField: nil, lastFocusedField: unfocused, planned: [])
+        #expect(bgOut?.ok == false && bgOut?.error == "type_unverified" && bgOut?.via == "ax-insert")
+        #expect(focusCalls == 0)
+        #expect(bgSetCalls.count == 1 && bgSetCalls[0].0 == kAXSelectedTextAttribute)
+    }
+
+    @Test func axTypeTreatsStaleReadFollowedByNilAsUnverified() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.03
+        ex.axTypeSleep = { _ in }
+
+        // Initial read "10", first poll returns stale "10", remaining polls fail with nil:
+        // must not classify as a confirmed no-op and fall through to kAXValueAttribute.
+        var reads = 0
+        var setCalls: [(String, String)] = []
+        let field = Executor.AXTextField(
+            readValue: {
+                reads += 1
+                return reads <= 2 ? "10" : nil
+            },
+            isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
+            set: { attr, value in
+                setCalls.append((attr, value))
+                return true
+            }
+        )
+        let out = ex.axType("0", field: field, planned: [])
+        #expect(out?.ok == false && out?.error == "type_unverified" && out?.via == "ax-insert")
+        #expect(setCalls.count == 1 && setCalls[0].0 == kAXSelectedTextAttribute)
+    }
+
+    @Test func axTypeReportsUnverifiedWhenWholeValueWriteCannotBeReadBack() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+
+        var reads = 0
+        var setCalls: [(String, String)] = []
+        let field = Executor.AXTextField(
+            readValue: {
+                reads += 1
+                return reads == 1 ? "10" : nil
+            },
+            isSettable: { $0 == kAXValueAttribute },
+            set: { attr, value in
+                setCalls.append((attr, value))
+                return true
+            }
+        )
+        let out = ex.axType("0", field: field, planned: [])
+        #expect(out?.ok == false && out?.error == "type_unverified" && out?.via == "ax-value")
+        #expect(setCalls.count == 1 && setCalls[0].0 == kAXValueAttribute && setCalls[0].1 == "100")
+    }
+
+    @Test func axTypeDoesNotOverwriteOrFallbackAfterSelectionInsertMutatesField() {
+        let poster = RecordingPoster()
+        let ex = Executor(mode: .background, poster: poster)
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+
+        var reads = 0
+        var setCalls: [(String, String)] = []
+        var focusCalls = 0
+        let field = Executor.AXTextField(
+            readValue: {
+                defer { reads += 1 }
+                return reads == 0 ? "ab" : "aYb"
+            },
+            isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
+            set: { attr, value in
+                setCalls.append((attr, value))
+                return true
+            },
+            isFocused: { false },
+            focus: { focusCalls += 1; return true }
+        )
+        let out = ex.backgroundAXType("X", focusedField: nil, lastFocusedField: field, planned: [])
+        #expect(out?.ok == false && out?.error == "type_unverified" && out?.via == "ax-insert")
+        #expect(out?.observed["value"] == "aYb")
+        #expect(focusCalls == 0)
+        #expect(setCalls.count == 1 && setCalls[0].0 == kAXSelectedTextAttribute)
+
+        // typeIntoElement returns a non-nil axInsert failure without clicking or posting keys.
+        var clicks = 0
+        let elemOut = ex.typeIntoElement(
+            "X", pid: 42, mapping: nil, focus: { true },
+            axInsert: { out },
+            clickCenter: {
+                clicks += 1
+                return ExecOutcome(ok: true, via: "hid-events")
+            }
+        )
+        #expect(elemOut.ok == false && elemOut.error == "type_unverified" && elemOut.via == "ax-insert")
+        #expect(clicks == 0)
+        #expect(poster.log.isEmpty)
     }
 }

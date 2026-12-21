@@ -786,10 +786,39 @@ public final class Executor {
             || didAXInsertFuzzy(text, before: before, after: after)
     }
 
+    /// Result of verifying an AX setter write by polling the field's value.
+    /// Distinguishes a confirmed verbatim insertion from an unreadable field,
+    /// a confirmed no-op, and a readback that changed to something else.
+    enum AXInsertVerification {
+        case verified(String)
+        case unchanged
+        case changed(String)
+        case unverified
+    }
+
     /// AX setter writes (`axType`) verify verbatim/normalized delivery only;
     /// keyboard autocorrect fuzzy matching stays scoped to `backgroundTypeFallback`.
-    func waitForAXInsert(_ text: String, before: String, field: AXTextField, requireCountIncrease: Bool) -> String? {
-        waitForAXValue(field) { Self.didAXInsertVerbatim(text, before: before, after: $0, requireCountIncrease: requireCountIncrease) }
+    func waitForAXInsertVerification(_ text: String, before: String, field: AXTextField,
+                                     requireCountIncrease: Bool) -> AXInsertVerification {
+        let settle = axTypeSettleTimeout
+        let stepUs: useconds_t = 10_000  // 10 ms
+        let maxPolls = max(0, Int((settle * 1000 / 10).rounded()))
+        let deadline = Date().addingTimeInterval(max(0, settle))
+        var lastRead: String?
+        for attempt in 0...maxPolls {
+            if attempt > 0 {
+                if Date() >= deadline { break }
+                axTypeSleep(stepUs)
+            }
+            let after = field.readValue()
+            lastRead = after
+            if let after,
+               Self.didAXInsertVerbatim(text, before: before, after: after, requireCountIncrease: requireCountIncrease) {
+                return .verified(after)
+            }
+        }
+        guard let lastRead else { return .unverified }
+        return Self.normalizeAXText(lastRead) == Self.normalizeAXText(before) ? .unchanged : .changed(lastRead)
     }
 
     func waitForAXValue(_ field: AXTextField, timeout: TimeInterval? = nil, matching accept: (String) -> Bool) -> String? {
@@ -829,13 +858,28 @@ public final class Executor {
             }
             return nil
         }
-        let before = field.readValue() ?? ""
+        // A failed read does not prove the field is empty: overwriting a draft
+        // we could not read would destroy it.
+        guard let before = field.readValue() else { return nil }
         // 1) Replace the selection (inserts at the caret, like typing).
         if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, text) {
-            if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: false) {
+            switch waitForAXInsertVerification(text, before: before, field: field, requireCountIncrease: false) {
+            case .verified(let after):
                 var obs = field.summary()
                 obs["value"] = String(after.prefix(200))
                 return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: obs, planned: planned)
+            case .unverified:
+                return ExecOutcome(ok: false, error: "type_unverified", via: "ax-insert", postedAt: t,
+                                   observed: field.summary(), planned: planned)
+            case .changed(let after):
+                // The selection insert already mutated the field; fail closed so
+                // neither kAXValueAttribute nor key-event fallback writes again.
+                var obs = field.summary()
+                obs["value"] = String(after.prefix(200))
+                return ExecOutcome(ok: false, error: "type_unverified", via: "ax-insert", postedAt: t,
+                                   observed: obs, planned: planned)
+            case .unchanged:
+                break
             }
         }
         // 2) Set the whole value. Empty Chromium/Electron `contenteditable`
@@ -843,10 +887,21 @@ public final class Executor {
         // not prepend a stray leading newline/space before the dictated text.
         let nextValue = (before == "\n" || before == "\r\n") && !text.hasPrefix("\n") ? text : before + text
         if field.isSettable(kAXValueAttribute), field.set(kAXValueAttribute, nextValue) {
-            if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: true) {
+            switch waitForAXInsertVerification(text, before: before, field: field, requireCountIncrease: true) {
+            case .verified(let after):
                 var obs = field.summary()
                 obs["value"] = String(after.prefix(200))
                 return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now(), observed: obs, planned: planned)
+            case .unverified:
+                return ExecOutcome(ok: false, error: "type_unverified", via: "ax-value", postedAt: clock.now(),
+                                   observed: field.summary(), planned: planned)
+            case .changed(let after):
+                var obs = field.summary()
+                obs["value"] = String(after.prefix(200))
+                return ExecOutcome(ok: false, error: "type_unverified", via: "ax-value", postedAt: clock.now(),
+                                   observed: obs, planned: planned)
+            case .unchanged:
+                return nil
             }
         }
         return nil
