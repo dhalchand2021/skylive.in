@@ -69,8 +69,6 @@ public final class Executor {
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
-    /// While an opened app is unresolved, keys must not fall back to another app.
-    private var pendingOpenPath: String?
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
     /// OS events actually posted (not planned), for proofs and tests.
@@ -235,7 +233,14 @@ public final class Executor {
             return Apps.find(name)?.processIdentifier
         }
         if let p = point, let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }
-        if let path = pendingOpenPath { return runningPID(path) }
+        if let path = launchingPath {
+            // A Background `open` of an app still launching: its keys wait for
+            // it, and never go to the app used before or the one in front.
+            guard let pid = waitRunning(path) else { return nil }
+            launchingPath = nil
+            lastPID = pid
+            return pid
+        }
         if let last = lastPID { return last }
         if let f = frontmostPID(), f != ownPID { return f }
         return nil
@@ -427,7 +432,7 @@ public final class Executor {
             return fail("target_changed")
         }
         lastPID = pid
-        pendingOpenPath = nil
+        launchingPath = nil  // a click on another app names where keys go now
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
         }
@@ -802,17 +807,30 @@ public final class Executor {
         // The app just opened is now the one that receives pointless commands
         // (keys, typing) until a click names another.
         if mode == .background, held.isEmpty {
+            launchingPath = nil
             switch target {
             case .app(let path):
-                pendingOpenPath = path
+                // NSWorkspace's list of running apps catches up on the main
+                // run loop, after the launch completes: an app that was not
+                // running can be missing from it here. Keys then went to the
+                // app in front ("open calculator and add 2 and 2" typed into
+                // Finder, public benchmark). Its keys wait for it instead.
+                if let pid = runningPID(path) {
+                    lastPID = pid
+                } else {
+                    lastPID = nil
+                    launchingPath = path
+                }
             case .link(let url, let browser):
-                lastPID = nil
-                pendingOpenPath = (browser ?? defaultHandler(url))?.path
-            case .folder: break
-            }
-            if let path = pendingOpenPath, let pid = runningPID(path) {
-                lastPID = pid
-                pendingOpenPath = nil
+                let path = (browser ?? defaultHandler(url))?.path
+                if let path, let pid = runningPID(path) {
+                    lastPID = pid
+                } else {
+                    lastPID = nil
+                    launchingPath = path
+                }
+            case .folder:
+                break
             }
         }
         var observed = ["open": kind]
@@ -866,6 +884,22 @@ public final class Executor {
         let exact = apps.filter { $0.path == path }
         let matches = exact.isEmpty ? apps.filter { $0.path == resolvedPath } : exact
         return matches.count == 1 ? matches[0].pid : nil
+    }
+
+    /// The app a Background `open` launched that was not in the running list
+    /// yet (bundle path); nil once found, or after a click names another app.
+    public private(set) var launchingPath: String?
+    /// How long a key line waits for that app to appear. Replaceable in tests.
+    public var launchWait: TimeInterval = 2.0
+
+    /// `runningPID(path)`, asked again every 50 ms for up to `launchWait`.
+    func waitRunning(_ path: String) -> pid_t? {
+        let deadline = Date().addingTimeInterval(launchWait)
+        while true {
+            if let pid = runningPID(path) { return pid }
+            if Date() >= deadline { return nil }
+            usleep(50_000)
+        }
     }
 
     // MARK: element commands (press #N, type #N "...", focus #N)
