@@ -21,6 +21,8 @@ public enum EventType {
     /// The user's local memory as short planner context ("" = none).
     public static let memorySet = "memory.set"
     public static let routinesSet = "routines.set"
+    /// Nudge the brain to run its due-schedule check now (#140).
+    public static let schedulesCheck = "schedules.check"
     /// Type an answer into the focused field (safety gate and mode apply).
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
@@ -624,6 +626,37 @@ public struct RoutinePlan: Codable, Equatable, Sendable {
     public var request: String
     public var target: String
     public var steps: [RoutineStep]
+
+    public init(request: String, target: String, steps: [RoutineStep]) {
+        self.request = request
+        self.target = target
+        self.steps = steps
+    }
+}
+
+/// When a saved routine runs on its own (#140). Times are the Mac's local
+/// wall clock; days use Python weekday numbers (Monday 0 ... Sunday 6),
+/// matching the brain's `tasks/schedules.py`.
+public struct RoutineSchedule: Codable, Equatable, Sendable {
+    public var routine: String
+    public var time: String
+    public var days: [Int]
+    public var paused: Bool?
+    public var first_run_dry_run: Bool?
+    /// ISO-8601 moment this schedule last fired/was reported, persisted by
+    /// the app so a reconnect inside the grace window cannot re-run it
+    /// (the brain seeds its consumed-moment map from it).
+    public var last_run: String?
+
+    public init(routine: String, time: String, days: [Int], paused: Bool? = nil, firstRunDryRun: Bool? = nil,
+                lastRun: String? = nil) {
+        self.routine = routine
+        self.time = time
+        self.days = days
+        self.paused = paused
+        self.first_run_dry_run = firstRunDryRun
+        self.last_run = lastRun
+    }
 }
 
 public struct NamedRoutine: Codable, Equatable, Sendable {
