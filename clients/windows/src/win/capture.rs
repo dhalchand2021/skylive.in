@@ -253,10 +253,12 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    /// Programs never shown in a full-screen frame.
+    excluded: Vec<String>,
 }
 
 impl WinCapture {
-    pub fn new(target: Option<TargetBinding>) -> Result<WinCapture, String> {
+    pub fn new(target: Option<TargetBinding>, excluded: Vec<String>) -> Result<WinCapture, String> {
         let mut session = 0u32;
         // SAFETY: a plain out-parameter call on this process's own id.
         let session = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }
@@ -277,6 +279,7 @@ impl WinCapture {
             monitors,
             streams: HashMap::new(),
             target,
+            excluded,
         })
     }
 
@@ -389,8 +392,15 @@ impl Capture for WinCapture {
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
+            // Excluded apps are painted black where they were before and after
+            // the read, so one that moves meanwhile is covered in both places.
+            let excluded = self.excluded.clone();
+            let hidden = || winlist::hidden_rects(&probe::raw_windows(), &excluded, &probe::image_path);
+            let mut hide = hidden();
             let (img, rect) = self.monitor_stream(display)?;
-            let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            hide.extend(hidden());
+            frame::black_out(&mut img, [plan.region[0], plan.region[1]], &hide);
             return self.encode(img, None);
         };
         // Private mode: only the bound instance's own windows, each from its

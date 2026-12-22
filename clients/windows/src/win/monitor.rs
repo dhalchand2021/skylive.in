@@ -8,18 +8,22 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::safety::UserEvent;
+use freefall_client_core::safety::{Decision, InputArbiter, UserEvent};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
+    PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_QUIT, WM_TIMER,
 };
 
 use crate::hooks::{self, Pumped};
 
-static SINK: OnceLock<Mutex<Option<Sender<UserEvent>>>> = OnceLock::new();
+/// The session's channel, and a second judge of the same events by the same
+/// rules, for while the session waits for another program.
+type Sink = Option<(Sender<UserEvent>, InputArbiter)>;
+static SINK: OnceLock<Mutex<Sink>> = OnceLock::new();
 /// Set when GetMessageW fails on the hook thread (the hooks are gone).
 static LOST: AtomicBool = AtomicBool::new(false);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
@@ -43,6 +47,18 @@ pub fn user_input_count() -> u64 {
     USER_INPUT.load(Ordering::SeqCst)
 }
 
+static STOPS: AtomicU64 = AtomicU64::new(0);
+static TAKEOVERS: AtomicU64 = AtomicU64::new(0);
+
+/// How often the user pressed Esc twice, and how often they took over. Both
+/// change once the hooks are lost.
+pub fn signals() -> (u64, u64) {
+    if LOST.load(Ordering::SeqCst) {
+        return (u64::MAX, u64::MAX);
+    }
+    (STOPS.load(Ordering::SeqCst), TAKEOVERS.load(Ordering::SeqCst))
+}
+
 fn forward(e: Option<UserEvent>) {
     if let Some(e) = &e
         && hooks::counts_as_user_input(e)
@@ -50,10 +66,16 @@ fn forward(e: Option<UserEvent>) {
         USER_INPUT.fetch_add(1, Ordering::SeqCst);
     }
     if let (Some(e), Some(sink)) = (e, SINK.get())
-        && let Ok(guard) = sink.lock()
-        && let Some(tx) = guard.as_ref()
+        && let Ok(mut guard) = sink.lock()
+        && let Some((tx, judge)) = guard.as_mut()
     {
         let _ = tx.send(e);
+        // After the send: who sees the count change finds the event.
+        match judge.observe(e, true) {
+            Decision::KillAll => STOPS.fetch_add(1, Ordering::SeqCst),
+            Decision::Interrupt => TAKEOVERS.fetch_add(1, Ordering::SeqCst),
+            Decision::Ignore => 0,
+        };
     }
 }
 
@@ -77,6 +99,38 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// Both hooks, or none.
+///
+/// # Safety
+/// Call it on the thread that runs the message loop.
+unsafe fn install() -> Option<[HHOOK; 2]> {
+    // SAFETY: the callbacks above live as long as the program.
+    unsafe {
+        let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+        let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), module, 0).ok()?;
+        match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), module, 0) {
+            Ok(ms) => Some([kb, ms]),
+            Err(_) => {
+                let _ = UnhookWindowsHookEx(kb);
+                None
+            }
+        }
+    }
+}
+
+/// # Safety
+/// Call it on the thread that installed them.
+unsafe fn remove(hooks: [HHOOK; 2]) {
+    for h in hooks {
+        // SAFETY: a hook of this thread. It fails if Windows already dropped it.
+        let _ = unsafe { UnhookWindowsHookEx(h) };
+    }
+}
+
+/// Windows drops a slow hook without telling anyone, and then Esc twice would
+/// do nothing. So both are put in again this often.
+const REINSTALL_MS: u32 = 2000;
+
 pub struct Monitor {
     rx: Receiver<UserEvent>,
     thread: u32,
@@ -87,7 +141,7 @@ impl Monitor {
     pub fn start() -> Result<Monitor, String> {
         let (tx, rx) = channel();
         let sink = SINK.get_or_init(|| Mutex::new(None));
-        *sink.lock().map_err(|_| "monitor: poisoned")? = Some(tx);
+        *sink.lock().map_err(|_| "monitor: poisoned")? = Some((tx, InputArbiter::new()));
         now();
         let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
         std::thread::Builder::new()
@@ -96,26 +150,30 @@ impl Monitor {
                 // SAFETY: hooks are installed and removed on this thread, which
                 // runs the message loop they need.
                 unsafe {
-                    let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
-                    let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), module, 0);
-                    let ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), module, 0);
-                    let (kb, ms) = match (kb, ms) {
-                        (Ok(kb), Ok(ms)) => (kb, ms),
-                        (kb, ms) => {
-                            if let Ok(h) = kb {
-                                let _ = UnhookWindowsHookEx(h);
-                            }
-                            if let Ok(h) = ms {
-                                let _ = UnhookWindowsHookEx(h);
-                            }
-                            let _ = ready_tx.send(Err("monitor: cannot install the low-level hooks".into()));
-                            return;
-                        }
+                    let Some(mut hooks) = install() else {
+                        let _ = ready_tx.send(Err("monitor: cannot install the low-level hooks".into()));
+                        return;
                     };
+                    if SetTimer(None, 0, REINSTALL_MS, None) == 0 {
+                        remove(hooks);
+                        let _ = ready_tx.send(Err("monitor: no timer to keep the hooks alive".into()));
+                        return;
+                    }
                     let _ = ready_tx.send(Ok(GetCurrentThreadId()));
                     let mut msg = MSG::default();
                     loop {
-                        match hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0) {
+                        match crate::hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0) {
+                            Pumped::Message if msg.message == WM_TIMER => {
+                                // Out, then in: with both at once one Esc would count twice.
+                                remove(hooks);
+                                match install() {
+                                    Some(new) => hooks = new,
+                                    None => {
+                                        LOST.store(true, Ordering::SeqCst);
+                                        return;
+                                    }
+                                }
+                            }
                             Pumped::Message => {
                                 let _ = TranslateMessage(&msg);
                                 DispatchMessageW(&msg);
@@ -128,8 +186,7 @@ impl Monitor {
                             }
                         }
                     }
-                    let _ = UnhookWindowsHookEx(kb);
-                    let _ = UnhookWindowsHookEx(ms);
+                    remove(hooks);
                 }
             })
             .map_err(|e| format!("monitor: {e}"))?;

@@ -3,14 +3,18 @@
 
 pub mod ax;
 pub mod capture;
+pub mod host;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
+pub mod open;
 pub mod probe;
 
 use freefall_client_core::backend::Backends;
+use freefall_client_core::offthread::{LIMIT, OffThread};
 use freefall_client_core::privacy::TargetBinding;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use freefall_client_core::safety;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoIncrementMTAUsage, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
 use crate::winlist;
@@ -26,6 +30,14 @@ pub fn init() -> Result<(), String> {
         if hr.is_err() {
             return Err(format!("COM: {}", windows::core::Error::from(hr)));
         }
+        // Held until the process ends, on purpose. Otherwise Windows takes the
+        // apartment down with the last thread that used it, under the capture
+        // threads and the factories `windows` keeps: an access violation.
+        // (Also reported for Freefall in public #1279.)
+        static HELD: std::sync::Once = std::sync::Once::new();
+        let mut held = Ok(());
+        HELD.call_once(|| held = CoIncrementMTAUsage().map(|_| ()));
+        held.map_err(|e| format!("COM: {e}"))?;
     }
     Ok(())
 }
@@ -45,10 +57,21 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
 
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
-pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
+/// `excluded`: programs never shown and never acted on.
+pub fn backends(target: Option<TargetBinding>, background: bool, excluded: Vec<String>) -> Result<Backends, String> {
+    let capture = capture::WinCapture::new(target, excluded.clone())?;
+    let signals = || {
+        let (stops, takeovers) = monitor::signals();
+        (stops.wrapping_add(safety::leaving()), takeovers)
+    };
+    // Only this part waits for other programs, so it gets its own thread.
+    let ax = OffThread::start(LIMIT, Box::new(signals), move |permit| {
+        init()?;
+        ax::WinAx::new(background, excluded, permit)
+    })?;
     Ok(Backends {
-        capture: Box::new(capture::WinCapture::new(target)?),
-        ax: Box::new(ax::WinAx::new(background)?),
+        capture: Box::new(capture),
+        ax: Box::new(ax),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
     })

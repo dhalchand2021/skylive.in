@@ -7,6 +7,9 @@ use std::ffi::c_void;
 use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
@@ -81,6 +84,26 @@ pub fn image_path(pid: u32) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
+/// The process that started this one, while it is still running.
+pub fn parent_pid() -> Option<u32> {
+    // SAFETY: a snapshot handle we close, and a sized struct filled by the OS.
+    unsafe {
+        let snap = Process(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?);
+        let mut e = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snap.0, &mut e).is_ok();
+        while more {
+            if e.th32ProcessID == std::process::id() {
+                return Some(e.th32ParentProcessID).filter(|p| start_time(*p).is_some());
+            }
+            more = Process32NextW(snap.0, &mut e).is_ok();
+        }
+        None
+    }
+}
+
 pub fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut c_void)
 }
@@ -117,8 +140,8 @@ pub fn class_name(h: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-/// A window's title (only read to list the windows `--private NAME`
-/// considered when none matched).
+/// A window's title. Read to list the windows `--private NAME` considered
+/// when none matched, and the apps the desktop app offers.
 pub fn title(raw: isize) -> String {
     let mut buf = [0u16; 256];
     // SAFETY: buf is a valid out buffer; a stale handle yields 0 characters.

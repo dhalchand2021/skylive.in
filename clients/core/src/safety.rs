@@ -2,11 +2,26 @@
 //! agent, the session mode gates every command, and confirmations default to
 //! deny. Mirrors `KillSwitch` and `InputArbiter` in the Swift client.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::protocol::Mode;
 
 /// Tag put on every input event the agent posts, so the monitor can tell agent
 /// input from the user's. Same value as the Python core and the Swift client.
 pub const EVENT_TAG: i64 = 0x05C7_D1FE;
+
+static LEAVING: AtomicU64 = AtomicU64::new(0);
+
+/// The app asked this process to stop or end the session. Said by the thread
+/// that reads its requests, before the session's thread gets to them: until
+/// then no further command may run.
+pub fn leave() {
+    LEAVING.fetch_add(1, Ordering::SeqCst);
+}
+
+pub fn leaving() -> u64 {
+    LEAVING.load(Ordering::SeqCst)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct KillSwitch {
@@ -132,6 +147,9 @@ pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// A client with a UI: the question goes to the user and nothing runs
+    /// until [`crate::Client::answer`] brings their reply.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?
