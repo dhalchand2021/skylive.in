@@ -172,6 +172,14 @@ jobs:
         run: cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
       - name: AppImage with the bundled brain (built, never uploaded)
         run: clients/linux/packaging/build-appimage.sh
+      - name: Debian package from the same AppDir (installed here, never uploaded)
+        run: |
+          clients/linux/packaging/build-deb.sh --skip-build
+          sudo apt-get install -y --no-install-recommends ./.scratch/deb/freefall_*_amd64.deb
+          freefall brain --help >/dev/null
+          ldd /opt/freefall/usr/bin/freefall-linux
+          sudo apt-get remove -y freefall
+          test ! -e /opt/freefall
 
   swift:
     name: swift

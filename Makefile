@@ -86,7 +86,7 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux
+.PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux deb-linux
 
 # The Windows backends type-check from any OS: `rustup target add
 # x86_64-pc-windows-msvc` for the pinned toolchain first (no linker needed).
@@ -96,7 +96,7 @@ WINDOWS_TARGET := x86_64-pc-windows-msvc
 # The Linux client's real backends compile only for Linux. check-linux
 # type-checks them for x86_64 Linux from macOS or Windows with the pinned
 # toolchain from rustup (no linker, no C libraries). The pipewire feature
-# needs libpipewire, so it is built on Linux only (e2e-linux, appimage-linux).
+# needs libpipewire, so it is built on Linux only (e2e-linux, appimage-linux, deb-linux).
 RUSTUP ?= $(shell command -v rustup 2>/dev/null || echo /opt/homebrew/opt/rustup/bin/rustup)
 LINUX_TARGET := x86_64-unknown-linux-gnu
 
@@ -160,6 +160,10 @@ e2e-linux: venv
 # Linux x86_64 only: builds .scratch/appimage/Freefall-x86_64.AppImage. Never publishes.
 appimage-linux:
 	clients/linux/packaging/build-appimage.sh
+
+# The same contents as a Debian package: .scratch/deb/freefall_VERSION_amd64.deb. Never publishes.
+deb-linux:
+	clients/linux/packaging/build-deb.sh
 
 test-macos:
 	app/scripts/test.sh

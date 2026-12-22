@@ -12,6 +12,7 @@ make test-linux         # Linux crate only
 make check-linux        # type-check the Linux backends for x86_64 Linux from any OS (rustup target)
 make e2e-linux          # Linux only: real backends against Xvfb, at-spi2-core and GTK windows
 make appimage-linux     # Linux x86_64 only: AppImage with the bundled brain (never published)
+make deb-linux          # Linux x86_64 only: the same contents as a .deb, in /opt/freefall (never published)
 make build-clients      # release binaries
 ```
 
