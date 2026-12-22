@@ -26,11 +26,10 @@
   pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
 #>
 param(
-  # python.org stopped Windows binaries for 3.13 after 3.13.17 (security-only
-  # releases are source only). Bump both values together: the SHA-256 is the
-  # one python.org lists for python-<version>-embed-amd64.zip.
-  [ValidatePattern('^3\.\d+\.\d+$')] [string] $PythonVersion = "3.13.17",
-  [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
+  # Pin the python.org embed-amd64 zip and its signers together. The MSI jobs
+  # and WINDOWS_PY_MINOR in scripts/dmg_brain.py use the same Python minor.
+  [ValidatePattern('^3\.\d+\.\d+$')] [string] $PythonVersion = "3.14.11",
+  [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
   [string] $Version = "0.3.0",
@@ -39,6 +38,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+# Check the build host before clearing a previous stage or building the client.
+$Want = ($PythonVersion -split '\.')[0..1] -join '.'
+$HostMinor = & $HostPython -I -c "import sys; print('%d.%d' % sys.version_info[:2])"
+if ($LASTEXITCODE -ne 0 -or -not $HostMinor) { throw "cannot run the host Python '$HostPython'" }
+if ($HostMinor -ne $Want) { throw "the host Python is $HostMinor; it must be $Want, like the embeddable Python" }
 
 $Here = $PSScriptRoot
 $Root = (Resolve-Path -LiteralPath (Join-Path $Here "..\..\..")).Path
@@ -95,8 +100,8 @@ if (-not (Test-Path -LiteralPath $Python)) { throw "the archive has no python.ex
 # not match, with its signer and thumbprint.
 $PsfName = "Python Software Foundation"
 $PsfThumbprints = @(
-  "BC3C0F36FC89EE2CAB2F6A91C724C8C0DB625032",  # python.exe, the core DLLs and the .pyd files
-  "D168B1A7474EF0190D23B7CABEB4482986ED73F6",  # libcrypto-3.dll, libssl-3.dll
+  "08A33A287CA01E05C03351222BA1A5DDCC7B6AD5",  # python.exe, the core DLLs and the .pyd files
+  "B1162FD41DE9094EABD2F80ECB50283B374443C4",  # libcrypto-3.dll, libssl-3.dll
   "36168EE17C1A240517388540C903BB6717DD2563"   # libffi-8.dll
 )
 # Microsoft's signer for the runtime DLLs, as exact (thumbprint, name) pairs.
@@ -144,10 +149,6 @@ $SitePackages = Join-Path $PyDir "Lib\site-packages"
 New-Item -ItemType Directory -Force -Path $SitePackages | Out-Null
 
 Write-Host "3/4 brain and its hash-locked dependencies (wheels only)"
-$Want = ($PythonVersion -split '\.')[0..1] -join '.'
-$HostMinor = (& $HostPython -c "import sys; print('%d.%d' % sys.version_info[:2])").Trim()
-if ($LASTEXITCODE -ne 0) { throw "cannot run the host Python '$HostPython'" }
-if ($HostMinor -ne $Want) { throw "the host Python is $HostMinor; it must be $Want, like the embeddable Python" }
 # As the macOS DMG build does (scripts/dmg_brain.py): every dependency is an
 # exact pin in pyproject.toml, installed from scripts/brain-lock-windows.txt
 # with --require-hashes --no-deps from PyPI only, with no pip config file and

@@ -259,9 +259,13 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   and the build fails if any staged file still names the checkout, the stage
   folder or the cargo home.
 
-It builds a file; it does not sign, upload or publish. The `msi` CI job runs it
-on every pull request, with Python 3.13 as the host.
+The `msi` CI job builds the installer on every pull request. It does not sign,
+upload or publish it.
 
-```
+Use a full 64-bit Python 3.14 installation for `-HostPython` to match the bundled
+interpreter. If `python --version` shows a different minor version, pass the
+full path to the matching `python.exe` instead of `python`.
+
+```powershell
 pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
 ```

@@ -281,7 +281,7 @@ jobs:
 
   # Build only, never published. The bundled Python (python.org embeddable,
   # signed by the PSF) is pinned with its SHA-256 in build-msi.ps1; the host
-  # Python that runs pip must be the same minor version (3.13). The built MSI
+  # Python that runs pip must be the same minor version (3.14). The built MSI
   # is then installed on the runner, checked (Apps and features, the Start
   # menu entry, the installed brain) and removed (check-msi.ps1).
   msi:
@@ -294,7 +294,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.13"
+          python-version: "3.14"
       - name: Rust toolchain (pinned)
         shell: bash
         run: |

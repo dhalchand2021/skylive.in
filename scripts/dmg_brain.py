@@ -56,7 +56,7 @@ LOCK = ROOT / "scripts" / "brain-lock.txt"  # every wheel the brain installs, by
 # The Windows MSI's brain (clients/windows/packaging/build-msi.ps1): base
 # dependencies only, for the python.org embeddable Python's minor version.
 WINDOWS_LOCK = ROOT / "scripts" / "brain-lock-windows.txt"
-WINDOWS_PY_MINOR = "3.13"
+WINDOWS_PY_MINOR = "3.14"
 INDEX_URL = "https://pypi.org/simple"
 BRAIN_DIR = "Contents/Resources/brain"  # inside Freefall.app
 PY_REL = "python/bin/python3"  # inside BRAIN_DIR; BrainLaunch.swift uses the same path

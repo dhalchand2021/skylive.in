@@ -107,6 +107,12 @@ def test_the_brain_starts_isolated():
     assert '"%~dp0brain\\python\\python.exe" -I -B -m freefall.cli serve %*' in LAUNCHER
 
 
+def test_the_windows_build_guide_names_the_matching_host_python():
+    minor = ".".join(default("PythonVersion").split(".")[:2])
+    guide = (ROOT / "clients/windows/README.md").read_text(encoding="utf-8")
+    assert f"Python {minor}" in guide.split("## Packaging", 1)[1]
+
+
 def test_ci_and_release_build_the_msi_with_a_host_python_of_the_same_minor():
     minor = ".".join(default("PythonVersion").split(".")[:2])
     for name, text in WORKFLOWS.items():

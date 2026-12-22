@@ -44,7 +44,7 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     function Invoke-WebRequest { throw 'stopped before download' }
     try {
         $script = Join-Path $env:CHECKOUT 'clients\windows\packaging\build-msi.ps1'
-        & $script -PythonUrl offline -PythonSha256 ('0' * 64)
+        & $script -HostPython $env:HOST_PYTHON -PythonVersion $env:HOST_VERSION
     } catch {
         if ($_.Exception.Message -ne 'stopped before download') { throw }
         exit 0
@@ -54,9 +54,40 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
     subprocess.run(
         [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
         cwd=tmp_path,
-        env={**os.environ, "CHECKOUT": str(root)},
+        env=dict(os.environ, CHECKOUT=str(root), HOST_PYTHON=sys.executable, HOST_VERSION=sys.version.split()[0]),
         check=True,
         timeout=30,
     )
     assert not stale.exists()
     assert (stage / "bin" / exe.name).read_bytes() == client
+
+
+@pytest.mark.skipif(sys.platform != "win32" and not shutil.which("pwsh"), reason="needs PowerShell")
+def test_wrong_host_python_leaves_the_previous_stage_intact(tmp_path):
+    script = tmp_path / SCRIPT
+    stage = script.parent / "out/stage"
+    stage.mkdir(parents=True)
+    shutil.copyfile(REPO / SCRIPT, script)
+    previous = stage / "previous.txt"
+    previous.write_text("keep", encoding="ascii")
+
+    command = r"""
+    $ErrorActionPreference = 'Stop'
+    function cargo { throw 'unexpected cargo build' }
+    function Invoke-WebRequest { throw 'unexpected download' }
+    try {
+        & .\clients\windows\packaging\build-msi.ps1 -HostPython $env:HOST_PYTHON -PythonVersion 3.0.0
+    } catch {
+        if ($_.Exception.Message -notlike 'the host Python is *it must be 3.0,*') { throw }
+        exit 0
+    }
+    exit 1
+    """
+    subprocess.run(
+        [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+        cwd=tmp_path,
+        env={**os.environ, "HOST_PYTHON": sys.executable},
+        check=True,
+        timeout=30,
+    )
+    assert previous.read_text(encoding="ascii") == "keep"
