@@ -1407,3 +1407,114 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_live_stop_waits_for_cancelled_tool_to_release_turn_and_skips_closed_reply(disconnect):
+    async def run():
+        s, _ = local_session()
+        s.local = False
+        cmd_sent = asyncio.Event()
+
+        async def emit(kind, **data):
+            if kind == "computer.commands":
+                cmd_sent.set()
+            elif kind == "computer.label.updated" and data.get("label") == "Listening":
+                await asyncio.sleep(0.02)  # realistic async ws send during live_act's finally label()
+
+        s.emit = emit
+        await s.live_start()
+        agent = s.live
+        backend_closed = False
+        reply_calls = []
+
+        async def close_backend():
+            nonlocal backend_closed
+            backend_closed = True
+
+        async def send_tool_result(call_id, name, result):
+            reply_calls.append((call_id, name, result))
+            if backend_closed:
+                raise RuntimeError("WebSocket is not connected")
+
+        agent.backend.close = close_backend
+        agent.backend.send_tool_result = send_tool_result
+        try:
+            async with asyncio.timeout(3):
+                await agent._on_event(LiveEvent("tool_call", call_id="c1", name="act", args={"lines": ["wait 100"]}))
+                await cmd_sent.wait()
+                assert s.acting and s.turn_busy()
+
+                if disconnect:
+                    await agent.backend.q.put(LiveEvent("closed"))
+                    await agent.loops[0]
+                else:
+                    await s.live_stop()
+
+                # Immediately after live_stop returns, the cancelled tool has
+                # already released Session.acting so follow-up work can start.
+                assert backend_closed
+                assert not s.acting and not s.turn_busy()
+                assert not agent.tasks
+                s.idle()
+
+                s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now() + 0.1))
+                await s.start("scroll down")
+                await s.stop(False)
+
+                # Closing never tries to send a cancelled tool reply to a closed socket.
+                await asyncio.sleep(0)
+                assert reply_calls == []
+                assert agent.metrics.errors == []
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_live_close_bounds_wait_for_uncooperative_tool_and_closes_backend(monkeypatch):
+    from freefall.live import agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "TOOL_CLOSE_WAIT_S", 0.15, raising=False)
+
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        agent = s.live
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+        release = asyncio.Event()
+        backend_closed = asyncio.Event()
+
+        async def stubborn_say(text=""):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()  # simulates a stuck cleanup ignoring cancellation
+                raise
+
+        async def close_backend():
+            backend_closed.set()
+
+        agent.tool_say = stubborn_say  # type: ignore[method-assign]
+        agent.backend.close = close_backend
+        try:
+            async with asyncio.timeout(3):
+                await agent._on_event(LiveEvent("tool_call", call_id="c1", name="say", args={"text": "hi"}))
+                await started.wait()
+                loop = asyncio.get_running_loop()
+                t0 = loop.time()
+                await s.live_stop()
+                elapsed = loop.time() - t0
+                assert cancelled.is_set()
+                assert backend_closed.is_set()
+                assert 0.1 <= elapsed < 1.0
+        finally:
+            release.set()
+            if agent.tasks:
+                await asyncio.gather(*list(agent.tasks), return_exceptions=True)
+            await s.close()
+
+    asyncio.run(run())

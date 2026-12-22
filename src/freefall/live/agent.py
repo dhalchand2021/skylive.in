@@ -59,6 +59,7 @@ OUT_RATE = 24_000  # the agent's voice, PCM16 mono, to the client
 # Agent voice counts as still playing this long after its estimated end:
 # the client starts playing a little after the audio arrives here.
 PLAYBACK_SLACK_S = 1.0
+TOOL_CLOSE_WAIT_S = 1.0  # bounded wait for cancelled tools to release Session.acting on close
 NOT_PLAYING = float("-inf")
 BARGED_IN = "stopped: the user started talking over you"
 HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
@@ -326,13 +327,21 @@ class LiveAgent:
 
     async def close(self) -> None:
         self.closed = True
-        self.cancel_tools()
+        tools = self.cancel_tools()
         # A provider disconnect initiates shutdown from the event loop task itself.
         others = [t for t in self.loops if t is not asyncio.current_task()]
         for t in others:
             t.cancel()
-        await asyncio.gather(*others, return_exceptions=True)
-        await self.backend.close()
+        waits: list[Any] = [asyncio.gather(*others, return_exceptions=True)]
+        if tools:
+            # Let cancelled tool tasks unwind their finally blocks (releasing
+            # Session.acting) before live_stop() returns, bounded so a stuck
+            # task cannot stall closing the backend.
+            waits.append(asyncio.wait(tools, timeout=TOOL_CLOSE_WAIT_S))
+        try:
+            await asyncio.gather(*waits)
+        finally:
+            await self.backend.close()
 
     def cancel_tools(self) -> list[asyncio.Task]:
         """Cancel the running tool calls and return them, so a caller can wait
@@ -571,8 +580,9 @@ class LiveAgent:
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
-            if ev.call_id in self._cancelled_calls:
+            if self.closed or ev.call_id in self._cancelled_calls:
                 self._cancelled_calls.discard(ev.call_id)
+                self._barged.discard(ev.call_id)
                 raise
             barged = ev.call_id in self._barged
             self._barged.discard(ev.call_id)
@@ -594,6 +604,8 @@ class LiveAgent:
         await self._reply(ev, result)
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
+        if self.closed:
+            return
         if ev.call_id:
             self._answered[ev.call_id] = result
             while len(self._answered) > 64:
@@ -794,6 +806,8 @@ class LiveAgent:
         job = self.s.job
         if job is not None:
             await asyncio.gather(job, return_exceptions=True)
+        if self.closed:
+            return
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
         await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
