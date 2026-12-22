@@ -34,6 +34,7 @@ from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..providers.openrouter import OpenRouterProvider, ReasoningHint
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
@@ -316,6 +317,7 @@ class Session:
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
+        self._openrouter_reasoning = ReasoningHint()
         self.display = 0
         self.live = None
         # Live start attempts so far: a late stop of an older Live reports its
@@ -1055,6 +1057,8 @@ class Session:
                 "Earlier in this conversation (oldest first):\n"
                 + "\n".join(f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:])
             )
+        if planning and isinstance(b.provider, OpenRouterProvider):
+            b.provider.use_session_hint(self._openrouter_reasoning)
         return b
 
     @property
