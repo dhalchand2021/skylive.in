@@ -2,8 +2,10 @@ import FreefallClient
 import SwiftUI
 
 /// History: tasks by day, each action with its six clocks
-/// (See, Send, Think, Act, App, Check). 780 x 520.
+/// (See, Send, Think, Act, App, Check).
 struct HistoryView: View {
+    static let defaultSize = NSSize(width: 780, height: 520)
+    static let minimumSize = NSSize(width: 680, height: 420)
     @ObservedObject var state: AppState
     @ViewState var selection: String?
     @ViewState var query = ""
@@ -45,7 +47,7 @@ struct HistoryView: View {
                 }
             }
             .searchable(text: $query, placement: .sidebar, prompt: "Search tasks")
-            .navigationSplitViewColumnWidth(230)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
         } detail: {
             if let t = Self.detailTask(from: state.tasks, matching: query, selection: selection) {
                 detail(t)
@@ -54,7 +56,7 @@ struct HistoryView: View {
             }
         }
         .tint(P.canopy)
-        .frame(width: 780, height: 520)
+        .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
         .onAppear {
             if selection == nil { selection = Self.detailTask(from: state.tasks, matching: query, selection: nil)?.id }
         }
@@ -141,9 +143,59 @@ struct HistoryView: View {
         .accessibilityHidden(true)
     }
 
+    static let timingSegmentSpacing: Double = 1
+    static let timingSegmentMinWidth: Double = 1.5
+
+    /// Budget segment widths so every non-zero clock (plus inter-segment gaps
+    /// and minimum widths) fits inside `trackWidth` without clipping the tail.
+    static func timingSegmentWidths(
+        values: [Double],
+        scale: Double,
+        trackWidth: Double,
+        spacing: Double = timingSegmentSpacing,
+        minSegmentWidth: Double = timingSegmentMinWidth
+    ) -> [Double] {
+        var widths = Array(repeating: 0.0, count: values.count)
+        guard scale > 0, trackWidth > 0 else { return widths }
+        let active = values.indices.filter { values[$0] > 0 }
+        guard !active.isEmpty else { return widths }
+
+        let gaps = Double(active.count - 1) * spacing
+        let usable = max(0, trackWidth - gaps)
+        guard usable > 0 else { return widths }
+
+        let floorWidth = min(minSegmentWidth, usable / Double(active.count))
+        for i in active {
+            widths[i] = max(floorWidth, values[i] / scale * usable)
+        }
+
+        let total = active.reduce(0.0) { $0 + widths[$1] }
+        let excess = total - usable
+        if excess > 0 {
+            let slack = active.reduce(0.0) { $0 + max(0, widths[$1] - floorWidth) }
+            if slack > 0 {
+                for i in active {
+                    let s = max(0, widths[i] - floorWidth)
+                    widths[i] -= excess * (s / slack)
+                }
+            }
+        }
+        return widths
+    }
+
+    /// Split the Act segment into active + waited sub-widths whose sum equals `segmentWidth`.
+    static func actSegmentSplit(segmentWidth: Double, actMs: Double, waitedMs: Double) -> (active: Double, waited: Double) {
+        guard segmentWidth > 0 else { return (0, 0) }
+        guard actMs > 0, waitedMs > 0 else { return (segmentWidth, 0) }
+        let waitRatio = min(1, waitedMs / actMs)
+        if waitRatio >= 1 { return (0, segmentWidth) }
+        let rawActive = segmentWidth * (1 - waitRatio)
+        let active = min(segmentWidth, max(1, rawActive))
+        return (active, max(0, segmentWidth - active))
+    }
+
     func actionRow(_ n: Int, _ s: Step, scale: Double) -> some View {
         let values = [s.see, s.send, s.think, s.act, s.app, s.check].map { $0 ?? 0 }
-        let width: Double = 230
         return HStack(spacing: 10) {
             Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
@@ -153,29 +205,40 @@ struct HistoryView: View {
             .frame(width: 170, alignment: .leading)
             Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.canopy : P.cutaway)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 1) {
-                    ForEach(0..<6) { i in
-                        let w = max(0, values[i] / scale * width)
-                        if w > 0 {
-                            if i == 3, let waited = s.waitedMs, waited > 0 {
-                                let ww = min(w, waited / scale * width)
-                                HStack(spacing: 0) {
-                                    RoundedRectangle(cornerRadius: 2).fill(Self.clockColors[3]).frame(width: max(1, w - ww))
-                                    Hatch().frame(width: ww).clipShape(RoundedRectangle(cornerRadius: 2))
+                GeometryReader { geo in
+                    let width = max(0, geo.size.width)
+                    let widths = Self.timingSegmentWidths(values: values, scale: scale, trackWidth: width)
+                    HStack(spacing: Self.timingSegmentSpacing) {
+                        ForEach(0..<6) { i in
+                            let w = widths[i]
+                            if w > 0 {
+                                if i == 3, let waited = s.waitedMs, waited > 0 {
+                                    let split = Self.actSegmentSplit(segmentWidth: w, actMs: values[3], waitedMs: waited)
+                                    HStack(spacing: 0) {
+                                        if split.active > 0 {
+                                            RoundedRectangle(cornerRadius: 2).fill(Self.clockColors[3]).frame(width: split.active)
+                                        }
+                                        if split.waited > 0 {
+                                            Hatch().frame(width: split.waited).clipShape(RoundedRectangle(cornerRadius: 2))
+                                        }
+                                    }
+                                } else {
+                                    RoundedRectangle(cornerRadius: 2).fill(Self.clockColors[i]).frame(width: w)
                                 }
-                            } else {
-                                RoundedRectangle(cornerRadius: 2).fill(Self.clockColors[i]).frame(width: max(1.5, w))
                             }
                         }
                     }
+                    .frame(width: width, height: 10, alignment: .leading)
+                    .clipped()
                 }
-                .frame(width: width, height: 10, alignment: .leading)
+                .frame(minWidth: 80, maxWidth: .infinity)
+                .frame(height: 10)
                 if let waited = s.waitedMs, waited > 0 {
                     Text(String(format: "waited %.1f s for you", waited / 1000)).font(.system(size: 9.5)).foregroundStyle(P.hold)
+                        .lineLimit(1)
                 }
             }
             .help(zip(Self.clockNames, values).map { "\($0) \(Int($1)) ms" }.joined(separator: "  "))
-            Spacer()
             Text(String(format: "%.2f s", s.totalMs / 1000)).font(T.monoStrong.monospacedDigit()).foregroundStyle(P.ink)
                 .fixedSize().frame(width: 58, alignment: .trailing)
         }
