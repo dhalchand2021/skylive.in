@@ -461,7 +461,7 @@ class GeminiComputerUseProvider:
         url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
         headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
 
-        self.timing = StreamTiming()
+        self.timing = StreamTiming(finished=False)
         payload = build_payload(
             messages,
             images,
@@ -503,6 +503,7 @@ class GeminiComputerUseProvider:
                             self.timing.output_tokens = usage.get("candidatesTokenCount")
 
                     for cand in event.get("candidates", ()):
+                        self.timing.mark_stop(cand.get("finishReason"))
                         if cand.get("finishReason") == "MAX_TOKENS":
                             self.timing.truncated = True
                         parts = cand.get("content", {}).get("parts", ())
@@ -540,12 +541,16 @@ class GeminiComputerUseProvider:
             except ProviderError as exc:
                 if not yielded and _drop_thinking_for_retry(payload, exc):
                     retried = True
-                    self.timing = StreamTiming()
+                    self.timing = StreamTiming(finished=False)
                     continue
                 raise
 
             pending = flush_text_buffer()
             if pending is not None:
+                if not self.timing.finished:
+                    # The text may be cut anywhere. Leave its line open so half a
+                    # sentence is not taken for a finished question to the user (#1970).
+                    pending = pending.removesuffix('"\n')
                 self.timing.mark_token()
                 yielded = True
                 yield pending

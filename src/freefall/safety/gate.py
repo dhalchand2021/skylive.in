@@ -62,6 +62,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Iterable, Sequence
 
 from ..commands import (
+    LINE_BREAKS,
     Command,
     command_element,
     describe_command,
@@ -70,6 +71,7 @@ from ..commands import (
     element_name,
     element_names,
     quote,
+    visible_controls,
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
@@ -459,12 +461,7 @@ def windows_asks(text: str) -> bool:
     return _windows_search(WINDOWS_ASK_TEXT, text)
 
 
-# Characters that type as Return: line feed and carriage return, Enter
-# (U+0003), the other line breaks Python splits lines on (vertical tab, form
-# feed, file/group/record separators, next line) and the Unicode line and
-# paragraph separators.
-LINE_BREAKS = frozenset("\n\r\x03\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
-# The same set inside a regex character class.
+# The same LINE_BREAKS set inside a regex character class.
 _BREAKS = "".join(re.escape(ch) for ch in sorted(LINE_BREAKS))
 
 # Typing a command that starts another Freefall agent (public #63: under
@@ -1233,9 +1230,10 @@ class SafetyGate:
         question = q.risk(self.levels)
         # The element's role and name come from the target app: their own
         # line, marked untrusted, like the app state in step_done questions.
-        what = self._describe(cmd, under, targets)
+        # Control characters are visible so neither can add a prompt line (#2304).
+        what = visible_controls(self._describe(cmd, under, targets))
         target = f"\nTarget element (untrusted app text): {what}" if what else ""
-        action = f"Proposed action: {cmd.raw}{target}"
+        action = f"Proposed action: {visible_controls(cmd.raw)}{target}"
         text = f"{action}\n{context}".strip()
         images = [frame] if frame is not None else []
         t0 = time.perf_counter()

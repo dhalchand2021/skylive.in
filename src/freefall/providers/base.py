@@ -217,6 +217,17 @@ def unreadable_reply(exc: BaseException) -> bool:
     return "xml syntax error" in text or "tool call parsing failed" in text
 
 
+# Stop reasons of a reply the model finished: Chat Completions finish_reason
+# and Gemini finishReason. The token limit ("length", "MAX_TOKENS") is reported
+# as `truncated` instead; any other reason means the reply was cut short (#1970).
+FINISHED_REASONS = frozenset({"stop", "tool_calls", "function_call", "STOP"})
+# Stop reasons of a reply that failed for a technical reason: writing the same
+# line again is fine, as after a dropped stream. Every other reason counts as
+# the service stopping the reply because of its content (content_filter,
+# SAFETY, RECITATION, unknown): the model is not asked for it again.
+FAILED_REASONS = frozenset({"insufficient_system_resource", "error"})
+
+
 @dataclass
 class StreamTiming:
     """Wall-clock marks (time.monotonic seconds) for one streamed request."""
@@ -231,6 +242,28 @@ class StreamTiming:
     # parser's leftover buffer is a different command from what the model
     # meant, so the brain drops it instead of flushing.
     truncated: bool = False
+    # Whether the reply ended normally (#1970): its stop event arrived with a
+    # normal reason (FINISHED_REASONS), or `[DONE]` arrived with no stop reason.
+    # None: adapter does not track it; False: stream closed early or stopped for
+    # content filter / technical error, so an unfinished acting last line does not run.
+    finished: bool | None = None
+    stop_reason: str | None = None
+
+    def mark_stop(self, reason: object) -> None:
+        if isinstance(reason, str) and reason:
+            self.stop_reason = reason
+            if reason in FINISHED_REASONS:
+                self.finished = True
+
+    def mark_end(self) -> None:
+        """The stream sent its own end marker (`[DONE]`)."""
+        if self.finished is False and self.stop_reason is None:
+            self.finished = True
+
+    @property
+    def may_resend(self) -> bool:
+        """May the model be asked to write its unfinished last line again?"""
+        return self.stop_reason is None or self.stop_reason in FAILED_REASONS
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

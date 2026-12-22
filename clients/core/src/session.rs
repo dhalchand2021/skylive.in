@@ -126,6 +126,10 @@ pub const STATE_LAG: Duration = Duration::from_millis(1200);
 const POINTER_STEP: f64 = 50.0;
 const KEEP_TABLES: usize = 8;
 
+/// One element table entry paired with its enclosing dialog identity (if any),
+/// retained client-side to reject stale element commands across dialog swaps (#2609).
+type TableEntry = (AxElement, Option<String>);
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -139,8 +143,8 @@ pub struct Client<T: Transport> {
     audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
-    tables: VecDeque<(String, Vec<AxElement>)>,
-    last_table: Option<(Vec<AxElement>, [u32; 2])>,
+    tables: VecDeque<(String, Vec<TableEntry>)>,
+    last_table: Option<(Vec<TableEntry>, [u32; 2])>,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
@@ -555,8 +559,8 @@ impl<T: Transport> Client<T> {
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.read_tree(target, region, size)?;
-        let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
+        let (entries, truncated) = privacy::element_table_with_dialogs(&tree, target, size);
+        if self.last_table.as_ref() == Some(&(entries.clone(), size))
             && let Some((table, _)) = self.tables.back()
         {
             let table = table.clone();
@@ -574,11 +578,12 @@ impl<T: Transport> Client<T> {
         }
         self.table_serial += 1;
         let table = format!("t{}", self.table_serial);
-        self.tables.push_back((table.clone(), elements.clone()));
+        let elements: Vec<AxElement> = entries.iter().map(|(e, _)| e.clone()).collect();
+        self.tables.push_back((table.clone(), entries.clone()));
         while self.tables.len() > KEEP_TABLES {
             self.tables.pop_front();
         }
-        self.last_table = Some((elements.clone(), size));
+        self.last_table = Some((entries, size));
         self.send(
             ev::AX_ELEMENTS,
             &AxElements {
@@ -988,7 +993,7 @@ impl<T: Transport> Client<T> {
                 return Err("bad_command: element id differs from the table reference".into());
             }
             let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
-            let el = table.iter().find(|e| e.n == Some(n)).ok_or("stale_target")?;
+            let (el, _) = table.iter().find(|(e, _)| e.n == Some(n)).ok_or("stale_target")?;
             let m = mapping.ok_or("no_frame_mapping")?;
             let sx = m.region[2] / m.frame[0].max(1) as f64;
             let sy = m.region[3] / m.frame[1].max(1) as f64;
@@ -1026,12 +1031,16 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: element id differs from the table reference".into());
         }
         let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
-        let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
+        let (el, el_dialog) = table
+            .iter()
+            .find(|(e, _)| e.n == Some(n))
+            .cloned()
+            .ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
-        let (now, _) = privacy::element_table(&tree, target, m.frame);
-        let same = |e: &AxElement| {
+        let (now, _) = privacy::element_table_with_dialogs(&tree, target, m.frame);
+        let same = |(e, _): &(AxElement, Option<String>)| {
             e.role == el.role
                 && (
                     e.title.as_ref(),
@@ -1049,13 +1058,17 @@ impl<T: Transport> Client<T> {
                 && (e.w - el.w).abs() <= 1
                 && (e.h - el.h).abs() <= 1
         };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        let (current, current_dialog) = now.into_iter().find(same).ok_or("stale_target")?;
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
             Line::TypeElement { text, .. } => AxAction::Insert(text.clone()),
             _ => unreachable!(),
         };
+        // An OK button can keep its name and bounds while the question or layer changes (#2609).
+        if current_dialog != el_dialog || current.layer != el.layer {
+            return Err("stale_target".into());
+        }
         if current.enabled == Some(false) && action != AxAction::Focus {
             return Err("element_disabled".into());
         }

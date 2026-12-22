@@ -230,21 +230,35 @@ const CONTROLS: [&str; 14] = [
 ];
 const CONTENT: [&str; 2] = ["text", "image"];
 
-/// Build the numbered element table of the bound target. What sits in an
-/// open menu or dialog (`AxNode::layer`) comes first: it is on top, and the
-/// cap must never cut it for controls behind it. Then, within each, enabled
-/// controls, then disabled ones, then text and images, each in reading
-/// order; at most 150 (`truncated` when more). Nodes of other processes,
-/// secure fields and their subtrees, and nodes whose centre is outside the
-/// frame are dropped.
-pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
-    type Found<'a> = Vec<(u8, Option<&'a str>, &'a AxNode)>;
+/// Build the numbered element table of the bound target alongside each
+/// element's enclosing dialog identity (when inside a `layer == "dialog"`
+/// subtree). Used by the client session to reject stale element commands when a
+/// new dialog reuses the same button name and bounds (#2609) without altering
+/// the v1 wire schema.
+pub fn element_table_with_dialogs(
+    roots: &[AxNode],
+    binding: TargetBinding,
+    frame: [u32; 2],
+) -> (Vec<(AxElement, Option<String>)>, bool) {
+    type Found<'a> = Vec<(u8, Option<&'a str>, Option<&'a str>, &'a AxNode)>;
     let mut found: Found = Vec::new();
-    fn walk<'a>(n: &'a AxNode, layer: Option<&'a str>, binding: TargetBinding, frame: [u32; 2], out: &mut Found<'a>) {
+    fn walk<'a>(
+        n: &'a AxNode,
+        layer: Option<&'a str>,
+        dialog: Option<&'a str>,
+        binding: TargetBinding,
+        frame: [u32; 2],
+        out: &mut Found<'a>,
+    ) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
         let layer = n.layer.as_deref().or(layer);
+        let dialog = if n.layer.as_deref() == Some("dialog") {
+            Some(n.title.as_deref().or(n.label.as_deref()).unwrap_or(""))
+        } else {
+            dialog
+        };
         let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
         let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
         let group = if CONTROLS.contains(&n.role.as_str()) {
@@ -255,38 +269,55 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             None
         };
         if let (Some(g), true) = (group, inside) {
-            out.push((g, layer, n));
+            out.push((g, layer, dialog, n));
         }
         for c in &n.children {
-            walk(c, layer, binding, frame, out);
+            walk(c, layer, dialog, binding, frame, out);
         }
     }
     for r in roots {
-        walk(r, None, binding, frame, &mut found);
+        walk(r, None, None, binding, frame, &mut found);
     }
-    found.sort_by_key(|(g, layer, n)| (layer.is_none(), *g, n.rect[1], n.rect[0]));
+    found.sort_by_key(|(g, layer, _, n)| (layer.is_none(), *g, n.rect[1], n.rect[0]));
     let truncated = found.len() > MAX_ELEMENTS;
     let table = found
         .into_iter()
         .take(MAX_ELEMENTS)
         .enumerate()
-        .map(|(i, (_, layer, n))| AxElement {
-            n: Some(i as u32 + 1),
-            role: n.role.clone(),
-            title: n.title.clone(),
-            label: n.label.clone(),
-            placeholder: n.placeholder.clone(),
-            id: n.id.clone(),
-            value: n.value.clone(),
-            enabled: (!n.enabled).then_some(false),
-            layer: layer.map(str::to_string),
-            x: n.rect[0],
-            y: n.rect[1],
-            w: n.rect[2],
-            h: n.rect[3],
+        .map(|(i, (_, layer, dialog, n))| {
+            (
+                AxElement {
+                    n: Some(i as u32 + 1),
+                    role: n.role.clone(),
+                    title: n.title.clone(),
+                    label: n.label.clone(),
+                    placeholder: n.placeholder.clone(),
+                    id: n.id.clone(),
+                    value: n.value.clone(),
+                    enabled: (!n.enabled).then_some(false),
+                    layer: layer.map(str::to_string),
+                    x: n.rect[0],
+                    y: n.rect[1],
+                    w: n.rect[2],
+                    h: n.rect[3],
+                },
+                dialog.map(str::to_string),
+            )
         })
         .collect();
     (table, truncated)
+}
+
+/// Build the numbered element table of the bound target. What sits in an
+/// open menu or dialog (`AxNode::layer`) comes first: it is on top, and the
+/// cap must never cut it for controls behind it. Then, within each, enabled
+/// controls, then disabled ones, then text and images, each in reading
+/// order; at most 150 (`truncated` when more). Nodes of other processes,
+/// secure fields and their subtrees, and nodes whose centre is outside the
+/// frame are dropped.
+pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
+    let (table, truncated) = element_table_with_dialogs(roots, binding, frame);
+    (table.into_iter().map(|(e, _)| e).collect(), truncated)
 }
 
 /// `client.state.frontmost_app`: the target's name when it is frontmost, else

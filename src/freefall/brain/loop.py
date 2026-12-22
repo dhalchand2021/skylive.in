@@ -193,6 +193,9 @@ ADOPT_NEVER = frozenset(
     }
 )
 RETARGET_POLL_S = 0.05
+# Bare keys that page or jump through a scrollable view: on their own they
+# should move the screen, so a missing reaction is worth reporting (#1723 / #1663).
+PAGING_KEYS = frozenset({"pageup", "pagedown", "home", "end"})
 
 # A repeated click whose screen changed after it only where the screen was
 # also seen changing on its own, before an action of the task (a clock, a
@@ -638,6 +641,23 @@ def _mono_to_session(clock: SessionClock, mono: float | None) -> float | None:
     return None if mono is None else clock.from_mono(mono)
 
 
+def _ended_early(timing, parser: LineParser, mouse_held: bool = False, rejected: bool = False) -> bool:
+    """The reply did not end normally (no stop event, or a non-finish stop reason),
+    and the unfinished last line in `parser` would act, end the run without a
+    closing quote, or quote back a content-filtered line (#1970)."""
+    if getattr(timing, "finished", None) is not False or not parser.buffer.strip():
+        return False
+    probe = replace(parser, prose=[])
+    for p in probe.flush():
+        if isinstance(p, Command) and (p.verb in MUTATING or (p.verb == "move" and mouse_held)):
+            return True
+        if isinstance(p, Command) and p.verb in ("done", "say") and parser.buffer.strip()[-1] not in "\"'”’":
+            return True
+        if not timing.may_resend and (rejected or isinstance(p, Rejected)):
+            return True
+    return False
+
+
 class FrameSource(Protocol):
     def latest(self, n: int = 1) -> list[Frame]: ...
     def newest(self) -> Frame | None: ...
@@ -793,6 +813,7 @@ class Brain:
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
         self._last_mutating_cmd: Command | None = None
+        self._held_at_mutation: frozenset[str] = frozenset()  # keys held down when that command ran (#1723)
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
@@ -1969,6 +1990,7 @@ class Brain:
                     self._action_acknowledged = True
                 self._ever_mutated = True
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
+                self._held_at_mutation = frozenset(self.gate.held_keys())
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
         status = "ok" if res.error is None else f"error: {res.error}"
@@ -2506,9 +2528,16 @@ class Brain:
         done_queued = False
         rejected_seen = False
         skipped = False
+        # Mouse button down from an earlier turn or a `hold mouse` line queued in
+        # this reply: a cut `move` would extend the drag (#1970).
+        mouse_held = (
+            self._held_at is not None
+            or self.gate.mouse_held()
+            or getattr(getattr(self.executor, "held", None), "button", None) is not None
+        )
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued, rejected_seen, skipped
+            nonlocal n_cmds, done_queued, rejected_seen, skipped, mouse_held
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -2517,10 +2546,11 @@ class Brain:
                     self.print(f"ignored after done: {p.raw}")
                     self._log("after_done", turn=turn, raw=p.raw)
                     continue
-                if rejected_seen:
+                if rejected_seen and not (isinstance(p, Command) and self._lets_go(p)):
                     # The lines after a rejected one were written assuming it
                     # ran: a `press return` after a refused `type` would submit
                     # half a text, a `done` would end an unfinished task.
+                    # A `release` still runs so a held key is not left down (#1885).
                     skipped = True
                     self.print(f"skipped after rejected line: {p.raw}")
                     self._log("after_rejected", turn=turn, raw=p.raw)
@@ -2559,6 +2589,8 @@ class Brain:
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment, plan))
+                if p.verb in ("hold", "release") and p.args.get("key") in ("mouse", "all"):
+                    mouse_held = p.verb == "hold"
                 if p.verb == "done":
                     done_queued = True
 
@@ -2599,6 +2631,15 @@ class Brain:
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                elif guard.replay_incomplete and parser.buffer.strip():
+                    # EOF belongs to the retry. It cannot finish a line left by the previous attempt (#2496).
+                    cut = True
+                    parser.buffer = ""
+                    self._log("stream_short_replay", turn=turn)
+                    self.feedback.append(
+                        "Your retry ended before repeating the unfinished line. That line did not run. "
+                        "Look at the new screenshot and plan from there."
+                    )
                 elif getattr(getattr(self.provider, "timing", None), "truncated", False):
                     # The reply hit the output limit mid-line: what is left in
                     # the buffer is a different command from the one the model
@@ -2606,13 +2647,36 @@ class Brain:
                     # finished still ran; the tail does not.
                     cut = True
                     tail = parser.buffer.strip()
-                    parser.flush()
+                    parser.buffer = ""
                     self.print(f"reply cut at the token limit: dropped the unfinished line {tail!r}")
                     self._log("reply_truncated", turn=turn, tail=tail[:200])
-                    self.feedback.append(
-                        "Your reply was cut off at the token limit; its last line did not run. "
-                        "Check the screen and continue in shorter lines."
-                    )
+                    if tail:
+                        self.feedback.append(
+                            f"Your reply was cut off at the token limit, so its last line {tail[:80]!r} did not run. "
+                            "Resend that command, and keep replies shorter."
+                        )
+                    else:
+                        self.feedback.append(
+                            "Your reply was cut off at the token limit. Check the screen and continue in shorter lines."
+                        )
+                elif _ended_early(getattr(self.provider, "timing", None), parser, mouse_held, rejected_seen):
+                    # Stream closed before stop event or stopped by content filter (#1970).
+                    cut = True
+                    cut_line = parser.buffer.strip()
+                    parser.buffer = ""
+                    self.print(f"reply ended early: {cut_line[:80]!r} did not run")
+                    self._log("reply_ended_early", turn=turn, raw=cut_line)
+                    if self.provider.timing.may_resend:
+                        self.feedback.append(
+                            f"Your reply ended before it was finished, so its last line {cut_line[:80]!r} did not run. "
+                            "Resend that command if it is still needed."
+                        )
+                    else:
+                        self.feedback.append(
+                            "The model service stopped your last reply before it was finished, so its unfinished "
+                            "last line did not run. Do not write that line again. Look at the new screenshot and "
+                            "continue the task another way."
+                        )
                 else:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
@@ -3046,7 +3110,26 @@ class Brain:
                         f"No visible screen change after {cmd.as_written}. "
                         "Verify the target position or try a different control."
                     )
+                elif (
+                    cmd.verb == "press"
+                    and not self._held_at_mutation
+                    and len(cmd.args.get("keys", [])) == 1
+                    and cmd.args["keys"][0] in PAGING_KEYS
+                ):
+                    no_change = True
+                    self.feedback.append(
+                        f"No visible screen change after {cmd.as_written}. "
+                        "The scrollable area may not have keyboard focus or may already be at the boundary; "
+                        "try scrolling, focusing the pane first, or stop and tell the user."
+                    )
+                elif cmd.verb == "scroll":
+                    no_change = True
+                    self.feedback.append(
+                        f"No visible screen change after {cmd.as_written}. "
+                        "The view may already be at the boundary or the pointer may not be over the scrollable area."
+                    )
             self._last_mutating_cmd = None
+            self._held_at_mutation = frozenset()
         return no_change
 
     def _moved_since_mutation(self, client_t: float | None) -> bool:

@@ -13,7 +13,16 @@ from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, TEXT_ROLES, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    describe_command,
+    parse_line,
+    visible_controls,
+)
 from ..elements import _clean_text
 from ..act.keys import normalize_key
 from ..redact import redact
@@ -65,6 +74,10 @@ def stale(cmd, frame, latest, now):
         return False  # the client re-reads the element itself before acting
     if cmd.verb in READS_ITS_FRAME:
         return False  # posts no input; its zoom comes from the turn's own frame (public #938)
+    if cmd.verb == "copy":
+        # Its picture is cut from the turn's own frame too (#2716). Unlike inspect,
+        # a copy the client fails still interrupts the turn: a paste may follow.
+        return False
     point = target(cmd, frame)
     if not point or latest is frame or now - frame.t <= 1.5:
         return False
@@ -155,7 +168,7 @@ class WireGate(SafetyGate):
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
-        what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        what = visible_controls(f"{cmd.raw} ({target})" if target else describe_command(cmd))
         approved = await s.request(
             key,
             "confirm.request",

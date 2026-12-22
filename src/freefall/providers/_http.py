@@ -136,9 +136,10 @@ async def read_to_end(rest: AsyncIterator[Any], url: str | httpx.URL) -> None:
         pass  # a connection that broke after the last event is simply not reused
 
 
-async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
+async def _sse_data(resp: httpx.Response, timing: StreamTiming | None = None) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
     first_line = True
+    done = False
     lines = resp.aiter_lines()
     async for line in lines:
         if first_line:
@@ -149,11 +150,15 @@ async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
         elif line.startswith("data:"):
             data = line[5:].strip()
             if data == "[DONE]":
+                done = True
                 await read_to_end(lines, resp.url)
                 break
             if data:
                 yield data
     yield None
+    # After the last event: it may still bring the stop reason (#1970).
+    if done and timing:
+        timing.mark_end()
 
 
 async def sse_json(
@@ -195,7 +200,7 @@ async def sse_json(
                     f"{MAX_EVENT_BYTES // 2**20} MB without ending, so the stream was refused"
                 )
 
-        async for data in _sse_data(resp):
+        async for data in _sse_data(resp, timing):
             if data is None:
                 if not pending:
                     continue

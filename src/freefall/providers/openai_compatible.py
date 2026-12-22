@@ -170,7 +170,7 @@ class OpenAICompatibleProvider:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
         for attempt in range(3):
-            self.timing = StreamTiming()
+            self.timing = StreamTiming(finished=False)
             body = self.payload(messages, images, max_tokens, reasoning_effort)
             yielded = False
             try:
@@ -189,6 +189,7 @@ class OpenAICompatibleProvider:
                             status=stream_status(err.get("code") if isinstance(err, dict) else None),
                         )
                     for choice in ev.get("choices") or []:
+                        self.timing.mark_stop(choice.get("finish_reason"))
                         if choice.get("finish_reason") in ("length", "max_tokens"):
                             self.timing.truncated = True
                         text = (choice.get("delta") or {}).get("content")

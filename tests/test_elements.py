@@ -103,6 +103,16 @@ def test_element_lines_are_rejected_without_a_usable_table():
     assert parse_line('type "#1 hello"', elements=t).args["text"] == "#1 hello"
 
 
+def test_press_with_a_bare_element_id_names_the_element_line():
+    t = table(FIELD, dict(SEARCH, n=35))
+    p = parse_line("press 35", elements=t)
+    assert isinstance(p, Rejected) and p.reason == "unknown key in '35'; to press element #35 write press #35"
+    for line, els in [("press 36", t), ("press 35", None), ("press 35 left", t), ("press \u0663\u0665", t)]:
+        p = parse_line(line, elements=els)
+        assert isinstance(p, Rejected) and p.reason == f"unknown key in {line[6:]!r}", line
+    assert parse_line("press 1", elements=t).args["keys"] == ["1"]
+
+
 def test_line_parser_threads_the_table_in_grid_space():
     t = table(FIELD, SEARCH)
     p = LineParser(width=W, height=H, space="norm1000", elements=t)
