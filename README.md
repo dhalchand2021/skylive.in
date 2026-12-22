@@ -234,6 +234,15 @@ freefall notes                                                         # list th
 freefall notes remove Mail                                             # or: freefall notes clear
 ```
 
+## Search local CLI tasks
+
+`freefall history "release" --status done --limit 5` finds the five newest matching
+tasks created by `freefall run`. Matching ignores case and treats the query as literal
+text in titles or attached notes. Omit the query to browse. Use `--json` for an array of
+IDs, titles and stored states. Titles may be private. Note bodies stay out of the output.
+This reads the configured profile’s `tasks.sqlite` without creating it. The stored state
+does not indicate that a process is still running. App and MCP sessions have separate stores.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
