@@ -248,6 +248,8 @@ _WIN_START_WORD = (
     r"""|[-/][\w:]++|"[^"\r\n]*+"))*+\s++['"]?"""
 )
 _WIN_START = rf"(?:{_WIN_START_WORD})?"
+# cmd.exe's `call` runs the command after it (`call del x`, `cmd /c call del x`).
+_WIN_CALL = r"\bcall\s++"
 # Start-Process or start also counts after cmd's @ (echo off for the line),
 # an assignment ($p = Start-Process ...) and the cmd keywords do, call, else
 # and if ... (for /l %i in (1,1,1) do start shutdown /s, if exist x start
@@ -284,7 +286,7 @@ _INVISIBLE_MARKS = (
 )
 _MARKS = re.compile(f"[{_INVISIBLE_MARKS}]")
 WINDOWS_DENY_TEXT = re.compile(
-    rf"""(?:(?:^|[;&|({{'\r\n"]|{_WIN_SHELL})(?:\s|[{_INVISIBLE_MARKS}])*+{_WIN_START}"""
+    rf"""(?:(?:^|[;&|({{'\r\n"]|{_WIN_SHELL}|{_WIN_CALL})(?:\s|[{_INVISIBLE_MARKS}])*+{_WIN_START}"""
     rf"""|{_START_AFTER}{_WIN_START_WORD})"""
     r"""
         @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
