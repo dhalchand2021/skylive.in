@@ -58,6 +58,31 @@ def test_boolean_for_an_integer_field_is_rejected(tmp_path):
         load_config(write(tmp_path, "max_turns = true\n"))
 
 
+@pytest.mark.parametrize("value", ["nan", "+inf", "-inf", "1e999", "9" * 400])
+def test_float_settings_must_be_finite(tmp_path, value):
+    with pytest.raises(ConfigError, match="max_seconds.*finite"):
+        load_config(write(tmp_path, f"max_seconds = {value}\n"))
+
+
+def test_finite_override_replaces_nonfinite_file_value(tmp_path):
+    path = write(tmp_path, "max_seconds = nan\n")
+    cfg = load_config(path, {"max_seconds": 30, "provider": "ollama:local"})
+    assert cfg.max_seconds == 30.0
+    assert {"max_seconds", "provider"} <= cfg.named
+
+
+@pytest.mark.parametrize("literal", ["nan", "inf", "-inf"])
+def test_risk_threshold_uses_the_effective_value(tmp_path, monkeypatch, literal):
+    monkeypatch.delenv("FREEFALL_RISK_THRESHOLD", raising=False)
+    path = write(tmp_path, f"risk_threshold = {literal}\n")
+    with pytest.raises(ConfigError, match="risk_threshold"):
+        load_config(path)
+    monkeypatch.setenv("FREEFALL_RISK_THRESHOLD", "0.75")
+    cfg = load_config(path)
+    assert cfg.risk_threshold == 0.75
+    assert "risk_threshold" in cfg.named
+
+
 def test_integer_is_accepted_for_a_float_field(tmp_path):
     # TOML users write fps = 4, not 4.0; keep that working, as a float.
     cfg = load_config(write(tmp_path, "fps = 4\n"))
