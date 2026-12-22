@@ -94,10 +94,55 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
     return redact_provider_text(text)[:limit]
 
 
+async def _sse_lines(resp: httpx.Response) -> AsyncIterator[str]:
+    """Yield SSE lines split only on CR, LF and CRLF.
+
+    ``aiter_lines`` also breaks on NEL, U+2028 and U+2029 (str.splitlines
+    semantics), which sit inside JSON strings in streamed events and silently
+    split an event that never parses again.
+    """
+    # A CR ends its line at once; whether an LF follows only decides if one
+    # more (empty) line starts. Holding the line until that is known would
+    # delay the event past the chunk — hanging a still-open connection that
+    # sends nothing after the blank line.
+    pending_lf = False
+    buffer: list[str] = []
+
+    async for text in resp.aiter_text():
+        start = 0
+        i = 0
+        n = len(text)
+        while i < n:
+            if pending_lf:
+                pending_lf = False
+                if text[i] == "\n":  # the LF half of a CRLF: not a line ending
+                    i += 1
+                    start = i
+                    continue
+            ch = text[i]
+            if ch == "\r":
+                buffer.append(text[start:i])
+                yield "".join(buffer)
+                buffer = []
+                pending_lf = True
+                start = i + 1
+            elif ch == "\n":
+                buffer.append(text[start:i])
+                yield "".join(buffer)
+                buffer = []
+                start = i + 1
+            i += 1
+        if start < n:
+            buffer.append(text[start:])
+
+    if buffer:
+        yield "".join(buffer)
+
+
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
     saw_data = False
-    async for line in resp.aiter_lines():
+    async for line in _sse_lines(resp):
         if not line:
             yield None
         elif line.startswith("data:"):

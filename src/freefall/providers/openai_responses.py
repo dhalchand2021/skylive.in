@@ -7,7 +7,7 @@ from dataclasses import asdict
 
 import httpx
 
-from ._http import _safe_error_text
+from ._http import _safe_error_text, _sse_lines
 from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after
 
 
@@ -70,7 +70,7 @@ class OpenAIResponses:
                         retry_after=parse_retry_after(response.headers.get("retry-after")),
                     )
                 saw_event = False
-                async for line in response.aiter_lines():
+                async for line in _sse_lines(response):
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
