@@ -18,7 +18,7 @@ import asyncio
 import pytest
 
 from freefall.brain.loop import ActionTiming
-from freefall.commands import parse_line
+from freefall.commands import parse_line, visible_controls
 from freefall.decide.local import risky
 from freefall.elements import parse_table
 
@@ -42,7 +42,8 @@ def test_a_typed_backtab_or_escape_then_space_asks(monkeypatch, ch):
 def test_backtab_or_escape_then_a_space_in_the_same_text_asks(monkeypatch, ch):
     line = f'type #3 "Jev{ch} Bob"'
     ran, asked = run(monkeypatch, [SEARCH, DELETE], [f'{line}\ndone "x"\n'])
-    assert asked == [f"{line} {UNKNOWN}"], asked
+    assert asked == [f"{visible_controls(line)} {UNKNOWN}"], asked
+    assert ch not in asked[0]
 
 
 def test_a_line_break_still_keeps_the_typed_field(monkeypatch):

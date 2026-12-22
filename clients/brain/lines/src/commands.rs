@@ -50,6 +50,11 @@ pub const MAX_LABEL_CHARS: usize = 120;
 pub const MAX_ELEMENT_ID: i64 = 100_000;
 pub const GRID: i64 = 1000;
 pub const NAME_KEYS: &[&str] = &["title", "label", "placeholder", "help", "id"];
+/// Characters that type as Return (the same set as Python's LINE_BREAKS).
+pub const LINE_BREAKS: &[char] = &[
+    '\n', '\r', '\x03', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+];
+pub const LINE_BREAK_REASON: &str = "line break in command; write one command per line";
 
 /// Every verb the parser knows, drawing verbs included.
 pub fn is_verb(v: &str) -> bool {
@@ -181,7 +186,8 @@ pub(crate) fn res() -> &'static Res {
         Res {
             prefix: PyRe::plain(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?"),
             call: PyRe::plain(r"^([A-Za-z_]+)\((.*)\)\s*;?$"),
-            verb: PyRe::plain(r"([A-Za-z_]+)\b(.*)$"),
+            // Structural breaks are rejected before matching. Keep quoted LF.
+            verb: PyRe::new(r"([A-Za-z_]+)\b(.*)$", dotall),
             num: PyRe::plain(NUM),
             element: PyRe::new(r"#(\d{1,6})\b(.*)$", dotall),
             point: PyRe::new(&format!(r"({NUM})[\s,]+({NUM})(.*)$"), dotall),
@@ -437,6 +443,29 @@ fn element_line(
     Some(Parsed::Command(cmd))
 }
 
+/// True for a LINE_BREAKS character in command syntax rather than inside a
+/// quoted argument, where a line break is ordinary typed or spoken text.
+fn unquoted_line_break(text: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        } else if LINE_BREAKS.contains(&ch) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The screenshot bounds a point must fall in (None: any non-negative point).
 #[derive(Debug, Clone, Copy)]
 pub struct Bounds {
@@ -468,6 +497,9 @@ pub fn parse_line(
     let s = clean(line);
     if s.is_empty() || s.starts_with('#') || s.starts_with("//") {
         return None;
+    }
+    if unquoted_line_break(&s) {
+        return rejected(&s, LINE_BREAK_REASON, index);
     }
     let m = r.verb.match_(&s)?;
     let verb_word = group(&m, 1).to_string();
@@ -563,6 +595,10 @@ pub fn parse_line(
         return Some(Parsed::Command(Command::new(&verb, args! {"text" => t}, raw, index)));
     }
 
+    // A quoted suffix cannot hide a break in a command that takes no text.
+    if verb != "task" && rest.chars().any(|ch| LINE_BREAKS.contains(&ch)) {
+        return bad(LINE_BREAK_REASON.into());
+    }
     let tokens: Vec<&str> = r.sep.split(&rest).into_iter().filter(|t| !t.is_empty()).collect();
     let first_is_num = tokens.first().is_some_and(|t| starts_with_num(t));
     let cmd = |verb: &str, a: Map<String, Value>| Some(Parsed::Command(Command::new(verb, a, raw, index)));
