@@ -53,7 +53,16 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         match action {
             AxAction::Press => self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press"),
             AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
-            AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| "ax-insert"),
+            // Qt's AT-SPI bridge answers EditableText.InsertText with true on
+            // objects that have no EditableText at all (KWrite's File menu
+            // item, a toolbar button): the text goes nowhere and the planner
+            // would be told it was typed. Only an object that lists
+            // EditableText gets the call.
+            AxAction::Insert(text) => match self.src.info(&found) {
+                Ok(info) if info.has("EditableText") => self.src.insert_text(&found, text).map(|_| "ax-insert"),
+                Ok(_) => Err("bad_command: that element does not take text; type into a text field".into()),
+                Err(_) => Err("stale_target".into()),
+            },
         }
     }
 }
@@ -89,6 +98,13 @@ mod tests {
                 ("insert hi".into(), obj(":1.5", "/name"))
             ]
         );
+        // A button has no EditableText: typing into it is refused, never
+        // reported as typed (Qt answers InsertText with true there).
+        assert_eq!(
+            ax.act(target, &go, &AxAction::Insert("hi".into())),
+            Err("bad_command: that element does not take text; type into a text field".into())
+        );
+        assert_eq!(ax.src.acted.len(), 3, "no InsertText call for the button");
         let mut moved = go.clone();
         moved.x += 5;
         assert_eq!(ax.act(target, &moved, &AxAction::Press), Err("stale_target".into()));
