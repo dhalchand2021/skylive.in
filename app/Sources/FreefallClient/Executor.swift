@@ -57,6 +57,11 @@ public final class Executor {
     public var mode: InputMode
     /// App name or bundle id to aim background input at; nil = the app under the point.
     public var targetApp: String?
+    /// Background on the whole screen: the app the session's capture follows
+    /// (CaptureFollow, an app opened behind other windows). Its input goes to
+    /// this app, never to the window in front at the point: the frame shows
+    /// only this app. Unlike `targetApp` it does not limit `open`.
+    public var followPID: pid_t?
     public let poster: EventPoster
     public let clock: SessionClock
     public private(set) var held = HeldState()
@@ -231,6 +236,9 @@ public final class Executor {
     public func targetPID(at point: CGPoint?) -> pid_t? {
         if let name = targetApp {
             return Apps.find(name)?.processIdentifier
+        }
+        if mode == .background, let f = followPID, f != ownPID, NSRunningApplication(processIdentifier: f) != nil {
+            return f
         }
         if let p = point, let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }
         if let path = launchingPath {
