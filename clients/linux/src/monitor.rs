@@ -80,9 +80,11 @@ pub fn bound_trigger(shortcuts: &[(String, String)]) -> Result<String, String> {
 /// The app id Freefall registers with the portal before binding the stop
 /// shortcut (public #906): GNOME refuses BindShortcuts from an unregistered
 /// host app with "An app id is required". The portal accepts an id only when
-/// a `.desktop` file of that basename is installed, so FREEFALL_APP_ID names
-/// another one (for example the id a package manager gave the AppImage).
-pub const DEFAULT_APP_ID: &str = "ai.freefall.app";
+/// a `.desktop` file of that basename is installed. The Linux packages ship
+/// `clients/linux/packaging/freefall.desktop`, so the default id is `freefall`
+/// (#820). FREEFALL_APP_ID names another one (for example the id a package
+/// manager gave the AppImage).
+pub const DEFAULT_APP_ID: &str = "freefall";
 
 pub fn app_id(env: Option<String>) -> String {
     env.map(|s| s.trim().to_string())
@@ -182,6 +184,16 @@ mod tests {
 
     #[test]
     fn the_portal_app_id_defaults_and_can_be_overridden() {
+        // #820: the portal only accepts an app id whose .desktop file is
+        // installed; the shipped file is clients/linux/packaging/freefall.desktop.
+        assert_eq!(DEFAULT_APP_ID, "freefall");
+        assert!(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("packaging")
+                .join(format!("{DEFAULT_APP_ID}.desktop"))
+                .is_file(),
+            "the default portal app id must name the shipped desktop file"
+        );
         assert_eq!(app_id(None), DEFAULT_APP_ID);
         assert_eq!(app_id(Some("  ".into())), DEFAULT_APP_ID);
         assert_eq!(app_id(Some("io.example.Freefall".into())), "io.example.Freefall");
@@ -192,10 +204,10 @@ mod tests {
         // public #906: GNOME refuses BindShortcuts with "An app id is required".
         let bind = "An app id is required".to_string();
         assert_eq!(bind_error(bind.clone(), DEFAULT_APP_ID, &Ok(())), bind);
-        let e = bind_error(bind, "ai.freefall.app", &Err("App info not found".into()));
+        let e = bind_error(bind, "freefall", &Err("App info not found".into()));
         assert!(e.starts_with("An app id is required; registering"), "{e}");
         assert!(
-            e.contains("ai.freefall.app.desktop") && e.contains("FREEFALL_APP_ID"),
+            e.contains("freefall.desktop") && e.contains("FREEFALL_APP_ID"),
             "{e}"
         );
     }
