@@ -343,6 +343,12 @@ def test_base_urls_refuse_credentials_and_remote_cleartext(monkeypatch):
     with pytest.raises(ValueError) as e:
         cfg.base_url("x")
     assert "s3cret" not in str(e.value)
+    cfg.base_urls["x"] = "https://example.com/v1?api_key=s3cret-value"
+    with pytest.raises(ValueError) as e:
+        cfg.base_url("x")
+    assert "s3cret" not in str(e.value)
+    cfg.base_urls["x"] = "https://example.com/v1?api-version=2024-01-01"
+    assert cfg.base_url("x") == "https://example.com/v1?api-version=2024-01-01"
     for url in ("http://192.168.1.10:11434/v1", "ftp://example.com", "https://example.com:notaport"):
         cfg.base_urls["x"] = url
         with pytest.raises(ValueError):

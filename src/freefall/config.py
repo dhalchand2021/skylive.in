@@ -20,7 +20,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
@@ -151,6 +151,18 @@ def ws_proxy(url: str) -> bool | None:
     return None if _is_loopback(urlsplit(url).hostname) else True
 
 
+_SECRET_QUERY = frozenset(
+    {"key", "api_key", "apikey", "token", "access_token", "password", "secret", "client_secret"}
+)
+
+
+def _query_has_secret(query: str) -> bool:
+    for name, _value in parse_qsl(query, keep_blank_values=True):
+        if name.lower().replace("-", "_") in _SECRET_QUERY:
+            return True
+    return False
+
+
 def check_base_url(vendor: str, url: str) -> None:
     """Raise ValueError for a provider URL that would leak keys or screenshots.
 
@@ -164,7 +176,12 @@ def check_base_url(vendor: str, url: str) -> None:
         _ = parts.port  # raises on a malformed port
     except ValueError:
         raise ValueError(f"base URL for {vendor!r} is not a valid URL") from None
-    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+    if (
+        parts.username is not None
+        or parts.password is not None
+        or "@" in parts.netloc
+        or _query_has_secret(parts.query)
+    ):
         raise ValueError(f"base URL for {vendor!r} must not contain credentials")
     if parts.scheme not in ("http", "https") or not host:
         raise ValueError(f"base URL for {vendor!r} must be an http:// or https:// URL")
