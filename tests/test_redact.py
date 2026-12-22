@@ -189,6 +189,30 @@ def test_proxy_passwords_in_use_are_scrubbed_anywhere(monkeypatch):
     assert tail not in out and out.count(MARK) == 2
 
 
+def test_short_proxy_password_is_scrubbed_outside_a_url(monkeypatch):
+    # public #2074: the key length floor hid nothing under 8 characters, but a
+    # proxy password is a known credential. Built at runtime from parts.
+    short = "abc" + "123"
+    monkeypatch.setenv("HTTPS_PROXY", f"http://user:{short}@127.0.0.1:9")
+    assert redact(f"proxy auth failed for password {short} retry") == f"proxy auth failed for password {MARK} retry"
+    assert redact(f"password={short}; retry") == f"password={MARK}; retry"
+    # Only where it stands alone: words that contain it stay readable.
+    assert redact(f"x{short}y and {short}4 stay") == f"x{short}y and {short}4 stay"
+
+
+def test_short_proxy_password_with_punctuation_ends_is_scrubbed(monkeypatch):
+    short = "!" + "pw" + "@"
+    monkeypatch.setenv("HTTPS_PROXY", "http://user:" + "%21pw%40" + "@127.0.0.1:9")
+    out = redact(f"auth failed:{short}retry")
+    assert short not in out and out == f"auth failed:{MARK}retry"
+
+
+def test_short_extra_values_and_key_envs_keep_the_floor(monkeypatch):
+    # Key values under 8 characters are not keys and would scrub ordinary words.
+    monkeypatch.setenv("SOME_API_KEY", "retry")
+    assert redact("please retry", ("please",)) == "please retry"
+
+
 @pytest.mark.parametrize("unit", ["http://a/", "://", "a@", "http://u:p@h/"])
 def test_redact_stays_fast_on_long_text_without_spaces(unit):
     # A provider can return a huge error body; the URL scrub must stay linear.
