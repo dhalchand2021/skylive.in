@@ -29,6 +29,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     "openrouter": ["OPENROUTER_API_KEY"],
     "deepseek": ["DEEPSEEK_API_KEY"],
+    "opencode-go": ["OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     # Optional Bearer key for authenticated Ollama-compatible gateways (stock
@@ -49,6 +50,9 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
     "deepseek": "https://api.deepseek.com",
+    # OpenCode Go's OpenAI-compatible endpoint (chat completions; Console
+    # translates the models whose native API is Messages, Responses or Gemini).
+    "opencode-go": "https://opencode.ai/inference/go/openai/v1",
     "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",

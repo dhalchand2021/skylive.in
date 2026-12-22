@@ -13,6 +13,9 @@ Specs:
                                  e.g. jev:openrouter:typesafe/jev-1.14
   nemotron[:<model>]             NVIDIA Nemotron 3.5 Decision on your own
                                  vLLM or SGLang server (text only, no key)
+  opencode-go:<model>            OpenCode Go decision models through Go's
+                                 OpenAI Decisions-compatible endpoint, e.g.
+                                 opencode-go:jev-1.14 (default), gemini-decision-1
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ DECIDERS: dict[str, str] = {
     "jev": "jev",
     "typesafe": "jev",
     "nemotron": "nemotron",
+    "opencode-go": "opencode_go",
 }
 
 
