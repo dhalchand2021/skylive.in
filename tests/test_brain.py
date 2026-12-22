@@ -8,9 +8,11 @@ from freefall.brain import Brain, BrainConfig, timing_table
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.decide.fake import FakeDecider
+from freefall.providers.base import ProviderError
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
+from freefall.telemetry import Telemetry, iter_run
 from freefall.types import DisplayGeometry, Frame
 
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
@@ -545,3 +547,67 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_failed_stream_preserves_accepted_command_count_and_log(tmp_path):
+    """Public #1637: commands accepted in a turn before the stream raises
+    ProviderError keep their count in RunResult.commands and run_done."""
+    brain, _, backend, _ = make("", dry_run=True, verify_done=False)
+    telemetry = Telemetry(tmp_path, brain.clock)
+    brain.telemetry = telemetry
+    waiting = asyncio.Event()
+    real_execute = brain.executor.execute
+
+    async def execute_with_barrier(cmd, frame):
+        if cmd.verb == "wait":
+            waiting.set()
+        return await real_execute(cmd, frame)
+
+    brain.executor.execute = execute_with_barrier
+    turn_idx = 0
+
+    async def stream(*args, **kwargs):
+        nonlocal turn_idx
+        turn_idx += 1
+        if turn_idx == 1:
+            yield "click 100 200\n"
+            return
+        yield 'say "ok"\nwait 9000\ndone "finished"\n'
+        async with asyncio.timeout(2):
+            await waiting.wait()
+        raise ProviderError("offline interruption")
+
+    brain.provider.stream = stream
+    try:
+        result = asyncio.run(brain.run("test"))
+    finally:
+        telemetry.close()
+
+    run_done = [e for e in iter_run(telemetry.path) if e["type"] == "run_done"]
+    assert result.status == "error"
+    assert _clicks(backend) == 1
+    assert len(result.timings) == 2  # turn 1 click + turn 2 say; wait was cancelled, done never ran
+    assert result.commands == 4
+    assert len(run_done) == 1 and run_done[0]["commands"] == 4
+
+
+def test_failed_stream_does_not_count_unterminated_buffered_line(tmp_path):
+    brain, _, _, _ = make("", dry_run=True, verify_done=False)
+    telemetry = Telemetry(tmp_path, brain.clock)
+    brain.telemetry = telemetry
+
+    async def stream(*args, **kwargs):
+        yield 'done "finished"'
+        raise ProviderError("offline interruption")
+
+    brain.provider.stream = stream
+    try:
+        result = asyncio.run(brain.run("test"))
+    finally:
+        telemetry.close()
+
+    run_done = [e for e in iter_run(telemetry.path) if e["type"] == "run_done"]
+    assert result.status == "error"
+    assert result.timings == []
+    assert result.commands == 0
+    assert len(run_done) == 1 and run_done[0]["commands"] == 0

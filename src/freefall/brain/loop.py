@@ -2474,6 +2474,7 @@ class Brain:
                     self.extra_images = images_before + self.extra_images
                     turn -= 1  # the same turn again
                     continue
+                result.commands += self._turn_commands
                 result.status, result.error = "error", error_text(exc)
                 if self._model_failed and (step := next_step(exc)):
                     tried = " after one retry" if blip_retried else ""
