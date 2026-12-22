@@ -222,6 +222,7 @@ Parsed = Union[Command, Rejected]
 _PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
 _NUM = r"-?\d+(?:\.\d+)?"
 _SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
+_STREAM_SAY = re.compile(r'''^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?say\b\s*:?\s*(["'])''', re.IGNORECASE)
 
 
 def _unquote(text: str) -> str:
@@ -657,7 +658,10 @@ class LineParser:
         out: list[Parsed] = []
 
         while "\n" in self.buffer:
-            match = re.match(r"""^\s*say\s+(["'])""", self.buffer, re.IGNORECASE)
+            # Match the same prefixes and smart quotes accepted by parse_line.
+            # Translation is one character per character, so offsets remain valid.
+            normalized = self.buffer.translate(_SMART)
+            match = _STREAM_SAY.match(normalized)
             if match:
                 quote_char = match.group(1)
                 i = match.end()
@@ -665,7 +669,7 @@ class LineParser:
                 closing = -1
 
                 while i < len(self.buffer):
-                    char = self.buffer[i]
+                    char = normalized[i]
                     if escaped:
                         escaped = False
                     elif char == "\\":

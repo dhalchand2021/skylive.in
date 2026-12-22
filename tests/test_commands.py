@@ -150,3 +150,19 @@ def test_normal_command_after_multiline_say():
     assert out[1].args["x"] == 10
     assert out[1].args["y"] == 20
 
+
+def test_streamed_multiline_say_accepts_parser_prefixes_and_smart_quotes():
+    for opening, closing in [('1. say: “', '”'), ('- say "', '"'), ('`say “', '”`')]:
+        p = LineParser()
+        assert p.feed(opening + "First\n") == []
+        out = p.feed("Second" + closing + "\nclick 10 20\n")
+        assert [item.verb for item in out] == ["say", "click"]
+        assert out[0].args["text"] == "First\nSecond"
+
+
+def test_streamed_multiline_say_preserves_escaped_quotes_with_prefix():
+    p = LineParser()
+    assert p.feed('2. say "He said \\"hello\\"\n') == []
+    out = p.feed('again"\n')
+    assert out[0].args["text"] == 'He said "hello"\nagain'
+
