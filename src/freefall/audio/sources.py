@@ -19,6 +19,8 @@ def read_wav(path: str | Path) -> tuple[bytes, int]:
         if w.getsampwidth() != 2:
             raise ValueError("only 16-bit PCM WAV is supported")
         rate = w.getframerate()
+        if rate <= 0:
+            raise ValueError("WAV sample rate must be positive")
         ch = w.getnchannels()
         frames = w.getnframes()
         data = w.readframes(frames)
@@ -49,6 +51,9 @@ def write_wav(path: str | Path, pcm: bytes, rate: int) -> None:
 
 def resample(pcm: bytes, src: int, dst: int) -> bytes:
     """Linear resampling of mono PCM16, good enough for speech."""
+    if src <= 0 or dst <= 0:
+        # src is a divisor below: a WAV header, or a caller, can say 0.
+        raise ValueError("sample rates must be positive")
     if src == dst:
         return pcm
     s = array.array("h")
