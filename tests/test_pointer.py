@@ -133,7 +133,7 @@ async def dexter(steps, **kw):
 async def run_pointer(steps, *, guard=None, jpeg=None, dispatch_ok=True, **kw):
     lines = []
 
-    async def dispatch(line):
+    async def dispatch(line, frame):
         lines.append(line)
         return dispatch_ok
 
@@ -245,7 +245,7 @@ def test_pointer_times_out_without_the_last_command_ack(monkeypatch):
     steps = [(rows(0.5, 0.5, left=(1, 0, 0, 0)), None), (rows(0.5, 0.5), "complete")]
     lines = []
 
-    async def dispatch(line):
+    async def dispatch(line, frame):
         lines.append(line)
         await asyncio.Future()
 
@@ -285,7 +285,7 @@ def test_guard_failure_mid_run_has_its_own_error_and_drops_queued_lines():
     ring = ring_with(masked_jpeg())
     lines = []
 
-    async def dispatch(line):
+    async def dispatch(line, frame):
         lines.append(line)
         if len(lines) == 1:
             await asyncio.sleep(0.4)  # the second click gets queued meanwhile
@@ -343,7 +343,7 @@ class ScriptedPointer:
     async def point(self, instruction, *, frames, dispatch, should_stop, stop_after_press=False):
         self.calls.append((instruction, stop_after_press))
         for line in self.lines:
-            if not await dispatch(line):
+            if not await dispatch(line, frames.newest()):
                 return PointResult("stopped", "denied", lines=self.lines)
         return PointResult(self.status, lines=self.lines)
 

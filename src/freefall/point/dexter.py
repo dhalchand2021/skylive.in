@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 from PIL import Image, ImageDraw
 
 from ..config import ws_proxy
+from ..types import Frame
 from . import wire
 from .gestures import Lane, classify, presses_twice, to_px
 from .wire import Rect
@@ -40,6 +41,8 @@ LIT = 24
 WARMUP_TIMEOUT_S = 240.0  # first MLX forward pass compiles kernels
 STEP_TIMEOUT_S = 10.0
 OPEN_TIMEOUT_S = 10.0
+FRAME_HISTORY_S = 60  # refuse a reply whose source has left this bounded history
+FRAME_HISTORY_BYTES = 16 << 20  # also bound JPEGs when capture outpaces inference
 CURSOR = [(0, 0), (0, 17), (4, 13), (7, 20), (10, 19), (7, 12), (12, 12)]
 PRESSES = ("click", "double", "drag", "scroll")
 
@@ -255,7 +258,7 @@ class DexterPointer:
         instruction: str,
         *,
         frames,
-        dispatch: Callable[[str], Awaitable[bool]],
+        dispatch: Callable[[str, Frame], Awaitable[bool]],
         should_stop: Callable[[], bool] = lambda: False,
         stop_after_press: bool = False,
     ) -> PointResult:
@@ -338,6 +341,9 @@ class DexterPointer:
         queue: asyncio.Queue = asyncio.Queue()
         failed: list[str] = []
         requested_at: dict[int, float] = {}
+        sent_frames: deque[tuple[int, Frame]] = deque()
+        frame_refs: dict[int, int] = {}
+        frame_bytes = 0
         state = [0.5, 0.5, 0.0, 0.0, 0.0]
         cx, cy = lane.cursor
         state[0], state[1] = (cx - lane.capture.x) / lane.capture.w, (cy - lane.capture.y) / lane.capture.h
@@ -345,6 +351,16 @@ class DexterPointer:
         ending: list[str] = []
         used = {False: 0, True: 0}  # click-like presses, scrolls
         dropped: list[str] = []
+
+        def forget_source() -> tuple[int, Frame]:
+            nonlocal frame_bytes
+            fid, source = sent_frames.popleft()
+            key = id(source)
+            frame_refs[key] -= 1
+            if not frame_refs[key]:
+                del frame_refs[key]
+                frame_bytes -= len(source.jpeg)
+            return fid, source
 
         def drop(reason: str) -> None:
             """End with an error and send none of the lines still queued."""
@@ -359,11 +375,12 @@ class DexterPointer:
         async def sender() -> None:
             # In order, one at a time: each line waits for the gate and the client.
             while True:
-                line = await queue.get()
-                if line is None or dropped:
+                item = await queue.get()
+                if item is None or dropped:
                     return
+                line, source = item
                 try:
-                    ok = await dispatch(line)
+                    ok = await dispatch(line, source)
                 except Exception as exc:
                     ok = False
                     failed.append(f"{line}: {type(exc).__name__}")
@@ -385,7 +402,16 @@ class DexterPointer:
                     raise PointerError(f"unexpected {kind} during a session")
                 if value.session_id != sid:
                     raise PointerError("actions for another session")
+                source = None
+                while sent_frames and sent_frames[0][0] <= value.read_frame_id:
+                    fid, candidate = forget_source()
+                    if fid == value.read_frame_id:
+                        source = candidate
+                if source is None:
+                    raise PointerError("actions for an unknown or already used frame")
                 sent = requested_at.pop(value.read_frame_id, None)
+                for fid in [fid for fid in requested_at if fid < value.read_frame_id]:
+                    del requested_at[fid]
                 if sent is not None:
                     result.step_ms.append((time.perf_counter() - sent) * 1000)
                 result.inference_ms.append(value.inference_ms)
@@ -404,7 +430,7 @@ class DexterPointer:
                         result.detail = f"press limit ({self.max_presses} clicks, {self.max_scrolls} scrolls) reached"
                         ending.append("stopped")
                         return
-                    queue.put_nowait(line)
+                    queue.put_nowait((line, source))
 
         await ws.send(wire.instruction(sid, instruction, 0))
         send_task = asyncio.create_task(sender())
@@ -449,6 +475,7 @@ class DexterPointer:
                         drop(f"frame guard refused a frame mid-run: {str(exc)[:200]}")
                         break
                     seq = newest.seq
+                    frame = newest
                 while steps.rows and steps.rows[0][0] <= fid:
                     _, row = steps.rows.popleft()
                     state = [
@@ -466,6 +493,15 @@ class DexterPointer:
                 if key != cached[0]:
                     cached = (key, self._encode(img, lane.capture, key[1]))
                 jpeg = cached[1]
+                # The server may read a later observation than the one that
+                # requested inference. Keep every sent frame, not just requests.
+                sent_frames.append((fid, frame))
+                key = id(frame)
+                if key not in frame_refs:
+                    frame_bytes += len(frame.jpeg)
+                frame_refs[key] = frame_refs.get(key, 0) + 1
+                while len(sent_frames) > hz * FRAME_HISTORY_S or frame_bytes > FRAME_HISTORY_BYTES:
+                    forget_source()
                 await ws.send(wire.obs(sid, jpeg, tuple(state), fid, fid / hz, request))
                 state[4] = 0.0  # a scroll is reported once
         finally:

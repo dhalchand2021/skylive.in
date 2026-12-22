@@ -26,7 +26,7 @@ class ScriptedPointer:
 
     async def point(self, instruction, *, frames, dispatch, should_stop, stop_after_press=False):
         for line in self.lines:
-            if not await dispatch(line):
+            if not await dispatch(line, frames.newest()):
                 return PointResult("stopped", "command not run", lines=self.lines)
         return PointResult("done", lines=self.lines)
 

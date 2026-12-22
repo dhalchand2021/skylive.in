@@ -1543,11 +1543,10 @@ class Brain:
             return
         sub_index = 0
 
-        async def dispatch(line: str) -> bool:
+        async def dispatch(line: str, f: Frame) -> bool:
             nonlocal sub_index
             if self.killswitch.stopped or self.interrupted.is_set():
                 return False
-            f = self.ring.newest() or frame
             sub = parse_line(line, width=f.width, height=f.height)
             if not isinstance(sub, Command) or sub.verb == "point":
                 return False
@@ -1586,6 +1585,7 @@ class Brain:
             self.feedback.append(f"{cmd.raw} ended: {result.status} {result.detail}".strip())
         if result.status in ("error", "stopped"):
             timing.extra["error"] = f"point_{result.status}"
+            self.killswitch.trigger(f"{cmd.raw} ended: {result.status}")
         self._log(
             "point",
             instruction=instruction,

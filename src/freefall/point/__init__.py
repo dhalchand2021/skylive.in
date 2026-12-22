@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from ..config import Config, split_spec
+from ..types import Frame
 from .dexter import DexterPointer, PointerError, PointResult, check_url, cleartext_remote
 
 __all__ = ["Pointer", "PointResult", "PointerError", "get_pointer", "pointer_url", "guard_for"]
@@ -29,7 +30,7 @@ class Pointer(Protocol):
         instruction: str,
         *,
         frames,
-        dispatch: Callable[[str], Awaitable[bool]],
+        dispatch: Callable[[str, Frame], Awaitable[bool]],
         should_stop: Callable[[], bool] = ...,
     ) -> PointResult: ...
 
