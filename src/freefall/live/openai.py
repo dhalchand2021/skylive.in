@@ -26,6 +26,48 @@ from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage
 
 
+def event(raw: str | bytes) -> dict[str, Any]:
+    """One server frame as an event object.
+
+    The frame is whatever the endpoint sent. A proxy, a compatible server or a
+    buggy one can answer with a JSON array, a bare string, or no JSON at all,
+    and every read in `events` below is `ev.get(...)`: without this check a
+    list is an AttributeError, a non-JSON frame a JSONDecodeError, and either
+    one leaves the Live pump as a raw Python exception. It becomes a
+    ProviderError naming the frame, as the Gemini Live session does
+    (providers/gemini_live.py, `_decode_ws_message`).
+    """
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        raise ProviderError("the realtime server sent a frame that is not JSON") from None
+    if not isinstance(ev, dict):
+        raise ProviderError(f"the realtime server sent a {type(ev).__name__} instead of an event")
+    return ev
+
+
+def pcm(delta: Any) -> bytes:
+    """A base64 audio delta as bytes.
+
+    The encoding the realtime API sends is standard base64 (RFC 4648 section
+    4: A-Z, a-z, 0-9, +, / and = padding). That is what is accepted here:
+    an unpadded string, the URL-safe alphabet (- and _) and a string that is
+    not base64 at all are not repaired or reinterpreted, because guessing at
+    an encoding would play bytes the server never sent. The decode is strict
+    for the same reason: the lenient decoder drops characters outside the
+    alphabet, so "A!AE=" would otherwise play the two bytes "AAE=" stands for,
+    which the server never sent.
+
+    A delta that is null, or that does not decode, is a frame that cannot be
+    played (an empty one is skipped by `events`), not a reason to end the
+    session with a TypeError.
+    """
+    try:
+        return base64.b64decode(delta or "", validate=True)
+    except (TypeError, ValueError):
+        return b""
+
+
 def usage_from(u: dict[str, Any]) -> Usage:
     i = u.get("input_token_details") or {}
     o = u.get("output_token_details") or {}
@@ -191,16 +233,22 @@ class OpenAIRealtimeBackend:
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
             try:
-                ev = json.loads(await self._ws.recv())
+                ev = event(await self._ws.recv())
             except ConnectionClosed as exc:
                 yield LiveEvent("error", text=f"closed ({exc.code})")
+                yield LiveEvent("closed")
+                return
+            except ProviderError as exc:
+                yield LiveEvent("error", text=str(exc))
                 yield LiveEvent("closed")
                 return
             kind = ev.get("type", "")
             if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta":
-                yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
+                audio = pcm(ev.get("delta"))
+                if audio:
+                    yield LiveEvent("audio_out", audio=audio)
             elif kind == "conversation.item.input_audio_transcription.delta":
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
             elif kind == "conversation.item.input_audio_transcription.completed":
