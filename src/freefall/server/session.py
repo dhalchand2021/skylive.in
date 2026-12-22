@@ -27,7 +27,7 @@ from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
-from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
+from ..platforms import PLATFORMS, local_platform, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
@@ -37,6 +37,7 @@ from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
+from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -258,9 +259,10 @@ MAX_TALK_S = 120
 
 
 class Session:
-    def __init__(self, cfg, ws=None, task_ids=None):
+    def __init__(self, cfg, ws=None, task_ids=None, *, local_live: bool = False):
         self.ws = ws
         self.local = ws is None
+        self.local_live = bool(local_live and ws is None)
         self.cfg = cfg
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
@@ -269,9 +271,18 @@ class Session:
         # task_ids: the brain's counter, shared by every session (Hub), so an
         # id is never reused after a reconnect (public #1039).
         self.tasks = TaskStore(next_id=task_ids)
-        self.mode = "dry-run"
-        self.modes = {"dry-run"}
-        self.consent = False
+        if self.local_live:
+            self.mode = "drive"
+            self.modes = {"dry-run", "drive"}
+            self.consent = True
+            self._local_killswitch = KillSwitch()
+        else:
+            self.mode = "dry-run"
+            self.modes = {"dry-run"}
+            self.consent = False
+            self._local_killswitch = None
+        self._input_backend = None
+        self._input_monitor = None
         self._publish_lock = asyncio.Lock()
         self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
         self._last_note_id = 0
@@ -346,7 +357,7 @@ class Session:
         self.owner_proof = None
         # The client's OS from session.create (macos, windows, linux); None
         # until a client names one: the brain's own OS (platforms.py).
-        self.platform = None
+        self.platform = local_platform() if self.local_live else None
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
         self.last_error = None
         self.capabilities = set()
@@ -981,10 +992,36 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
+    def _ensure_local_live(self):
+        if not self.local_live or self.mode != "drive":
+            return
+        if self._local_killswitch is None:
+            self._local_killswitch = KillSwitch()
+        if self._input_backend is None:
+            from ..act.backend import live_backend
+
+            self._input_backend = live_backend()
+        if self._input_monitor is None:
+            from ..act.interrupt import UserInputMonitor
+
+            monitor = UserInputMonitor(self._local_killswitch).start()
+            if monitor.error:
+                monitor.stop()
+                raise RuntimeError(f"cannot enable local live input without kill-switch hook: {monitor.error}")
+            self._input_monitor = monitor
+
     def brain(self, provider=None, decider=None, planning=False, model=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
+        if self.local_live and not planning and provider is None and model is None:
+            provider = "fake:demo"
+        if self.local_live and decider is None:
+            d_vendor = split_spec(cfg.decider)[0]
+            if d_vendor not in ("local", "heuristic", "none", "fake", "nemotron") and not cfg.api_key(d_vendor):
+                decider = "local"
+        if self.local_live and self.mode == "drive":
+            self._ensure_local_live()
         if model is None:
             decision = get_decider(decider or cfg.decider, cfg)
         else:
@@ -1704,6 +1741,8 @@ class Session:
             cleanup.callback(self.tasks.close)
             if self.capture:
                 cleanup.callback(self.capture.stop)
+            if self._input_monitor:
+                cleanup.callback(self._input_monitor.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
@@ -1762,6 +1801,15 @@ class Session:
                 self.idle()
                 self.validate_mode(args["mode"])
                 self.mode = args["mode"]
+                if (
+                    self.local_live
+                    and self.mode == "drive"
+                    and self._local_killswitch
+                    and self._local_killswitch.stopped
+                ):
+                    self._local_killswitch = KillSwitch()
+                    if self._input_monitor is not None:
+                        self._input_monitor.killswitch = self._local_killswitch
                 return dict(mode=self.mode)
             case "stop":
                 await self.stop()
@@ -1782,6 +1830,13 @@ class Session:
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
+                if self.local_live and self.mode == "drive":
+                    self._ensure_local_live()
+                    if self._local_killswitch.stopped:
+                        raise ValueError(
+                            f"stopped by kill switch ({self._local_killswitch.reason or 'Esc x2'}); "
+                            "call freefall_set_mode('drive') to resume"
+                        )
 
                 async def act():
                     await self.fresh()

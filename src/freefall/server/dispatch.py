@@ -167,6 +167,10 @@ class WireGate(SafetyGate):
 
     async def ask(self, cmd, verdict):
         s = self.s
+        if s.local:
+            # No UI client can answer confirm.request in a local MCP session;
+            # fail closed immediately instead of waiting 60 s for a timeout.
+            return False
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
         # A floor on the target names what the line lands on: `press space
@@ -260,7 +264,10 @@ def scripted(spec: str | None) -> bool:
 
 class WireSink(Executor):
     def __init__(self, session, scripted=False):
-        super().__init__(DryRunBackend(), session.clock)
+        local_drive = bool(getattr(session, "local_live", False) and session.mode == "drive")
+        backend = session._input_backend if local_drive and session._input_backend is not None else DryRunBackend()
+        ks = session._local_killswitch if local_drive else None
+        super().__init__(backend, session.clock, killswitch=ks, live=local_drive)
         self.s = session
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
@@ -282,6 +289,8 @@ class WireSink(Executor):
         if cmd.verb == "task":
             await s.publish_tasks()
         if s.local:
+            if self.live and self.stopping() and cmd.verb != "release" and not self.releasing():
+                return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
             s.sent_cmd_id = s.cmd_id  # runs here, in the brain: not withdrawn
             res = await super().execute(cmd, frame)
             if cmd.verb == "scroll" and res.error is None:

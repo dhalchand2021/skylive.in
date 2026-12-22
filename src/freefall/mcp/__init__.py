@@ -54,8 +54,9 @@ class Decision(BaseModel):
 
 
 class Bridge:
-    def __init__(self):
+    def __init__(self, *, local_live: bool = False):
         self.local = None
+        self.local_live = local_live
 
     async def close(self):
         if self.local:
@@ -107,12 +108,12 @@ class Bridge:
                 await self.close()
                 return response["value"]
         if not self.local:
-            self.local = Session(load_config())
+            self.local = Session(load_config(), local_live=self.local_live)
         return await self.local.call(op, **args)
 
 
-def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
-    bridge = bridge or Bridge()
+def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, local_live: bool = False):
+    bridge = bridge or Bridge(local_live=local_live)
 
     @asynccontextmanager
     async def lifespan(server):
@@ -206,16 +207,16 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     return m
 
 
-def run(http):
+def run(http, *, local_live: bool = False):
     if not http:
-        return build().run()
+        return build(local_live=local_live).run()
     host, port = http.rsplit(":", 1)
     if host != "127.0.0.1":
         raise ValueError("MCP HTTP requires 127.0.0.1")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
-        bridge = Bridge()
+        bridge = Bridge(local_live=local_live)
         try:
             await build(bridge, host, int(port), http=True).run_streamable_http_async()
         finally:
