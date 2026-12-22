@@ -14,8 +14,7 @@ use std::net::IpAddr;
 
 use crate::protocol::SessionCreated;
 
-/// Specs that send nothing anywhere, including the speech models the brain
-/// runs itself (audio/local_speech.py).
+/// Specs that keep data on this computer, including loopback-only servers.
 const OFFLINE: &[&str] = &[
     "local",
     "heuristic",
@@ -23,6 +22,7 @@ const OFFLINE: &[&str] = &[
     "fake",
     "off",
     "whisper-local",
+    "singvl",
     "parakeet",
     "canary",
     "whisper",
@@ -293,6 +293,7 @@ mod tests {
         assert_eq!(recipient("jev", &none).as_deref(), Some("TypeSafe"));
         assert_eq!(recipient("groq:whisper-large-v3", &none).as_deref(), Some("Groq"));
         assert_eq!(recipient("whisper-local", &none), None);
+        assert_eq!(recipient("singvl", &none), None);
         for local in ["parakeet:v3", "canary:180m-flash", "whisper:small", "off"] {
             assert_eq!(recipient(local, &none), None, "{local}");
         }

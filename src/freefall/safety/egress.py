@@ -52,6 +52,14 @@ def is_local(kind: str, spec: str, cfg: Config) -> bool:
     if kind == "decider":
         if vendor in OFFLINE_DECIDERS:
             return True
+        if vendor == "singvl":
+            from ..decide.singvl import server_url
+
+            try:
+                server_url(cfg)
+            except ValueError:
+                return False
+            return not rest
         if vendor == "structured":  # structured:<provider spec>
             return bool(rest) and is_local("provider", rest, cfg)
         return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)

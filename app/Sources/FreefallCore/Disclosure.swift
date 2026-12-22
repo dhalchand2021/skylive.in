@@ -53,11 +53,9 @@ public enum Disclosure {
         return "\(company) (\(routed) model)"
     }
 
-    /// Brain specs that send nothing anywhere: the offline safety checks, the
-    /// scripted fakes, push to talk turned off, the loopback Whisper server and
-    /// the speech models the brain runs itself (audio/local_speech.py).
+    /// Brain specs that keep data on this Mac, including loopback-only servers.
     private static let offlineSpecs: Set<String> = [
-        "local", "heuristic", "none", "fake", "off", "whisper-local", "parakeet", "canary", "whisper",
+        "local", "heuristic", "none", "fake", "off", "whisper-local", "singvl", "parakeet", "canary", "whisper",
     ]
     /// Servers the user runs: named only when their address is not loopback.
     private static let selfHosted: [String: String] = [

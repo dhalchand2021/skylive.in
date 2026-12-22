@@ -283,6 +283,8 @@ import Testing
                                   brainSpecs: specs, baseURL: baseURL)
         }
         #expect(r(["ollama:qwen2.5vl:7b", "local", "off"]).isEmpty)
+        #expect(r(["ollama:qwen2.5vl:7b", "singvl", "off"]).isEmpty)
+        #expect(r(["openai:gpt-6-luna", "singvl", "off"]) == ["OpenAI"])
         #expect(r(["ollama:qwen2.5vl:7b", "heuristic", "whisper-local", "parakeet:v3"]).isEmpty)
         #expect(r(["ollama:qwen2.5vl:7b", "openai:gpt-6-luna", "openai:gpt-4o-mini-transcribe"]) == ["OpenAI"])
         #expect(r(["anthropic:claude-sonnet-5", "openai:gpt-6-luna"]) == ["Anthropic", "OpenAI"])
