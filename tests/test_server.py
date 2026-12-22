@@ -644,3 +644,34 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("source", "typed"),
+    [({}, True), ({"spoken": True}, False), ({"replay": True}, False)],
+    ids=["text box", "speech", "history replay"],
+)
+def test_only_the_text_box_marks_its_task_typed(source, typed, monkeypatch):
+    # Grounding cuts off long typed tasks only (#1953): the brain must know
+    # whether the app's text came from the text box. A History replay may
+    # repeat a spoken title, so it is not marked typed.
+    made = []
+    original = Session.brain
+
+    def record(self, *args, **kwargs):
+        b = original(self, *args, **kwargs)
+        made.append(b)
+        return b
+
+    monkeypatch.setattr(Session, "brain", record)
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "input.text.append", text="open this", **source)
+            async with asyncio.timeout(3):
+                while s.job is None:
+                    await asyncio.sleep(0.01)
+            assert made and made[-1].typed_task is typed
+            await s.stop()
+
+    asyncio.run(run())
