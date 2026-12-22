@@ -38,6 +38,25 @@ public final class PCMConverter {
         guard err == nil, let p = out.int16ChannelData else { return [] }
         return Array(UnsafeBufferPointer(start: p[0], count: Int(out.frameLength)))
     }
+
+    /// After .noDataNow the resampler can hold back samples for the next tap.
+    /// At release there is no next tap, so drain them before the last packet.
+    func finish() -> [Int16] {
+        guard let out = AVAudioPCMBuffer(pcmFormat: Self.outputFormat, frameCapacity: 1024),
+              let data = out.int16ChannelData?[0] else { return [] }
+        var tail: [Int16] = []
+        var status: AVAudioConverterOutputStatus
+        repeat {
+            out.frameLength = 0
+            status = converter.convert(to: out, error: nil) { _, input in
+                input.pointee = .endOfStream
+                return nil
+            }
+            guard status != .error, out.frameLength > 0 else { break }
+            tail.append(contentsOf: UnsafeBufferPointer(start: data, count: Int(out.frameLength)))
+        } while status == .haveData
+        return tail
+    }
 }
 
 /// Collects samples and emits fixed-size chunks (default 40 ms at 24 kHz).
@@ -197,6 +216,9 @@ public final class MicStreamer: MicrophoneStreaming {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         running = false
+        let finalSamples = converter?.finish() ?? []
+        converter = nil
+        for c in chunker.push(finalSamples) { onChunk?(c) }
         if let tail = chunker.flush() { onChunk?(tail) }
     }
 
