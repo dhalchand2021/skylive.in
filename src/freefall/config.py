@@ -64,6 +64,7 @@ FREEFALL_ENVS = {
     "FREEFALL_DEXTER_URL": "dexter_url",
     "FREEFALL_POINTER_GUARD_BOX": "pointer_guard_box",
     "FREEFALL_DEXTER_ALLOW_CLEARTEXT": "dexter_allow_cleartext",
+    "CUA_DRIVER_PATH": "cua_driver_path",
 }
 
 # A config file is a page of settings, not a data file: cap what is read so a
@@ -100,6 +101,13 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",
+        # Opt-in input execution backend and local binary path: a cloned repo
+        # must never choose an executable, enable binary downloads or retarget input.
+        "input_backend",
+        "cua_driver_path",
+        "cua_driver_window",
+        "cua_driver_delivery",
+        "cua_driver_auto_install",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
@@ -250,6 +258,15 @@ class Config:
     pointer_guard_box: str = ""
     # ws:// to a host that is not this Mac is refused unless this is set.
     dexter_allow_cleartext: bool = False
+
+    # input execution backend: "auto" uses Freefall's native OS backend
+    # (Quartz on macOS, SendInput on Windows). "cua-driver" is strictly opt-in
+    # and routes live actions through a local `cua-driver mcp` process.
+    input_backend: str = "auto"
+    cua_driver_path: str = ""
+    cua_driver_window: str = ""  # "pid:window_id" or app name/bundle id for background targeting
+    cua_driver_delivery: str = "background"  # "background" | "foreground"
+    cua_driver_auto_install: bool = False
 
     # voice
     stt: str = "openai:gpt-4o-mini-transcribe"  # "whisper-local" keeps the audio on this Mac
@@ -612,6 +629,20 @@ def load_config(
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    input_backend = str(cfg.input_backend or "auto").strip().lower()
+    if input_backend not in ("auto", "native", "cua-driver"):
+        raise ConfigError(
+            f"input_backend must be auto, native or cua-driver, not {cfg.input_backend!r} "
+            "(check --backend, FREEFALL_INPUT_BACKEND or the config file)"
+        )
+    cfg.input_backend = input_backend
+    delivery = str(cfg.cua_driver_delivery or "background").strip().lower()
+    if delivery not in ("background", "foreground"):
+        raise ConfigError(
+            f"cua_driver_delivery must be background or foreground, not {cfg.cua_driver_delivery!r} "
+            "(check --cua-delivery, FREEFALL_CUA_DRIVER_DELIVERY or the config file)"
+        )
+    cfg.cua_driver_delivery = delivery
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local

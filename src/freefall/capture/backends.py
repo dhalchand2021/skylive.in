@@ -4,13 +4,18 @@
   that can exclude apps by bundle id. The GPU scales to the target size, so a
   5K display costs about the same as a 1280 px one.
 - mss: portable fallback (CGWindowListCreateImage on macOS). Scales on CPU.
+- cua-driver (opt-in): captures a background window or desktop via a local
+  `cua-driver mcp` process (`get_window_state` / `get_desktop_state`).
 """
 
 from __future__ import annotations
 
+import base64
+import io
 import sys
 import threading
 import time
+from pathlib import Path
 
 from PIL import Image
 
@@ -138,7 +143,98 @@ class MSSBackend:
         return downscale(img, max_edge)
 
 
-def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):
+class CuaDriverCaptureBackend:
+    """Opt-in capture backend using a local `cua-driver` MCP process.
+
+    Captures either a specific background window (`get_window_state`) or the
+    desktop (`get_desktop_state`) without raising or focusing the target.
+    """
+
+    name = "cua-driver"
+
+    def __init__(
+        self,
+        *,
+        client=None,
+        binary_path: str | Path | None = None,
+        data_dir: str | Path | None = None,
+        auto_install: bool = False,
+        target=None,
+    ) -> None:
+        from ..act.cua_driver import CuaDriverTarget
+        from ..act.cua_driver_client import CuaDriverClient
+        from ..act.cua_driver_install import resolve_binary
+
+        if client is not None:
+            self._client = client
+            self._owns_client = False
+        else:
+            exe = resolve_binary(
+                explicit_path=binary_path,
+                data_dir=data_dir,
+                auto_install=auto_install,
+            )
+            self._client = CuaDriverClient(binary_path=exe)
+            self._owns_client = True
+        self.target = target or CuaDriverTarget(kind="desktop")
+
+    def grab(self, display: DisplayGeometry, max_edge: int) -> Image.Image:
+        if self.target.kind == "window":
+            result = self._client.call_tool(
+                "get_window_state",
+                {
+                    "pid": self.target.pid,
+                    "window_id": self.target.window_id,
+                    "include_accessibility_tree": False,
+                    "include_screenshot": True,
+                    "max_image_dimension": max_edge,
+                },
+            )
+        else:
+            result = self._client.call_tool(
+                "get_desktop_state",
+                {"max_image_dimension": max_edge},
+            )
+        content = result.get("content")
+        if not isinstance(content, list):
+            raise CaptureError("cua-driver capture returned no content")
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "image" and item.get("data"):
+                try:
+                    raw = base64.b64decode(str(item["data"]))
+                    with Image.open(io.BytesIO(raw)) as decoded:
+                        img = decoded.convert("RGB")
+                except Exception as exc:
+                    raise CaptureError(f"cua-driver returned invalid image bytes: {exc}") from exc
+                out = downscale(img, max_edge)
+                if display is not None:
+                    # Keep Mapping 1:1 with the screenshot pixels cua-driver returned
+                    # (the driver maps session coordinates back to native window/desktop pixels).
+                    display.x = 0.0
+                    display.y = 0.0
+                    display.width_pt = float(out.width)
+                    display.height_pt = float(out.height)
+                    display.scale = 1.0
+                return out
+        raise CaptureError("cua-driver capture response contained no image")
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+
+def make_backend(
+    prefer: str = "auto",
+    exclude_bundle_ids: list[str] | None = None,
+    **kwargs,
+):
+    if prefer == "cua-driver":
+        if exclude_bundle_ids:
+            raise CaptureError("--exclude-app is not supported with --capture-backend cua-driver")
+        try:
+            return CuaDriverCaptureBackend(**kwargs)
+        except Exception as exc:
+            raise CaptureError(f"cua-driver: {exc}") from exc
     errors = []
     if sys.platform == "win32":
         if exclude_bundle_ids:
