@@ -248,6 +248,66 @@ class AdapterTests(IsolatedAsyncioTestCase):
             ["input_audio_buffer.append"] * 2 + ["input_audio_buffer.commit", "response.create"],
         )
 
+    async def test_realtime_missing_key_is_a_provider_error_before_connection(self):
+        for key in (None, "", "   "):
+            env = {} if key is None else {"OPENAI_API_KEY": key}
+            with self.subTest(key=key), patch.dict("os.environ", env, clear=True):
+                with patch("freefall.providers.openai_realtime.connect") as connect:
+                    stream = OpenAIRealtime().stream([])
+                    with self.assertRaisesRegex(ProviderError, "OPENAI_API_KEY"):
+                        await anext(stream)
+                    connect.assert_not_called()
+
+    async def test_realtime_malformed_events_are_provider_errors(self):
+        cases = [
+            ("not json at all", "not JSON"),
+            ('["an", "array"]', "without a type"),
+            ('{"delta":"no type"}', "without a type"),
+            ('{"type":""}', "without a type"),
+            ('{"type":" "}', "without a type"),
+            ('{"type":"error","error":"old HTTP 429"}', "Realtime returned an error"),
+            ('{"type":"error","error":{"code":"old HTTP 401"}}', "Realtime returned an error"),
+            ('{"type":"error","error":{"code":"invalid_request"}}', "Realtime error: invalid_request"),
+            ('{"type":"error"}', "Realtime returned an error"),
+            ('{"type":"response.output_text.delta"}', "text delta without text"),
+            ('{"type":"response.output_text.delta","delta":5}', "text delta without text"),
+            ('{"type":"response.done"}', "done event without a status"),
+            ('{"type":"response.done","response":{}}', "done event without a status"),
+            ('{"type":"response.done","response":"completed"}', "done event without a status"),
+            ('{"type":"response.done","response":{"status":5}}', "done event without a status"),
+            ('{"type":"response.done","response":{"status":""}}', "done event without a status"),
+            ('{"type":"response.done","response":{"status":" "}}', "done event without a status"),
+            ('{"type":"response.done","response":{"status":"old HTTP 503"}}', "Realtime response did not complete"),
+        ]
+        for raw, message in cases:
+            with self.subTest(raw=raw):
+                ws = AsyncMock()
+                ws.recv.side_effect = [raw]
+                with patch("freefall.providers.openai_realtime.connect") as connect:
+                    connect.return_value.__aenter__.return_value = ws
+                    stream = OpenAIRealtime(api_key="test").stream([])
+                    with self.assertRaisesRegex(ProviderError, message) as caught:
+                        await anext(stream)
+                    self.assertNotIn("old HTTP", str(caught.exception))
+                    connect.return_value.__aexit__.assert_awaited_once()
+
+    async def test_realtime_skips_a_blank_delta_and_ignores_an_unknown_event(self):
+        """A blank delta carries no text, and an event type this adapter does
+        not use is not an error: the stream keeps reading and still yields the
+        text and the completion that follow."""
+        ws = AsyncMock()
+        ws.recv.side_effect = [
+            '{"type":"response.created"}',
+            '{"type":"response.output_text.delta","delta":""}',
+            '{"type":"response.output_text.delta","delta":"OK"}',
+            '{"type":"response.completed"}',
+            '{"type":"response.done","response":{"status":"completed"}}',
+        ]
+        with patch("freefall.providers.openai_realtime.connect") as connect:
+            connect.return_value.__aenter__.return_value = ws
+            stream = OpenAIRealtime(api_key="test").stream([])
+            self.assertEqual([x async for x in stream], ["OK"])
+
     async def test_responses_missing_key_is_a_provider_error_before_connection(self):
         with patch.dict("os.environ", {}, clear=True), patch("httpx.AsyncClient") as client:
             stream = OpenAIResponses().stream([Message("user", "Hello")])
