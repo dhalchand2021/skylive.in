@@ -68,6 +68,20 @@ def test_cli_exits_2_on_invalid_numeric_env(argv, monkeypatch, tmp_path, capsys)
     assert captured.out == ""
 
 
+@pytest.mark.parametrize("value", ["nan", "+inf", "-inf", "1e999", "9" * 400])
+def test_nonfinite_threshold_stops_configuration(tmp_path, value):
+    path = tmp_path / "freefall.toml"
+    path.write_text(f"risk_threshold = {value}", encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="risk_threshold.*finite number"):
+        config.load_config(path)
+
+
+def test_nonfinite_override_is_a_config_error(monkeypatch):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [])
+    with pytest.raises(config.ConfigError, match="fps.*finite number"):
+        config.load_config(overrides={"fps": float("inf")})
+
+
 def test_valid_numeric_env_overrides_load(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
     monkeypatch.setenv("FREEFALL_FPS", "4.5")
