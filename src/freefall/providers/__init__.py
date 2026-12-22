@@ -28,6 +28,7 @@ VENDORS: dict[str, str] = {
     "vercel": "vercel",
     "openai-compatible": "openai_compatible",
     "ollama": "openai_compatible",
+    "ollama-cloud": "openai_compatible",
     "lmstudio": "openai_compatible",
     "vllm": "openai_compatible",
     "chatgpt": "chatgpt",

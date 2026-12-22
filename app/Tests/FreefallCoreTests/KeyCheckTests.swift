@@ -21,6 +21,20 @@ import Testing
         #expect(KeyCheck.request(provider: "OpenAI", key: "   ") == nil)
     }
 
+    @Test func ollamaCloudCatalogStaysOnItsOfficialHost() throws {
+        let plan = KeyCheck.plan(provider: "Ollama Cloud", key: "synthetic-test-key", baseURL: "https://example.invalid")
+        guard case let .send(request, custom) = plan else {
+            Issue.record("Expected a Cloud catalog request")
+            return
+        }
+        #expect(!custom)
+        #expect(KeyCheck.isOllamaCloudCatalogRequest(request))
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-test-key")
+        #expect(request.httpBody == nil)
+        let fake = Data(#"{"data":[{"id":"qwen"},{"id":"gemma4:31b"},{"id":"qwen"},{"id":" "}]}"#.utf8)
+        #expect(try KeyCheck.ollamaCloudModelIDs(fake) == ["gemma4:31b", "qwen"])
+    }
+
     @Test func verdicts() async {
         func check(_ status: Int?) async -> KeyCheck.Verdict {
             await KeyCheck.check(provider: "Anthropic", key: "k") { r in

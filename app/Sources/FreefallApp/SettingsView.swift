@@ -29,6 +29,9 @@ struct SettingsView: View {
     @ViewState var noteText = ""
     /// The app whose notes Remove is about to delete (asks first).
     @ViewState var removeNotesApp: String?
+    @ViewState var cloudModels: [String] = []
+    @ViewState var cloudModelNote: String?
+    @ViewState var fetchingCloudModels = false
 
     var body: some View {
         NavigationSplitView {
@@ -176,16 +179,77 @@ struct SettingsView: View {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
                         state.provider = name
                         state.model = ModelChoice.preselectedModel(provider: name)
+                        if name == "Ollama Cloud", let account = BrainLaunch.provider(named: name).keyAccount {
+                            keyAccount = account
+                        }
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
+                    }.labelsHidden().frame(width: 132)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
                 }
             }
+            if state.provider == "Ollama Cloud" {
+                LabeledContent("Cloud models") {
+                    HStack {
+                        Button(fetchingCloudModels ? "Loading…" : "Load models") { loadCloudModels() }
+                            .disabled(fetchingCloudModels)
+                        if !cloudModels.isEmpty {
+                            Menu("Choose model") {
+                                ForEach(cloudModels, id: \.self) { model in
+                                    Button(model) {
+                                        state.model = model
+                                        state.brainSettingsChanged()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let cloudModelNote {
+                    Text(cloudModelNote).font(T.callout).foregroundStyle(P.ink2)
+                }
+                Text("Pick a vision-capable model for screen input. Ollama Cloud is hosted, not on this Mac.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
+        }
+    }
+
+    func loadCloudModels() {
+        guard !fetchingCloudModels else { return }
+        guard let account = BrainLaunch.provider(named: "Ollama Cloud").keyAccount,
+              let key = KeychainStore.read(account: account),
+              let request = KeyCheck.request(provider: "Ollama Cloud", key: key) else {
+            pane = .models
+            cloudModelNote = "Save your Ollama Cloud API key below, then load the models."
+            return
+        }
+        cloudModels = []
+        cloudModelNote = nil
+        fetchingCloudModels = true
+        Task { @MainActor in
+            defer { fetchingCloudModels = false }
+            do {
+                let (data, response) = try await KeyCheck.fetchOllamaCloudCatalog(request)
+                guard state.provider == "Ollama Cloud", KeychainStore.read(account: account) == key else { return }
+                switch response.statusCode {
+                case 200:
+                    cloudModels = try KeyCheck.ollamaCloudModelIDs(data)
+                    if cloudModels.isEmpty { cloudModelNote = "No cloud models were returned. You can enter a model ID above." }
+                case 401, 403:
+                    cloudModelNote = "Ollama Cloud refused the API key. Check or replace it below."
+                case 429:
+                    cloudModelNote = "Ollama Cloud is rate limiting this request. Try again later."
+                default:
+                    cloudModelNote = "Ollama Cloud did not return a model list. You can enter a model ID above."
+                }
+            } catch {
+                guard state.provider == "Ollama Cloud" else { return }
+                cloudModelNote = "Couldn't load cloud models. You can enter a model ID above."
+            }
         }
     }
 
@@ -227,6 +291,10 @@ struct SettingsView: View {
                         Button("Save") {
                             if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
                                 state.keySaved(account: keyAccount)
+                                if keyAccount == "OLLAMA_CLOUD_API_KEY" {
+                                    cloudModels = []
+                                    cloudModelNote = nil
+                                }
                             }
                         }.disabled(!keyDraft.canSave)
                     }
@@ -234,6 +302,11 @@ struct SettingsView: View {
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
                 Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
+            }
+        }
+        .onAppear {
+            if state.provider == "Ollama Cloud", let account = BrainLaunch.provider(named: state.provider).keyAccount {
+                keyAccount = account
             }
         }
     }

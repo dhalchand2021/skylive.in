@@ -383,6 +383,7 @@ KEY_ENV_FOR = {
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
+    "ollama-cloud": "OLLAMA_CLOUD_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
 }
 
@@ -399,6 +400,7 @@ APP_PROVIDERS = {
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
     "local": "ollama",
+    "ollama cloud": "ollama-cloud",
     "demo": "fake",
 }
 # Set by Freefall.app on the brain it starts: the key env var names it supplied

@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+OLLAMA_CLOUD_BASE_URL = "https://ollama.com/v1"
+
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openai": ["OPENAI_API_KEY"],
@@ -36,6 +38,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     # variable: a key meant for another OpenAI-compatible server never goes
     # to Ollama's address ([keys] ollama = "NAME" picks another variable).
     "ollama": ["OLLAMA_API_KEY"],
+    "ollama-cloud": ["OLLAMA_CLOUD_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
@@ -51,6 +54,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "deepseek": "https://api.deepseek.com",
     "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",
+    "ollama-cloud": OLLAMA_CLOUD_BASE_URL,
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
     "openai-compatible": "http://localhost:8000/v1",
@@ -308,8 +312,15 @@ class Config:
     provider_note: str = field(default="", repr=False, compare=False)
 
     # ---- secrets (never stored, read from env at call time) ----
+    def _key_names(self, vendor: str) -> list[str]:
+        # The built-in cloud provider never borrows credentials from local
+        # Ollama, a configured compatible gateway, or another vendor.
+        if vendor == "ollama-cloud":
+            return DEFAULT_KEY_ENVS[vendor]
+        return self.key_envs.get(vendor, [])
+
     def api_key(self, vendor: str) -> str | None:
-        for name in self.key_envs.get(vendor, []):
+        for name in self._key_names(vendor):
             value = os.environ.get(name)
             if value:
                 return value
@@ -317,7 +328,7 @@ class Config:
 
     def api_key_source(self, vendor: str) -> str | None:
         """Name of the env var that supplies the key (never the value)."""
-        for name in self.key_envs.get(vendor, []):
+        for name in self._key_names(vendor):
             if os.environ.get(name):
                 return name
         return None
@@ -332,6 +343,10 @@ class Config:
         """The configured URL before check_base_url. Only for callers with a
         stricter check of their own (whisper-local: loopback only, in
         audio/stt.loopback_url)."""
+        # Never send the first-party Cloud key or screen data to a configured
+        # custom host. Keep custom-gateway support on the existing ollama vendor.
+        if vendor == "ollama-cloud":
+            return OLLAMA_CLOUD_BASE_URL
         env = os.environ.get(f"FREEFALL_{vendor.upper().replace('-', '_')}_BASE_URL")
         return (env or self.base_urls.get(vendor) or "").rstrip("/")
 

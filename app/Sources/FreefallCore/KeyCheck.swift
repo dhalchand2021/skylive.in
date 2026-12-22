@@ -57,6 +57,8 @@ public enum KeyCheck {
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)
         case "DeepSeek": return Route(vendor: "deepseek", base: "https://api.deepseek.com", path: "/models", headers: bearer)
+        case "Ollama Cloud": return Route(vendor: "ollama-cloud", base: "https://ollama.com/v1", path: "/models",
+                                          headers: bearer)
         default: return nil
         }
     }
@@ -95,7 +97,8 @@ public enum KeyCheck {
                             allowCleartext: Bool = false) -> Plan {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty, let r = route(provider) else { return .none }
-        let custom = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let override = r.vendor == "ollama-cloud" ? nil : baseURL
+        let custom = override?.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
         let isCustom = !custom.isEmpty && custom != r.base
         if isCustom && !brainAllows(baseURL: custom, allowCleartext: allowCleartext) { return .saveUnchecked }
@@ -111,6 +114,31 @@ public enum KeyCheck {
     public static func request(provider: String, key: String) -> URLRequest? {
         if case .send(let r, _) = plan(provider: provider, key: key) { return r }
         return nil
+    }
+
+    public static func isOllamaCloudCatalogRequest(_ request: URLRequest) -> Bool {
+        request.url?.absoluteString == "https://ollama.com/v1/models" && request.httpMethod == "GET"
+    }
+
+    /// Use an ephemeral, non-redirecting session so the Cloud key stays with
+    /// the first-party catalog. The response is only a model list, not a prompt.
+    public static func fetchOllamaCloudCatalog(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        guard isOllamaCloudCatalogRequest(request) else { throw URLError(.unsupportedURL) }
+        let session = URLSession(configuration: .ephemeral, delegate: NoCatalogRedirect(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return (data, http)
+    }
+
+    public static func ollamaCloudModelIDs(_ data: Data) throws -> [String] {
+        struct ModelList: Decodable {
+            struct Model: Decodable { let id: String }
+            let data: [Model]
+        }
+        let result = try JSONDecoder().decode(ModelList.self, from: data)
+        let ids = result.data.map { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return Array(Set(ids.filter { !$0.isEmpty })).sorted()
     }
 
     /// The HTTP status of the check -> a verdict. nil = no response at all.
@@ -136,5 +164,12 @@ public enum KeyCheck {
         case .saveUnchecked: return .notVerified
         case .send(let r, let custom): return verdict(status: await send(r), custom: custom)
         }
+    }
+}
+
+private final class NoCatalogRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

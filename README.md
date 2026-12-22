@@ -534,6 +534,18 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
 
+**How do I use Ollama Cloud?** On macOS, select **Ollama Cloud** in
+Settings > Models, save an [Ollama API key](https://ollama.com/settings/keys)
+in the Keychain, then click **Load models** and **Choose model**. You can also
+type the exact model ID. Choose a vision-capable model for screen tasks, such
+as `gemma4:31b`. The model list request sends no prompt or screen data.
+When you use the planner, screen data may be sent to Ollama Cloud after
+Freefall's normal disclosure and consent. **Local** Ollama remains separate.
+
+For a terminal-started brain, set `OLLAMA_CLOUD_API_KEY` in its environment
+and pass `--provider ollama-cloud:gemma4:31b`. The named provider always uses
+`https://ollama.com/v1`; use `ollama:` for your own server or gateway.
+
 **My Ollama-compatible endpoint requires a Bearer key.** Set `OLLAMA_API_KEY` in the environment of the process that starts the brain, and the gateway's URL in the brain's config (`~/.config/freefall/config.toml`):
 
 ```toml

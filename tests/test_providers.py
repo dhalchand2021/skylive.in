@@ -481,3 +481,34 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_ollama_cloud_stream_uses_fixed_origin_and_dedicated_key(mock, monkeypatch):
+    cfg = cfg_with(
+        monkeypatch,
+        OLLAMA_CLOUD_API_KEY="synthetic-cloud-key",
+        OLLAMA_API_KEY="synthetic-local-key",
+        FREEFALL_OLLAMA_CLOUD_BASE_URL="https://example.invalid/v1",
+    )
+    cfg.base_urls["ollama-cloud"] = "https://another.example.invalid/v1"
+    cfg.key_envs["ollama-cloud"] = ["OLLAMA_API_KEY"]
+    seen = mock(lambda _: sse([{"choices": [{"delta": {"content": "done"}}]}]))
+    assert collect(get_provider("ollama-cloud:gemma4:31b", cfg)) == ["done"]
+    assert collect(get_provider("ollama:llava", cfg)) == ["done"]
+
+    assert str(seen[0].url) == "https://ollama.com/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer synthetic-cloud-key"
+    assert cfg.api_key_source("ollama-cloud") == "OLLAMA_CLOUD_API_KEY"
+    payload = json.loads(seen[0].content)
+    assert payload["model"] == "gemma4:31b"
+    assert payload["messages"][-1]["content"][0]["type"] == "image_url"
+    assert "think" not in payload
+    assert str(seen[1].url) == "http://localhost:11434/v1/chat/completions"
+    assert seen[1].headers["authorization"] == "Bearer synthetic-local-key"
+
+
+def test_ollama_cloud_never_falls_back_to_local_key(monkeypatch):
+    monkeypatch.delenv("OLLAMA_CLOUD_API_KEY", raising=False)
+    cfg = cfg_with(monkeypatch, OLLAMA_API_KEY="synthetic-local-key")
+    with pytest.raises(ProviderError, match="OLLAMA_CLOUD_API_KEY"):
+        get_provider("ollama-cloud:gemma4:31b", cfg)

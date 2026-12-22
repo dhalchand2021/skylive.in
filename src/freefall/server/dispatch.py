@@ -222,6 +222,7 @@ VENDOR_NAMES = {
     "anthropic": "Anthropic",
     "gemini": "Gemini",
     "deepseek": "DeepSeek",
+    "ollama-cloud": "Ollama Cloud",
     "vercel": "Vercel AI Gateway",
     "typesafe": "Typesafe",
 }

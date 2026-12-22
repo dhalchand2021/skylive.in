@@ -132,6 +132,13 @@ def is_ollama(vendor: str, base_url: str) -> bool:
 
 
 def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompatibleProvider:
+    # The first-party Cloud API uses its own key and standard OpenAI fields.
+    if vendor == "ollama-cloud":
+        key = config.api_key(vendor)
+        if not key:
+            raise ProviderError("Ollama Cloud needs OLLAMA_CLOUD_API_KEY")
+        return OpenAICompatibleProvider(model, key, config.base_url(vendor), vendor=vendor)
+
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
     base_url = config.base_url(vendor)
     think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
