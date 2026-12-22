@@ -1649,8 +1649,7 @@ class Brain:
             img = Image.open(BytesIO(frame.jpeg))
             crop = img.crop(box)
             scale = min(4.0, 640 / max(crop.width, crop.height, 1))
-            if scale > 1:
-                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
+            crop = crop.resize((max(1, int(crop.width * scale)), max(1, int(crop.height * scale))))
             buf = BytesIO()
             crop.convert("RGB").save(buf, "JPEG", quality=80)
             self.extra_images.append(
