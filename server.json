@@ -1,0 +1,13 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.walidboulanouar/freefall",
+  "title": "Freefall",
+  "description": "Voice-and-screen computer-use agent with MCP tools for macOS, Windows and Linux",
+  "version": "0.3.0",
+  "websiteUrl": "https://github.com/walidboulanouar/freefall#use-it-from-other-agents-mcp",
+  "repository": {
+    "url": "https://github.com/walidboulanouar/freefall",
+    "source": "github",
+    "id": "1497050842"
+  }
+}
