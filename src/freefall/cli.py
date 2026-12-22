@@ -342,9 +342,12 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
 
     out = []
     # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
+    # Fast connect timeout (0.5 s) so closed ports fail immediately, while giving
+    # large local Ollama model libraries enough time to return `/v1/models`.
+    probe_timeout = httpx.Timeout(5.0, connect=0.5)
     async with (
-        httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
-        httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
+        httpx.AsyncClient(timeout=probe_timeout, trust_env=False, transport=transport) as local_c,
+        httpx.AsyncClient(timeout=probe_timeout, transport=transport) as remote_c,
     ):
         for vendor in ("ollama", "lmstudio", "vllm"):
             try:

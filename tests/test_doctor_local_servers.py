@@ -1,8 +1,10 @@
 import asyncio
+import itertools
 
 import httpx
+import pytest
 
-from freefall.cli import _local_servers
+from freefall.cli import _local_servers, _local_up, doctor_fixes
 from freefall.config import Config
 
 
@@ -74,3 +76,71 @@ def test_local_servers_sends_bearer_auth_when_ollama_api_key_is_set(monkeypatch)
     assert seen_headers[11434] == f"Bearer {token}"
     assert seen_headers[1234] is None and seen_headers[8000] is None
     assert status_with_key["ollama"] == f"reachable at {cfg.base_url('ollama')} (1 models)"
+
+
+def test_local_servers_keeps_fast_connect_and_generous_read_timeout(monkeypatch):
+    seen_timeouts: list[httpx.Timeout] = []
+    real_client = httpx.AsyncClient
+
+    class SpyClient(real_client):
+        def __init__(self, *args, **kwargs):
+            seen_timeouts.append(kwargs.get("timeout"))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", SpyClient)
+    asyncio.run(
+        _local_servers(
+            Config(),
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, json={"object": "list", "data": []})),
+        )
+    )
+    assert len(seen_timeouts) == 2
+    for t in seen_timeouts:
+        assert isinstance(t, httpx.Timeout)
+        assert t.connect == 0.5
+        assert t.read >= 5.0
+
+
+_LOCAL_PORTS = {"ollama": 11434, "lmstudio": 1234, "vllm": 8000}
+_MIXED_TIMEOUT_CASES = [
+    (dict(zip(("ollama", "lmstudio", "vllm"), outcomes, strict=True)), selected)
+    for outcomes in itertools.permutations(("read_timeout", "connect_timeout", "healthy"))
+    for selected, outcome in zip(("ollama", "lmstudio", "vllm"), outcomes, strict=True)
+    if outcome != "healthy"
+]
+
+
+@pytest.mark.parametrize(("outcomes", "selected"), _MIXED_TIMEOUT_CASES)
+def test_local_servers_mixed_timeouts_report_not_running_and_suggest_healthy_alternative(
+    outcomes: dict[str, str],
+    selected: str,
+):
+    port_to_outcome = {_LOCAL_PORTS[vendor]: outcome for vendor, outcome in outcomes.items()}
+    healthy_vendor = next(vendor for vendor, outcome in outcomes.items() if outcome == "healthy")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        outcome = port_to_outcome[request.url.port]
+        if outcome == "read_timeout":
+            raise httpx.ReadTimeout("simulated read timeout", request=request)
+        if outcome == "connect_timeout":
+            raise httpx.ConnectTimeout("simulated connect timeout", request=request)
+        return httpx.Response(200, json={"object": "list", "data": [{"id": "qwen3.5:4b"}]})
+
+    cfg = Config(provider=f"{selected}:qwen3.5:4b")
+    local = asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler)))
+    status = dict(local)
+
+    for vendor, outcome in outcomes.items():
+        if outcome == "healthy":
+            assert status[vendor] == f"reachable at {cfg.base_url(vendor)} (1 models)"
+        else:
+            assert status[vendor] == f"not running ({cfg.base_url(vendor)})"
+
+    up = _local_up(local)
+    assert up == {healthy_vendor}
+
+    fixes = doctor_fixes([], set(), up, cfg)
+    assert len(fixes) == 1
+    assert f"The configured model {cfg.provider} runs on " in fixes[0]
+    assert "is not serving any model" in fixes[0]
+    assert f"--provider {healthy_vendor}:<model>" in fixes[0]
