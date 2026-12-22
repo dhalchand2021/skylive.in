@@ -119,6 +119,20 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     }
 }
 
+/// Puts the safety gate's questions to the user without blocking the session:
+/// frames, Esc twice and takeover go on while a question is open.
+pub trait Confirmer {
+    /// Show the question. An error means no one can be asked: the answer is no.
+    fn ask(&mut self, request: &ConfirmRequest) -> Result<(), String>;
+    /// The answers since the last call, as (confirm_id, approved).
+    fn answers(&mut self) -> Vec<(String, bool)>;
+    /// Called right before a command posts input: an error refuses it. An
+    /// approved command must still go where it was going when the user was asked.
+    fn ready(&mut self, _cmd_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -144,6 +158,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Asks the user what the gate asks. None: `cfg.confirm` answers.
+    confirmer: Option<Box<dyn Confirmer>>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -175,6 +191,7 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirmer: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -393,6 +410,7 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.send_answers()?;
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let text = match self.t.recv(timeout)? {
@@ -427,15 +445,18 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
+                if let Some(asker) = self.confirmer.as_mut().filter(|_| !self.stopped) {
+                    match asker.ask(r) {
+                        Ok(()) => {
+                            self.log.push(format!("asking you: {}", r.summary));
+                            return Ok(());
+                        }
+                        Err(why) => self.log.push(why),
+                    }
+                }
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
-                self.send(
-                    ev::CONFIRM_REPLY,
-                    &ConfirmReply {
-                        confirm_id: r.confirm_id.clone(),
-                        approved,
-                    },
-                )?;
+                self.send_confirm(r.confirm_id.clone(), approved)?;
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
@@ -461,6 +482,20 @@ impl<T: Transport> Client<T> {
                 )?;
             }
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+        }
+        Ok(())
+    }
+
+    fn send_confirm(&mut self, confirm_id: String, approved: bool) -> Result<(), String> {
+        self.send(ev::CONFIRM_REPLY, &ConfirmReply { confirm_id, approved })
+    }
+
+    fn send_answers(&mut self) -> Result<(), String> {
+        let answers = self.confirmer.as_mut().map(|c| c.answers()).unwrap_or_default();
+        for (id, approved) in answers {
+            self.log
+                .push(format!("you answered: {}", if approved { "allow" } else { "no" }));
+            self.send_confirm(id, approved)?;
         }
         Ok(())
     }
@@ -556,6 +591,9 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
+        if let Some(asker) = self.confirmer.as_mut() {
+            asker.ready(&c.cmd_id)?;
+        }
         match self.b.input.post(&events, self.cfg.mode, target) {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
@@ -609,6 +647,11 @@ impl<T: Transport> Client<T> {
     /// every command.
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
+    }
+
+    /// Ask the user instead of answering every confirmation with `cfg.confirm`.
+    pub fn set_confirmer(&mut self, confirmer: Option<Box<dyn Confirmer>>) {
+        self.confirmer = confirmer;
     }
 
     /// Feed everything the user did since the last poll to the session.
@@ -732,6 +775,7 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                self.confirmer = None; // an open question can no longer be allowed
                 NackScope::Escape
             }
         };
