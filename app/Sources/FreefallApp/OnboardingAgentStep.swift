@@ -1,3 +1,4 @@
+import Foundation
 import FreefallClient
 import FreefallCore
 import SwiftUI
@@ -6,6 +7,55 @@ import SwiftUI
 enum KeyCheckPhase: Equatable {
     case idle, checking
     case done(KeyCheck.Verdict)
+}
+
+/// In-flight identity for an onboarding key check. Each submission gets a
+/// unique id; a completion whose id is no longer current is ignored so a
+/// late response cannot clear or overwrite a newer Checking state.
+struct KeyCheckRun: Equatable {
+    private(set) var phase: KeyCheckPhase
+    private(set) var requestID: UUID?
+
+    init(phase: KeyCheckPhase = .idle) {
+        self.phase = phase
+    }
+
+    var checking: Bool { phase == .checking }
+
+    /// An edit, provider change, or Replace retires the previous check.
+    mutating func retire() {
+        requestID = nil
+        phase = .idle
+    }
+
+    /// Starts a check and returns its id, or nil if one is already running.
+    mutating func begin() -> UUID? {
+        guard !checking else { return nil }
+        let id = UUID()
+        requestID = id
+        phase = .checking
+        return id
+    }
+
+    /// True when `id` still owns the in-flight check.
+    func isCurrent(_ id: UUID) -> Bool {
+        requestID == id && checking
+    }
+
+    /// Applies `verdict` only for the current request. Stale completions
+    /// leave the phase unchanged.
+    @discardableResult
+    mutating func finish(_ id: UUID, verdict: KeyCheck.Verdict) -> Bool {
+        guard isCurrent(id) else { return false }
+        requestID = nil
+        phase = .done(verdict)
+        return true
+    }
+
+    mutating func show(_ phase: KeyCheckPhase) {
+        requestID = nil
+        self.phase = phase
+    }
 }
 
 /// Step 1, Agent: accounts already signed in on this Mac first ("Use
@@ -46,7 +96,7 @@ extension OnboardingView {
         state.chooseModel(name)  // restarts a running brain (Run onboarding again)
         if state.provider != before {
             keyDraft = KeychainDraft()
-            keyCheck = .idle
+            keyRun.retire()
         }
     }
 
@@ -250,7 +300,7 @@ extension OnboardingView {
             HStack(spacing: 10) {
                 if hasKey && !keyDraft.replacing {
                     OBStatusTag(on: true, onText: keyCheck == .done(.notVerified) ? "Key saved, not verified" : "Key saved in Keychain")
-                    Button("Replace") { keyDraft.beginReplacement(); keyCheck = .idle }.buttonStyle(OBTextButton(accent: true))
+                    Button("Replace") { keyDraft.beginReplacement(); keyRun.retire() }.buttonStyle(OBTextButton(accent: true))
                         .obControl("Replace key", hint: "Paste a new \(chosen.name) key")
                 } else {
                     Group {
@@ -260,12 +310,18 @@ extension OnboardingView {
                             SecureField("Paste your \(chosen.name) key", text: $keyDraft.value)
                                 .textFieldStyle(.roundedBorder).font(.body)
                                 .onSubmit(checkAndSaveKey)
+                                .onChange(of: keyDraft.value) { _, _ in
+                                    // An edit retires the previous verdict and
+                                    // unblocks the button during a slow check.
+                                    keyRun.retire()
+                                    keyDraft.noteEdit()
+                                }
                         }
                     }
                     .obControl("\(chosen.name) API key", hint: "Checked with \(chosen.name), then saved to the login Keychain, never to a file. Return does this.")
-                    Button(keyCheck == .checking ? "Checking" : "Check and save", action: checkAndSaveKey)
+                    Button(keyRun.checking ? "Checking" : "Check and save", action: checkAndSaveKey)
                         .buttonStyle(OBSecondaryButton())
-                        .disabled(!keyDraft.canSave || keyCheck == .checking)
+                        .disabled(!keyDraft.canSave || keyRun.checking)
                         .obControl("Check and save key", hint: "Asks \(chosen.name) whether the key works (a free request, no screenshot), then saves it to the login Keychain")
                 }
             }
@@ -277,8 +333,7 @@ extension OnboardingView {
                         .obLabel(verdict.message)
                     if (verdict == .unreachable || verdict == .refused) && keyDraft.canSave {
                         Button("Save without checking") {
-                            saveKey()
-                            if hasKey { keyCheck = .done(.notVerified) }
+                            if saveKey() { keyRun.show(.done(.notVerified)) }
                         }
                         .buttonStyle(OBTextButton(accent: true))
                             .obControl("Save without checking", hint: "Saves the key to the login Keychain without asking \(chosen.name)")
@@ -314,26 +369,31 @@ extension OnboardingView {
     /// screenshot), then saves it. A refused key is not saved; with no answer
     /// the user may save it anyway.
     func checkAndSaveKey() {
-        guard chosen.keyAccount != nil, keyDraft.canSave, keyCheck != .checking else { return }
-        let provider = chosen.name, key = keyDraft.value
-        keyCheck = .checking
+        guard chosen.keyAccount != nil, keyDraft.canSave, let id = keyRun.begin() else { return }
+        let provider = chosen.name, key = keyDraft.value, rev = keyDraft.revision
         Task { @MainActor in
             // Where the brain will send this key: a custom base URL (a gateway) when one is set.
             let base = KeyCheck.vendor(provider: provider).flatMap { state.brainBaseURL(vendor: $0) }
             let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
             let verdict = await KeyCheck.check(provider: provider, key: key, baseURL: base, allowCleartext: cleartext,
                                                send: Self.send)
-            guard state.provider == provider, keyDraft.value == key else { return }  // changed meanwhile
-            keyCheck = .done(verdict)
-            if verdict.saves { saveKey() }
+            // A completion from an earlier check is stale: ignore it entirely
+            // so it cannot clear or overwrite a newer Checking state.
+            guard keyRun.isCurrent(id), state.provider == provider,
+                  keyDraft.value == key, keyDraft.revision == rev else { return }
+            guard keyRun.finish(id, verdict: verdict) else { return }
+            // A failed Keychain write shows only its error, not the verdict's
+            // "checked and saved" claim.
+            if verdict.saves, !saveKey() { keyRun.retire() }
         }
     }
 
-    func saveKey() {
-        guard let account = chosen.keyAccount else { return }
-        if keyDraft.save(using: { KeychainStore.save($0, account: account) }) {
-            state.keySaved(account: account)
-        }
+    @discardableResult
+    func saveKey() -> Bool {
+        guard let account = chosen.keyAccount else { return false }
+        guard keyDraft.save(using: { KeychainStore.save($0, account: account) }) else { return false }
+        state.keySaved(account: account)
+        return true
     }
 
     /// The key check's network: an ephemeral session (no cookies, no cache).
