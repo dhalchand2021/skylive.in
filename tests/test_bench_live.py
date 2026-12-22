@@ -237,16 +237,40 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
     monkeypatch.setattr(bench_live, "__file__", str(tmp_path / "src/freefall/bench_live.py"))
     (tmp_path / "app/build/FixtureApp.app").mkdir(parents=True)
     (tmp_path / "app/build/freefall-client").touch()
-    monkeypatch.setattr(bench_live, "read_wav", lambda _path: (b"\x00\x00" * 480, 24000))
-    monkeypatch.setattr(bench_live.subprocess, "run", lambda *a, **k: None)
+    operations = []
+
+    def make_wav(text, out):
+        operations.append(("make_wav", text, out))
+        return out
+
+    def read_wav(path):
+        operations.append(("read_wav", path))
+        return b"\x00\x00" * 480, 24000
+
+    async def fake_exec(*args, **_kwargs):
+        operations.append(("subprocess", args))
+        return StubProcess()
+
+    def blocking_run(*_args, **_kwargs):
+        raise AssertionError("subprocess.run blocks the event loop")
+
+    # No --wav below: the request WAV is made through this stub, off the loop.
+    monkeypatch.setattr(bench_live, "make_wav", make_wav)
+    monkeypatch.setattr(bench_live, "read_wav", read_wav)
+    monkeypatch.setattr(bench_live.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(bench_live.subprocess, "run", blocking_run)
     seen = []
 
     class FakeBench(bench_live.Bench):
         async def start_brain(self):
-            self.server = type("S", (), {"close": lambda self: None})()
+            def close():
+                operations.append(("listener_close",))
+
+            self.server = type("S", (), {"close": staticmethod(close)})()
 
         async def run_one(self, mode, i, *_a, client="headless", **_k):
             seen.append((mode, client, i))
+            operations.append(("run_one", mode, client, i))
             return run(mode, i, client, ok=client == "headless", end_to_first_ms=100 * i)
 
     monkeypatch.setattr(bench_live, "Bench", FakeBench)
@@ -254,8 +278,6 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
         [
             "bench",
             "live",
-            "--wav",
-            "x.wav",
             "--out-dir",
             str(tmp_path),
             "--runs",
@@ -283,6 +305,18 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
         ("overlay", 2, 0),
     ]
     assert len(data["runs"]) == 4 and {r["client"] for r in data["runs"]} == {"headless", "overlay"}
+    # Every operation, in order: WAV made and read, each run, then the final
+    # FixtureApp stop through the fake subprocess and the listener cleanup.
+    assert operations == [
+        ("make_wav", bench_live.REQUEST, tmp_path / "request.wav"),
+        ("read_wav", tmp_path / "request.wav"),
+        ("run_one", "planner", "headless", 1),
+        ("run_one", "planner", "overlay", 1),
+        ("run_one", "planner", "headless", 2),
+        ("run_one", "planner", "overlay", 2),
+        ("subprocess", ("pkill", "-x", "FixtureApp")),
+        ("listener_close",),
+    ]
 
 
 def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
