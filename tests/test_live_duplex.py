@@ -256,6 +256,45 @@ def test_server_events_become_live_events():
     assert "RESOURCE_EXHAUSTED" in evs[10].text and KEY not in evs[10].text
 
 
+def test_tool_call_arguments_are_normalized_for_function_call_and_step_start():
+    script = [
+        {
+            "event_type": "step.start",
+            "step": {"id": "s1", "type": "function_call", "name": "find", "arguments": '{"target": "field"}'},
+        },
+        {
+            "event_type": "step.start",
+            "step": {"call_id": "s2", "type": "function_call", "name": "check", "arguments": ""},
+        },
+        {"event_type": "step.start", "step": {"id": "s3", "type": "function_call", "name": "say", "arguments": "{bad"}},
+        {"event_type": "function_call", "call_id": "c3", "name": "act", "arguments": '["click 1 2"]'},
+        {"event_type": "step.start", "step": {"id": "s4", "type": "function_call", "name": "act", "arguments": ["a"]}},
+        {"event_type": "function_call", "call_id": "c4", "name": "check", "arguments": "null"},
+        {"event_type": "function_call", "call_id": "c5", "name": "check", "arguments": ""},
+        {"event_type": "interaction.completed"},
+    ]
+
+    async def run():
+        sock = FakeSocket(script)
+        b, _ = backend(sock)
+        await b.connect("", TOOLS)
+        evs = [ev async for ev in b.events() if ev.kind == "tool_call"]
+        await b.close()
+        return evs
+
+    calls = asyncio.run(run())
+    assert [(c.call_id, c.name, c.args) for c in calls] == [
+        ("s1", "find", {"target": "field"}),
+        ("s2", "check", {}),
+        ("s3", "say", {"_raw": "{bad"}),
+        ("c3", "act", {"_raw": ["click 1 2"]}),
+        ("s4", "act", {"_raw": ["a"]}),
+        ("c4", "check", {}),
+        ("c5", "check", {}),
+    ]
+    assert all(isinstance(c.args, dict) for c in calls)
+
+
 def test_tool_results_and_text_turns():
     async def run():
         duplex_sock, live1_sock = FakeSocket(), FakeSocket()
@@ -301,6 +340,79 @@ def test_a_drained_stream_reattaches_to_the_same_interaction():
         assert second.sent[0] == {"event_type": "interaction.connect", "id": "int_1"}
         assert b.reconnects == 1 and len(conn.calls) == 2
         assert [e.kind for e in evs] == ["tool_call", "closed"]
+
+    asyncio.run(run())
+
+
+def test_requires_reconnection_reattaches_without_waiting_for_close():
+    async def run():
+        first = FakeSocket([{"event_type": "interaction.requires_reconnection"}], close_after=False)
+        second = FakeSocket(
+            [
+                {
+                    "event_type": "step.start",
+                    "step": {"id": "s9", "type": "function_call", "name": "say", "arguments": '{"text": "hi"}'},
+                },
+                {"event_type": "interaction.completed"},
+            ],
+            created=False,
+        )
+        second.q._queue.appendleft(json.dumps({"event_type": "interaction.connected"}))
+        b, conn = backend(first, second)
+        await b.connect("", TOOLS)
+        evs = await asyncio.wait_for(_collect(b), timeout=2)
+        await b.close()
+        assert second.sent[0] == {"event_type": "interaction.connect", "id": "int_1"}
+        assert b.reconnects == 1 and len(conn.calls) == 2
+        assert [e.kind for e in evs] == ["tool_call", "closed"]
+        assert evs[0].args == {"text": "hi"}
+
+    asyncio.run(run())
+
+
+async def _collect(b):
+    return [ev async for ev in b.events()]
+
+
+def test_requires_reconnection_reports_error_when_reattach_fails():
+    async def run():
+        first = FakeSocket([{"event_type": "interaction.requires_reconnection"}], close_after=False)
+        second = FakeSocket(
+            [{"event_type": "error", "error": {"code": "NOT_FOUND", "message": "gone"}}],
+            created=False,
+        )
+        b, _ = backend(first, second)
+        await b.connect("", TOOLS)
+        evs = await asyncio.wait_for(_collect(b), timeout=2)
+        await b.close()
+        assert [e.kind for e in evs] == ["error", "closed"]
+        assert "reconnection" in evs[0].text.lower()
+        assert b.reconnects == 0
+
+    asyncio.run(run())
+
+
+def test_requires_reconnection_in_batch_preserves_prior_events():
+    async def run():
+        first = FakeSocket(
+            [
+                {
+                    "events": [
+                        {"event_type": "output.interrupted"},
+                        {"event_type": "interaction.requires_reconnection"},
+                    ]
+                }
+            ],
+            close_after=False,
+        )
+        second = FakeSocket([{"event_type": "interaction.completed"}], created=False)
+        second.q._queue.appendleft(json.dumps({"event_type": "interaction.connected"}))
+        b, _ = backend(first, second)
+        await b.connect("", TOOLS)
+        evs = await asyncio.wait_for(_collect(b), timeout=2)
+        await b.close()
+        assert [e.kind for e in evs] == ["interrupted", "closed"]
+        assert b.reconnects == 1
 
     asyncio.run(run())
 
