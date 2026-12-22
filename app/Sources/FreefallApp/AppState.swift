@@ -1015,12 +1015,31 @@ final class AppState: ObservableObject {
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
         }
-        s.events.error = { [weak self] e in
-            if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
+        s.events.error = { [weak self, weak s] e in
+            guard let self, let s, self.session === s else { return }
+            if e.code == "capture_permission" {
+                // A healthy socket cannot run screen tasks without frames.
+                // Retire it without reconnecting into another permission ask;
+                // the user can grant access, reopen, or choose Retry explicitly.
+                self.reconnectWork?.cancel()
+                self.reconnectWork = nil
+                self.reconnectAttempt = 0
+                self.failPending(e.message)
+                self.insertFinished(ok: false, dryRun: false)
+                self.session = nil
+                s.close()
+                if self.live { self.endLive(notify: false) }
+                if self.listening { self.stopListening() }
+                self.status = .unreachable(e.message)
+                self.brainNote = e.message
+                self.notify(CompanionNotice.error(code: "capture_start", message: e.message), state: .error)
+                return
+            }
+            if e.code == "insert" || e.code == "bad_event" { self.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)
-            if n.full != n.short { self?.showProblem(n.full) }
+            if n.full != n.short { self.showProblem(n.full) }
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
         s.events.log = { NSLog("Freefall: %@", $0) }

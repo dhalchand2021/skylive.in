@@ -37,12 +37,12 @@ import Testing
 // real view body runs. Each screen is rendered once and the record checked.
 
 @MainActor
-func onboardingState() -> AppState {
+func onboardingState(mic: any MicrophoneStreaming = MicStreamer()) -> AppState {
     KeychainStore.service = "ai.freefall.onboarding-tests"  // never the real keys
     let suite = "ai.freefall.app.onboarding-tests"
     let store = UserDefaults(suiteName: suite)!  // never the real settings
     store.removePersistentDomain(forName: suite)
-    let s = AppState(store: store)
+    let s = AppState(store: store, mic: mic)
     s.keyIsSaved = { _ in false }
     s.chatgptSignIn = .chatgpt  // no `codex` process in tests
     s.agentAccounts = [.codex: .signedIn, .claude: .missing, .antigravity: .missing]  // no CLI runs in tests

@@ -320,6 +320,7 @@ public final class ClientSession {
 
     public func close() {
         stopped = true
+        talk.begin(keeping: false)
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -446,7 +447,7 @@ public final class ClientSession {
         let cause = error as NSError
         let message: String
         if !permitted {
-            message = "Check Screen Recording permission"
+            message = "Allow Screen Recording for Freefall in System Settings > Privacy & Security, then quit and reopen Freefall."
         } else if cause.domain == "Freefall", cause.code == 2 {
             message = source.options.targetApp == nil ? "Choose an app to share" : "Show the shared app's window"
         } else {
@@ -457,7 +458,7 @@ public final class ClientSession {
         guard lastCaptureFailure != message else { return }
         lastCaptureFailure = message
         overlay?.model.showError(message)
-        events.error(ErrorEvent(code: "capture_start", message: message))
+        events.error(ErrorEvent(code: permitted ? "capture_start" : "capture_permission", message: message))
     }
 
     /// False when target-app capture refused (app not on screen yet) or the
@@ -562,6 +563,7 @@ public final class ClientSession {
     }
 
     func finishOnDevice(_ text: String, after e: ErrorEvent) {
+        guard !stopped else { return }
         guard !text.isEmpty else {
             overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
             events.error(e)
