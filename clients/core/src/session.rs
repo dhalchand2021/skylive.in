@@ -126,6 +126,11 @@ pub trait Confirmer {
     fn ask(&mut self, request: &ConfirmRequest) -> Result<(), String>;
     /// The answers since the last call, as (confirm_id, approved).
     fn answers(&mut self) -> Vec<(String, bool)>;
+    /// Called right before a command posts input: an error refuses it. An
+    /// approved command must still go where it was going when the user was asked.
+    fn ready(&mut self, _cmd_id: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub struct Client<T: Transport> {
@@ -585,6 +590,9 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
+        }
+        if let Some(asker) = self.confirmer.as_mut() {
+            asker.ready(&c.cmd_id)?;
         }
         match self.b.input.post(&events, self.cfg.mode, target) {
             Ok(via) => Ok(json!({ "via": via })),

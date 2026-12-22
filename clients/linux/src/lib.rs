@@ -153,7 +153,7 @@ pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), S
 }
 
 /// Run against the brain with the real Linux backends.
-pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+pub fn run_real(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
     let real = real_backends(a.mode, a.private.as_deref())?;
     let monitor = require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
     let hooks = RunHooks {
@@ -167,11 +167,62 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
         owner_token: None,
-        confirmer: a
-            .stay
-            .then(|| Box::new(confirm::Notifications::default()) as Box<dyn Confirmer>),
+        confirmer: if a.stay { confirmer(&mut output) } else { None },
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
+}
+
+/// Asks with notifications where the window a yes is for can be told and
+/// brought back (X11). Elsewhere no one is asked, and the answer stays no.
+#[cfg(target_os = "linux")]
+fn confirmer(output: &mut dyn FnMut(String)) -> Option<Box<dyn Confirmer>> {
+    if display::detect(&|name| std::env::var(name).ok()) != display::DisplayServer::X11 {
+        output("note: on Wayland, everything the safety gate would ask about is refused".into());
+        return None;
+    }
+    if notifications_off() {
+        output(format!("warning: {NOTIFICATIONS_OFF}"));
+    }
+    match x11::X11::connect() {
+        Ok(x) => Some(Box::new(confirm::Notifications::new(Box::new(x)))),
+        Err(why) => {
+            output(format!("note: cannot ask you anything, so the answer is no: {why}"));
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn confirmer(_: &mut dyn FnMut(String)) -> Option<Box<dyn Confirmer>> {
+    None
+}
+
+pub const NOTIFICATIONS_OFF: &str = "desktop notifications are turned off, so you will not see Freefall's \
+     Allow and Deny questions, and each one counts as no after a minute. Turn them on in System Settings > \
+     Notifications";
+
+/// Cinnamon's and GNOME's own switch. Any other desktop, or no `gsettings`:
+/// not known, so no warning.
+#[cfg(target_os = "linux")]
+fn notifications_off() -> bool {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    notification_setting(&desktop).is_some_and(|(schema, key)| {
+        std::process::Command::new("gsettings")
+            .args(["get", schema, key])
+            .output()
+            .is_ok_and(|o| o.stdout.trim_ascii() == b"false")
+    })
+}
+
+fn notification_setting(desktop: &str) -> Option<(&'static str, &'static str)> {
+    let desktop = desktop.to_ascii_lowercase();
+    if desktop.contains("cinnamon") {
+        Some(("org.cinnamon.desktop.notifications", "display-notifications"))
+    } else if desktop.contains("gnome") {
+        Some(("org.gnome.desktop.notifications", "show-banners"))
+    } else {
+        None
+    }
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and
@@ -486,6 +537,14 @@ mod tests {
         let fitted = canvas.fit_width(pixels::frame_width());
         assert_eq!((fitted.width, fitted.height), (960, 540), "a whole factor: 1920 / 2");
         pixels::set_frame_width(before);
+    }
+
+    #[test]
+    fn the_notification_switch_is_known_for_cinnamon_and_gnome() {
+        let schema = |d| notification_setting(d).map(|s| s.0);
+        assert_eq!(schema("X-Cinnamon"), Some("org.cinnamon.desktop.notifications"));
+        assert_eq!(schema("ubuntu:GNOME"), Some("org.gnome.desktop.notifications"));
+        assert_eq!(schema("KDE"), None);
     }
 
     #[test]

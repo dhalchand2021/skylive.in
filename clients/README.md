@@ -49,7 +49,10 @@ freefall-linux [--brain URL] [--text TEXT | --stay] [--mode dry-run|background|g
 too and may send it to its own model. It runs until Esc twice or Ctrl+C; both
 let go of held keys and buttons. The safety gate's questions come as desktop
 notifications with Allow and Deny (`notify-send` 0.8 or later): no answer, no
-button or no notification service means no.
+button or no notification service means no. A yes is for the window named in
+the question: it is brought back to the front, and the input is refused unless
+it is there. On Wayland no window can be told apart, so nothing is asked and
+the answer is no.
 
 `--mode drive` uses the real mouse and keyboard. It needs two switches: a
 typed `yes` in the terminal on every run (`--yes` does not count, and the
