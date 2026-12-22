@@ -481,3 +481,37 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"type": "message_start", "message": None},
+        {"type": "message_delta", "usage": None},
+    ],
+)
+def test_anthropic_ignores_a_null_usage_field(mock, monkeypatch, event):
+    """A null `message` or `usage` means "not reported", not a crash: the
+    turn's text still arrives and the token counters stay as they were."""
+    mock(
+        lambda _: sse(
+            [
+                {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
+                event,
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "click 1 2\n"}},
+                {"type": "message_stop"},
+            ]
+        )
+    )
+    provider = get_provider("anthropic:test-model", cfg_with(monkeypatch, ANTHROPIC_API_KEY="fake-test-key"))
+    assert collect(provider, images=()) == ["click 1 2\n"]
+    assert provider.timing.input_tokens == 12
+
+
+@pytest.mark.parametrize("error", [None, "a string", ["list"], 7])
+def test_anthropic_reports_an_error_event_without_an_object(mock, monkeypatch, error):
+    mock(lambda _: sse([{"type": "error", "error": error}, {"type": "message_stop"}]))
+    provider = get_provider("anthropic:test-model", cfg_with(monkeypatch, ANTHROPIC_API_KEY="fake-test-key"))
+    with pytest.raises(ProviderError, match="Anthropic error: unknown"):
+        collect(provider, images=())
+    assert provider.timing.done_at is None

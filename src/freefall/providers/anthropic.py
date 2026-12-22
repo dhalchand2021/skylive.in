@@ -77,14 +77,23 @@ class AnthropicProvider:
                     self.timing.mark_token()
                     yield text
             elif kind == "message_start":
-                usage = ev.get("message", {}).get("usage", {})
-                self.timing.input_tokens = usage.get("input_tokens")
+                # A null `message` (or a null `usage` inside it) means the server
+                # reported no counters; it is not a reason to fail the turn.
+                message = ev.get("message")
+                usage = message.get("usage") if isinstance(message, dict) else None
+                if isinstance(usage, dict):
+                    self.timing.input_tokens = usage.get("input_tokens")
             elif kind == "message_delta":
-                self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
-                if (ev.get("delta") or {}).get("stop_reason") == "max_tokens":
+                usage = ev.get("usage")
+                if isinstance(usage, dict):
+                    self.timing.output_tokens = usage.get("output_tokens")
+                delta = ev.get("delta")
+                if isinstance(delta, dict) and delta.get("stop_reason") == "max_tokens":
                     self.timing.truncated = True
             elif kind == "error":
-                raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
+                err = ev.get("error")
+                detail = err.get("type") if isinstance(err, dict) else None
+                raise ProviderError(f"Anthropic error: {detail or 'unknown'}")
             elif kind == "message_stop":
                 self.timing.mark_done()
                 return
