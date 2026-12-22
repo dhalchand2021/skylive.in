@@ -493,6 +493,8 @@ class Brain:
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
+        self._held_complete = False  # the held turn's full stream arrived and parsed cleanly
+        self._held_verbs: set[str] = set()  # parsed command verbs queued by that turn
         self._turn_mutated = False
         self._model_failed = False  # the last turn ended because the model call failed
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
@@ -1877,6 +1879,7 @@ class Brain:
                     continue
                 n_cmds += 1
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
+                self._held_verbs.add(p.verb)
                 t = ActionTiming(
                     turn=turn,
                     index=n_cmds,
@@ -1949,7 +1952,10 @@ class Brain:
                         "Resend that command, and keep replies shorter."
                     )
                 else:
+                    truncated = getattr(getattr(self.provider, "timing", None), "truncated", False)
                     handle(parser.flush(), self.clock.now(), line_start)
+                    if not truncated and not rejected and n_cmds > 0:
+                        self._held_complete = True
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -2012,6 +2018,21 @@ class Brain:
         """This turn said something and did nothing else: no action, no wait,
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
+
+    def _preserve_held_reply(self) -> bool:
+        """True when the overlapped turn's reply is already completely parsed
+        and only delivers an answer (with done) or asks the user a question, so
+        an early step_done verdict should let it run instead of discarding it."""
+        if not self._held_complete or self.killswitch.stopped or self.interrupted.is_set():
+            return False
+        verbs = self._held_verbs
+        if (
+            "done" in verbs
+            and bool(verbs & {"answer", "el_answer", "say"})
+            and verbs <= {"answer", "el_answer", "say", "done"}
+        ):
+            return True
+        return verbs == {"say"}
 
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
@@ -2392,6 +2413,7 @@ class Brain:
                 break
             turn += 1
             early = None
+            early_verified_p: float | None = None
             if (
                 self._turn_mutated
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
@@ -2409,6 +2431,8 @@ class Brain:
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
+            self._held_complete = False
+            self._held_verbs = set()
             self._turn_actions, self._repeat_blocked = [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
@@ -2425,14 +2449,16 @@ class Brain:
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
                 if p is not None and p >= self.cfg.early_done_threshold:
-                    turn_task.cancel()
-                    await asyncio.gather(turn_task, return_exceptions=True)
-                    self._hold = None
-                    self._log("early_done", turn=turn, p=p)
-                    result.status, result.verified_p = "done", p
-                    result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
-                    turn -= 1  # that planner turn was abandoned before it acted
-                    break
+                    if not self._preserve_held_reply():
+                        turn_task.cancel()
+                        await asyncio.gather(turn_task, return_exceptions=True)
+                        self._hold = None
+                        self._log("early_done", turn=turn, p=p)
+                        result.status, result.verified_p = "done", p
+                        result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
+                        turn -= 1  # that planner turn was abandoned before it acted
+                        break
+                    early_verified_p = p
                 self._hold.set()
                 self._hold = None
             try:
@@ -2509,25 +2535,28 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
-                if (self.cfg.verify_done or acted) and await self._settle():
-                    # The done turn's own action changed nothing on screen
-                    # (public #624): that is not done, whatever the summary says.
-                    self.print("done refused: the last action changed nothing on screen")
-                    self._log("done_check", ok=False, reason="no visible change after the last action")
-                    self.feedback.append(
-                        "You wrote done, but your last action changed nothing on screen, so it did not take "
-                        "effect. If the task was already complete before it, reply with done alone; "
-                        "otherwise try another way."
-                    )
-                    if self._after_repeat(changes0, result):
+                if early_verified_p is not None and not self._turn_mutated:
+                    p = early_verified_p
+                else:
+                    if (self.cfg.verify_done or acted) and await self._settle():
+                        # The done turn's own action changed nothing on screen
+                        # (public #624): that is not done, whatever the summary says.
+                        self.print("done refused: the last action changed nothing on screen")
+                        self._log("done_check", ok=False, reason="no visible change after the last action")
+                        self.feedback.append(
+                            "You wrote done, but your last action changed nothing on screen, so it did not take "
+                            "effect. If the task was already complete before it, reply with done alone; "
+                            "otherwise try another way."
+                        )
+                        if self._after_repeat(changes0, result):
+                            break
+                        if turn < self.cfg.max_turns:
+                            self._done_summary = None
+                            continue
+                        result.status, result.summary = "unverified", summary
+                        result.error = "model said done but its last action changed nothing on screen (no turns left)"
                         break
-                    if turn < self.cfg.max_turns:
-                        self._done_summary = None
-                        continue
-                    result.status, result.summary = "unverified", summary
-                    result.error = "model said done but its last action changed nothing on screen (no turns left)"
-                    break
-                p = await self._verify_done(summary) if self.cfg.verify_done else None
+                    p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
