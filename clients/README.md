@@ -40,12 +40,12 @@ headless binaries refuse it).
 
 ```
 freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
-               [--max-width N]
+               [--max-width N|--max-width=N]
 ```
 
 Screenshots are scaled down by a whole factor to at most 1920 px wide.
-`--max-width N` (320 to 7680) sets another cap. A vision model on this
-computer (Ollama, LM Studio, vLLM) can take over a minute to read a 1920 px
+`--max-width N` or `--max-width=N` (320 to 7680) sets another cap. A vision
+model on this computer (Ollama, LM Studio, vLLM) can take over a minute to read a 1920 px
 screenshot on a small GPU or the CPU; `--max-width 1280` sends 960 px on a
 1920-wide screen and answers much sooner (public #1225). The brain gives a
 model server on this computer up to 300 s per read, and a timeout with one

@@ -112,24 +112,44 @@ pub fn with_cause(why: String, cause: Option<String>) -> String {
 }
 
 /// The Linux client's own flag, after the shared ones in `--help`.
-pub const MAX_WIDTH_USAGE: &str = "       [--max-width N]  scale screenshots down to at most N px wide (default 1920; \
+pub const MAX_WIDTH_USAGE: &str = "       [--max-width N|--max-width=N]  scale screenshots down to at most N px wide (default 1920; \
      1280 helps a slow model on this computer, public #1225)";
 
 /// Smallest and largest `--max-width`.
 pub const MAX_WIDTH_RANGE: std::ops::RangeInclusive<u32> = 320..=7680;
 
-/// Take `--max-width N` out of the arguments (the shared parser does not know
-/// it): the rest, and the width when given.
+/// The shared parser's options that take the next argument as their value.
+const SHARED_VALUE_OPTIONS: [&str; 5] = ["--brain", "--text", "--mode", "--private", "--seconds"];
+
+/// Take `--max-width N` or `--max-width=N` out of the arguments (the shared
+/// parser does not know it): the rest, and the width when given.
 pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), String> {
     let mut rest = Vec::with_capacity(args.len());
     let mut width = None;
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
-        if arg != "--max-width" {
+        if SHARED_VALUE_OPTIONS.contains(&arg.as_str()) {
+            let value = it.next();
+            if value.as_deref() == Some("--max-width") {
+                return Err(format!("{arg} needs a value"));
+            }
             rest.push(arg);
+            if let Some(value) = value {
+                rest.push(value);
+            }
             continue;
         }
-        let value = it.next().ok_or("--max-width needs a value")?;
+        let value = if arg == "--max-width" {
+            it.next().ok_or("--max-width needs a value")?
+        } else if let Some(v) = arg.strip_prefix("--max-width=") {
+            if v.is_empty() {
+                return Err("--max-width needs a value".into());
+            }
+            v.to_string()
+        } else {
+            rest.push(arg);
+            continue;
+        };
         let w: u32 = value
             .parse()
             .ok()
@@ -402,6 +422,72 @@ mod tests {
             assert!(take_max_width(s(bad)).is_err(), "{bad:?}");
         }
         assert!(MAX_WIDTH_USAGE.contains("--max-width"));
+    }
+
+    #[test]
+    fn max_width_accepts_the_equals_form() {
+        let (rest, width) = take_max_width(s(&["--mode", "guide", "--max-width=1280", "--text", "hi"])).unwrap();
+        assert_eq!(rest, s(&["--mode", "guide", "--text", "hi"]));
+        assert_eq!(width, Some(1280));
+        assert_eq!(take_max_width(s(&["--max-width=7680"])).unwrap().1, Some(7680));
+        // Mixed and repeated forms: the last one wins.
+        assert_eq!(
+            take_max_width(s(&["--max-width=800", "--max-width", "960", "--max-width=1280"]))
+                .unwrap()
+                .1,
+            Some(1280)
+        );
+        assert_eq!(
+            take_max_width(s(&["--max-width", "800", "--max-width=960"])).unwrap().1,
+            Some(960)
+        );
+        assert_eq!(
+            take_max_width(s(&["--max-width="])).unwrap_err(),
+            "--max-width needs a value"
+        );
+        for bad in [
+            &["--max-width="][..],
+            &["--max-width=0"],
+            &["--max-width=100"],
+            &["--max-width=7681"],
+            &["--max-width=wide"],
+        ] {
+            assert!(take_max_width(s(bad)).is_err(), "{bad:?}");
+        }
+        assert!(MAX_WIDTH_USAGE.contains("--max-width=N"));
+    }
+
+    #[test]
+    fn max_width_leaves_the_value_of_a_shared_option_alone() {
+        for flag in ["--brain", "--text", "--mode", "--private", "--seconds"] {
+            let args = s(&[flag, "--max-width=1280"]);
+            let (rest, width) = take_max_width(args.clone()).unwrap();
+            assert_eq!((rest, width), (args, None), "{flag}");
+        }
+        let (rest, width) = take_max_width(s(&["--text", "--max-width=1280", "--max-width", "960"])).unwrap();
+        assert_eq!(rest, s(&["--text", "--max-width=1280"]));
+        assert_eq!(width, Some(960));
+        let a = runner::parse_args(&rest).unwrap();
+        assert_eq!(a.text.as_deref(), Some("--max-width=1280"));
+    }
+
+    #[test]
+    fn max_width_flag_after_a_shared_option_is_a_missing_value() {
+        for (flag, args, missing) in [
+            (
+                "--text",
+                &["--fake", "--text", "--max-width", "960", "hi"][..],
+                "--text needs a value",
+            ),
+            (
+                "--private",
+                &["--private", "--max-width", "960", "gedit"][..],
+                "--private needs a value",
+            ),
+        ] {
+            assert_eq!(take_max_width(s(args)).unwrap_err(), missing);
+            assert_eq!(runner::parse_args(&s(&[flag])).unwrap_err(), missing);
+        }
     }
 
     #[test]
