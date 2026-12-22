@@ -1410,6 +1410,7 @@ class Brain:
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
             timing.dispatched_t = self.clock.now()
+            timing.extra["reason"] = verdict.reason
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
@@ -1457,6 +1458,7 @@ class Brain:
             if verdict.risk is not None:
                 timing.extra["risk"] = round(verdict.risk, 3)
             if verdict.action == "deny":
+                timing.extra["reason"] = verdict.reason
                 res = ExecResult(cmd, error=f"denied: {verdict.reason}")
             elif self._stopping():
                 self._skip_stopped(cmd, timing, held)  # stopped during the re-check: no re-send

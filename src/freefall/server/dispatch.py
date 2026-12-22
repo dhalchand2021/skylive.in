@@ -18,6 +18,7 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
+from ..redact import redact
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
 
@@ -402,6 +403,35 @@ def recoverable(error, mode):
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
 
 
+def stop_reason(cmd: Command, extra: dict) -> str:
+    """Plain-words reason a refused or failed line stopped the task.
+
+    Names only `cmd.verb` and the sanitized gate reason or client error:
+    never `cmd.raw`, which can hold typed text or secrets.
+    """
+    verb = cmd.verb
+    error = extra.get("error")
+    verdict = extra.get("verdict")
+    reason = extra.get("reason") or ""
+    if isinstance(error, str) and error.startswith("denied:"):
+        reason = reason or error.removeprefix("denied:").strip()
+        error = None
+    if verdict == "deny" or reason:
+        clean = " ".join(redact(str(reason)).split())
+        if clean.endswith("(not confirmed)"):
+            why = clean.removesuffix("(not confirmed)").strip()
+            if why:
+                return f"{verb} was not confirmed (timed out or declined: {why})"
+            return f"{verb} was not confirmed (timed out or declined)"
+        if clean:
+            return f"{verb} denied by safety gate: {clean}"
+        return f"{verb} denied by safety gate"
+    if isinstance(error, str) and error.strip():
+        clean = " ".join(redact(error).split())
+        return f"{verb} failed: {clean}"
+    return "command failed or denied"
+
+
 def client_to_session(at, frame):
     """A client-clock time on the session clock, offset by the newest frame
     (its client timestamp vs when it reached the brain; on loopback the
@@ -570,7 +600,7 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                self.killswitch.trigger(stop_reason(cmd, timing.extra))
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:

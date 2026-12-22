@@ -140,3 +140,91 @@ def test_timeout_is_logged(capsys):
     errors, notes, _ = finish(raises=TimeoutError())
     assert errors == [{"code": "timeout", "message": "Task exceeded its time limit"}]
     assert "timeout: Task exceeded its time limit" in capsys.readouterr().err
+
+
+def test_stop_reason_distinguishes_confirm_timeout_rule_deny_and_client_error(monkeypatch):
+    from freefall.commands import parse_line
+    from freefall.server.dispatch import stop_reason
+
+    typed = parse_line('type "secret-token-value df -h"', width=100, height=100)
+    # Confirmation declined or timed out: explains why and never echoes typed text.
+    not_confirmed = stop_reason(typed, {"verdict": "deny", "reason": "the focused element is unknown (not confirmed)"})
+    assert not_confirmed == "type was not confirmed (timed out or declined: the focused element is unknown)"
+    assert "secret-token-value" not in not_confirmed
+
+    # Hard safety rule denial (e.g. sudo): names safety gate reason, never typed text.
+    rule_denied = stop_reason(typed, {"verdict": "deny", "reason": "dangerous shell text"})
+    assert rule_denied == "type denied by safety gate: dangerous shell text"
+    assert "secret-token-value" not in rule_denied
+
+    # Fast-path fallback denial recorded only in error ("denied: ...").
+    fast_denied = stop_reason(typed, {"verdict": "deny", "error": "denied: risk 0.80 >= 0.6 (not confirmed)"})
+    assert fast_denied == "type was not confirmed (timed out or declined: risk 0.80 >= 0.6)"
+
+    # Client execution failure (e.g. missing Accessibility permission), with secret redaction.
+    fake_key = "-".join(["sk", "test", "0123456789abcdef"])
+    monkeypatch.setenv("OPENAI_API_KEY", fake_key)
+    failed = stop_reason(typed, {"error": f"no permission to post events\n(Accessibility) {fake_key}"})
+    assert failed == "type failed: no permission to post events (Accessibility) [redacted]"
+    assert fake_key not in failed and "secret-token-value" not in failed
+
+    # Fallback when neither error nor deny reason is available.
+    assert stop_reason(typed, {}) == "command failed or denied"
+
+
+def test_session_brain_reports_specific_stop_reason_for_deny_and_confirm_timeout():
+    from freefall.brain import BrainConfig
+    from freefall.decide.fake import FakeDecider
+    from freefall.providers.fake import FakeProvider
+    from freefall.server.dispatch import SessionBrain, WireGate, WireSink
+    from freefall.types import Frame
+
+    def run_session_script(script: str, *, confirm_reply: bool | None = None):
+        async def go():
+            session = Session(Config())
+            session.local = False
+            session.mode = "drive"
+            session.modes = {"dry-run", "drive"}
+            session.consent = True
+            session.emit = AsyncMock()
+            session.ring.push(Frame(b"\xff\xd8\xff\xd9", 100, 100, 0.0, changed=True), seq=1)
+
+            async def fake_request(key, kind, timeout, **data):
+                if kind == "confirm.request":
+                    return confirm_reply
+                return {"cmd_id": key, "ok": False, "error": "no permission to post events (Accessibility)"}
+
+            session.request = fake_request
+            gate = WireGate(session, FakeDecider({"risk": 0, "step_done": 0.0}))
+            brain = SessionBrain(
+                provider=FakeProvider(script=[script]),
+                decider=gate.decider,
+                ring=session.ring,
+                executor=WireSink(session),
+                gate=gate,
+                clock=session.clock,
+                config=BrainConfig(dry_run=False, max_turns=1, app_response_timeout_s=0.01),
+            )
+            return await brain.run("check disk usage")
+
+        return asyncio.run(go())
+
+    # 1. Hard deny (sudo)
+    res_sudo = run_session_script('type "sudo du -sh /"\n')
+    assert res_sudo.status == "stopped"
+    assert failure_message(res_sudo) == "Task stopped: type denied by safety gate: dangerous shell text"
+    assert "sudo" not in failure_message(res_sudo)
+
+    # 2. Confirmation timed out / declined on unknown focus (e.g. Terminal typing text with spaces)
+    res_confirm = run_session_script('type "df -h"\n', confirm_reply=False)
+    assert res_confirm.status == "stopped"
+    assert (
+        failure_message(res_confirm)
+        == "Task stopped: type was not confirmed (timed out or declined: the focused element is unknown)"
+    )
+    assert "df -h" not in failure_message(res_confirm)
+
+    # 3. Client execution failure (missing Accessibility permission)
+    res_perm = run_session_script("click 50 50\n", confirm_reply=True)
+    assert res_perm.status == "stopped"
+    assert failure_message(res_perm) == "Task stopped: click failed: no permission to post events (Accessibility)"
