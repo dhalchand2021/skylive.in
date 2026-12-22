@@ -59,6 +59,64 @@ def tool_call_line(name: str, arguments: str, tools: Sequence[ToolSpec] = ()) ->
     return " ".join(parts)
 
 
+def _error_text(err: Any) -> str:
+    """What the gateway said, from the fields that carry it: an error event
+    with only a code still names something instead of reading "vercel error:"."""
+    if not isinstance(err, dict):
+        return str(err)
+    for key in ("message", "type", "code"):
+        value = err.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
+    return json.dumps(err, sort_keys=True) if err else "unknown error"
+
+
+def _count(value: Any) -> int | None:
+    """A token count, only when it is an integer. The run record adds these to
+    ints, so a "12" or a 12.5 from the gateway would be stored as text."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _slot(tc: dict, default: int) -> int:
+    """Which tool call a delta belongs to. A missing (or null) index takes the
+    next slot; any other non-integer index is refused, because two calls merged
+    into one slot build one command line out of both."""
+    index = tc.get("index")
+    if index is None:
+        return default
+    if not isinstance(index, int) or isinstance(index, bool):
+        raise ProviderError(f"vercel sent an invalid tool call index: {index!r}")
+    return index
+
+
+def _check_tool_calls(tool_calls: Any) -> None:
+    """Refuse a tool call list the stream cannot read before it is merged into
+    one command line: entries are objects, the function is an object, and the
+    name and arguments are text. Two calls merged into one slot build one
+    command out of both, so a null index is dropped to take the next slot."""
+    if tool_calls is None:
+        return
+    if not isinstance(tool_calls, list):
+        raise ProviderError("vercel sent a tool call list that is not a list")
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            raise ProviderError("vercel sent a tool call that is not an object")
+        _slot(tc, 0)
+        if tc.get("index") is None and "index" in tc:
+            del tc["index"]
+        fn = tc.get("function")
+        if fn is not None and not isinstance(fn, dict):
+            raise ProviderError("vercel sent a tool call function that is not an object")
+        fn = fn or {}
+        name, arguments = fn.get("name"), fn.get("arguments")
+        if name is not None and not isinstance(name, str):
+            raise ProviderError("vercel sent a tool call name that is not text")
+        if arguments is not None and not isinstance(arguments, str):
+            raise ProviderError("vercel sent tool call arguments that are not text")
+
+
 class VercelProvider(OpenAICompatibleProvider):
     vendor = "vercel"
 
@@ -107,15 +165,24 @@ class VercelProvider(OpenAICompatibleProvider):
             model_spec=self.name,
         ):
             if "error" in ev:
-                err = ev["error"]
-                msg = err.get("message", "") if isinstance(err, dict) else str(err)
-                raise ProviderError(f"vercel error: {redact_provider_text(msg)[:200]}")
-            for choice in ev.get("choices") or []:
-                delta = choice.get("delta") or {}
+                raise ProviderError(f"vercel error: {redact_provider_text(_error_text(ev['error']))[:200]}")
+            choices = ev.get("choices")
+            if choices is not None and not isinstance(choices, list):
+                raise ProviderError("vercel sent a choices field that is not a list")
+            for choice in choices or []:
+                if not isinstance(choice, dict):
+                    raise ProviderError("vercel sent a choice that is not an object")
+                delta = choice.get("delta")
+                if delta is not None and not isinstance(delta, dict):
+                    raise ProviderError("vercel sent a delta that is not an object")
+                delta = delta or {}
                 text = delta.get("content")
+                if text is not None and not isinstance(text, str):
+                    raise ProviderError("vercel sent content that is not text")
                 if text:
                     self.timing.mark_token()
                     yield text
+                _check_tool_calls(delta.get("tool_calls"))
                 for tc in delta.get("tool_calls") or []:
                     slot = calls.setdefault(int(tc.get("index", len(calls))), {"name": "", "arguments": ""})
                     fn = tc.get("function") or {}
@@ -124,9 +191,9 @@ class VercelProvider(OpenAICompatibleProvider):
                 if choice.get("finish_reason") == "length":
                     self.timing.truncated = True
             usage = ev.get("usage")
-            if usage:
-                self.timing.input_tokens = usage.get("prompt_tokens")
-                self.timing.output_tokens = usage.get("completion_tokens")
+            if isinstance(usage, dict):
+                self.timing.input_tokens = _count(usage.get("prompt_tokens"))
+                self.timing.output_tokens = _count(usage.get("completion_tokens"))
         for _, call in sorted(calls.items()):
             if call["name"]:
                 self.timing.mark_token()
