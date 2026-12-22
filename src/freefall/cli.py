@@ -973,12 +973,19 @@ async def _run_async(args, cfg: Config) -> int:
     )
     capturer.start()
 
+    # With the microphone on, a confirmation can be answered by voice too, so
+    # the user need not bring the terminal forward (safety/spoken.py).
+    voice_confirm = None
+    if args.voice and not args.voice_file:
+        from .safety.spoken import VoiceConfirm
+
+        voice_confirm = VoiceConfirm(printer=out)
     gate = SafetyGate(
         decider,
         threshold=cfg.risk_threshold,
         timeout_s=cfg.risk_timeout_s,
         mode=cfg.risk_check,
-        confirm=terminal_confirm,
+        confirm=voice_confirm or terminal_confirm,
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
         fast_path=cfg.risk_fast_path,
@@ -1051,7 +1058,15 @@ async def _run_async(args, cfg: Config) -> int:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
             try:
-                task_text = await _voice_start(args, cfg, decider, brain, out)
+                task_text = await _voice_start(
+                    args,
+                    cfg,
+                    decider,
+                    brain,
+                    out,
+                    claim=voice_confirm.claim if voice_confirm else None,
+                    answering=(lambda: voice_confirm.open) if voice_confirm else None,
+                )
             except TranscriptionFailed as exc:
                 out(
                     f"speech-to-text failed: {exc}; check the speech-to-text service, its key and the network. Nothing to do"
@@ -1124,9 +1139,11 @@ async def _run_async(args, cfg: Config) -> int:
     return 0 if result.status in ok else 1
 
 
-async def _voice_start(args, cfg: Config, decider, brain, out):
+async def _voice_start(args, cfg: Config, decider, brain, out, claim=None, answering=None):
     """Start the voice pipeline; return the first utterance addressed to us
-    (possibly a partial, before the user finished speaking)."""
+    (possibly a partial, before the user finished speaking). `claim` is
+    offered every final transcript first (VoicePipeline.claim); no partial is
+    judged while `answering` is true."""
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
     from .audio.stt import missing_key
     from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
@@ -1169,6 +1186,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         on_intent=on_intent,
         on_final=on_final,
         early=early_enabled(cfg),
+        claim=claim,
+        answering=answering,
     )
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")

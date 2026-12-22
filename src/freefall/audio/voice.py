@@ -36,7 +36,7 @@ INTENT_COMPLETE = dq.Question(
 
 @dataclass
 class VoiceEvent:
-    kind: str  # partial | intent | final | ignored | stt_error
+    kind: str  # partial | intent | final | ignored | stt_error | answer (taken by `claim`)
     text: str
     t: float  # seconds since pipeline start
     probability: float | None = None
@@ -87,6 +87,14 @@ class VoicePipeline:
     had_final_decision_failure: bool = field(default=False, init=False)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
+    # Offered every final transcript first, with the time.monotonic() its
+    # speech began; True takes it (an answer to an open confirmation,
+    # safety/spoken.py): it is neither judged nor emitted.
+    claim: Callable[[str, float], bool] | None = None
+    # True while a confirmation waits for its answer: partials are then not
+    # judged, so a long answer cannot start a request. Only finals answer.
+    answering: Callable[[], bool] | None = None
+    _utterance_t: float = field(default=float("-inf"), init=False, repr=False)
 
     async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
@@ -106,6 +114,9 @@ class VoicePipeline:
         except Exception:
             return None, (time.perf_counter() - t0) * 1000
 
+    def _is_answering(self) -> bool:
+        return self.answering is not None and self.answering()
+
     async def _emit(self, cb, text: str) -> None:
         if cb is None:
             return
@@ -123,6 +134,7 @@ class VoicePipeline:
         pending_fired = False
         accept_partials = False
         early: EarlyTranscriber | None = None
+        voice_t = start  # when the current run of voice began
 
         async def partial(pcm: bytes, rate: int) -> None:
             nonlocal pending_fired
@@ -136,9 +148,11 @@ class VoicePipeline:
             stt_ms = (time.perf_counter() - t0) * 1000
             ev = VoiceEvent("partial", text, time.monotonic() - start, stt_ms=stt_ms)
             self.events.append(ev)
-            if self._fired or len(text.split()) < self.min_words_for_intent:
+            if self._fired or len(text.split()) < self.min_words_for_intent or self._is_answering():
                 return
             p, dms = await self._addressed(text, partial=True)
+            if self._is_answering():  # the prompt opened while the decider ran
+                return
             if accept_partials and p is not None and p >= self.act_threshold and not self._fired:
                 self._fired = True
                 pending_fired = True
@@ -173,8 +187,13 @@ class VoicePipeline:
                     and time.monotonic() - last_partial >= self.partial_every_s
                 )
                 fed = False
+                # The VAD opens only after start_ms of voice: remember when
+                # its first chunk came, which is when the speech began.
+                if not vad.voicing:
+                    voice_t = time.monotonic()
                 for ev in vad.feed(pcm, emit_speech=partial_due):
                     if ev.kind == "start":
+                        self._utterance_t = voice_t
                         if self.early:
                             # Starts from the floor the VAD has learned, so a
                             # fan heard before the request is not taken for voice.
@@ -228,6 +247,9 @@ class VoicePipeline:
             return
         stt_ms = (time.perf_counter() - t0) * 1000
         if not text:
+            return
+        if self.claim is not None and self.claim(text, self._utterance_t):
+            self.events.append(VoiceEvent("answer", text, time.monotonic() - start, None, stt_ms))
             return
         fired = self._fired
         p, dms = (1.0, 0.0) if fired else await self._addressed(text)

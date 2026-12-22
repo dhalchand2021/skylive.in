@@ -64,6 +64,11 @@ class EnergyVAD:
     def _t(self) -> float:
         return self._total_samples / self.rate
 
+    @property
+    def voicing(self) -> bool:
+        """In an utterance, or in the run of voice that may open one."""
+        return self._active or self._voiced_samples > 0
+
     def feed(self, pcm: bytes, *, emit_speech: bool = True) -> list[VADEvent]:
         """Process every sample. Callers can skip the growing speech snapshot between partials."""
         # Count PCM16 samples so fractional milliseconds survive across chunks.
