@@ -187,7 +187,12 @@ DRIVE_MAX_TURNS = 10
 class Config:
     provider: str = "openrouter:anthropic/claude-haiku-5.5"  # model_picks.json best overall
     decider: str = "openai:gpt-6-luna"
-    dry_run: bool = True
+    # A floor for `freefall run`, not a mode switch: `true` means that command
+    # never injects input and `freefall run --live` refuses instead of
+    # overriding it. The default is `false`, so the flags decide there (--live
+    # injects, anything else is a dry run): a config file cannot turn real
+    # input on by itself, and nothing else reads this field.
+    dry_run: bool = False
 
     # capture
     max_edge: int = 1280
