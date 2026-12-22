@@ -354,7 +354,11 @@ class Bench:
             if mode == "planner":
                 tele = s.telemetry = Telemetry(self.out_dir / "runs", s.clock)
             else:
-                await s.live_start(live_provider)
+                s.bench_live_trace = True
+                try:
+                    await s.live_start(live_provider)
+                finally:
+                    s.bench_live_trace = False
                 agent = s.live  # Keep this run's metrics even if the provider disconnects.
                 await asyncio.sleep(1.5)  # let the first frames reach the model
             stop = asyncio.Event()
@@ -389,8 +393,8 @@ class Bench:
             mins = max(r.active_s, 1e-3) / 60
             if mode == "live":
                 summ = agent.summary()
-                r.frames_to_model = agent.metrics.frames_sent
-                r.model_calls = len(agent.metrics.tool_calls)
+                r.frames_to_model = summ["frames_sent"]
+                r.model_calls = summ["tool_calls"]
                 g = agent.resolver.grounder
                 r.grounder_calls = g.calls if g else 0
                 r.cost_usd = summ["cost_usd"]
@@ -403,7 +407,7 @@ class Bench:
                     f"error {e}" for e in summ["errors"]
                 ]
                 (self.out_dir / f"trace-{tag}-{i}.json").write_text(
-                    json.dumps(agent.trace, indent=1, default=str), encoding="utf-8"
+                    json.dumps(list(agent.trace), indent=1, default=str), encoding="utf-8"
                 )
                 audio.cancel()
                 await asyncio.gather(audio, return_exceptions=True)

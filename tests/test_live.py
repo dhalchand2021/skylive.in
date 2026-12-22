@@ -720,7 +720,7 @@ def test_live_discarded_reply_never_runs_or_reaches_the_gate(monkeypatch, comple
                 await agent._on_event(LiveEvent("turn_complete"))
             await asyncio.gather(*list(agent.tasks))
             assert agent.agent_text == ""
-            assert acted == [] and assessed == [] and agent.metrics.tool_calls == []
+            assert acted == [] and assessed == [] and not agent.metrics.tool_calls
 
             # Next turn: a real tool call and a fresh reply.
             await agent._on_event(LiveEvent("tool_call", name="act", args={"lines": ["press tab"]}, call_id="c1"))
