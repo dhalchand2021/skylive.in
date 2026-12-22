@@ -2028,13 +2028,20 @@ class SafetyGate:
             return True  # `hold return` presses the focused button like `press return`
         if self.mode != "off" and cmd.verb == "hold" and cmd.args.get("key") != "mouse":
             # A held key goes down like a press (public #332); a modifier or a
-            # navigation key alone does nothing.
-            return not cmd.args.get("modifier") and cmd.args.get("key") not in SAFE_KEYS
+            # navigation key alone does nothing, but combining with held keys
+            # makes a chord that needs checking.
+            down = self.keys_down(cmd, held)
+            if cmd.args.get("modifier") and down <= MODIFIER_KEYS:
+                return False
+            return not (cmd.args.get("key") in SAFE_KEYS and down <= SAFE_KEYS)
         if self.mode == "off" or cmd.verb not in CHECK_VERBS:
             return False
         if cmd.verb == "press":
-            keys = set(cmd.args["keys"])
-            return not (keys <= SAFE_KEYS or keys in self.safe_combos)
+            own = set(cmd.args["keys"])
+            down = self.keys_down(cmd, held)
+            own_safe = own <= SAFE_KEYS or own in self.safe_combos
+            down_safe = down <= SAFE_KEYS or down in self.safe_combos
+            return not (own_safe and down_safe)
         return True
 
     @staticmethod
