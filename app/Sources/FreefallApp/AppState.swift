@@ -630,9 +630,18 @@ final class AppState: ObservableObject {
     }
 
     /// The streaming indicator line, while connected.
-    var sendingText: String {
-        Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
+    var sendingText: String { menuBarText.detail }
+
+    /// One recipient list for the title, tooltip and accessibility label.
+    var menuBarText: (title: String, detail: String) { menuBarText(recipients: recipients) }
+
+    func menuBarText(recipients resolve: (Bool) -> [String]) -> (title: String, detail: String) {
+        let names = resolve(live)
+        let active = menuBarActivity.isActive
+        let title = Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: names, active: active)
+        let detail = Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: names,
+                                          active: active, voiceLocal: voiceStaysLocal)
+        return (title, detail)
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Freefall.
@@ -670,8 +679,7 @@ final class AppState: ObservableObject {
     }
 
     var menuBarTitle: String {
-        Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                active: menuBarActivity.isActive)
+        menuBarText.title
     }
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
