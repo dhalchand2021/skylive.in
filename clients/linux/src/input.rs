@@ -185,6 +185,71 @@ mod tests {
         assert!(ops(&[PlannedEvent::Unicode { text: "\u{7}".into() }]).is_err());
     }
 
+    /// A `press` line the brain accepted and sent on as the model wrote it is
+    /// posted as the key the brain read: no name is refused after the safety
+    /// gate has passed it, and a Mac key symbol is never typed as a character.
+    #[test]
+    fn key_names_the_brain_accepts_are_pressed_as_that_key() {
+        use freefall_client_core::lines::parse;
+        use freefall_client_core::plan::{Mapping, plan};
+
+        let map = Mapping {
+            region: [0.0, 0.0, 100.0, 100.0],
+            frame: [100, 100],
+        };
+        for (name, keysym) in [
+            ("pgup", 0xff55),
+            ("page_up", 0xff55),
+            ("pgdn", 0xff56),
+            ("page_down", 0xff56),
+            ("del", 0xffff),
+            ("bksp", 0xff08),
+            ("ret", 0xff0d),
+            ("spacebar", 0x20),
+            ("arrowleft", 0xff51),
+            ("arrowup", 0xff52),
+            ("arrowright", 0xff53),
+            ("arrowdown", 0xff54),
+            ("enter", 0xff0d),
+            ("esc", 0xff1b),
+            ("command", 0xffeb),
+            ("meta", 0xffeb),
+            ("super", 0xffeb),
+            ("win", 0xffeb),
+            ("alt", 0xffe9),
+            ("opt", 0xffe9),
+            ("ctrl", 0xffe3),
+            ("ctl", 0xffe3),
+            ("rightctrl", 0xffe4),
+            ("rightalt", 0xffea),
+            ("rightwin", 0xffec),
+            ("minus", 0x2d),
+            ("plus", 0x2b),
+            ("equal", 0x3d),
+            ("equals", 0x3d),
+            ("comma", 0x2c),
+            ("period", 0x2e),
+            ("slash", 0x2f),
+            ("backslash", 0x5c),
+            ("semicolon", 0x3b),
+            ("quote", 0x27),
+            ("backtick", 0x60),
+            ("grave", 0x60),
+            ("⌘", 0xffeb),
+            ("⌥", 0xffe9),
+            ("⌃", 0xffe3),
+            ("⇧", 0xffe1),
+            ("↩", 0xff0d),
+        ] {
+            let events = plan(&parse(&format!("press {name}")).unwrap(), &map).unwrap();
+            assert_eq!(
+                ops(&events),
+                Ok(vec![Op::Key { keysym, press: true }, Op::Key { keysym, press: false }]),
+                "press {name}"
+            );
+        }
+    }
+
     #[test]
     fn background_never_posts_coordinates() {
         let mut i = ElementsOnly;

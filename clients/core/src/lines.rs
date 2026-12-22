@@ -13,7 +13,8 @@
 //! The brain strips bullets, backticks and `click(...)` brackets, then sends
 //! most lines as the model wrote them: `hotkey ctrl+t`, `click 10, 20` and
 //! `type hello` arrive like that and must mean here what the brain checked.
-//! Element lines always arrive in the form above.
+//! That holds for key names too: `press pgdn` is `press pagedown`
+//! (`KEY_ALIASES`). Element lines always arrive in the form above.
 //!
 //! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
 //! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
@@ -208,13 +209,77 @@ fn typed(text: String) -> Result<String, String> {
     }
 }
 
+/// Other names the brain accepts for a key and sends on unchanged, each with
+/// the name the input backends know it by (`ALIASES` in
+/// src/freefall/act/keys.py; tests/test_rust_key_aliases.py fails when the two
+/// tables differ). One name per key from here on: the backends resolve it,
+/// and `client.state` reports a held key under the name the brain's gate reads.
+/// `backspace` stays a key of its own (the brain's name for it is "delete",
+/// the macOS one). On Windows the word `delete` is the forward Delete key, as
+/// in the brain (issue #63); aligning the clients' key maps with that is
+/// left to PR #280. So no name here maps to `delete`: `bksp` stays Backspace
+/// when `delete` changes.
+const KEY_ALIASES: &[(&str, &str)] = &[
+    ("command", "cmd"),
+    ("meta", "cmd"),
+    ("super", "cmd"),
+    ("win", "cmd"),
+    ("⌘", "cmd"),
+    ("rightwin", "rightcmd"),
+    ("rightalt", "rightoption"),
+    ("rightctrl", "rightcontrol"),
+    ("alt", "option"),
+    ("opt", "option"),
+    ("⌥", "option"),
+    ("ctrl", "control"),
+    ("ctl", "control"),
+    ("⌃", "control"),
+    ("⇧", "shift"),
+    ("enter", "return"),
+    ("ret", "return"),
+    ("↩", "return"),
+    ("esc", "escape"),
+    ("bksp", "backspace"),
+    ("del", "forwarddelete"),
+    ("pgup", "pageup"),
+    ("pgdn", "pagedown"),
+    ("page_up", "pageup"),
+    ("page_down", "pagedown"),
+    ("arrowleft", "left"),
+    ("arrowright", "right"),
+    ("arrowup", "up"),
+    ("arrowdown", "down"),
+    ("spacebar", "space"),
+    ("minus", "-"),
+    ("equal", "="),
+    ("equals", "="),
+    ("comma", ","),
+    ("period", "."),
+    ("slash", "/"),
+    ("backslash", "\\"),
+    ("semicolon", ";"),
+    ("quote", "'"),
+    ("backtick", "`"),
+    ("grave", "`"),
+    ("plus", "+"),
+];
+
+/// A key as the model wrote it, by the name the input backends know.
+fn key_name(key: &str) -> String {
+    let key = key.to_ascii_lowercase();
+    match KEY_ALIASES.iter().find(|(alias, _)| *alias == key) {
+        Some((_, name)) => (*name).into(),
+        None => key,
+    }
+}
+
 /// `cmd+shift+t`, `ctrl + t`, `cmd++` (cmd and "+").
 fn combo(rest: &str) -> Result<Vec<String>, String> {
     if !rest.contains('+') {
-        return Ok(vec![tokens(rest).next().ok_or("missing key")?.to_ascii_lowercase()]);
+        return Ok(vec![key_name(tokens(rest).next().ok_or("missing key")?)]);
     }
-    let text = rest.split_whitespace().collect::<String>().to_ascii_lowercase();
-    let mut keys: Vec<String> = text.split('+').map(String::from).collect();
+    let text = rest.split_whitespace().collect::<String>();
+    let mut keys: Vec<String> = text.split('+').map(key_name).collect();
     if text.ends_with("++") {
         keys.truncate(keys.len() - 2);
         keys.push("+".into());
@@ -314,6 +379,8 @@ pub fn parse(line: &str) -> Result<Line, String> {
                     return Err(format!("unknown mouse button {button:?}"));
                 }
                 key = format!("mouse_{button}");
+            } else {
+                key = key_name(&key);
             }
             if verb == "hold" {
                 Line::Hold { key }
@@ -440,7 +507,7 @@ mod tests {
         assert_eq!(parse("hover 3 4").unwrap(), Line::Move { x: 3, y: 4 });
         assert_eq!(parse("sleep 250 ms").unwrap(), Line::Wait { ms: 250 });
         for (line, keys) in [
-            ("hotkey ctrl + t", ["ctrl", "t"]),
+            ("hotkey ctrl + t", ["control", "t"]),
             ("press cmd++", ["cmd", "+"]),
             ("press cmd+,", ["cmd", ","]),
         ] {
@@ -507,5 +574,71 @@ mod tests {
         }
         let long = format!("type \"{}\"", "a".repeat(MAX_TYPE_CHARS + 1));
         assert!(parse(&long).is_err());
+    }
+
+    /// The brain accepts these names for a key (`ALIASES` in
+    /// src/freefall/act/keys.py), checks the line and sends it on as the model
+    /// wrote it: each must be the key the brain read.
+    #[test]
+    fn reads_key_names_as_the_brain_does() {
+        for (line, keys) in [
+            ("press pgdn", vec!["pagedown"]),
+            ("press PgUp", vec!["pageup"]),
+            ("press page_down", vec!["pagedown"]),
+            ("press page_up", vec!["pageup"]),
+            ("press del", vec!["forwarddelete"]),
+            ("press bksp", vec!["backspace"]),
+            ("press ret", vec!["return"]),
+            ("press Enter", vec!["return"]),
+            ("press esc", vec!["escape"]),
+            ("press spacebar", vec!["space"]),
+            ("press arrowleft", vec!["left"]),
+            ("press arrowright", vec!["right"]),
+            ("press arrowup", vec!["up"]),
+            ("press arrowdown", vec!["down"]),
+            ("press command+c", vec!["cmd", "c"]),
+            ("press meta+l", vec!["cmd", "l"]),
+            ("press super+r", vec!["cmd", "r"]),
+            ("press win+r", vec!["cmd", "r"]),
+            ("hotkey ctl + opt + del", vec!["control", "option", "forwarddelete"]),
+            ("press ctrl+alt+t", vec!["control", "option", "t"]),
+            (
+                "press rightctrl+rightalt+rightwin",
+                vec!["rightcontrol", "rightoption", "rightcmd"],
+            ),
+            ("press ctrl+plus", vec!["control", "+"]),
+            ("press ctrl+minus", vec!["control", "-"]),
+            ("press ctrl+equal", vec!["control", "="]),
+            ("press ctrl+equals", vec!["control", "="]),
+            ("press ctrl+comma", vec!["control", ","]),
+            ("press ctrl+period", vec!["control", "."]),
+            ("press ctrl+slash", vec!["control", "/"]),
+            ("press ctrl+backslash", vec!["control", "\\"]),
+            ("press ctrl+semicolon", vec!["control", ";"]),
+            ("press ctrl+quote", vec!["control", "'"]),
+            ("press ctrl+backtick", vec!["control", "`"]),
+            ("press ctrl+grave", vec!["control", "`"]),
+            ("press plus", vec!["+"]),
+            // The symbols on a Mac keyboard: the key, never the character typed.
+            ("press ⌘+⇧+↩", vec!["cmd", "shift", "return"]),
+            ("press ⌃+⌥+a", vec!["control", "option", "a"]),
+            // Names that are a key already stay as they are.
+            ("press backspace", vec!["backspace"]),
+            ("press delete", vec!["delete"]),
+            ("press shift+f5", vec!["shift", "f5"]),
+        ] {
+            let keys: Vec<String> = keys.into_iter().map(String::from).collect();
+            assert_eq!(parse(line).unwrap(), Line::Press { keys }, "{line}");
+        }
+        for (line, key) in [("hold ctl", "control"), ("hold opt", "option"), ("hold command", "cmd")] {
+            assert_eq!(parse(line).unwrap(), Line::Hold { key: key.into() }, "{line}");
+        }
+        for (line, key) in [
+            ("release ctrl", "control"),
+            ("release alt", "option"),
+            ("release win", "cmd"),
+        ] {
+            assert_eq!(parse(line).unwrap(), Line::Release { key: key.into() }, "{line}");
+        }
     }
 }
