@@ -1,0 +1,45 @@
+# Tidies the open pull requests from outside, every six hours
+# (scripts/ci/pr_tidy.py has the rules):
+#   already in main  merging it would change nothing: closed with thanks
+#   needs-info       "What and why" or "How it was tested" is empty (pr-body)
+#   needs-rebase     it conflicts with main
+# The last two get one reminder and a label, and are closed if still so 7 and
+# 14 days later. Drafts, bots, maintainers and the keep-open label are left alone.
+# It writes only when the repository variable PR_TIDY is `on` and its messages
+# are no longer drafts; otherwise it lists what it would do in the job summary.
+# At most 40 writes a run. It checks out main with full history and fetches the
+# pull requests' heads as data (refs/tidy/pull/N, hooks off) to merge them in
+# memory: nothing from a pull request is checked out or run.
+name: PR tidy
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pr-tidy
+  cancel-in-progress: false
+
+jobs:
+  pr-tidy:
+    name: pr-tidy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read        # main, and the pull requests' heads as data
+      issues: write         # reminders and labels
+      pull-requests: write  # closing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Remind, label, close
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_TIDY: ${{ vars.PR_TIDY }}
+        run: python3 scripts/ci/pr_tidy.py --repo "$GITHUB_REPOSITORY" --git .
