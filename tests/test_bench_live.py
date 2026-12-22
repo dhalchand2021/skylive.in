@@ -313,3 +313,67 @@ def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
         ]
     )
     assert asyncio.run(bench_live.bench_live(args, Config())) == 2
+
+
+def test_bench_runs_live_on_the_model_its_flag_names(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    session_ns = types.SimpleNamespace(get_decider=lambda s, c: None, get_provider=lambda s, c: None)
+    monkeypatch.setitem(sys.modules, "freefall.server", types.SimpleNamespace(session=session_ns))
+    monkeypatch.setitem(sys.modules, "freefall.server.session", session_ns)
+    cfg = Config()
+    assert cfg.live_provider != "openai-realtime:gpt-realtime"
+    bench = bench_live.Bench(cfg, freefall=tmp_path / "freefall", fixture=tmp_path / "fixture", out_dir=tmp_path)
+
+    seen = []
+
+    class _StopAfterLiveStart(RuntimeError):
+        pass
+
+    class _FakeSession:
+        live = None
+        clock = type("C", (), {"now": staticmethod(lambda: 0.0)})()
+        ring = type("R", (), {"newest": staticmethod(lambda: type("F", (), {"jpeg": b"jpg"})())})()
+
+        async def live_start(self, spec):
+            seen.append((spec, bench.cfg.live_provider))
+            raise _StopAfterLiveStart()
+
+        async def stop(self, *args):
+            return None
+
+    async def _fake_fixture_up():
+        return None
+
+    async def _fake_client_up(log, client):
+        async def _wait(self, timeout=None):
+            return 0
+
+        proc = type("P", (), {"returncode": None, "terminate": lambda self: None, "wait": _wait})()
+        fh = type("F", (), {"close": lambda self: None})()
+        return proc, _FakeSession(), fh
+
+    async def _fake_assert_private(s):
+        return None
+
+    monkeypatch.setattr(bench_live, "assert_private", _fake_assert_private)
+    bench.fixture_up = _fake_fixture_up
+    bench.client_up = _fake_client_up
+
+    # Verify that one_run sets cfg.live_provider before live_start checks egress.
+    with pytest.raises(_StopAfterLiveStart):
+        asyncio.run(
+            bench.run_one(
+                "live",
+                1,
+                b"",
+                16000,
+                (0.0, 1.0),
+                live_provider="openai-realtime:gpt-realtime",
+                planner="fake:fixture",
+                timeout_s=5.0,
+                client="headless",
+            )
+        )
+    assert seen == [("openai-realtime:gpt-realtime", "openai-realtime:gpt-realtime")]

@@ -341,6 +341,7 @@ class Bench:
 
             session_mod.get_provider = lambda spec, cfg: FakeProvider("fixture", script=self.planner_scripts)
         self.cfg.provider = planner
+        self.cfg.live_provider = live_provider
         await self.fixture_up()
         tag = mode if client == "headless" else f"{mode}-{client}"
         proc, s, fh = await self.client_up(self.out_dir / f"freefall-{tag}-{i}.log", client)
