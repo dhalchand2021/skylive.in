@@ -18,7 +18,7 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, search_or_address_field
 from ..tasks.routines import Recording
 
 
@@ -412,6 +412,20 @@ def client_to_session(at, frame):
     return at + (frame.t - client_ts)
 
 
+def _parse_ax_focus(f) -> dict | None:
+    if not isinstance(f, dict):
+        return None
+    role, title, context = (_clean_text(f.get(k)) for k in ("role", "title", "context"))
+    if not role:
+        return None
+    el = {"role": role[:64]}
+    if title:
+        el["title"] = title
+    if context:
+        el["dialog"] = context
+    return el
+
+
 class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
@@ -492,15 +506,29 @@ class SessionBrain(Brain):
             # Older than the last focus move, or naming a command this
             # session never sent (c_999999999999): not a report to trust.
             return None
-        role, title, context = (_clean_text(f.get(k)) for k in ("role", "title", "context"))
-        if not role:
+        return _parse_ax_focus(f)
+
+    def _focus_app(self) -> str | None:
+        return self.frontmost_app()
+
+    def _carried_focus_override(self, carried_el: dict, carried_app: str | None) -> list[dict] | None:
+        """Re-check the client's latest `ax_focus` and frontmost app at dispatch
+        time before trusting a pre-assessed line that relied on carried
+        address-bar focus (#2048). Any newer state that switches apps, drops
+        focus, or moves away from the carried bar fails closed immediately."""
+        latest = _parse_ax_focus(self.executor.s.state.get("ax_focus"))
+        if self.frontmost_app() != carried_app:
+            if latest is not None and (not search_or_address_field(latest) or latest.get("dialog")):
+                return [latest]
+            return []
+        if latest == carried_el:
             return None
-        el = {"role": role[:64]}
-        if title:
-            el["title"] = title
-        if context:
-            el["dialog"] = context
-        return el
+        if latest is None:
+            return []
+        if not search_or_address_field(latest) or latest.get("dialog"):
+            return [latest]
+        cf = self.client_focus()
+        return [cf] if cf is not None else []
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if cmd.verb == "point" or self.refuses(cmd):

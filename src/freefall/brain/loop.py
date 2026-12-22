@@ -49,10 +49,12 @@ from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
     FOCUS_KEYS,
+    LINE_BREAKS,
     MODIFIER_KEYS,
     SafetyGate,
     Verdict,
     leaves_field_at,
+    search_or_address_field,
 )
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
@@ -441,6 +443,10 @@ class Brain:
         # held mouse button went down.
         self._pointer_at: tuple[int, int] | None = None
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
+        self._focus_from_client = False  # True when _focus was carried from client_focus for this turn only
+        self._focus_carried_app: str | None = None  # frontmost app when carried focus was captured
+        self._focus_not_run_gen = 0  # incremented when a focus-moving line does not run
+        self._carried_plans: dict[int, tuple[int, dict, str | None]] = {}  # id(cmd) -> (gen, el, app)
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
         # Bundle id of the app in front when the turn began, until a planned
@@ -688,8 +694,12 @@ class Brain:
     def _not_run(self, cmd: Command) -> None:
         """A line that did not run (refused, skipped, denied or failed) was
         planned at stream time as if it would: drop the focus it planned."""
+        self._carried_plans.pop(id(cmd), None)
         if moves_focus(cmd):
             self._focus = None
+            self._focus_from_client = False
+            self._focus_carried_app = None
+            self._focus_not_run_gen += 1
 
     def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
         self._not_run(cmd)
@@ -876,6 +886,20 @@ class Brain:
         (client.state `ax_focus`), as an element dict; None here."""
         return None
 
+    def _focus_app(self) -> str | None:
+        """The client's currently reported frontmost app name, or None."""
+        return None
+
+    def _carried_focus_override(self, carried_el: dict, carried_app: str | None) -> list[dict] | None:
+        """Return replacement `targets` if the client's current focus moved
+        away from a carried address/search bar since `_plan`, else None."""
+        if self._focus_app() != carried_app:
+            return []
+        cf = self.client_focus()
+        if cf is not None and cf != carried_el:
+            return [cf]
+        return None
+
     def _note_focus_moved(self) -> None:
         """A line that may have moved keyboard focus just ran: older focus
         reports from the client no longer count."""
@@ -915,8 +939,9 @@ class Brain:
         rest of the turn."""
         v, a = cmd.verb, cmd.args
         held = frozenset(self._planned_held)
-        app, focus_before = self._plan_app, self._focus
+        app, focus_before, focus_from_client_before = self._plan_app, self._focus, self._focus_from_client
         out: list[dict | None] = []
+        used_carried_focus = False
         focus_key = (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS)) or (v == "hold" and a.get("key") in FOCUS_KEYS)
         if v in ("click", "double") and "x" in a:
             out.append(self._hit(a["x"], a["y"]))
@@ -929,8 +954,11 @@ class Brain:
         ):
             out.append(self._hit(*self._pointer_at))
         elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
+            used_carried_focus = self._focus_from_client and self._focus is not None
             out += self._focused()
         targets = [e for e in out if e]
+        if used_carried_focus and self._focus is not None:
+            self._carried_plans[id(cmd)] = (self._focus_not_run_gen, self._focus, self._focus_carried_app)
         # Planned state after this line.
         if v in ("move", "click", "double", "scroll") and "x" in a:
             self._pointer_at = (a["x"], a["y"])
@@ -945,31 +973,68 @@ class Brain:
             self._planned_held.clear()
         elif v == "release":
             self._planned_held.discard(a["key"])
+        if v == "wait" and self._focus_from_client:
+            # Time passes during `wait`, so a popup or dialog can steal focus
+            # before the next line runs: never carry client focus across `wait`.
+            self._focus = None
+            self._focus_from_client = False
+            self._focus_carried_app = None
         if moves_focus(cmd):
+            was_stale = self._client_stale
             self._client_stale = True
             if v in ("el_type", "type") and leaves_field_at(a["text"]) >= 0:
                 # A typed Tab, backtab or Escape (any control character but a
                 # line break) can move focus to a control the brain cannot
                 # name: the next Space, Return or spaced text asks.
                 self._focus = None
+                self._focus_from_client = False
             elif v in ("el_focus", "el_type"):
                 self._focus = a.get("element")
+                self._focus_from_client = False
             elif v == "type":
-                pass  # typing stays in the focused element
+                # Plain single-line typing without a shortcut modifier stays in
+                # a verified search/address field for subsequent lines of the
+                # same reply (public #2048); never carried across turns.
+                if any(ch in LINE_BREAKS for ch in a["text"]) or bool(held - {"shift", "rightshift"}):
+                    self._focus = None
+                    self._focus_from_client = False
+                elif (
+                    self._focus is None
+                    and not was_stale
+                    and (cf := self.client_focus()) is not None
+                    and search_or_address_field(cf)
+                    and not cf.get("dialog")
+                ):
+                    self._focus = cf
+                    self._focus_from_client = True
+                    self._focus_carried_app = self._focus_app()
             elif v in ("el_press", "click", "double") or focus_key:
                 # A text field keeps focus once clicked; a button may open a
-                # dialog whose default button takes it.
+                # dialog whose default button takes it. Carried client focus
+                # never outlives its turn, and Return in an address/search bar
+                # submits or navigates away.
                 el = a.get("element") if v == "el_press" else (targets[0] if targets else None)
-                self._focus = el if el and el.get("role") in TEXT_ROLES else None
+                pressing_return = (v == "press" and "return" in a["keys"]) or (v == "hold" and a.get("key") == "return")
+                if focus_key and self._focus_from_client:
+                    if pressing_return or not (el and el.get("role") in TEXT_ROLES):
+                        self._focus = None
+                        self._focus_from_client = False
+                    else:
+                        self._focus = el
+                else:
+                    self._focus = el if el and el.get("role") in TEXT_ROLES else None
+                    self._focus_from_client = False
             else:
                 self._focus = None
+                self._focus_from_client = False
         if v in ("click", "double"):
             hit = targets[0] if targets else None
         elif v in ("move", "scroll") and "x" in a:
             hit = self._hit(a["x"], a["y"])
         else:
             hit = None
-        if not keeps_app(cmd, hit, focus_before, held, self.clicks_keep_app()):
+        app_focus = None if focus_from_client_before else focus_before
+        if not keeps_app(cmd, hit, app_focus, held, self.clicks_keep_app()):
             self._plan_app = None
         return {"targets": targets, "held": held, "app": app}
 
@@ -1386,6 +1451,19 @@ class Brain:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             plan = self._plan(cmd)
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
+        recheck = False
+        carried = self._carried_plans.pop(id(cmd), None)
+        if carried is not None:
+            carried_gen, carried_el, carried_app = carried
+            override = (
+                [] if self._focus_not_run_gen != carried_gen else self._carried_focus_override(carried_el, carried_app)
+            )
+            if override is not None:
+                assessment.cancel()
+                plan = {**(plan or {}), "targets": override}
+                if "app" in plan:
+                    plan["app"] = None
+                recheck = True
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
         hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
         held = set(self.gate.held)  # restored if a stop skips this line after finalize
@@ -1398,7 +1476,12 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self._finalize(cmd, await assessment)
+            if recheck:
+                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                assessed = await self.gate.assess(cmd, frame, context, **(plan or {}))
+            else:
+                assessed = await assessment
+            verdict = await self._finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1732,6 +1815,11 @@ class Brain:
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
+        if self._focus_from_client:
+            self._focus = None
+            self._focus_from_client = False
+            self._focus_carried_app = None
+        self._carried_plans.clear()
         self._client_stale = False
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
