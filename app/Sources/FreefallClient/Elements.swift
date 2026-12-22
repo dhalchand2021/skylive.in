@@ -23,9 +23,10 @@ public enum ElementReader {
     public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit)
         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
     {
-        let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000)
-        let entries: [ElementEntry<AXNode>] = found.compactMap { node, info in
-            guard let snap = snapshot(node) else { return nil }
+        let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000, trackRows: true)
+        let entries: [ElementEntry<AXNode>] = found.compactMap { node, info, rowID in
+            guard var snap = snapshot(node) else { return nil }
+            snap.rowID = rowID
             return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node)
         }
         let (numbered, cut) = ElementOrdering.numbered(entries, limit: limit)

@@ -13,6 +13,8 @@ public struct ElementSnapshot: Equatable, Sendable {
     public var frame: [Double]
     public var enabled: Bool
     public var pid: Int32
+    /// nil for ordinary controls. A listed sheet or dialog can start empty.
+    public var dialog: String?
 
     public init(role: String, name: String, frame: [Double], enabled: Bool, pid: Int32) {
         self.role = role
@@ -21,6 +23,9 @@ public struct ElementSnapshot: Equatable, Sendable {
         self.enabled = enabled
         self.pid = pid
     }
+
+    /// Local only. The same named control can be reused in a different row.
+    public var rowID: String?
 
     public var center: (x: Double, y: Double)? {
         guard frame.count == 4 else { return nil }
@@ -57,6 +62,7 @@ public struct ElementEntry<Ref> {
         self.info = info
         self.actionable = actionable
         self.snapshot = snapshot
+        self.snapshot.dialog = info.dialog ?? (info.layer == "sheet" || info.layer == "dialog" ? "" : nil)
         self.ref = ref
     }
 }
@@ -89,7 +95,7 @@ public enum ElementOrdering {
 
     /// Same elements, same names, same rects: the brain's table still holds.
     public static func sameTable<Ref>(_ a: [ElementEntry<Ref>], _ b: [ElementEntry<Ref>]) -> Bool {
-        a.count == b.count && zip(a, b).allSatisfy { $0.info == $1.info }
+        a.count == b.count && zip(a, b).allSatisfy { $0.info == $1.info && $0.snapshot.rowID == $1.snapshot.rowID }
     }
 }
 

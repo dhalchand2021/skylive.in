@@ -11,6 +11,67 @@ import Testing
         return ElementEntry(info: info, actionable: role != "AXStaticText", snapshot: snap, ref: y)
     }
 
+    @Test func rowIdentityIsLocalAndFollowsTheNearestIdentifiedRow() throws {
+        let outer = FakeNode("AXRow", title: "outer")
+        let inner = outer.add(FakeNode("AXRow", title: "inner"))
+        let button = inner.add(FakeNode("AXGroup")).add(FakeNode("AXButton", title: "Remove"))
+        func row(_ innerID: String, maxDepth: Int = 32) -> String? {
+            ElementContext.currentContext(from: button.parent, maxDepth: maxDepth, readDialog: false,
+                                          rowIdentifier: { $0 === inner ? innerID : "fixture-outer" },
+                                          mayRead: { _ in true }).rowID
+        }
+        #expect(row("fixture-inner") == "fixture-inner")
+        #expect(row("") == "fixture-outer")
+        #expect(row("", maxDepth: 2) == nil)
+        let secure = FakeNode("AXTextField", subrole: "AXSecureTextField")
+        outer.add(secure)
+        for parent in [secure, inner] {
+            let current = ElementContext.currentContext(from: parent, readDialog: false, rowIdentifier: { $0.title },
+                                                        mayRead: { $0 !== inner })
+            #expect(current.rowID == nil)
+        }
+
+        var old = entry("AXButton", "Remove", y: 20)
+        old.snapshot.rowID = row("")
+        var updated = old
+        #expect(ElementOrdering.sameTable([old], [updated]))
+        updated.snapshot.rowID = "fixture-inner"
+        #expect(!ElementOrdering.sameTable([old], [updated]))
+        updated.snapshot.rowID = nil
+        #expect(!ElementOrdering.sameTable([old], [updated]))
+        let wire = String(decoding: try JSONEncoder().encode(old.info), as: UTF8.self)
+        #expect(!wire.contains("fixture-outer"))
+    }
+
+    @Test func theDialogIsReadAfterTheRowInEitherNestingOrder() {
+        for rowOutside in [false, true] {
+            let row = FakeNode("AXRow")
+            let dialog = FakeNode("AXGroup", subrole: "AXApplicationDialog", title: "First question")
+            let body = dialog.add(FakeNode("AXStaticText", value: "First item"))
+            let parent = rowOutside ? row.add(dialog) : dialog.add(row)
+            let button = parent.add(FakeNode("AXButton", title: "Remove"))
+            let context = ElementContext.currentContext(from: button.parent, readDialog: true, rowIdentifier: { _ in
+                dialog.title = "Next question"
+                body.value = "Next item"
+                return "row-id"
+            }, mayRead: { _ in true })
+            #expect(context.rowID == "row-id")
+            #expect(context.dialog == "Next question Next item")
+        }
+    }
+
+    @Test func changingTheRowDuringTheDialogReadInvalidatesTheContext() {
+        let dialog = FakeNode("AXGroup", subrole: "AXApplicationDialog", title: "Remove?")
+        let body = dialog.add(FakeNode("AXStaticText", value: "First item"))
+        let row = dialog.add(FakeNode("AXRow", title: "row-a"))
+        let button = row.add(FakeNode("AXButton", title: "Remove"))
+        let context = ElementContext.currentContext(from: button.parent, readDialog: true, rowIdentifier: { $0.title }) {
+            if $0 === body { row.title = "row-b" }
+            return true
+        }
+        #expect(context.rowID == nil)
+    }
+
     @Test func containersThatOpenOnTopHaveALayer() {
         #expect(ElementContext.layer(role: "AXMenu", subrole: "") == "menu")
         #expect(ElementContext.layer(role: "AXPopover", subrole: "") == "popover")
@@ -88,6 +149,42 @@ import Testing
         #expect(ElementContext.inheritedDialogText(menu) == "")
     }
 
+    @Test func aListedButtonRemembersWhichQuestionItAnswers() {
+        let sheet = FakeNode("AXSheet")
+        let button = sheet.add(FakeNode("AXButton", title: "OK"))
+        func listed(_ message: String?) -> ElementSnapshot {
+            sheet.children = [button]
+            if let message { sheet.add(FakeNode("AXStaticText", value: message)) }
+            let text = ElementContext.inheritedDialogText(button)
+            let info = AXElementInfo(role: "AXButton", title: "OK", x: 10, y: 20, w: 60, h: 20,
+                                     dialog: text.isEmpty ? nil : text, layer: "sheet")
+            let snapshot = ElementSnapshot(role: "AXButton", name: "OK", frame: [10, 20, 60, 20], enabled: true, pid: 42)
+            return ElementEntry(info: info, actionable: true, snapshot: snapshot, ref: button).snapshot
+        }
+        let then = listed("Open item A?")
+        #expect(then == listed("Open   item A?"))
+        #expect(then != listed("Open item B?"))
+        #expect(then != listed(nil))
+        #expect(listed(nil) != listed("Open item B?"))
+    }
+
+    @Test func recheckingADialogRequiresTheWholeReadableContext() {
+        let dialog = FakeNode("AXWindow", subrole: "AXDialog", label: "Review")
+        let button = dialog.add(FakeNode("AXGroup")).add(FakeNode("AXButton", title: "OK"))
+        let question = dialog.add(FakeNode("AXStaticText", value: "Open   file A?"))
+        let hidden = dialog.add(FakeNode("AXSecureTextField")).add(FakeNode("AXStaticText", value: "Private"))
+
+        // Never descend into a secure field. Losing access to an ordinary node
+        // must stop the check even if the text collected so far looks right.
+        let text = ElementContext.currentDialogText(from: button.parent) { $0 !== hidden }
+        #expect(text == "Review Open file A?")
+        #expect(ElementContext.currentDialogText(from: button.parent, mayRead: { $0 !== question }) == nil)
+        #expect(ElementContext.currentDialogText(from: button.parent, maxDepth: 1, mayRead: { _ in true }) == nil)
+        dialog.children.removeLast(2)
+        dialog.add(FakeNode("AXStaticText", value: "Open file B?"))
+        #expect(ElementContext.currentDialogText(from: button.parent, mayRead: { _ in true }) == "Review Open file B?")
+    }
+
     @Test func aMenuInASheetTakesTheNearestDialog() {
         let app = FakeNode("AXApplication")
         let window = app.add(FakeNode("AXWindow", subrole: "AXDialog", title: "Preferences"))
@@ -102,7 +199,8 @@ import Testing
 
 /// A small accessibility tree for the context rules.
 final class FakeNode: ContextNode {
-    let role: String, subrole: String, title: String, label: String, value: String?
+    let role: String, subrole: String, label: String
+    var title: String, value: String?
     var children: [FakeNode] = []
     weak var parent: FakeNode?
 

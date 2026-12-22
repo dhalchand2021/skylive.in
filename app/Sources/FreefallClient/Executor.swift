@@ -889,7 +889,7 @@ public final class Executor {
 
     /// Act on an element of an `ax.elements` table. Refuses an element that
     /// is not in the target app (`off_target_element`) and one whose role,
-    /// name or frame changed since the table was sent (`stale_target`).
+    /// name, frame or dialog changed since the table was sent (`stale_target`).
     /// Dry-run only re-reads it. Otherwise the AX action comes first; when the
     /// element has none, the command falls back to a click or typed keys at
     /// the element (the same path, and checks, as pixel commands).
@@ -898,7 +898,7 @@ public final class Executor {
     /// refuse with `ax_focus_failed` instead, so the brain checks the line
     /// the normal way before it is sent again.
     public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?,
-                               axOnly: Bool = false) -> ExecOutcome {
+                               axOnly: Bool = false, isCurrent: () -> Bool = { true }) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -909,9 +909,39 @@ public final class Executor {
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
         guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
+        if expected.rowID != nil || expected.dialog != nil {
+            guard isCurrent(), !node.isSecure else { return fail("stale_target") }
+        }
+        // A button can keep its name and position while the question changes.
+        // Read just the listed dialog, then refresh the control itself.
+        var dialogMatches = true
+        if let text = expected.dialog, expected.rowID == nil {
+            dialogMatches = ElementContext.currentDialogText(from: node.parent) { isCurrent() && $0.pid == pid } == text
+        }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }
+        guard isCurrent() else { return fail("stale_target") }
+        if !cmd.isShow {
+            if case .focusElement = cmd {} else if !now.enabled { return fail("element_disabled") }
+            if mode != .dryRun && !held.isEmpty && lastPID != pid {
+                releaseAll()
+                return fail("target_changed")
+            }
+        }
+        guard dialogMatches else { return fail("stale_target", "dialog changed") }
+        // A list can reuse a control in another row. Parent reads can take
+        // time, so keep the original control and Stop checks on both sides.
+        if let id = expected.rowID {
+            let context = ElementContext.currentContext(from: node.parent, readDialog: expected.dialog != nil,
+                                                        rowIdentifier: { $0.identifier }) {
+                isCurrent() && $0.pid == pid
+            }
+            guard isCurrent() else { return fail("stale_target") }
+            guard context.rowID == id else { return fail("stale_target", "row changed") }
+            guard context.dialog == expected.dialog else { return fail("stale_target", "dialog changed") }
+            guard ElementReader.snapshot(node) == now, isCurrent() else { return fail("stale_target") }
+        }
         let center = now.center.map { CGPoint(x: $0.x, y: $0.y) }
         if cmd.isShow {
             // Re-read and checked like any element line; then only shown.
@@ -919,13 +949,8 @@ public final class Executor {
             if now.frame.count == 4 { out.area = CGRect(x: now.frame[0], y: now.frame[1], width: now.frame[2], height: now.frame[3]) }
             return out
         }
-        if case .focusElement = cmd {} else if !now.enabled { return fail("element_disabled") }
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: node.summary, cursor: center)
-        }
-        if !held.isEmpty && lastPID != pid {
-            releaseAll()
-            return fail("target_changed")
         }
         lastPID = pid
         let app = AXNode.application(pid: pid)
