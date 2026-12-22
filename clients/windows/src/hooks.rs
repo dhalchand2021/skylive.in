@@ -9,6 +9,8 @@
 //! and counts as the user's, which is the safe side. Background mode posts
 //! window messages that never pass through these hooks.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use freefall_client_core::safety::{UserEvent, UserEventKind};
 
 pub const WM_KEYDOWN: u32 = 0x0100;
@@ -55,6 +57,55 @@ pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
         t,
     };
     [esc(t), esc(t + 0.01)]
+}
+
+/// Lifecycle state for the Windows low-level hook thread.
+///
+/// Once the hook thread dies (`mark_lost`), `user_input_count` must keep
+/// returning `u64::MAX` so Drive typing cannot resume without hooks, even after
+/// `drain` has reported the loss once. `reset` clears both only when a new
+/// monitor installs fresh hooks.
+pub struct HookHealth {
+    lost: AtomicBool,
+    reported: AtomicBool,
+}
+
+impl Default for HookHealth {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HookHealth {
+    pub const fn new() -> Self {
+        Self {
+            lost: AtomicBool::new(false),
+            reported: AtomicBool::new(false),
+        }
+    }
+
+    pub fn reset(&self) {
+        self.lost.store(false, Ordering::SeqCst);
+        self.reported.store(false, Ordering::SeqCst);
+    }
+
+    pub fn mark_lost(&self) {
+        self.lost.store(true, Ordering::SeqCst);
+    }
+
+    pub fn user_input_count(&self, raw: u64) -> u64 {
+        if self.lost.load(Ordering::SeqCst) {
+            u64::MAX
+        } else {
+            raw
+        }
+    }
+
+    /// True once after `mark_lost`, while keeping the lost state sticky for
+    /// `user_input_count`.
+    pub fn take_lost_report(&self) -> bool {
+        self.lost.load(Ordering::SeqCst) && !self.reported.swap(true, Ordering::SeqCst)
+    }
 }
 
 /// Input that stops a typed line in drive mode: a key or button press or a
@@ -164,5 +215,28 @@ mod tests {
         assert!(!user(keyboard(WM_KEYUP, 0x10, 0, 0.0)));
         assert!(!user(mouse(WM_LBUTTONUP, 0, 0.0)));
         assert!(!user(mouse(WM_MOUSEMOVE, 0, 0.0)));
+    }
+
+    #[test]
+    fn lost_hooks_stay_fail_safe_after_drain_until_reset() {
+        let health = HookHealth::new();
+        assert_eq!(health.user_input_count(7), 7);
+        assert!(!health.take_lost_report());
+
+        // Hook thread dies: user_input_count goes fail-safe (u64::MAX) and
+        // drain reports the loss once.
+        health.mark_lost();
+        assert_eq!(health.user_input_count(7), u64::MAX);
+        assert!(health.take_lost_report());
+
+        // After drain has reported the loss, the hook thread is still dead:
+        // user_input_count must stay u64::MAX, and drain must not spam.
+        assert_eq!(health.user_input_count(7), u64::MAX);
+        assert!(!health.take_lost_report());
+
+        // A fresh Monitor::start resets both once new hooks are installed.
+        health.reset();
+        assert_eq!(health.user_input_count(7), 7);
+        assert!(!health.take_lost_report());
     }
 }
