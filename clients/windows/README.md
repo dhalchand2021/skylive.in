@@ -6,13 +6,15 @@ WebSocket like the macOS app does.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-                 [--mode dry-run|background|guide] [--private APP] [--seconds N]
+                 [--mode dry-run|background|guide] [--private APP|pid:N] [--seconds N]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
 Dry-run is the default. Full screen is the default capture scope; `--private
 APP` (the executable name, e.g. `notepad`) binds the session to the topmost
-running instance of that app (pid plus process creation time). Background
+running instance of that app (pid plus process creation time). `--private
+pid:N` binds that exact process instead: two instances of one app, or an
+executable the name does not match. Background
 mode needs `--private APP`: it only acts on the bound app, and a full-screen
 session binds none. The client prints what it shares before the first
 frame, and Windows draws its yellow capture border around it while the run

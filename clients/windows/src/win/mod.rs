@@ -30,13 +30,14 @@ pub fn init() -> Result<(), String> {
     Ok(())
 }
 
-/// The app instance for `--private NAME`: the process of the topmost visible
-/// window whose executable is NAME.exe (a Store app's through its frame).
-/// When none matches, the error lists the windows that were considered.
-pub fn find_target(name: &str) -> Result<TargetBinding, String> {
+/// The app instance for `--private NAME` (the executable) or `--private
+/// pid:N` (one process): the process of the topmost visible window, or of
+/// the named pid (a Store app's through its frame). When none matches, the
+/// error lists the windows that were considered.
+pub fn find_target(spec: &str) -> Result<TargetBinding, String> {
     winlist::find_target_in(
         &probe::raw_windows(),
-        name,
+        spec,
         &probe::memo_start_time(),
         &probe::image_path,
         &probe::title,
