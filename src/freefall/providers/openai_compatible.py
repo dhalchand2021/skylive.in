@@ -18,6 +18,13 @@ OLLAMA_PORT = 11434
 # reads `think`. Ollama ignores fields it does not know, so both are sent and
 # whichever this Ollama version reads takes effect.
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
+_HYBRID_QWEN_VENDORS = frozenset({"qwen", "openai-compatible", "vllm", "lmstudio"})
+
+
+def _is_hybrid_qwen(model: str) -> bool:
+    """True for hybrid Qwen3/Qwen4 models that emit slow hidden thinking by default."""
+    name = model.strip().lower().rsplit("/", 1)[-1].strip()
+    return name.startswith(("qwen3", "qwen4"))
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -84,19 +91,26 @@ class OpenAICompatibleProvider:
         # otherwise Ollama think-off wins over the instance config effort
         # (unchanged); otherwise the configured effort goes out.
         if not self._drop_reasoning:
+            hybrid_qwen = self.vendor in _HYBRID_QWEN_VENDORS and _is_hybrid_qwen(self.model)
             if reasoning_effort is not None:
                 effort = reasoning_effort.strip()
                 if effort:
                     p["reasoning_effort"] = effort
                     if self.think_off:
                         p["think"] = effort != "none"
+                    elif hybrid_qwen and effort.lower() == "none":
+                        p["enable_thinking"] = False
                 elif self.think_off:
                     p.update(OLLAMA_THINK_OFF)
+                elif hybrid_qwen:
+                    p["enable_thinking"] = False
             elif self.think_off:
                 p.update(OLLAMA_THINK_OFF)
             elif self.reasoning_effort:
                 p["reasoning_effort"] = self.reasoning_effort
-            elif self.vendor == "qwen" and self.model.lower().rsplit("/", 1)[-1].startswith(("qwen3", "qwen4")):
+                if hybrid_qwen and self.reasoning_effort.lower() == "none":
+                    p["enable_thinking"] = False
+            elif hybrid_qwen:
                 # Hybrid Qwen3/Qwen4 models think by default, delaying the first command (#1811).
                 p["enable_thinking"] = False
         return p

@@ -114,7 +114,9 @@ pub const UNVERIFIED_BRAIN: &str = "Another program is answering on the brain's 
 /// with an owner token refuses any session without the proof).
 pub const BRAIN_REFUSED: &str = "The brain closed the connection before the session started.";
 
-const KEEP_FRAMES: usize = 16;
+// Keep 64 recent frame mappings (~3 KB) so slow LLM turns or blinking editor
+// carets do not evict a valid frame_seq before a coordinate command arrives.
+const KEEP_FRAMES: usize = 64;
 /// How long after a command ran before `client.state` goes out again. The
 /// brain only trusts a focus report that arrives this long after a line that
 /// may have moved focus (its FOCUS_REPORT_LAG_S), and the app needs the time
@@ -805,14 +807,18 @@ impl<T: Transport> Client<T> {
             let via = self.b.input.copy_png(&img.png)?;
             return Ok(json!({ "via": via }));
         }
-        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
-        let events = plan::plan(&line, &mapping)?;
+        let events = if plan::needs_mapping(&line) {
+            let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+            let mapping = self
+                .frames
+                .iter()
+                .find(|(s, _)| *s == seq)
+                .map(|(_, m)| *m)
+                .ok_or("no_frame_mapping")?;
+            plan::plan(&line, &mapping)?
+        } else {
+            plan::plan_unmapped(&line)?
+        };
         let click = events.iter().any(|e| matches!(e, plan::PlannedEvent::MouseDown { .. }));
         let first_move = events.iter().find_map(|e| match *e {
             plan::PlannedEvent::MouseMove { x, y } => Some((x, y)),

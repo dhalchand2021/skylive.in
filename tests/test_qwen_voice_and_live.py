@@ -193,6 +193,19 @@ def test_groq_stt_defaults_and_qwen_planner_think_off(monkeypatch):
     payload = planner.payload([Message("user", "hi")], [], 200)
     assert payload["enable_thinking"] is False
 
+    # Custom OpenAI-compatible Qwen3/Qwen4 models also disable hidden thinking by default
+    # (and on explicit reasoning_effort="none"), while honoring explicit medium/high escalation.
+    custom = get_provider("openai-compatible:qwen3.8-max", Config())
+    assert custom.payload([Message("user", "hi")], [], 200)["enable_thinking"] is False
+    assert custom.payload([Message("user", "hi")], [], 200, reasoning_effort="")["enable_thinking"] is False
+    none_body = custom.payload([Message("user", "hi")], [], 200, reasoning_effort="none")
+    assert none_body["enable_thinking"] is False and none_body["reasoning_effort"] == "none"
+    high_body = custom.payload([Message("user", "hi")], [], 200, reasoning_effort="medium")
+    assert high_body["reasoning_effort"] == "medium" and "enable_thinking" not in high_body
+    # Non-Qwen custom models stay untouched.
+    other = get_provider("openai-compatible:gpt-5", Config())
+    assert "enable_thinking" not in other.payload([Message("user", "hi")], [], 200)
+
 
 def test_custom_openapi_key_env_priority_and_redaction(monkeypatch):
     from freefall import redact

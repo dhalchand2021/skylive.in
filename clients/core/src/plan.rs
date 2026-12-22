@@ -185,6 +185,29 @@ fn scroll_lines(pixels: i64) -> i64 {
     if lines == 0 { -pixels.signum() } else { -lines }
 }
 
+/// True when `line` translates screenshot pixels through a frame `Mapping`.
+/// Keyboard-only and wait lines (`type`, `press`, `hold`, `release`, `wait`)
+/// never read frame coordinates and must not fail when an older frame_seq has
+/// rolled out of the client's mapping ring (e.g. blinking document caret).
+pub fn needs_mapping(line: &Line) -> bool {
+    matches!(
+        line,
+        Line::Move { .. } | Line::Click { .. } | Line::Double { .. } | Line::Drag { .. } | Line::Scroll { .. }
+    )
+}
+
+/// Events for a coordinate-free line (`type`, `press`, `hold`, `release`, `wait`).
+pub fn plan_unmapped(line: &Line) -> Result<Vec<PlannedEvent>, String> {
+    if needs_mapping(line) {
+        return Err("no_frame_mapping".into());
+    }
+    const UNUSED: Mapping = Mapping {
+        region: [0.0, 0.0, 1.0, 1.0],
+        frame: [1, 1],
+    };
+    plan(line, &UNUSED)
+}
+
 /// Events for a pixel line. Element lines go through accessibility instead.
 pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     use PlannedEvent::*;

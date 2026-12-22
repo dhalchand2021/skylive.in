@@ -92,7 +92,7 @@ class EarlyTranscriber:
 
     stt: STT
     rate: int
-    pause_ms: int = 250
+    pause_ms: int = 200
     margin_db: float = 12.0  # above the noise floor counts as voice
     min_db: float = -45.0  # absolute floor for voice
     after_margin_db: float = 6.0  # quiet is at most this far above the floor ...

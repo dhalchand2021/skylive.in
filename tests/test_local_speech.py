@@ -1480,9 +1480,16 @@ def test_qwen_asr_context_merges_custom_vocab_and_forwards_to_worker(tmp_path, m
     capsys.readouterr()
     runner = local_speech.Qwen3ASRModelRunner("qwen3-asr:1.7b")
     try:
+        import math
+        import struct
+
+        # Voiced 200 ms tone (~-18 dBFS @ 440 Hz) triggers context hotword biasing.
+        voiced_pcm = b"".join(
+            struct.pack("<h", int(5800 * math.sin(2.0 * math.pi * 440.0 * i / 16000.0))) for i in range(3200)
+        )
         monkeypatch.setattr(local_speech, "_model", runner)
         stt = local_speech.LocalTranscription("qwen3-asr:1.7b", "zh", data_dir=tmp_path)
-        out = asyncio.run(stt.transcribe(b"\x01\x00" * 3200, 16000))
+        out = asyncio.run(stt.transcribe(voiced_pcm, 16000))
         assert out == "打开浏览器"
     finally:
         monkeypatch.setattr(local_speech, "_model", None)
@@ -1493,6 +1500,18 @@ def test_qwen_asr_context_merges_custom_vocab_and_forwards_to_worker(tmp_path, m
     assert "DaaSBank" in (got["context"] or "") and "记事本" in (got["context"] or "")
     err = capsys.readouterr().err
     assert "lang=Chinese" in err and "ctx=" in err and "打开浏览器" not in err
+
+    # Quiet near-silent clip omits hotword context so Qwen3-ASR cannot echo the prompt.
+    runner2 = local_speech.Qwen3ASRModelRunner("qwen3-asr:1.7b")
+    try:
+        monkeypatch.setattr(local_speech, "_model", runner2)
+        stt2 = local_speech.LocalTranscription("qwen3-asr:1.7b", "zh", data_dir=tmp_path)
+        _ = asyncio.run(stt2.transcribe(b"\x01\x00" * 3200, 16000))
+    finally:
+        monkeypatch.setattr(local_speech, "_model", None)
+        runner2.close()
+    got_quiet = json.loads(seen_file.read_text(encoding="utf-8"))
+    assert got_quiet["context"] is None
 
     # History hint explicitly forbids reopening closed earlier apps on unclear/misheard commands.
     hint = history_hint([("打开记事本", "done", True)])
@@ -1569,3 +1588,19 @@ def test_qwen_asr_worker_falls_back_cleanly_when_model_rejects_context(tmp_path)
         ["audio", "language"],
         ["audio", "language"],
     ]
+
+
+def test_qwen_context_echo_filter_blocks_hotword_dump_and_preserves_normal_speech():
+    ctx = local_speech.qwen_asr_context("zh")
+    # Exact hallucination captured on quiet -45 dB room noise: Qwen3-ASR echoed the context list.
+    echo = (
+        "记事本, 浏览器, 谷歌浏览器, Edge, Chrome, WPS, 微信, 钉钉, 标签页, 新建标签页, "
+        "新窗口, 地址栏, 百度, 搜索, 打开, 关闭, 输入, 换行, 回车, 保存, 不保存, 确认, 取消, 停止, 设置, 任务管理器, 文件资源管理器。"
+    )
+    assert local_speech.is_qwen_context_echo(echo, ctx, audio_s=0.78, speech_dbfs=-39.7) is True
+    # Quiet noise burst emitting 40 chars in 0.8s without hotwords is also rejected.
+    assert local_speech.is_qwen_context_echo("我" * 40, "", audio_s=0.8, speech_dbfs=-42.0) is True
+    # Normal spoken desktop commands using several hotwords pass cleanly.
+    assert local_speech.is_qwen_context_echo("打开记事本和浏览器", ctx, audio_s=1.8, speech_dbfs=-28.0) is False
+    assert local_speech.is_qwen_context_echo("打开WPS新建一个Word文档", ctx, audio_s=2.1, speech_dbfs=-27.0) is False
+    assert local_speech.is_qwen_context_echo("输入一二三。", ctx, audio_s=1.2, speech_dbfs=-29.0) is False

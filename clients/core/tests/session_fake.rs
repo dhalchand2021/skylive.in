@@ -186,6 +186,45 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
 }
 
 #[test]
+fn coordinate_free_commands_never_fail_with_no_frame_mapping_when_frames_evict() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    // Capture 70 frames so frame_seq=1 rolls out of KEEP_FRAMES (64), mirroring
+    // a blinking document caret during a slow planner turn.
+    for _ in 0..70 {
+        assert!(c.capture_once().unwrap());
+        let _ = brain.expect("media");
+        let _ = brain.expect("media.frame.meta");
+    }
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "t1", "line": "type \"一二三\"", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "p1", "line": "press return", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "k1", "line": "click 100 100", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "k2", "line": "click 100 100", "frame_seq": 20, "mode": "dry-run"},
+        ]),
+    );
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert_eq!(r[0]["observed"]["planned"], json!(["unicode 3 chars"]));
+    assert_eq!(r[1]["ok"], json!(true), "{r:?}");
+    // Coordinate commands still enforce exact frame_seq presence: seq=1 evicted, seq=20 retained in 64-frame ring.
+    assert_eq!(r[2]["error"], json!("no_frame_mapping"));
+    assert_eq!(r[3]["ok"], json!(true), "{r:?}");
+    // `hold` / `release` with an unknown frame_seq also succeed without needing a mapping.
+    let hr = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "h1", "line": "hold shift", "frame_seq": 9999, "mode": "dry-run"},
+            {"cmd_id": "r1", "line": "release shift", "frame_seq": 9999, "mode": "dry-run"},
+        ]),
+    );
+    assert_eq!(hr[0]["ok"], json!(true), "{hr:?}");
+    assert_eq!(hr[1]["ok"], json!(true), "{hr:?}");
+}
+
+#[test]
 fn confirmations_are_denied_and_queries_never_read_other_apps() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert_eq!(c.cfg.confirm, ConfirmPolicy::Deny);

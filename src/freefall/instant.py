@@ -118,11 +118,27 @@ _ZH_COMMANDS = {
     "打开新标签页": "new tab",
     "打开新建标签页": "new tab",
     "撤销": "undo",
+    "重做": "redo",
+    "剪切": "cut",
     "复制": "copy",
     "拷贝": "copy",
     "粘贴": "paste",
     "全选": "select all",
     "保存": "save",
+    "换行": "press return",
+    "换一行": "press return",
+    "再换行": "press return",
+    "回车": "press return",
+    "按回车": "press return",
+    "按一下回车": "press return",
+    "敲回车": "press return",
+    "空格": "press space",
+    "按空格": "press space",
+    "退格": "press backspace",
+    "按退格": "press backspace",
+    "删一个字": "press backspace",
+    "删除一个字": "press backspace",
+    "删掉一个字": "press backspace",
     "切换窗口": "switch window",
     "点击": "click",
     "点一下": "click",
@@ -151,6 +167,14 @@ _ZH_POLITE_LEAD = re.compile(r"^(?:请(?:帮我)?|帮我|麻烦(?:帮我)?|给�
 _ZH_TASKY = re.compile(
     r"(?:然后|并且|并|再|接着|去|把|给|里|中|搜索|查找|找一下|输入|打字|写入|填写|发送|发给|点击|点开|"
     r"看看|播放|登录|购买|下单|下载|安装|卸载|删除|修改|编辑|[，,；;？?！!：:])"
+)
+_ZH_TYPE = re.compile(r"^(?:输入|打字|写入)\s*[:：]?\s*(.+)$")
+_ZH_TYPE_TASKY = re.compile(
+    r"(?:然后|并且|接着|之后|搜索|查找|找一下|点击|点开|打开|关闭|保存|发送|发给|提交|登录|"
+    r"换行|回车|删除|清空|购买|下单|[？?；;])"
+)
+_ZH_TYPE_PLACEHOLDER = re.compile(
+    r"^(?:一?[个段句行篇条份]|这个|那个|你的|我的|一些|什么|内容|文字|文本|密码|账号|用户名|验证码)"
 )
 _ZH_OPEN = re.compile(r"^(?:打开|启动)(?:一下)?\s*(.+)$")
 _ZH_OPEN_MODAL_TAIL = re.compile(r"(?:(?<!贴)(?<!唱)吧|[啊呀呢嘛哦噢啦])+$")
@@ -408,6 +432,8 @@ _SHORTCUT_PHRASES = {
     "close_tab": r"close\s+(?:this\s+|the\s+)?tab",
     "address_bar": r"(?:focus|select)\s+(?:the\s+)?address\s+bar",
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    "redo": r"redo(?:\s+(?:that|it|this))?",
+    "cut": r"cut(?:\s+(?:that|it|this))?",
     "copy": r"copy(?:\s+(?:that|it|this))?",
     "paste": r"paste(?:\s+(?:that|it|this))?",
     "select_all": r"select\s+all",
@@ -512,6 +538,8 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
         return ("volumedown",)
     if name == "mute":
         return ("mute",)
+    if name == "redo":
+        return ("cmd", "shift", "z") if mac else ("control", "y")
     key = {
         "find": "f",
         "reload": "r",
@@ -519,6 +547,7 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
         "close_tab": "w",
         "address_bar": "l",
         "undo": "z",
+        "cut": "x",
         "copy": "c",
         "paste": "v",
         "select_all": "a",
@@ -659,6 +688,20 @@ def match(
     if m_drive := ((not zh_mapped and _ZH_DRIVE.match(zh_clean)) or _EN_DRIVE.match(s)):
         letter = next(g for g in m_drive.groups() if g).upper()
         return Intent("open", text=f"{letter} drive")
+    # Chinese single-clause dictation `输入 <text>` / `写入 <text>` / `打字 <text>`,
+    # mirroring English `type <text>` while routing multi-step or placeholder requests to the planner.
+    if not zh_mapped and (m_zh_type := _ZH_TYPE.match(zh_clean)):
+        raw_body = m_zh_type.group(1).strip()
+        q = _quoted(raw_body)
+        if q is not None:
+            body = q
+        else:
+            if _ZH_TYPE_TASKY.search(raw_body) or _ZH_TYPE_PLACEHOLDER.match(raw_body):
+                return None
+            body = raw_body
+        if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
+            return None
+        return Intent("type", text=body)
     # Chinese single-target `打开 <target>` / `启动 <target>` (strict multi-clause guard).
     if not zh_mapped and (m_zh_open := _ZH_OPEN.match(zh_clean)):
         raw_target = _ZH_OPEN_MODAL_TAIL.sub("", m_zh_open.group(1).strip()).strip()
@@ -799,7 +842,7 @@ def match(
         words = chord.replace("+", " ").split()
         if not words or len(words) > 5:
             return None
-        keys = parse_combo("+".join(words))
+        keys = parse_combo("+".join(words), platform=platform)
         if keys is None:
             return None
         return Intent("press", keys=tuple(keys))
@@ -848,7 +891,9 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "press":
-        return ["press " + "+".join(intent.keys)]
+        # Emit "backspace" for canonical Backspace ("delete") so re-parsing on
+        # Windows (where bare "delete" maps to forwarddelete) keeps VK_BACK.
+        return ["press " + "+".join("backspace" if key == "delete" else key for key in intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
     if k == "open":

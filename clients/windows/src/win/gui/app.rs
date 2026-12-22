@@ -1109,10 +1109,39 @@ impl App {
         self.start_task_in(text, None, false);
     }
 
+    /// Return foreground focus to the app the user was editing when Freefall's
+    /// own popover currently holds focus during a Drive task. Prevents `SendInput`
+    /// typing and Enter from landing in Freefall's hidden Ask field instead of
+    /// WPS/Word/Notepad.
+    pub(super) fn restore_drive_foreground(&self, effective_mode: Mode) {
+        if effective_mode != Mode::Drive {
+            return;
+        }
+        let target = LAST_FOREGROUND.get();
+        if target == 0 {
+            return;
+        }
+        let target_hwnd = HWND(target as *mut _);
+        // SAFETY: querying foreground state and restoring focus to a live visible
+        // non-minimized window while our own popover holds foreground focus.
+        unsafe {
+            if GetForegroundWindow() != self.popover {
+                return;
+            }
+            if IsWindow(Some(target_hwnd)).as_bool()
+                && IsWindowVisible(target_hwnd).as_bool()
+                && !IsIconic(target_hwnd).as_bool()
+            {
+                let _ = SetForegroundWindow(target_hwnd);
+            }
+        }
+    }
+
     /// Run a task; `forced` overrides the mode (the practice dry run). The
     /// Demo model always runs as a dry run or Guide.
     pub(super) fn start_task_in(&mut self, text: String, forced: Option<Mode>, replay: bool) {
         self.stop_speech();
+        self.restore_drive_foreground(forced.unwrap_or(self.settings.mode));
         if forced.is_some() {
             // Forced mode (e.g. Dry-run demo or replay) gets a fresh session in that mode.
             self.reset_session();
@@ -1180,6 +1209,9 @@ impl App {
             match &e {
                 SessionEvent::Said { text } => self.speak_if_enabled(text),
                 SessionEvent::TaskUpdated { title, state, origin } => {
+                    if state == "active" {
+                        self.restore_drive_foreground(self.settings.mode);
+                    }
                     if state == "active" && origin.as_deref() == Some("user") && self.demo != onboarding::Demo::Running
                     {
                         self.record_memory_if_needed(title, true);

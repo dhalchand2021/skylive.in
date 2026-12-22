@@ -582,9 +582,11 @@ impl ClickToTalkVad {
     /// 120-160 ms desk bumps / breaths never trigger spurious ASR turns.
     pub const CONTINUOUS_MIN_SPEECH_MS: u64 = 200;
     /// Continuous quiet time after speech before ending the utterance.
-    pub const SILENCE_HANGOVER_MS: u64 = 800;
+    /// Tuned to 560 ms so natural intra-sentence pauses stay intact while
+    /// shaving 240 ms off every utterance and matching early GPU ASR overlap.
+    pub const SILENCE_HANGOVER_MS: u64 = 560;
     /// Steady post-speech noise well below peak speech ends the utterance (fan spin-up).
-    pub const STEADY_ESCAPE_MS: u64 = 850;
+    pub const STEADY_ESCAPE_MS: u64 = 650;
     /// Stop automatically if the user clicked Mic and never spoke.
     pub const NO_SPEECH_TIMEOUT_MS: u64 = 10_000;
     /// High-pass cutoff (Hz) removing DC offset and laptop fan/desk rumble before VAD energy.
@@ -994,7 +996,7 @@ mod tests {
             assert_eq!(vad.feed_pcm16(&speech, SAMPLE_RATE), VadDecision::Continue);
         }
 
-        // Trailing silence reaches SILENCE_HANGOVER_MS (800 ms, plus <= 1 chunk for 1-pole HPF ring-down).
+        // Trailing silence reaches SILENCE_HANGOVER_MS (560 ms, plus <= 1 chunk for 1-pole HPF ring-down).
         let mut ended_at = None;
         for idx in 1..=30 {
             if vad.feed_pcm16(&quiet, SAMPLE_RATE) == VadDecision::EndOfSpeech {
@@ -1003,8 +1005,8 @@ mod tests {
             }
         }
         assert!(
-            matches!(ended_at, Some(800..=880)),
-            "expected EndOfSpeech in 800..=880 ms, got {ended_at:?}"
+            matches!(ended_at, Some(560..=640)),
+            "expected EndOfSpeech in 560..=640 ms, got {ended_at:?}"
         );
         // Latches finished so duplicate stop signals are never emitted.
         assert_eq!(vad.feed_pcm16(&quiet, SAMPLE_RATE), VadDecision::Continue);
@@ -1218,7 +1220,7 @@ mod tests {
         assert!(!vad.snapshot().heard_speech);
         assert_eq!(vad.feed_pcm16(&quiet, 24_000), VadDecision::Continue);
 
-        // Real human utterance (400 ms @ ~-21 dBFS) arms onset and auto-stops after 800 ms quiet.
+        // Real human utterance (400 ms @ ~-21 dBFS) arms onset and auto-stops after 560 ms quiet.
         for _ in 0..10 {
             assert_eq!(vad.feed_pcm16(&loud, 24_000), VadDecision::Continue);
         }

@@ -649,3 +649,39 @@ def test_windows_notepad_new_tab_and_close_tab_shortcuts():
     assert instant.match("新建标签页。", platform="windows", app="Notepad++") is None
     assert instant.match("新建标签页。", platform="macos", app="Notepad") is None
     assert instant.match("刷新页面。", platform="windows", app="Notepad") is None
+
+
+def test_mandarin_editor_shortcuts_and_single_clause_instant_typing():
+    # Common document editing keys execute locally without calling the planner.
+    for phrase in ("换行。", "换一行", "再换行。", "回车。", "按回车", "按一下回车"):
+        assert instant.match(phrase, platform="windows") == instant.Intent("press", keys=("return",)), phrase
+    assert instant.match("空格。", platform="windows") == instant.Intent("press", keys=("space",))
+    for phrase in ("退格。", "按退格", "删一个字", "删除一个字"):
+        intent = instant.match(phrase, platform="windows")
+        assert intent == instant.Intent("press", keys=("delete",)), phrase
+        planned = instant.plan(intent, 640, 400)
+        assert planned == ["press backspace"]
+        parsed = parse_line(planned[0], platform="windows")
+        assert parsed.args["keys"] == ["delete"]
+    assert instant.match("剪切。", platform="windows") == instant.Intent("press", keys=("control", "x"))
+    assert instant.match("重做。", platform="windows") == instant.Intent("press", keys=("control", "y"))
+    assert instant.match("重做。", platform="macos") == instant.Intent("press", keys=("cmd", "shift", "z"))
+
+    # Single-clause Chinese dictation maps directly to instant `type`.
+    assert instant.match("输入一二三。", platform="windows") == instant.Intent("type", text="一二三")
+    assert instant.match("输入“我爱你”。", platform="windows") == instant.Intent("type", text="我爱你")
+    assert instant.match("写入中国，我爱你。", platform="windows") == instant.Intent("type", text="中国，我爱你")
+    assert instant.match("帮我输入：Hello World。", platform="windows") == instant.Intent("type", text="Hello World")
+
+    # Multi-step, question, or placeholder phrases stay on the visual planner.
+    for phrase in (
+        "输入一二三然后换行",
+        "输入百度搜索天气",
+        "输入百度，执行呢？",
+        "输入一个名字",
+        "输入密码",
+        "输入内容",
+        "换行，输入一二三。",
+        "在记事本里输入我爱你",
+    ):
+        assert instant.match(phrase, platform="windows") is None, phrase

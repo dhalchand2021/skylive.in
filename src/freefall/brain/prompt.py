@@ -69,6 +69,7 @@ How to work:
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
 - Follow multi-step tasks strictly in the user's stated order, one stage at a time. Check Confirmed commands, your prior turns, any State diff note, and the latest screenshot: if two screenshots are attached (Image 1 before your last turn, Image 2 after), compare them first to verify whether your previous step already succeeded (e.g. a new tab, window, or newline appeared); do not repeat actions that already succeeded, write all new coordinates from the current screenshot only, and write done "summary" immediately once the task is complete.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
+- Freefall automatically waits for the screen to react after each turn and sends you a fresh screenshot, so do NOT emit long wait lines (wait 2000-5000) after ordinary clicks, key presses, or opens unless a visible loading spinner/progress bar is still animating; only use short waits (300-500 ms) between two lines in the same reply.
 - To open a specific web page or article, open its exact URL directly (for example open "https://de.wikipedia.org/wiki/One_Piece"). Never open a site home page or use its search box when the user named a specific page or article, and only write done once the screenshot shows that page loaded.
 {shortcuts}
 - Click the center of targets. Never guess coordinates outside the screenshot.

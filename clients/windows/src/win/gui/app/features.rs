@@ -630,6 +630,10 @@ impl App {
                         .schedule_local_live_rearm(now, crate::ui::model::LOCAL_LIVE_QUIET_REARM_S);
                 }
             } else {
+                // Return keyboard focus to the user's target document window BEFORE
+                // queuing AudioEnd so fast instant commands (e.g. `换行` / `输入...`)
+                // never race with focus and type into Freefall's hidden popover.
+                self.restore_drive_foreground(self.settings.mode);
                 let sent = self.send_worker(WorkerCmd::AudioEnd);
                 self.model.end_listening(sent, now);
                 if sent {

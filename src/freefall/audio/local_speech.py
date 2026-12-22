@@ -102,6 +102,32 @@ _QWEN_ASR_CONTEXT_EN = (
     "Open, Close, Type, Enter, Save, Cancel, Stop, Settings, Task Manager, File Explorer"
 )
 _QWEN_ASR_CONTEXT_MAX_CHARS = 400
+# Only attach hotword context when the utterance has clear vocal energy; quiet
+# ambient clips (-45 dBFS) otherwise tempt Qwen3-ASR into echoing the hotword list.
+_QWEN_ASR_CONTEXT_MIN_SPEECH_DBFS = -36.0
+_QWEN_ASR_CONTEXT_MIN_VOICED_RATIO = 0.25
+
+
+def is_qwen_context_echo(text: str, context: str, *, audio_s: float = 0.0, speech_dbfs: float = 0.0) -> bool:
+    """True when Qwen3-ASR hallucinated by echoing its hotword `context` prompt or
+    emitting an implausible character burst on very quiet audio."""
+    clean = " ".join((text or "").split()).strip()
+    if not clean:
+        return False
+    if context:
+        terms = [t.strip() for t in context.split(",") if len(t.strip()) >= 2]
+        if terms:
+            low = clean.casefold()
+            hits = sum(1 for t in terms if t.casefold() in low)
+            # Echoing >= 5 distinct hotwords AND >= 25% of the hotword list (or an
+            # impossible speaking rate > 18 chars/sec with >= 4 hotwords) is always a prompt echo.
+            if hits >= 5 and hits / len(terms) >= 0.25:
+                return True
+            if hits >= 4 and audio_s > 0 and len(clean) / max(0.3, audio_s) > 18.0:
+                return True
+    if speech_dbfs < -38.0 and audio_s > 0 and len(clean) > max(20, int(audio_s * 20)):
+        return True
+    return False
 
 
 def _primary_language_code(language_hint: str) -> str:
@@ -1973,23 +1999,46 @@ class Qwen3ASRModelRunner:
         t0 = time.perf_counter()
         try:
             report = _write_pcm_wav(wav_path, even, rate)
-            req: dict[str, object] = {"cmd": "transcribe", "wav_path": str(wav_path), "language": lang_name}
-            if ctx:
-                req["context"] = ctx
+            trimmed_s = report.out_s if report.out_s > 0 else audio_s
+            use_ctx = (
+                ctx
+                if (
+                    ctx
+                    and report.speech_rms_db >= _QWEN_ASR_CONTEXT_MIN_SPEECH_DBFS
+                    and report.voiced_ratio >= _QWEN_ASR_CONTEXT_MIN_VOICED_RATIO
+                )
+                else ""
+            )
+            # Bound max_new_tokens proportionally to trimmed audio length so quiet/noisy
+            # clips cannot stall GPU decoding for 5+ seconds generating 130+ junk tokens.
+            max_tokens = max(24, min(256, int(trimmed_s * 18) + 16))
+            req: dict[str, object] = {
+                "cmd": "transcribe",
+                "wav_path": str(wav_path),
+                "language": lang_name,
+                "max_new_tokens": max_tokens,
+            }
+            if use_ctx:
+                req["context"] = use_ctx
             resp = self._request(req, timeout_s=self.TRANSCRIBE_TIMEOUT_S)
         finally:
             wav_path.unlink(missing_ok=True)
         if not resp.get("ok"):
             raise LocalSpeechError(f"Qwen3-ASR transcription failed: {resp.get('error', 'unknown error')}")
         text = str(resp.get("text") or "").strip()
+        dropped_echo = False
+        if text and is_qwen_context_echo(text, ctx, audio_s=trimmed_s, speech_dbfs=report.speech_rms_db):
+            text = ""
+            dropped_echo = True
         wall_ms = (time.perf_counter() - t0) * 1000.0
         worker_ms = float(resp.get("transcribe_ms") or wall_ms)
         dev = str(resp.get("device") or self.device)
         rtf = (worker_ms / 1000.0 / audio_s) if audio_s > 0 else 0.0
+        echo_tag = " dropped=context_echo" if dropped_echo else ""
         print(
             f"local_speech: {self.spec} transcribed {audio_s:.2f}s audio in {worker_ms:.0f} ms "
-            f"(wall={wall_ms:.0f} ms, device={dev}, lang={lang_name or 'auto'}, ctx={len(ctx)}, "
-            f"rtf={rtf:.2f}, chars={len(text)}; {report.format_diag()})",
+            f"(wall={wall_ms:.0f} ms, device={dev}, lang={lang_name or 'auto'}, ctx={len(use_ctx)}, "
+            f"max_tok={max_tokens}, rtf={rtf:.2f}, chars={len(text)}{echo_tag}; {report.format_diag()})",
             file=sys.stderr,
             flush=True,
         )

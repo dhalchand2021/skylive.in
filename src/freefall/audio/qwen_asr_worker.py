@@ -440,6 +440,12 @@ def main() -> int:
                 wav_path = str(req.get("wav_path") or "").strip()
                 language = str(req.get("language") or "").strip() or None
                 context = str(req.get("context") or "").strip()
+                raw_max_tok = req.get("max_new_tokens")
+                req_max_tokens = (
+                    max(16, min(DEFAULT_MAX_NEW_TOKENS, int(raw_max_tok)))
+                    if isinstance(raw_max_tok, int) and not isinstance(raw_max_tok, bool) and raw_max_tok > 0
+                    else None
+                )
                 if not wav_path or not Path(wav_path).is_file():
                     _emit(proto_out, {"ok": False, "error": "audio clip not found"})
                     continue
@@ -454,17 +460,35 @@ def main() -> int:
                     call_kwargs: dict[str, object] = {"audio": wav_path, "language": language}
                     if context and supports_context:
                         call_kwargs["context"] = context
-                    with infer_ctx:
+                    prev_max_tokens = getattr(model, "max_new_tokens", None)
+                    changed_max_tokens = (
+                        req_max_tokens is not None
+                        and isinstance(prev_max_tokens, int)
+                        and prev_max_tokens != req_max_tokens
+                    )
+                    if changed_max_tokens:
                         try:
-                            result = model.transcribe(**call_kwargs)
-                        except TypeError as exc:
-                            if "context" in call_kwargs:
-                                _log(f"transcribe(context=...) unsupported ({exc}); retrying without context")
-                                supports_context = False
-                                call_kwargs.pop("context", None)
+                            model.max_new_tokens = req_max_tokens
+                        except Exception:
+                            changed_max_tokens = False
+                    try:
+                        with infer_ctx:
+                            try:
                                 result = model.transcribe(**call_kwargs)
-                            else:
-                                raise
+                            except TypeError as exc:
+                                if "context" in call_kwargs:
+                                    _log(f"transcribe(context=...) unsupported ({exc}); retrying without context")
+                                    supports_context = False
+                                    call_kwargs.pop("context", None)
+                                    result = model.transcribe(**call_kwargs)
+                                else:
+                                    raise
+                    finally:
+                        if changed_max_tokens:
+                            try:
+                                model.max_new_tokens = prev_max_tokens
+                            except Exception:
+                                pass
                     if (
                         torch_mod is not None
                         and str(runtime_info.get("device", "")).startswith("cuda")
