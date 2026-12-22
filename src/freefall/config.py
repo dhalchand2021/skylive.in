@@ -431,6 +431,12 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
                     cfg.set_key_env(vendor, env_name)
             else:
                 cfg.base_urls.update(value)
+        elif key == "key_envs":
+            if not isinstance(value, dict) or not all(
+                isinstance(envs, list) and all(isinstance(env, str) for env in envs) for envs in value.values()
+            ):
+                raise ValueError("config 'key_envs' must be a table of lists of strings")
+            cfg.key_envs = value
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
         elif key in names:
