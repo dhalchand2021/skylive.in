@@ -215,3 +215,28 @@ def test_ollama_api_key_is_scrubbed_from_provider_errors(mock, monkeypatch):
     mock(lambda r: httpx.Response(401, json={"error": {"message": f"bad key {odd_ollama}"}}))
     err = fail_with(get_provider("ollama:llava", Config()))
     assert odd_ollama not in err and MARK in err
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"refresh_token": "opaque-value", "error": "invalid_grant"}',
+        "{'client_secret': 'opaque-value', 'error': 'invalid_grant'}",
+        "id_token=opaque-value&error=invalid_grant",
+        "?error=invalid_grant&refreshToken=opaque-value",
+        "error=invalid_grant&CLIENT-SECRET=opaque-value",
+        "access_token=opaque-value&error=invalid_grant",
+    ],
+)
+def test_oauth_error_fields(body):
+    assert redact(body) == body.replace("opaque-value", MARK)
+
+
+def test_oauth_field_names_are_whole_words():
+    body = "refresh_token_expires_in=3600&invalid_token=invalid_grant"
+    assert redact(body) == body
+
+
+def test_quoted_client_secret_keeps_adjacent_diagnostics():
+    body = json.dumps({"client_secret": 'opaque & "quoted" value', "status": 401})
+    assert json.loads(redact(body)) == {"client_secret": MARK, "status": 401}

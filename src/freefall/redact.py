@@ -48,6 +48,10 @@ def _scrub_url_credentials(match: re.Match[str]) -> str:
     return token[:start] + "://" + MARK + token[at:]
 
 
+# OAuth errors can echo token responses or form data. Refresh tokens and
+# client secrets can be opaque and need not match a configured key.
+_OAUTH_FIELD = r"(?:(?:access|refresh|id)[_-]?token|client[_-]?secret)"
+
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Authorization: Bearer <token>, Basic <token>
     (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
@@ -70,9 +74,25 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # holding a signed URL can use it until it expires.
     (
         re.compile(
-            r"([?&;](?:key|api[_-]?key|apikey|access[_-]?token|token|secret|sig|signature"
+            r"([?&;](?:key|api[_-]?key|" + _OAUTH_FIELD + r"|token|secret|sig|signature"
             r"|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential)=)"
             r"[^&\s\"'<>]+",
+            re.I,
+        ),
+        r"\1" + MARK,
+    ),
+    # Quoted secrets may contain spaces, form separators or escaped quotes.
+    (
+        re.compile(
+            rf"""(\b{_OAUTH_FIELD}["']?\s*[:=]\s*(["']))(?:\\.|(?!\2)[^\\\r\n])*(?=\2)""",
+            re.I,
+        ),
+        r"\1" + MARK,
+    ),
+    # Also catch unquoted values at the start of a form and truncated errors.
+    (
+        re.compile(
+            rf"""(\b{_OAUTH_FIELD}["']?\s*[:=]\s*["']?)[^\s"',;&}}]+""",
             re.I,
         ),
         r"\1" + MARK,
@@ -80,7 +100,7 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # api-key: ..., x-api-key=..., "api_key": "...", Authorization: <raw token>
     (
         re.compile(
-            r"((?:x-goog-api-key|x-api-key|api[_-]?key|access[_-]?token|authorization)\"?\s*[:=]\s*\"?)"
+            r"((?:x-goog-api-key|x-api-key|api[_-]?key|authorization)\"?\s*[:=]\s*\"?)"
             r"(?!Bearer\b|Basic\b|" + _AUTH_SCHEMES + r"\b)[^\s\"',;&}]{6,}",
             re.I,
         ),
