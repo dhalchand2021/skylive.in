@@ -1,5 +1,6 @@
 """Live mode: offline tests (fake backend, local session, no network)."""
 
+import sys
 import array
 import asyncio
 import base64
@@ -1407,3 +1408,16 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="open \"Name\" is the Mac app's verb")
+def test_live_prompt_opens_apps_with_open_not_spotlight():
+    # Live used to reach for Spotlight: the app name was typed into whatever
+    # window was in front. The prompt names open "Name" and rules out
+    # cmd+space and cmd+tab, as the planner prompt does.
+    from freefall.commands import Command, parse_line
+    from freefall.live.agent import LIVE_PROMPT
+
+    assert 'open "Name"' in LIVE_PROMPT
+    assert "Never cmd+space (Spotlight) or cmd+tab" in LIVE_PROMPT
+    assert isinstance(parse_line('open "Calculator"'), Command)

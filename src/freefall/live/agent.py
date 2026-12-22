@@ -33,6 +33,14 @@ from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
+# On a Mac, open "Name" opens or switches apps. Spotlight and cmd+tab are
+# system-wide: the text typed after them goes to whatever app is in front.
+_LIVE_OPEN_VERB = "" if sys.platform == "win32" else '\n    open "Name"        (open an app or folder, or switch to it: open "Calculator")'
+_LIVE_OPEN_RULE = "" if sys.platform == "win32" else (
+    '\n  To open or switch to an app, use open "Name". Never cmd+space (Spotlight) or cmd+tab: '
+    "keys go to the app in front, so the text typed next lands in the wrong window."
+)
+
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
@@ -40,9 +48,9 @@ Act with tools as soon as the request is clear, even mid-sentence; harmless step
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300{_LIVE_OPEN_VERB}
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
-  To fill a field: click @"the field", then type "text", then press enter if it should submit.
+  To fill a field: click @"the field", then type "text", then press enter if it should submit.{_LIVE_OPEN_RULE}
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
