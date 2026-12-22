@@ -74,3 +74,13 @@ def test_local_servers_sends_bearer_auth_when_ollama_api_key_is_set(monkeypatch)
     assert seen_headers[11434] == f"Bearer {token}"
     assert seen_headers[1234] is None and seen_headers[8000] is None
     assert status_with_key["ollama"] == f"reachable at {cfg.base_url('ollama')} (1 models)"
+
+
+def test_local_servers_count_only_rows_with_nonblank_model_ids():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": [None, {}, {"id": ""}, {"id": "llama3"}, {"id": "qwen"}]})
+
+    cfg = Config()
+    status = asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler)))
+    for vendor, message in status:
+        assert message == f"reachable at {cfg.base_url(vendor)} (2 models)"
