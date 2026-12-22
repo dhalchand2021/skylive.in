@@ -366,6 +366,26 @@ Cursor (`.cursor/mcp.json`):
 { "mcpServers": { "freefall": { "command": "freefall", "args": ["mcp"] } } }
 ```
 
+Claude Desktop on Windows (verified with Microsoft Store / MSIX build `19.39161.0` on Windows 11):
+
+Open `claude_desktop_config.json` via **Settings > Developer > Edit Config** (for the standard installer, this is `%APPDATA%\Claude\claude_desktop_config.json`; Microsoft Store builds read `%LOCALAPPDATA%\Claude-Data\<id>\claude_desktop_config.json`, e.g. `claude_pzs8sxrjxfjjc`). Add the `freefall` entry, escaping each backslash as `\\` in JSON:
+
+```json
+{
+  "mcpServers": {
+    "freefall": {
+      "command": "C:\\path\\to\\freefall\\.venv\\Scripts\\freefall.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+- **Finding `freefall.exe`:** If `freefall` is already on your `PATH`, you can use `"freefall"` as `command`. Otherwise, run `(Get-Command freefall.exe).Source` in an activated PowerShell virtual environment (see `CONTRIBUTING.md`). The Windows MSI's `freefall.cmd` and `freefall-brain.cmd` cannot be used here because they launch the interactive client and `freefall serve`, respectively.
+- **Environment variables:** None are required to connect over stdio or list tools. Set provider API keys in your Windows user environment (or in an optional `"env"` object inside `freefall`; see `.env.example`) when using hosted models, and set `FREEFALL_PORT` only if your local `freefall serve` uses a port other than `8765`.
+- **Transport and safety:** `claude_desktop_config.json` runs local stdio servers only, so `FREEFALL_MCP_TOKEN` is not needed here (for HTTP elsewhere, keep it on `127.0.0.1` with a random 32+ printable ASCII character `FREEFALL_MCP_TOKEN` with no spaces). Claude Desktop gets the same 9 tools below through the same safety gate (dry-run only with no connected app).
+- **Apply changes:** Fully quit Claude Desktop (including the system tray icon) and reopen it.
+
 Tools:
 
 | Tool | What it does |
