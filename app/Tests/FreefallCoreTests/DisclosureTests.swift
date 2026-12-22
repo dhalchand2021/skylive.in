@@ -105,6 +105,12 @@ import Testing
                                     liveOn: true, openAIKey: false).contains("to Anthropic and Google,"))
     }
 
+    /// Claude with the computer use toolset sends frames to Anthropic like the plain adapter.
+    @Test func anthropicComputerUseNamesAnthropic() {
+        #expect(Disclosure.company(vendor: "anthropic-computer-use") == "Anthropic")
+        #expect(Disclosure.company(vendor: "claude-computer-use") == "Anthropic")
+    }
+
     /// The ChatGPT plan sends screenshots to OpenAI through the Codex CLI, with
     /// no OpenAI key saved: it must never read as "stays on this Mac".
     @Test func chatGPTPlanNamesOpenAIWithoutAKey() {

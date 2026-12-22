@@ -391,6 +391,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `gemini:<model>` | Google Gemini, streamed |
 | `gemini-live:<model>` | Gemini Live API (audio and frames in) |
 | `gemini-computer-use:<model>` | Gemini Computer Use, actions converted to commands |
+| `anthropic-computer-use:<model>` | Claude with Anthropic's computer use toolset (`computer_toolset_20260801`), each action converted to a command as soon as it arrives, e.g. `anthropic-computer-use:claude-opus-5-5`; Claude can still write `open`, `done` and the `#N` element lines. Anthropic API key, models that offer the toolset |
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
