@@ -36,10 +36,18 @@ the bound app), guide (explain, point and draw; the client refuses every
 acting command itself) and drive (needs the app's consent flow, so the
 headless binaries refuse it).
 
+`--mode drive` is refused unless the run also carries `--drive-consent`: the
+same flag and the same rule as the macOS headless client (`freefall-client
+--drive-consent`, which sets `driveConsent`). Without both, the run stays
+dry-run, background or guide, and the session refuses every drive line
+(`safety::check_mode`). The disclosure step before the first frame still names
+who receives the screen.
+
 ## Linux client
 
 ```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
+freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|drive|guide] [--drive-consent]
+               [--private NAME|pid:N]
                [--max-width N]
 ```
 

@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//!                  [--mode dry-run|background|drive|guide] [--drive-consent]
+//!                  [--private NAME] [--seconds N]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
@@ -33,6 +34,11 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// `--drive-consent`: this run accepts that drive moves the real pointer
+    /// and types on the real keyboard. Without it `--mode drive` is refused,
+    /// as the app refuses Drive until Settings > Safety allows it, and as the
+    /// macOS headless client does (`freefall-client --drive-consent`).
+    pub drive_consent: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -44,6 +50,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        drive_consent: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -56,20 +63,24 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--drive-consent" => a.drive_consent = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    // Drive moves the real pointer and types on the real keyboard, so it
+    // starts only when the run itself says so, the way the app keeps Drive
+    // behind Settings > Safety and the macOS headless client behind
+    // --drive-consent: without it every run stays dry-run, background or
+    // guide. The consent step before the first frame still names who receives
+    // the screen, and the session admits drive lines only while
+    // `drive_consent` is set (safety::check_mode). Esc twice, takeover and
+    // letting go of held keys are the same as in the other modes (plan::Held,
+    // Input::release_all, poll_user before every command), and in Private
+    // mode drive points and keys must stay on the target
+    // (keys::require_on_target).
+    if a.mode == Mode::Drive && !a.drive_consent {
+        return Err(DRIVE_NEEDS_CONSENT.into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -82,7 +93,11 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|drive|guide] [--drive-consent] [--private NAME] [--seconds N] [--yes]";
+
+/// Said instead of a bare refusal when drive is asked without its consent,
+/// in the macOS headless client's words.
+pub const DRIVE_NEEDS_CONSENT: &str = "drive mode needs --drive-consent (it moves your real pointer)";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -216,6 +231,10 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    // safety::check_mode admits drive lines only with the consent this run
+    // gave on its command line: --drive-consent, already required for drive
+    // by parse_args, is the whole of that consent.
+    cfg.drive_consent = a.drive_consent;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -757,14 +776,21 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_is_the_default_and_drive_is_refused() {
+    fn dry_run_is_the_default_and_drive_needs_its_own_yes() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!(
             (a.mode, a.fake, a.brain.as_str()),
             (Mode::DryRun, true, DEFAULT_BRAIN_URL)
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
-        assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        let refused = parse_args(&s(&["--mode", "drive"])).unwrap_err();
+        assert_eq!(refused, DRIVE_NEEDS_CONSENT);
+        let drive = parse_args(&s(&["--mode", "drive", "--drive-consent"])).unwrap();
+        assert_eq!(drive.mode, Mode::Drive);
+        assert!(drive.drive_consent);
+        // The flag alone changes nothing: no mode means dry-run.
+        let plain = parse_args(&s(&["--drive-consent"])).unwrap();
+        assert_eq!(plain.mode, Mode::DryRun);
         assert!(
             parse_args(&s(&["--mode", "background"]))
                 .unwrap_err()
