@@ -83,10 +83,19 @@ pub trait Input {
     }
 }
 
+/// Opening an app or a folder by name (`open "Safari"`). The client resolves
+/// the name, as the protocol says; the OS decides how (the shell, xdg-open).
+pub trait Launcher {
+    /// Bring the named app forward, or open the named folder. Returns the
+    /// `observed.via` value.
+    fn open(&mut self, target: &str) -> Result<&'static str, String>;
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    pub launcher: Box<dyn Launcher>,
 }

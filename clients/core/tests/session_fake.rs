@@ -818,11 +818,11 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     let r = command(&mut brain, &mut c, open("Notepad", "background"));
     assert_eq!(r[0]["error"], json!("off_target_app"));
+    // The bound app opens through the launcher; nothing is posted.
     let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
-    assert_eq!(
-        r[0]["error"],
-        json!("bad_command: this client cannot open apps or folders yet")
-    );
+    assert_eq!(r[0]["observed"]["via"], json!("shell"));
+    assert_eq!(r[0]["observed"]["opened_app"], json!("fixtureapp.exe"));
+    assert_eq!(*h.opened.borrow(), ["fixtureapp.exe".to_string()]);
     assert!(h.posted.borrow().is_empty());
 }
 
@@ -1041,4 +1041,60 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+/// A client in a Private session whose backends the test supplies, with the
+/// handshake already done.
+fn private_client_with(mode: Mode, backends: freefall_client_core::backend::Backends) -> (Client<MemTransport>, Brain) {
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = mode;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: APP,
+        name: "FixtureApp".into(),
+    };
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    (c, brain)
+}
+
+#[test]
+fn a_name_the_shell_cannot_find_is_a_command_error() {
+    // The brain turns open_not_found into "use the exact app name", so a
+    // launcher failure must come back as that code, not end the session.
+    let (mut backends, _h) = fakes::backends(Some(APP));
+    backends.launcher = Box::new(fakes::FakeLauncher {
+        fail: Some("no such app".into()),
+        ..Default::default()
+    });
+    let (mut c, mut brain) = private_client_with(Mode::Background, backends);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "open \"FixtureApp\"", "frame_seq": 1, "mode": "background"}]),
+    );
+    assert_eq!(r[0]["error"], json!("open_not_found: FixtureApp (no such app)"));
+    // The session is still there.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c2", "line": "say \"still here\"", "frame_seq": 1, "mode": "background"}]),
+    );
+    assert_eq!(r[0]["ok"], true);
+}
+
+#[test]
+fn guide_never_opens_anything() {
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "open \"Safari\"", "frame_seq": 1, "mode": "guide"}]),
+    );
+    assert_eq!(r[0]["error"], json!("bad_command: guide mode never acts"));
+    assert!(h.opened.borrow().is_empty());
 }

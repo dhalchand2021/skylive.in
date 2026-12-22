@@ -33,6 +33,7 @@ pub mod display;
 pub mod input;
 pub mod keysyms;
 pub mod monitor;
+pub mod open;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
@@ -290,6 +291,7 @@ mod linux {
                         ax: ax_backend(atspi),
                         input,
                         probe: Box::new(ProcProbe),
+                        launcher: Box::new(open::DesktopOpen),
                     },
                     target,
                     monitor,
@@ -323,6 +325,7 @@ mod linux {
                         ax: ax_backend(atspi),
                         input,
                         probe: Box::new(ProcProbe),
+                        launcher: Box::new(open::DesktopOpen),
                     },
                     target,
                     monitor,
