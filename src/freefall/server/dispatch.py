@@ -12,7 +12,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import NO_ACKNOWLEDGEMENT, STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -329,8 +329,14 @@ class WireSink(Executor):
             return ExecResult(cmd, error=s.held_message())
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
-        if not reply or reply.get("ok") is not True:
-            return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
+        if reply is None:
+            # Sent, and the app never answered: it may have run. The planner is
+            # told that, not "it failed", so it checks the screen instead of
+            # repeating a click that already happened.
+            return ExecResult(cmd, error=NO_ACKNOWLEDGEMENT)
+        if not isinstance(reply, dict) or reply.get("ok") is not True:
+            error = reply.get("error") if isinstance(reply, dict) else None
+            return ExecResult(cmd, error=error or "refused by the app")
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
@@ -555,6 +561,15 @@ class SessionBrain(Brain):
             # many on screen, drawing paused), or an inspect the client failed:
             # the model gets the feedback line, nothing was acted on, the run
             # goes on. Interrupting here dropped the turn's `done` (public #938).
+            return
+        if error == NO_ACKNOWLEDGEMENT:
+            # The line went out and the app never answered, so it may have
+            # run. Stopping is right; "failed or denied" is not, because it
+            # says nothing happened and invites the same click again.
+            self._done_summary = None
+            self._refused_turn = True
+            self.interrupt("command not acknowledged")
+            self.killswitch.trigger("command sent, no acknowledgement: it may have run")
             return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None

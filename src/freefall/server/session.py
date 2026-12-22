@@ -1699,6 +1699,13 @@ class Session:
             await self.publish_tasks()
 
     async def close(self):
+        # A client that is gone will never answer. Anything still waiting on it
+        # (a command's acknowledgement, an element query, a confirmation) ends
+        # now instead of sitting out its timeout: 30 s for a command, and the
+        # run would then report an outcome it could have had at once.
+        for future in list(self.pending.values()):
+            if not future.done():
+                future.set_result(None)
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
