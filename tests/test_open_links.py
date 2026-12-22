@@ -45,6 +45,22 @@ def test_instant_link_is_one_gated_command(request_text, address):
     assert SafetyGate(platform="macos").needs_risk_check(command)
 
 
+@pytest.mark.parametrize(
+    "request_text, address",
+    [
+        ("open example.app:8443/docs", "https://example.app:8443/docs"),
+        ("open docs.md:8080/guide", "https://docs.md:8080/guide"),
+    ],
+)
+def test_an_explicit_port_makes_a_dual_tld_name_a_web_address(request_text, address):
+    # .app and .md are real TLDs as well as local file endings; a port after
+    # the host says network address, not a file or an app.
+    lines = instant.plan(instant.match(request_text), 640, 400)
+    assert lines == ["open " + quote(address)]
+    command = parse_line(lines[0])
+    assert isinstance(command, Command) and command.args["text"] == address
+
+
 @pytest.mark.parametrize("address", ["file:///tmp/test", "ftp://example.org", "custom:abc", "data:text/plain,hello"])
 def test_unknown_scheme_never_falls_back_to_a_planner(address):
     cmd = parse_line("open " + quote(address))

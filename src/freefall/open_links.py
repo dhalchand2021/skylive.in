@@ -24,8 +24,12 @@ def instant_link(name: str) -> str | None:
     host = re.split(r"[/#?]", name, maxsplit=1)[0]
     domain, _, port = host.partition(":")
     # Preserve bundle identifiers and common local names such as Notes.app.
+    # A dual identity (.app, .md are real TLDs too) is decided by a port: an
+    # explicit decimal port can only follow a network host, never a local name.
     local = domain.lower().startswith(("com.", "org.", "net.", "io.")) and domain.count(".") >= 2
-    local |= domain.lower().endswith((".app", ".exe", ".txt", ".md", ".pdf", ".docx", ".xlsx"))
+    local |= domain.lower().endswith((".app", ".exe", ".txt", ".md", ".pdf", ".docx", ".xlsx")) and not (
+        port and port.isdecimal()
+    )
     real = domain.rpartition(".")[2].lower() in TLDS
     if not local and real and _DOMAIN.fullmatch(domain) and (not port or port.isdecimal()):
         return "https://" + name
