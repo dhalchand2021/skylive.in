@@ -295,9 +295,17 @@ impl Walk<'_> {
             info.role_name.clone()
         };
         let (norm, _) = role(&role_name);
-        // Password text: no Text call, no children, never listed.
-        let text = if !secure && matches!(norm, "field" | "terminal") && info.has("Text") {
-            self.src.text(obj, MAX_TEXT)
+        // Password text: no Text call, no children, never listed. Text nodes
+        // (paragraph, static, heading, caption, label) with no Name expose
+        // their text only through the Text interface in browsers and toolkits.
+        let text = if !secure && info.has("Text") {
+            if matches!(norm, "field" | "terminal") {
+                self.src.text(obj, MAX_TEXT)
+            } else if norm == "text" && some(&info.name).is_none() {
+                self.src.text(obj, MAX_TEXT).and_then(|t| some(&t))
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -838,6 +846,112 @@ pub mod tests {
         };
         assert_eq!(dialog("OK").as_deref(), Some("Delete report? This cannot be undone."));
         assert_eq!(dialog("Go"), None);
+    }
+
+    #[test]
+    fn the_walk_reads_text_interface_on_unnamed_dialog_text_nodes() {
+        // Browsers and LibreOffice expose <p>/static/heading text inside web dialogs
+        // through org.a11y.atspi.Text while leaving Accessible.Name empty.
+        let mut bus = FakeBus::fixture();
+        bus.add(
+            obj(":1.5", "/dlg"),
+            "dialog",
+            ROLE_DIALOG,
+            "Confirm",
+            [150, 150, 220, 120],
+            vec![
+                obj(":1.5", "/dlg/p"),
+                obj(":1.5", "/dlg/static"),
+                obj(":1.5", "/dlg/blank"),
+                obj(":1.5", "/dlg/named"),
+                obj(":1.5", "/dlg/pw"),
+                obj(":1.5", "/dlg/ok"),
+            ],
+            None,
+        );
+        bus.add(
+            obj(":1.5", "/dlg/p"),
+            "paragraph",
+            72,
+            "",
+            [160, 160, 200, 20],
+            vec![],
+            Some("Delete Report 12?"),
+        );
+        bus.add(
+            obj(":1.5", "/dlg/static"),
+            "static",
+            116,
+            "   ",
+            [160, 180, 200, 20],
+            vec![],
+            Some("This cannot be undone."),
+        );
+        bus.add(
+            obj(":1.5", "/dlg/blank"),
+            "paragraph",
+            72,
+            "",
+            [160, 190, 200, 5],
+            vec![],
+            Some("   "),
+        );
+        // A GTK label that already sets Name does not need a redundant Text call.
+        bus.add(
+            obj(":1.5", "/dlg/named"),
+            "label",
+            29,
+            "Permanent action.",
+            [160, 195, 200, 15],
+            vec![],
+            Some("Permanent action."),
+        );
+        // A password field inside a dialog (even unnamed) is never read.
+        bus.add(
+            obj(":1.5", "/dlg/pw"),
+            "password text",
+            ROLE_PASSWORD_TEXT,
+            "",
+            [160, 205, 200, 15],
+            vec![],
+            Some("supersecret"),
+        );
+        bus.add(
+            obj(":1.5", "/dlg/ok"),
+            "push button",
+            43,
+            "OK",
+            [160, 220, 60, 20],
+            vec![],
+            None,
+        );
+        bus.nodes
+            .get_mut(&obj(":1.5", "/w"))
+            .unwrap()
+            .1
+            .push(obj(":1.5", "/dlg"));
+
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7)]));
+        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (table, _) = element_table(&roots, target, [400, 300]);
+        let ok = table.iter().find(|e| e.title.as_deref() == Some("OK")).unwrap();
+        assert_eq!(
+            ok.dialog.as_deref(),
+            Some("Confirm Delete Report 12? This cannot be undone. Permanent action.")
+        );
+        let blank = table.iter().find(|e| e.role == "text" && e.y == 90).unwrap();
+        assert_eq!(blank.value, None, "whitespace-only Text is dropped");
+        assert!(bus.text_reads.contains(&obj(":1.5", "/dlg/p")));
+        assert!(bus.text_reads.contains(&obj(":1.5", "/dlg/static")));
+        assert!(
+            !bus.text_reads.contains(&obj(":1.5", "/dlg/named")),
+            "a label with Name set should not incur an extra Text D-Bus read"
+        );
+        assert!(
+            !bus.text_reads.contains(&obj(":1.5", "/pw")) && !bus.text_reads.contains(&obj(":1.5", "/dlg/pw")),
+            "password text is still never read"
+        );
     }
 
     #[test]

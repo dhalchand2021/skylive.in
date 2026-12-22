@@ -241,7 +241,11 @@ pub fn dialog_text(d: &AxNode, binding: TargetBinding) -> String {
             continue; // and nothing under it
         }
         if n.role == "text"
-            && let Some(t) = n.title.as_deref().or(n.value.as_deref())
+            && let Some(t) = n
+                .title
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+                .or(n.value.as_deref())
         {
             parts.push(t);
         }
@@ -533,6 +537,34 @@ mod tests {
         let mut long = node("window", &"x".repeat(500), APP, [0, 0, 400, 300]);
         long.dialog = true;
         assert_eq!(dialog_text(&long, APP).chars().count(), DIALOG_LIMIT);
+    }
+
+    #[test]
+    fn dialog_text_falls_back_to_value_when_text_node_title_is_blank() {
+        let mut dialog = node("window", "Confirm", APP, [0, 0, 400, 300]);
+        dialog.dialog = true;
+        let mut blank_title = node("text", "   ", APP, [10, 10, 200, 20]);
+        blank_title.value = Some("Delete Report 12?".into());
+        let mut empty_title = node("text", "", APP, [10, 30, 200, 20]);
+        empty_title.value = Some("This cannot be undone.".into());
+        let mut non_empty = node("text", "Keep title", APP, [10, 50, 200, 20]);
+        non_empty.value = Some("Ignored value".into());
+        dialog.children = vec![
+            blank_title,
+            empty_title,
+            non_empty,
+            node("button", "OK", APP, [10, 80, 60, 20]),
+        ];
+        assert_eq!(
+            dialog_text(&dialog, APP),
+            "Confirm Delete Report 12? This cannot be undone. Keep title"
+        );
+        let (table, _) = element_table(&[dialog], APP, [400, 300]);
+        let ok = table.iter().find(|e| e.title.as_deref() == Some("OK")).unwrap();
+        assert_eq!(
+            ok.dialog.as_deref(),
+            Some("Confirm Delete Report 12? This cannot be undone. Keep title")
+        );
     }
 
     #[test]
