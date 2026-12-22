@@ -10,8 +10,8 @@ extension AppState {
     func brainLogsForReport(maxBytes: Int = 64 * 1024) -> [(name: String, text: String)] {
         let urls = [brain.logURL] + BrainLogs.previous(brain.logURL)
         return urls.compactMap { url in
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return (url.lastPathComponent, String(decoding: data.suffix(maxBytes), as: UTF8.self))
+            guard let text = BrainLogs.tail(url, maxBytes: maxBytes) else { return nil }
+            return (url.lastPathComponent, text)
         }
     }
 

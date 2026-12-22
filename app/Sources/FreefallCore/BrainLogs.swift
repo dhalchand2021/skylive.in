@@ -10,6 +10,23 @@ public enum BrainLogs {
     /// Earlier logs kept next to the current one.
     public static let kept = 3
 
+    /// Read only the last bytes even after a long session. Use the same open
+    /// file for both seeks and the read in case a restart rotates the log.
+    public static func tail(_ log: URL, maxBytes: Int) -> String? {
+        guard let file = try? FileHandle(forReadingFrom: log) else { return nil }
+        defer { try? file.close() }
+        do {
+            let end = try file.seekToEnd()
+            let count = min(end, UInt64(max(0, maxBytes)))
+            guard count > 0 else { return "" }
+            try file.seek(toOffset: end - count)
+            let data = try file.read(upToCount: Int(count)) ?? Data()
+            return String(decoding: data, as: UTF8.self)
+        } catch {
+            return nil
+        }
+    }
+
     /// brain.1.log ... brain.<keep>.log for `log` (brain.log), newest first.
     public static func previous(_ log: URL, keep: Int = kept) -> [URL] {
         guard keep > 0 else { return [] }

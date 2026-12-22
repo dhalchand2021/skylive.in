@@ -23,6 +23,25 @@ import Testing
         #expect(BrainLogs.previous(log, keep: 0).isEmpty)
     }
 
+    @Test func tailDistinguishesAMissingLogFromAnEmptyOne() throws {
+        let (log, done) = tempLog()
+        defer { done() }
+        #expect(BrainLogs.tail(log, maxBytes: 4000) == nil)
+        try Data().write(to: log)
+        #expect(BrainLogs.tail(log, maxBytes: 4000) == "")
+    }
+
+    @Test func tailMatchesAByteSuffixEvenInsideAUTF8Character() throws {
+        let (log, done) = tempLog()
+        defer { done() }
+        let data = Data("earlier\n错误: café\n".utf8)
+        try data.write(to: log)
+        for limit in 0...(data.count + 1) {
+            let expected = String(decoding: data.suffix(limit), as: UTF8.self)
+            #expect(BrainLogs.tail(log, maxBytes: limit) == expected)
+        }
+    }
+
     @Test func aRestartKeepsTheLogThatHeldTheError() throws {
         let (log, done) = tempLog()
         defer { done() }

@@ -285,8 +285,7 @@ public final class BrainProcess {
     }
 
     func logTail(bytes: Int = 4000) -> String {
-        guard let d = try? Data(contentsOf: logURL) else { return "" }
-        return String(decoding: d.suffix(bytes), as: UTF8.self)
+        BrainLogs.tail(logURL, maxBytes: bytes) ?? ""
     }
 
     func stopNow() {
