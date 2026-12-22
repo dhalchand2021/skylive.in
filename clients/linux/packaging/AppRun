@@ -3,6 +3,7 @@
 #
 #   Freefall.AppImage [client flags]   start the brain on 127.0.0.1:8765 if
 #                                      none is running, then the client
+#   Freefall.AppImage mcp [flags]      run the bundled MCP server (stdio by default)
 #   Freefall.AppImage brain [flags]    run only the brain (loopback)
 #   Freefall.AppImage client [flags]   run only the client
 #
@@ -53,6 +54,7 @@ need_pipewire() {
 }
 
 case "${1:-}" in
+  mcp) exec "$PY" -I -m freefall.cli "$@" ;;
   brain) shift; brain "$@" ;;
   client) shift; need_pipewire; exec "$CLIENT" "$@" ;;
 esac
