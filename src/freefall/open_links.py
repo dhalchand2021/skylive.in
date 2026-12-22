@@ -34,6 +34,38 @@ def instant_link(name: str) -> str | None:
     return None
 
 
+def _hostname_ok(hostname: str) -> bool:
+    """A host's labels, without DNS: no empty or hyphen-edged label, no
+    ASCII punctuation but hyphens, and a dotted quad must be a real IPv4
+    address. A trailing dot (a fully qualified name) is fine, as is a
+    non-ASCII (IDN) label."""
+    if not hostname or len(hostname) > 253:
+        return False
+    labels = hostname.removesuffix(".").split(".")
+    for label in labels:
+        if not 1 <= len(label) <= 63 or label.startswith("-") or label.endswith("-"):
+            return False
+        if any(c.isascii() and not (c.isalnum() or c == "-") for c in label):
+            return False
+    if len(labels) == 4 and all(label.isascii() and label.isdecimal() for label in labels):
+        return all(
+            len(label) <= 3 and int(label) <= 255 and (label == "0" or not label.startswith("0"))
+            for label in labels
+        )
+    return True
+
+
+def _mail_ok(address: str) -> bool:
+    local, _, domain = address.partition("@")
+    return (
+        bool(local)
+        and not local.startswith(".")
+        and not local.endswith(".")
+        and ".." not in local
+        and _hostname_ok(domain)
+    )
+
+
 def link_error(name: str) -> str | None:
     """Plain app and folder names are resolved by the client as before."""
     name = name.strip()
@@ -41,20 +73,20 @@ def link_error(name: str) -> str | None:
         return None
     if name.partition(":")[0].lower() not in {"http", "https", "mailto"}:
         return REFUSED
-    if re.search(r'[\s\\"<>]|%(?![0-9a-fA-F]{2})', name) or not unquote(name).isprintable():
+    if re.search(r'[\s"<>]|%(?![0-9a-fA-F]{2})', name) or not unquote(name).isprintable():
         return INVALID
     try:
         url = urlsplit(name)
         if url.scheme == "mailto":
             # Only ordinary draft fields. Never allow arbitrary mail-client options.
-            if name[7:].startswith("//") or "#" in name or not re.fullmatch(r"[^@/:,;?&%]+@[\w.-]+", url.path):
+            if name[7:].startswith("//") or "#" in name or not re.fullmatch(r"[^@/:,;?&%]+@[\w.-]+", url.path) or not _mail_ok(url.path):
                 return INVALID
             if url.query and any(
                 field.partition("=")[0].lower() not in {"subject", "body"} or "=" not in field
                 for field in url.query.split("&")
             ):
                 return INVALID
-        elif not url.hostname or "@" in url.netloc or "%" in url.netloc or url.port == 0 or url.netloc.endswith(":"):
+        elif not url.hostname or ("[" not in url.netloc and not _hostname_ok(url.hostname)) or "@" in url.netloc or "%" in url.netloc or url.port == 0 or url.netloc.endswith(":"):
             return INVALID
     except ValueError:
         return INVALID

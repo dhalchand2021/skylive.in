@@ -143,7 +143,7 @@ fn url_ok(name: &str, colon: usize, scheme: &str) -> bool {
     }
     if scheme == "mailto" {
         // Only ordinary draft fields, never mail-client options.
-        if name[7..].starts_with("//") || name.contains('#') || !mailto_path().is_full(url) {
+        if name[7..].starts_with("//") || name.contains('#') || !mailto_path().is_full(url) || !mail_ok(url) {
             return false;
         }
         let bad_field = |f: &str| {
@@ -168,7 +168,7 @@ fn host_ok(netloc: &str) -> bool {
         }
         None => netloc.split_once(':').unwrap_or((netloc, "")),
     };
-    if hostname.is_empty() {
+    if hostname.is_empty() || (!netloc.contains('[') && !hostname_ok(hostname)) {
         return false;
     }
     if port.is_empty() {
@@ -213,6 +213,45 @@ fn bracketed_netloc_ok(netloc: &str) -> bool {
                 .is_some_and(|t| !t.is_empty() && !t.contains('\n'));
     }
     ipv4(hostname).is_none() && ipv6(hostname)
+}
+
+/// A host's labels, without DNS: no empty or hyphen-edged label, no
+/// ASCII punctuation but hyphens, and a dotted quad must be a real IPv4
+/// address. A trailing dot (a fully qualified name) is fine, as is a
+/// non-ASCII (IDN) label.
+fn hostname_ok(hostname: &str) -> bool {
+    if hostname.is_empty() || hostname.chars().count() > 253 {
+        return false;
+    }
+    let host = hostname.strip_suffix('.').unwrap_or(hostname);
+    let labels: Vec<&str> = host.split('.').collect();
+    for label in &labels {
+        if label.is_empty()
+            || label.chars().count() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || label
+                .chars()
+                .any(|c| c.is_ascii() && !c.is_ascii_alphanumeric() && c != '-')
+        {
+            return false;
+        }
+    }
+    if labels.len() == 4 && labels.iter().all(|label| label.bytes().all(|b| b.is_ascii_digit())) {
+        return ipv4(host).is_some();
+    }
+    true
+}
+
+fn mail_ok(address: &str) -> bool {
+    let Some((local, domain)) = address.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && hostname_ok(domain)
 }
 
 /// `ipaddress.IPv4Address`: four decimal octets, no leading zeros.
@@ -334,6 +373,15 @@ mod tests {
             ("mailto:a@example.org?cc=b@example.org", INVALID),
             ("mailto:a@example.org?subject", INVALID),
             ("mailto:a,b@example.org", INVALID),
+            ("https://example..org", INVALID),
+            ("https://.example.org", INVALID),
+            ("https://exa_mple.org", INVALID),
+            ("https://-example.org", INVALID),
+            ("https://example-.org", INVALID),
+            ("https://999.1.1.1", INVALID),
+            ("mailto:a@.example.org", INVALID),
+            ("mailto:.a@example.org", INVALID),
+            ("mailto:a..b@example.org", INVALID),
         ] {
             assert_eq!(link_error(bad), Some(why), "{bad}");
         }

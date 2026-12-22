@@ -66,6 +66,15 @@ def test_unknown_scheme_never_falls_back_to_a_planner(address):
         "mailto:a@example.org?attach=example",
         "mailto:a@example.org?subject=test%0D%0Aheader",
         "mailto:missing",
+        "https://example..org",
+        "https://.example.org",
+        "https://exa_mple.org",
+        "https://-example.org",
+        "https://example-.org",
+        "https://999.1.1.1",
+        "mailto:a@.example.org",
+        "mailto:.a@example.org",
+        "mailto:a..b@example.org",
     ],
 )
 def test_malformed_link_is_rejected(address):
