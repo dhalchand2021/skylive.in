@@ -1,4 +1,6 @@
+import io
 import json
+import sys
 
 import pytest
 
@@ -105,3 +107,24 @@ def test_cli_reports_invalid_env_var_cleanly(monkeypatch, tmp_path, capsys):
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert "FREEFALL_MAX_TURNS" in payload["error"]
+
+
+@pytest.mark.parametrize(
+    ("encoding", "expected"),
+    [
+        ("cp1252", r"\u4f60\u597d.toml"),
+        ("utf-8", "你好.toml"),
+    ],
+)
+def test_cli_handles_unencodable_config_error_on_stderr(monkeypatch, tmp_path, encoding, expected):
+    raw = io.BytesIO()
+    stderr = io.TextIOWrapper(raw, encoding=encoding, errors="strict")
+    monkeypatch.setattr(sys, "stderr", stderr)
+
+    missing = tmp_path / "你好.toml"
+    assert main(["doctor", "--config", str(missing)]) == 2
+
+    stderr.flush()
+    text = raw.getvalue().decode(encoding)
+    assert text.startswith("error: ")
+    assert expected in text

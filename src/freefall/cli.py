@@ -1939,7 +1939,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args) or 0)
     except ConfigError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        message = f"error: {exc}"
+        try:
+            print(message, file=sys.stderr)
+        except UnicodeEncodeError:
+            encoding = sys.stderr.encoding or "ascii"
+            safe = message.encode(encoding, errors="backslashreplace").decode(encoding)
+            print(safe, file=sys.stderr)
         return 2
 
 
