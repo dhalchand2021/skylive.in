@@ -94,21 +94,27 @@ def test_every_python_dependency_is_pinned_exactly(gate, tmp_path):
     assert lines and all("==" in line and ";" not in line for line in lines)
 
 
-def test_audit_checks_each_platform_pin_separately_and_propagates_failure(gate, monkeypatch, tmp_path):
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_audit_checks_each_platform_pin_separately_and_propagates_failure(gate, monkeypatch, tmp_path, exit_code):
     batches = []
 
     def audit(cmd):
         lines = Path(cmd[-1]).read_text().splitlines()
-        names = [line.split("==")[0] for line in lines]
-        assert len(names) == len(set(names))
+        assert "--strict" in cmd and "--ignore-vuln" not in cmd
         batches.append(lines)
-        return subprocess.CompletedProcess(cmd, returncode=int(len(batches) == 2))
+        return subprocess.CompletedProcess(cmd, returncode=exit_code)
 
     monkeypatch.setattr(gate.subprocess, "run", audit)
     out = tmp_path / "pins.txt"
-    assert gate.main(["pins", "--audit", "--out", str(out)]) == 1
-    assert sorted(line for batch in batches for line in batch) == sorted(out.read_text().splitlines())
-    assert all(any(line.startswith("onnxruntime==") for line in batch) for batch in batches)
+    assert gate.main(["pins", "--audit-extra", "--out", str(out)]) == exit_code
+    assert batches and all(not line.startswith("pillow==") for batch in batches for line in batch)
+    if not exit_code:
+        primary = out.read_text().splitlines()
+        assert gate.file_pins(gate.GENERATED_PINS) == gate.file_pins(str(out))
+        batches.append(primary)
+        assert sorted(line for batch in batches for line in batch) == sorted(gate.pyproject_pins()[1])
+        for batch in batches:
+            assert len({line.split("==")[0] for line in batch}) == len(batch)
 
 
 def test_leak_patterns(gate):
@@ -161,7 +167,7 @@ def test_release_fills_the_cask_version_and_sha256():
 def test_the_real_cask_can_be_filled():
     cask = ROOT / "packaging" / "homebrew" / "freefall.rb"
     if not cask.is_file():
-        pytest.skip("no cask in this tree (the public export has none)")
+        pytest.skip("no Homebrew cask in this tree")
     out = load_script("fill_cask").fill(cask.read_text(), "1.2.3", "cd" * 32)
     assert 'version "1.2.3"' in out and "0" * 64 not in out
 
