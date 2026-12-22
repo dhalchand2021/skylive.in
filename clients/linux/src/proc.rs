@@ -6,8 +6,12 @@ use freefall_client_core::privacy::ProcessProbe;
 /// Field 22 (starttime, clock ticks since boot) of /proc/<pid>/stat. The
 /// command name (field 2) is in parentheses and may hold spaces or ')', so
 /// parse after the last ')'.
-pub fn start_time_from_stat(stat: &str) -> Option<u64> {
-    let rest = &stat[stat.rfind(')')? + 1..];
+pub fn start_time_from_stat(stat: impl AsRef<[u8]>) -> Option<u64> {
+    // The kernel can truncate comm in the middle of a UTF-8 character.
+    // Only the fields after it need to decode.
+    let stat = stat.as_ref();
+    let end = stat.iter().rposition(|&b| b == b')')?;
+    let rest = std::str::from_utf8(&stat[end + 1..]).ok()?;
     // rest starts at field 3 (state); starttime is field 22, so index 19 here.
     rest.split_whitespace().nth(19)?.parse().ok()
 }
@@ -18,9 +22,8 @@ pub struct ProcProbe;
 impl ProcessProbe for ProcProbe {
     fn start_time(&self, pid: u32) -> Option<u64> {
         if cfg!(target_os = "linux") {
-            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            std::fs::read(format!("/proc/{pid}/stat"))
                 .ok()
-                .as_deref()
                 .and_then(start_time_from_stat)
         } else {
             None
@@ -63,6 +66,14 @@ mod tests {
         assert_eq!(exe_name("/usr/bin/gedit"), Some("gedit".into()));
         assert_eq!(exe_name("/opt/app/bin/app (deleted)"), Some("app".into()));
         assert_eq!(exe_name("/"), None);
+    }
+
+    #[test]
+    fn a_truncated_utf8_process_name_does_not_hide_the_start_time() {
+        // Linux can cut a multibyte character at the 15-byte comm limit.
+        let stat =
+            b"4242 (my) editor 123\xe3) S 1 4242 4242 0 -1 4194560 1000 0 0 0 12 3 0 0 20 0 4 0 987654 123456789 2000";
+        assert_eq!(start_time_from_stat(stat), Some(987654));
     }
 
     #[test]
