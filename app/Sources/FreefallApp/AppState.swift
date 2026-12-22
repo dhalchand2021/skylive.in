@@ -373,6 +373,9 @@ final class AppState: ObservableObject {
 
     enum DemoState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
 
+    @Published var interfaceLanguage: InterfaceLanguage {
+        didSet { defaults.set(interfaceLanguage.rawValue, forKey: InterfaceLanguage.key) }
+    }
     let defaults: UserDefaults
     let overlay = OverlayController()
     let brain = BrainProcess()
@@ -445,6 +448,7 @@ final class AppState: ObservableObject {
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
          mic: any MicrophoneStreaming = MicStreamer()) {
         self.defaults = store
+        interfaceLanguage = InterfaceLanguage.load(store)
         self.memory = memory
         self.loginItem = loginItem
         self.microphones = microphones
@@ -619,7 +623,10 @@ final class AppState: ObservableObject {
     }
 
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        if interfaceLanguage == .simplifiedChinese {
+            return InterfaceLanguage.sharingNotice(shownRecipients, localVoice: voiceStaysLocal, memory: companion.memoryEnabled)
+        }
+        return Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
     }
 
     /// The app Private mode shares, nil when none is picked.
