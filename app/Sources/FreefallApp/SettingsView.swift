@@ -252,6 +252,11 @@ struct SettingsView: View {
                         Text("Pick an app").tag("")
                         ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
+                    if WindowPicker.isAvailable {
+                        PickWindowButton(state: state)
+                            .accessibilityLabel(PickWindowButton.label).accessibilityHint(PickWindowButton.hint)
+                        Text("Shares the whole app, not just that window.").font(T.callout).foregroundStyle(P.ink2)
+                    }
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen

@@ -30,6 +30,13 @@ struct ShareConsent: View {
                     .accessibilityLabel("App to share in Private mode")
                 }
                 .padding(.bottom, 6)
+                // Its own line: the title is too long to fit beside the list.
+                if WindowPicker.isAvailable {
+                    PickWindowButton(state: state)
+                        .buttonStyle(LinkButton())
+                        .accessibilityLabel(PickWindowButton.label).accessibilityHint(PickWindowButton.hint)
+                        .padding(.bottom, 6)
+                }
                 Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).padding(.bottom, 12)
             } else {
                 Text(Disclosure.privateModeHint).font(T.callout).foregroundStyle(P.ink2).padding(.bottom, 12)
@@ -48,6 +55,8 @@ struct ShareConsent: View {
             }
         }
         .onAppear { apps = SettingsView.appChoices(state.privateApp) }
+        // A picked window's app may not be in the list built when this opened.
+        .onChange(of: state.privateApp) { _, picked in apps = SettingsView.appChoices(picked) }
     }
 }
 
@@ -68,7 +77,8 @@ struct DisclosureView: View {
             Spacer(minLength: 0)
         }
         .padding(28)
-        .frame(width: 480, height: 250, alignment: .topLeading)
+        // Tall enough for Private mode's window-picker line under the app list.
+        .frame(width: 480, height: 272, alignment: .topLeading)
         .background(P.surface)
     }
 }

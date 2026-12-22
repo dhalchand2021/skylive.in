@@ -3,6 +3,14 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct DisclosureTests {
+    @Test func theShareMenuTitleNamesWhatIsShared() {
+        #expect(Disclosure.shareTitle(capture: .screen, targetApp: nil) == "Whole screen")
+        #expect(Disclosure.shareTitle(capture: .screen, targetApp: "TextEdit") == "Whole screen")  // a remembered app is not shared
+        #expect(Disclosure.shareTitle(capture: .app, targetApp: "TextEdit") == "Private: TextEdit")
+        #expect(Disclosure.shareTitle(capture: .app, targetApp: nil) == "Private: pick an app")
+        #expect(Disclosure.shareTitle(capture: .app, targetApp: "") == "Private: pick an app")
+    }
+
     @Test func firstRunTextNamesTheProvider() {
         #expect(Disclosure.firstRun(recipients: ["OpenAI"])
             == "Freefall sends your screen, your voice and the text of the app you are using to OpenAI, while it is running.")
