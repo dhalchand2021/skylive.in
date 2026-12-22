@@ -269,6 +269,10 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
+# Port 8765 is taken: a second brain and its client use the next port.
+SERVE_BUSY = "freefall serve --port 8766"
+BRAIN_BUSY = "ws://127.0.0.1:8766/v1/session"
+PORT_CHECK_LINUX = "ss -ltnp 'sport = :8765'"
 # The Linux client and how to get it (clients/README.md).
 LINUX_CLIENT = (
     "freefall-linux (clients/linux: make build-clients), or Freefall-x86_64.AppImage "
@@ -527,6 +531,7 @@ def doctor_fixes(
     host_app: str = "your terminal app",
     app: tuple[str | None, bool | None] = (None, None),
     app_installed: bool = False,
+    port_busy: bool = False,
 ) -> list[str]:
     """Plain-word fixes for what `doctor` found. Empty list = nothing to fix.
 
@@ -536,9 +541,12 @@ def doctor_fixes(
 
     `app_installed`: Freefall.app is on this Mac. The terminal's permissions
     are then not fixes (they only matter for `freefall run` in this terminal, and
-    turning them on does nothing for the app); see terminal_permission_fixes."""
+    turning them on does nothing for the app); see terminal_permission_fixes.
+
+    `port_busy`: something already listens on 127.0.0.1:8765, so a demo brain
+    goes on another port."""
     fixes: list[str] = [] if app_installed else terminal_permission_fixes(perms, host_app)
-    _model_fixes(fixes, key_vendors, local_up, cfg, app)
+    _model_fixes(fixes, key_vendors, local_up, cfg, app, port_busy)
     return fixes
 
 
@@ -586,19 +594,23 @@ def _model_fixes(
     local_up: set[str],
     cfg: Config,
     app: tuple[str | None, bool | None],
+    port_busy: bool = False,
 ) -> None:
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
-    if not usable and sys.platform == "win32":
+    host = local_platform()  # the same resolver as doctor, so tests can stub one place
+    if not usable and host == "windows":
         fixes.append(
             "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
             "For an offline demo run freefall run --provider fake:demo --text hi"
         )
     elif not usable:
-        if local_platform() == "linux":
+        if host == "linux":
             # `freefall run` captures with Quartz: on Linux the client does.
             app_hint = ""
             demo = "freefall serve --provider fake:demo and connect the Linux client"
+            if port_busy:
+                demo = f"{SERVE_BUSY} --provider fake:demo and connect the Linux client with --brain {BRAIN_BUSY}"
         else:
             app_hint = (
                 "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
@@ -861,13 +873,19 @@ def cmd_doctor(args) -> int:
     for line in selected_key_report(cfg, *selection):
         print_report(line, rest="  ")
     brain_up = _port_open("127.0.0.1", 8765)
-    if linux:
+    if linux and brain_up:
+        # A TCP connect proves only that the port is taken, not that a brain has it.
+        print_report(
+            f"Port 127.0.0.1:8765: in use (a brain, or another program; check with: {PORT_CHECK_LINUX})", rest="  "
+        )
+    elif linux:
         how = "start with freefall serve, or run the AppImage"
     elif sys.platform == "win32":
         how = "start with freefall serve"
     else:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
-    print_report("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"), rest="  ")
+    if not (linux and brain_up):
+        print_report("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"), rest="  ")
     failed_pings = []
     if args.ping:
         print("\nPing (tiny text requests, provider charges may apply):")
@@ -890,7 +908,9 @@ def cmd_doctor(args) -> int:
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
-    fixes = app_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
+    fixes = app_fixes + doctor_fixes(
+        perms, keys, up, cfg, _host_app(), selection, app_installed=has_app, port_busy=linux and brain_up
+    )
     if has_app:
         # Not fixes: turning these on helps only `freefall run` in this terminal, never Freefall.app.
         for fix in terminal_permission_fixes(perms, _host_app()):
@@ -906,7 +926,12 @@ def cmd_doctor(args) -> int:
     for note in doctor_notes(cfg):
         print()
         print_report(f"Note: {note}", rest="  ")
-    if not fixes and linux:
+    if not fixes and linux and brain_up:
+        print(
+            f"\nAll good. Port 8765 is in use: if your brain has it, connect the Linux client: {LINUX_CLIENT}. "
+            f"If not, start a brain on a free port ({SERVE_BUSY}) and pass freefall-linux --brain {BRAIN_BUSY}."
+        )
+    elif not fixes and linux:
         # `freefall run` captures with Quartz, which a Linux brain does not have.
         print(f"\nAll good. Start the brain with freefall serve and connect the Linux client: {LINUX_CLIENT}.")
     elif not fixes:

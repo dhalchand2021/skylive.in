@@ -98,3 +98,46 @@ def test_serve_busy_port_hint_uses_ss_on_linux(on_linux, monkeypatch, capsys):
     assert main(["serve", "--port", "8799", "--provider", "fake:demo"]) == 2
     err = capsys.readouterr().err
     assert "ss -ltnp 'sport = :8799'" in err and "lsof" not in err
+
+
+def _no_keys(monkeypatch):
+    for env in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(env, raising=False)
+
+
+def test_model_fixes_use_the_doctor_platform_resolver(on_linux, monkeypatch):
+    # A Windows test runner: only `platforms.sys` says Linux. The hint follows
+    # local_platform(), like doctor does, not the runner's own sys.platform.
+    _no_keys(monkeypatch)
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    fixes = cli.doctor_fixes([], set(), set(), cli._config_from_args(cli.build_parser().parse_args(["doctor"])))
+    (fix,) = [f for f in fixes if "No model is reachable" in f]
+    assert "freefall serve --provider fake:demo and connect the Linux client" in fix
+    assert "freefall run" not in fix and "$env:" not in fix
+
+
+def test_doctor_on_linux_with_port_busy_does_not_claim_a_brain(on_linux, monkeypatch, capsys):
+    # A TCP connect shows only that 8765 is taken: say so, and send the demo to another port.
+    _no_keys(monkeypatch)
+    _doctor_without_macos_checks(monkeypatch)
+    monkeypatch.setattr(cli, "_port_open", lambda *a: True)
+    assert main(["doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "Port 127.0.0.1:8765: in use (a brain, or another program; check with: ss -ltnp 'sport = :8765')" in out
+    assert "Brain on 127.0.0.1:8765: running" not in out
+    words = " ".join(out.split())  # numbered fixes wrap at a fixed width
+    assert (
+        "freefall serve --port 8766 --provider fake:demo and connect the Linux client "
+        "with --brain ws://127.0.0.1:8766/v1/session" in words
+    )
+
+
+def test_doctor_all_good_on_linux_with_port_busy(on_linux, monkeypatch, capsys):
+    _doctor_without_macos_checks(monkeypatch)
+    monkeypatch.setattr(cli, "_port_open", lambda *a: True)
+    monkeypatch.setattr(cli, "doctor_fixes", lambda *a, **k: [])
+    assert main(["doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "All good. Port 8765 is in use: if your brain has it, connect the Linux client" in out
+    assert "freefall serve --port 8766" in out and "freefall-linux --brain ws://127.0.0.1:8766/v1/session" in out
+    assert "Start the brain with freefall serve and" not in out
