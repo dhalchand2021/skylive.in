@@ -18,6 +18,8 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -101,5 +103,46 @@ def test_cancel_control_with_nothing_in_flight_returns_at_once():
         hub = server.Hub(Config(provider="fake", decider="fake"))
         async with asyncio.timeout(1):
             await hub.cancel_control()
+
+    asyncio.run(run())
+
+
+def test_cancelled_decision_skips_blocked_label_notification(monkeypatch):
+    async def run():
+        voting = asyncio.Event()
+        label_notification = asyncio.Event()
+
+        async def decide(*args, **kwargs):
+            voting.set()
+            await asyncio.Event().wait()
+
+        session = server.Session(Config(provider="fake", decider="fake", log_sessions=False), Mock(send=AsyncMock()))
+        emit = session.emit
+
+        async def blocked_emit(kind, **data):
+            if kind == "computer.label.updated" and data["label"] == "Listening":
+                label_notification.set()
+                await asyncio.Event().wait()
+            await emit(kind, **data)
+
+        session.emit = blocked_emit
+        monkeypatch.setattr(server.session, "get_decider", lambda *_: SimpleNamespace(decide=decide))
+        task = asyncio.create_task(
+            session.call(
+                "decide",
+                questions=[{"name": "fixture", "kind": "predicate", "instructions": "Fixture?"}],
+            )
+        )
+        try:
+            await voting.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 1)
+            assert not label_notification.is_set()
+            assert session.status == "Listening"
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await session.close()
 
     asyncio.run(run())

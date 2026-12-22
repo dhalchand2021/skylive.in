@@ -413,12 +413,13 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, *, notify=True):
         if value in ("Paused", "Listening"):
             self.held.clear()
         if value != self.status:
             self.status = value
-            await self.emit("computer.label.updated", label=value)
+            if notify:
+                await self.emit("computer.label.updated", label=value)
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
@@ -1796,7 +1797,9 @@ class Session:
                         raise
                     raise ValueError("interrupted") from None
                 finally:
-                    await self.label("Listening")
+                    # Restore state after input cleanup, but a cancelled caller
+                    # must not wait for a status send while its listener closes.
+                    await self.label("Listening", notify=not asyncio.current_task().cancelling())
             case "decide":
                 # The newest frames go to the decider's model: the menu bar
                 # shows Thinking meanwhile, not idle (#108). A running task
@@ -1813,7 +1816,7 @@ class Session:
                     )
                 finally:
                     if thinking and self.status == "Thinking":
-                        await self.label(before)
+                        await self.label(before, notify=not asyncio.current_task().cancelling())
                 return [asdict(a) for a in answers]
             case _:
                 raise ValueError("unknown operation")

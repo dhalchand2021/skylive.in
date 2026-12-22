@@ -106,6 +106,7 @@ class Hub:
         self.task_ids = functools.partial(next, itertools.count(_task_id_start()))
         self._nonces = set()  # owner nonces already used: a proof is good once
         self._control_tasks: set[asyncio.Task] = set()  # control requests in flight
+        self._control_closing = False
 
     @property
     def owner_only(self) -> bool:
@@ -189,6 +190,9 @@ class Hub:
             await s.close()
 
     async def control(self, reader, writer, *, token=None):
+        if self._control_closing:
+            writer.close()
+            return
         # Tracked so a brain shutdown can cancel it (cancel_control).
         task = asyncio.current_task()
         self._control_tasks.add(task)
@@ -224,6 +228,8 @@ class Hub:
         each one (Python 3.12 waits for open connections), so a request that
         waits on the app (observe before the first frame) held the shutdown
         for seconds before the app sessions closed (public #974)."""
+        # An accepted callback may not have started or registered its task yet.
+        self._control_closing = True
         tasks = [t for t in self._control_tasks if t is not asyncio.current_task() and not t.done()]
         for t in tasks:
             t.cancel()
@@ -241,9 +247,12 @@ class _WindowsControl:
     async def __aenter__(self):
         return self
 
+    def close(self) -> None:
+        self.server.close()
+
     async def __aexit__(self, *exc):
         self.path.unlink(missing_ok=True)
-        self.server.close()
+        self.close()
         await self.server.wait_closed()
         return False
 
@@ -304,4 +313,5 @@ async def serve(host, port, cfg):
                 await asyncio.Future()
             finally:
                 # Before the control server closes: it would wait for them.
+                control.close()
                 await hub.cancel_control()
