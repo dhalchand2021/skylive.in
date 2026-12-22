@@ -49,7 +49,7 @@ pub mod pw;
 pub mod x11;
 
 use freefall_client_core::backend::Backends;
-use freefall_client_core::consent::Gate;
+use freefall_client_core::consent::{Gate, ask_terminal};
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
@@ -157,6 +157,7 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
         owner_token: None,
+        drive_ask: Some(Box::new(ask_terminal)),
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }

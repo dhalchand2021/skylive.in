@@ -1,7 +1,10 @@
 @echo off
 rem Freefall (the Start menu entry): start the bundled brain in its own window
 rem unless one already answers, then ask for tasks and run each one with the
-rem Windows client in its default mode, dry-run: nothing is clicked or typed.
+rem Windows client. Dry-run is the default: nothing is clicked or typed.
+rem Typing DRIVE at the mode prompt switches this session to Drive mode
+rem (real mouse/keyboard); the client then asks for the typed DRIVE
+rem confirmation again before the first task, and Esc twice stops it.
 rem No program of its own: cmd.exe runs this, and the brain runs through
 rem freefall-brain.cmd (python.exe -I -B).
 setlocal EnableExtensions DisableDelayedExpansion
@@ -9,8 +12,8 @@ title Freefall
 set "HERE=%~dp0"
 set "CLIENT=%HERE%bin\freefall-windows.exe"
 
-echo Windows preview: Freefall plans each task and shows what it would do.
-echo It does not click or type yet.
+echo Freefall plans each task in dry-run by default: nothing is clicked
+echo or typed. Drive mode (real mouse and keyboard) is opt-in below.
 echo.
 
 rem Is a brain answering? --fake: fake backends, so the check installs no
@@ -99,6 +102,12 @@ echo The brain keeps running in its own window; close that window to stop it.
 echo.
 
 :ask
+if defined MODEARGS goto have_mode
+set "MODE="
+set /p "MODE=Mode: press Enter for dry-run, or type DRIVE for real mouse/keyboard: "
+set "MODEARGS= "
+if /i "%MODE%"=="DRIVE" set "MODEARGS=--live --mode drive"
+:have_mode
 set "TASK="
 set /p "TASK=What should Freefall do? "
 if not defined TASK goto ask
@@ -106,7 +115,7 @@ rem Delayed expansion keeps & | < > ^ in the task as text; quotes are dropped
 rem so the task stays one argument.
 setlocal EnableDelayedExpansion
 set "TASK=!TASK:"=!"
-"!CLIENT!" --text "!TASK!"
+"!CLIENT!" !MODEARGS! --text "!TASK!"
 endlocal
 echo.
 goto ask

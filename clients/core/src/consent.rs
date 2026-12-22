@@ -175,7 +175,7 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 
 /// The question on stderr, the answer from stdin; None when stdin is not a
 /// terminal (a menu entry, a pipe) or at end of input.
-fn ask_terminal(question: &str) -> Option<String> {
+pub fn ask_terminal(question: &str) -> Option<String> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
         return None;

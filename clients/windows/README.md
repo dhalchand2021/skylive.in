@@ -6,7 +6,7 @@ WebSocket like the macOS app does.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-                 [--mode dry-run|background|guide] [--private APP] [--seconds N]
+                 [--mode dry-run|background|guide|drive] [--private APP] [--seconds N] [--live]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
@@ -67,11 +67,16 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+Drive mode (real mouse and keyboard via SendInput) is opt-in twice over:
+`--live --mode drive`, then type `DRIVE` at the terminal prompt before the
+first frame (`--yes` never substitutes). The Start menu launcher offers the
+same choice and defaults to dry-run. The safety gate, Esc-twice stop,
+takeover, modifier guard and Private-mode target checks above all apply.
+`--fake --mode drive` uses the fake input recorder and touches nothing.
+The brain honours the consent when this launcher started it (owner proof);
+a brain started separately needs `FREEFALL_DRIVE_ALLOWED=1` in its
+environment. Drive is tested with fakes on any OS; treat first real-desktop
+runs as a trial: start with a harmless app, ideally `--private`.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
@@ -116,7 +121,12 @@ particular apps, Windows versions and display configurations.
 ## Packaging
 
 `packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
-the release client in `bin\` (added to PATH), the python.org Windows
+the release client in `bin\` (added to the user PATH), installed per-user
+into `%LOCALAPPDATA%\Freefall` by the single MSI (no admin, no Program Files;
+unsigned, so SmartScreen may warn). Upgrading from an older per-machine
+install: the scope change means the per-user MSI does not major-upgrade it
+cleanly, so uninstall the per-machine copy first or it can be left orphaned
+in Program Files. The package also carries the python.org Windows
 embeddable Python in `brain\python\` (version and SHA-256 pinned in the
 script), the brain and its dependencies next to it, `freefall-brain.cmd`
 to start it on loopback, and `freefall.cmd`, the Start menu entry. Only
