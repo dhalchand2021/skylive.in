@@ -297,6 +297,8 @@ public final class BrainProcess {
             while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
             if p.isRunning { kill(p.processIdentifier, SIGKILL) }
         }
+        // Reap the child. Dropping Process without waiting leaves a zombie.
+        p.waitUntilExit()
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil
         process = nil
