@@ -50,6 +50,12 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--brain" => a.brain = value()?,
+            arg if matches!(arg.split('=').next(), Some("--provider" | "--model")) => {
+                return Err(format!(
+                    "Start the brain with --provider PROVIDER:MODEL to select the model.\n\
+                     Use --brain URL to connect this client to a running brain.\n{USAGE}"
+                ));
+            }
             "--text" => a.text = Some(value()?),
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
             "--private" => a.private = Some(value()?),
@@ -658,6 +664,22 @@ mod tests {
         assert_eq!(brain.join().unwrap().frames, 0);
         assert!(asked.borrow()[0].contains("OpenAI is new"), "{:?}", asked.borrow());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn model_options_explain_where_to_select_the_provider() {
+        for flag in ["--provider", "--model"] {
+            for arg in [flag.to_owned(), format!("{flag}=sample-value")] {
+                let err = parse_args(&s(&["--fake", &arg, "sample-value"])).unwrap_err();
+                assert!(err.contains("--provider PROVIDER:MODEL"));
+                assert!(err.contains("--brain URL"));
+                assert!(err.contains(USAGE));
+                assert!(!err.contains("sample-value"));
+                let a = parse_args(&s(&["--text", &arg, "--private", &arg])).unwrap();
+                assert_eq!(a.text.as_deref(), Some(arg.as_str()));
+                assert_eq!(a.private.as_deref(), Some(arg.as_str()));
+            }
+        }
     }
 
     #[test]
