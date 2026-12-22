@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -40,6 +41,89 @@ def test_control_port_needs_the_run_token_and_removes_its_endpoint(tmp_path):
             assert await ask(port, {"op": "tasks", "token": "wrong"}) == {"error": "unauthorized"}
             assert await ask(port, {"op": "tasks", "token": endpoint["token"]}) == {"offline": True}
         assert not path.exists()
+
+    asyncio.run(run())
+
+
+def test_locked_endpoint_still_closes_the_listener():
+    listener = Mock(wait_closed=AsyncMock())
+    path = Mock(unlink=Mock(side_effect=PermissionError("endpoint in use")))
+
+    async def run():
+        async with server._WindowsControl(listener, path):
+            pass
+
+    with pytest.raises(PermissionError, match="endpoint in use"):
+        asyncio.run(run())
+    listener.close.assert_called_once_with()
+    listener.wait_closed.assert_awaited_once_with()
+
+
+def test_locked_temporary_file_still_closes_the_listener_on_startup_failure(tmp_path, monkeypatch):
+    listener = Mock(sockets=[Mock(getsockname=lambda: ("127.0.0.1", 12345))], wait_closed=AsyncMock())
+    monkeypatch.setattr(asyncio, "start_server", AsyncMock(return_value=listener))
+    monkeypatch.setattr(server.os, "replace", Mock(side_effect=PermissionError("cannot publish")))
+    monkeypatch.setattr(server.Path, "unlink", Mock(side_effect=PermissionError("temporary file in use")))
+
+    with pytest.raises(PermissionError, match="temporary file in use"):
+        asyncio.run(server._start_windows_control(server.Hub(Config()), tmp_path / "control.json"))
+    listener.close.assert_called_once_with()
+    listener.wait_closed.assert_awaited_once_with()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="An open reader prevents replacement and unlink on Windows")
+def test_locked_temp_file_does_not_leave_a_live_windows_listener(tmp_path, monkeypatch):
+    endpoint = tmp_path / "control.json"
+    endpoint.write_bytes(b"previous endpoint")
+    start_server = asyncio.start_server
+    replace = server.os.replace
+    listener = None
+
+    async def capture_listener(*args, **kwargs):
+        nonlocal listener
+        listener = await start_server(*args, **kwargs)
+        return listener
+
+    with ExitStack() as readers:
+
+        def publish(source, destination):
+            if destination == endpoint:
+                readers.enter_context(source.open("rb"))
+            replace(source, destination)
+
+        async def run():
+            monkeypatch.setattr(asyncio, "start_server", capture_listener)
+            monkeypatch.setattr(server.os, "replace", publish)
+            try:
+                with pytest.raises(PermissionError) as error:
+                    await server._start_windows_control(server.Hub(Config()), endpoint)
+                assert error.value.winerror == 32
+                assert endpoint.read_bytes() == b"previous endpoint"
+                assert listener is not None and not listener.is_serving()
+            finally:
+                if listener is not None:
+                    listener.close()
+                    await listener.wait_closed()
+
+        asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows readers block endpoint removal")
+def test_locked_published_endpoint_stops_the_real_listener(tmp_path):
+    async def run():
+        path = tmp_path / "control.json"
+        control = await server._start_windows_control(server.Hub(Config()), path)
+        listener = control.server
+        try:
+            assert listener.is_serving()
+            with path.open("rb"), pytest.raises(PermissionError) as error:
+                async with control:
+                    pass
+            assert error.value.winerror == 32
+            assert not listener.is_serving()
+        finally:
+            listener.close()
+            await listener.wait_closed()
 
     asyncio.run(run())
 
