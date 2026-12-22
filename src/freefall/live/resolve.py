@@ -48,6 +48,13 @@ ROLE_WORDS: dict[str, set[str]] = {
     "tab": {"AXTab", "AXRadioButton"},
     "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"},
 }
+# For an explicit name, match the requested control type on both AX and the
+# Rust clients. A link can act like a button, but it isn't the named button.
+NAMED_ROLES = {
+    word: roles | ({"field", "combobox"} if roles == TEXT_ROLES else {word}) for word, roles in ROLE_WORDS.items()
+}
+NAMED_ROLES["button"] = {"AXButton", "AXMenuButton", "AXPopUpButton", "button"}
+NAMED_ROLES["menu"].add("menuitem")
 ORDINALS = {
     "first": 1,
     "1st": 1,
@@ -62,11 +69,17 @@ ORDINALS = {
     "sixth": 6,
     "6th": 6,
     "seventh": 7,
+    "7th": 7,
     "eighth": 8,
+    "8th": 8,
     "ninth": 9,
+    "9th": 9,
     "tenth": 10,
+    "10th": 10,
     "last": -1,
 }
+NAME_MARKERS = ("named", "called", "labeled")
+NAME_MARKER = re.compile(r"\b(?:" + "|".join(NAME_MARKERS) + r")\s+", re.I)
 STOP = {
     "the",
     "a",
@@ -84,9 +97,7 @@ STOP = {
     "one",
     "item",
     "element",
-    "named",
-    "called",
-    "labeled",
+    *NAME_MARKERS,
     "with",
     "list",
     "page",
@@ -100,6 +111,75 @@ STOP = {
 INTERACTIVE = (
     TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
 )
+
+
+def _control_labels(c: dict) -> tuple[str, ...]:
+    return tuple(" ".join(str(c.get(k) or "").casefold().split()) for k in ("title", "label", "placeholder"))
+
+
+def _numbered_suffix(name: str) -> str | None:
+    match = re.fullmatch(r"[0-9]+(?:st|nd|rd|th) (.+)", name)
+    return match[1] if match else None
+
+
+def _ordinal_name(target: str, candidates: list[dict]) -> tuple[str, str] | None:
+    """Separate the requested position and role from a name like '7th Avenue'."""
+    # Quotes delimit the label even without "named". Only the words outside
+    # them can specify a position or role, as in '7th "Link" button'.
+    opening = re.search(r"""(?<!\S)["'“‘]""", target)
+    marker = NAME_MARKER.search(target)
+    if opening and (not marker or marker.start() > opening.start() or marker.end() == opening.start()):
+        closing = {'"': '"', "'": "'", "“": "”", "‘": "’"}[opening[0]]
+        end = target.rfind(closing, opening.end())
+        if end >= 0:
+            name = target[opening.end() : end]
+            request = target[: opening.start()]
+            suffix = words(target[end + 1 :])
+            if suffix and suffix[0] in ROLE_WORDS:
+                request += " " + suffix[0]
+            return request, " ".join(name.casefold().split())
+
+    request = target[: marker.start()] if marker else ""
+    name = " ".join((target[marker.end() :] if marker else target).split())
+    # A spoken request may end in punctuation or "please". Prefer a literal
+    # label containing that ending, including after "named" or "called".
+    plain = re.sub(r",? please$", "", name.rstrip(" .!?。！？"), flags=re.I)
+    if plain != name and not any(name.casefold() in _control_labels(c) for c in candidates):
+        name = plain
+    if not marker:
+        head, _, tail = name.rpartition(" ")
+        if tail.lower() in ROLE_WORDS:
+            name, request = head, tail
+        if name.casefold().startswith("the ") and not any(name.casefold() in _control_labels(c) for c in candidates):
+            name = name[4:]
+    # In "7th button named Open", the position is outside the name.
+    if not any(t in ORDINALS for t in words(request) + words(name)):
+        return None
+    name = " ".join(name.casefold().split())
+    if not marker:
+        # Keep counting for "7th link" and "7th result". Otherwise require
+        # the complete visible name, including words outside the ASCII tokenizer.
+        terms = set(re.findall(r"\w+", name))
+        if not terms.difference(ORDINALS, ROLE_WORDS, STOP, {"result", "results"}):
+            return None
+        if not any(name in _control_labels(c) for c in candidates):
+            # In a series like "8th Avenue", "9th Avenue", a missing "7th Avenue"
+            # must not silently become the seventh row. An unrelated heading or
+            # a single numbered label is not evidence of such a series.
+            suffix = _numbered_suffix(name)
+            if not suffix:
+                return None
+            roles = NAMED_ROLES.get(request.casefold())
+            labels = {
+                label
+                for c in candidates
+                if not roles or c.get("role") in roles
+                for label in _control_labels(c)
+                if label
+            }
+            if suffix in labels or sum(_numbered_suffix(label) == suffix for label in labels) < 2:
+                return None
+    return request, name
 
 
 def words(text: str) -> list[str]:
@@ -132,8 +212,8 @@ def describe(c: dict) -> str:
     return f"{c.get('role', '')} '{name}'".strip()
 
 
-def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
-    cw = set(words(candidate_text(c)))
+def score_candidate(target_words: list[str], roles: set[str] | None, c: dict, *, labels_only: bool = False) -> float:
+    cw = set(words(" ".join(_control_labels(c)) if labels_only else candidate_text(c)))
     if not target_words:
         s = 0.6 if roles else 0.0
     else:
@@ -146,7 +226,7 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
         s = s + 0.3 if role in roles else s * 0.5
     if role == "AXStaticText":
         s *= 0.8
-    elif role not in INTERACTIVE:
+    elif role not in INTERACTIVE and not (roles and role in roles):
         s *= 0.6
     if c.get("w", 1) <= 0 or c.get("h", 1) <= 0:
         s = 0.0
@@ -156,13 +236,23 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
     toks = words(target)
+    named = _ordinal_name(target, candidates) if any(t in ORDINALS for t in toks) else None
+    if named:
+        toks = words(named[0])
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
-    roles: set[str] | None = None
-    for t in toks:
-        if t in ROLE_WORDS:
-            roles = (roles or set()) | ROLE_WORDS[t]
+    # Count the requested role family even when a label separates the position and role.
+    role_words = NAMED_ROLES if named or ordinal is not None else ROLE_WORDS
+    roles = {role for t in toks for role in role_words.get(t, ())}
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
-    scored = [(score_candidate(content, roles, c), c) for c in candidates]
+    if named:
+        name = named[1]
+        if not name:
+            return None  # Missing label attributes also normalize to the empty string.
+        candidates = [c for c in candidates if (not roles or c.get("role") in roles) and name in _control_labels(c)]
+        content.extend(words(name))
+    # An internal automation ID must not add a row to "7th Download link".
+    labels_only = ordinal is not None and bool(roles and content)
+    scored = [(score_candidate(content, roles, c, labels_only=labels_only), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
     if not scored:
         return None
@@ -174,16 +264,17 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         # wins (it is on top; the one behind may be covered), then the higher.
         s, c = max(scored, key=lambda sc: (sc[0], bool(sc[1].get("layer")), -sc[1].get("y", 0)))
         return c, s
-    # Ordinals: among good matches, keep the most common role (rows of
-    # results rather than the heading that also says "results"), then count
-    # in reading order.
-    group = [(s, c) for s, c in scored if s >= best - 0.15]
-    counts: dict[str, int] = {}
-    for _, c in group:
-        counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
-    role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
+    # "7th field" counts every matching field, even when the seventh is
+    # a text area among text boxes. Only infer a role for less specific
+    # requests like "second result", where a heading can also say "results".
+    matches = [c for s, c in scored if s >= best - 0.15]
+    if not roles:
+        counts: dict[str, int] = {}
+        for c in matches:
+            counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
+        roles = {max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))}
     group = sorted(
-        (c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
+        (c for c in matches if c.get("role", "") in roles), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
     )
     if not group:
         return None

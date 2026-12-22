@@ -62,6 +62,212 @@ def test_match_ax_targets_and_ordinals():
     assert get("send button") is None
 
 
+@pytest.mark.parametrize(("number", "word"), [(7, "seventh"), (8, "eighth"), (9, "ninth"), (10, "tenth")])
+def test_match_ax_numeric_ordinals_follow_reading_order(number, word):
+    rows = [dict(role="AXLink", title=f"Result {i}", y=20 * i) for i in range(10, 0, -1)]
+    match = match_ax(f"{number}th result", rows)
+    assert match is not None and match[0]["title"] == f"Result {number}"
+    assert match == match_ax(f"{word} result", rows)
+    assert match_ax(f"{number}th result", FIXTURE) is None
+
+
+@pytest.mark.parametrize("marker", ["named", "called", "labeled"])
+def test_live_numeric_ordinal_in_a_button_name_is_not_a_position(marker):
+    rows = [dict(role="AXButton", label=f"{n}th Avenue", x=40, y=20 * n, w=80, h=16) for n in range(7, 16)]
+    target = f'button {marker} "7th Avenue"'
+    resolver = Resolver(AsyncMock(return_value=rows[::-1]), None, lambda: None)
+    found = asyncio.run(resolver.find(target, wait_s=0))
+    assert found and (found.x, found.y) == (80, 148)
+    distractor = dict(rows[1], id="7th Avenue")
+    assert match_ax(target, [distractor, *rows[2:]]) is None
+
+
+def test_position_can_precede_a_name_containing_an_ordinal():
+    rows = [dict(role="AXButton", title="8th Street", x=10, y=20 * i, w=80, h=16) for i in range(8)]
+    other = dict(rows[0], title="9th Street", y=-20)
+    assert match_ax("the 7th button named 8th Street", [other, *reversed(rows)])[0] is rows[6]
+
+
+@pytest.mark.parametrize(
+    ("request_role", "role", "link"),
+    [
+        ("field", "AXTextField", "AXLink"),
+        ("field", "field", "link"),
+        ("input", "field", "link"),
+        ("box", "combobox", "link"),
+        ("menu", "menuitem", "link"),
+        ("button", "AXButton", "AXLink"),
+    ],
+)
+def test_role_inside_an_ordinal_name_does_not_change_the_control_type(request_role, role, link):
+    wanted = dict(role=role, x=10, y=40, w=80, h=12)
+    wanted["placeholder" if request_role == "field" else "title"] = "First Link"
+    other = dict(role=link, title="First Link", layer="popover", x=10, y=10, w=80, h=12)
+    target = f'{request_role} named "First Link"'
+    resolver = Resolver(AsyncMock(return_value=[other, wanted]), None, lambda: None)
+    found = asyncio.run(resolver.find(target, wait_s=0))
+    assert found and (found.x, found.y) == (50, 46)
+    assert match_ax(target, [other]) is None
+
+
+@pytest.mark.parametrize("role", ["AXButton", "button"])
+@pytest.mark.parametrize(
+    ("target", "name"),
+    [
+        ('7th button named "Open"', "Open"),
+        ('7th "Open" button', "Open"),
+        ('7th button named Open "Preview"', 'Open "Preview"'),
+        ("seventh button “下载”", "下载"),
+        ("7th 'Link' button", "Link"),
+        ('7th "A Street Named Desire" button', "A Street Named Desire"),
+        ("seventh button called Link", "Link"),
+        ('7th button labeled "下载"', "下载"),
+    ],
+)
+def test_position_counts_only_buttons_with_the_requested_name(role, target, name):
+    rows = [dict(role=role, title=name, x=10, y=20 * i, w=80, h=12) for i in range(8)]
+    rows[6].update(title="Preview", id=name)
+    assert match_ax(target, rows[::-1])[0] is rows[7]
+    assert match_ax(target, rows[:-1]) is None
+    assert match_ax("7th button", rows)[0] is rows[6]
+
+
+@pytest.mark.parametrize("role, variant", [("AXTextField", "AXTextArea"), ("field", "combobox")])
+def test_ordinal_field_counts_all_matching_field_types(role, variant):
+    rows = [dict(role=role, title="City", x=10, y=20 * i, w=80, h=12) for i in range(8)]
+    rows[6]["role"] = variant
+    button = dict(rows[0], role="AXButton", y=5)
+    hidden = dict(rows[0], w=0, y=10)
+    for target in ("7th field", "7th field named City"):
+        assert match_ax(target, [button, hidden, *reversed(rows)])[0] is rows[6]
+        assert match_ax(target, rows[:6]) is None
+
+
+def test_position_respects_the_end_of_a_spoken_name():
+    rows = [dict(role="button", title="Open", x=10, y=20 * i, w=80, h=12) for i in range(8)]
+    rows[6]["title"] = "Preview"
+    assert match_ax("7th button named Open, please!", rows)[0] is rows[7]
+    rows[6]["title"] = "Open, please!"
+    assert match_ax("first button named Open, please!", rows)[0] is rows[6]
+
+
+def test_empty_ordinal_name_does_not_match_missing_labels():
+    rows = [dict(role="button", title="Preview", x=10, y=20 * i, w=80, h=12) for i in range(8)]
+    assert match_ax('7th button named "  "', rows) is None
+
+
+def test_only_fields_count_towards_a_position_before_a_quoted_name():
+    fields = [dict(role="AXTextField", label="8th Link", x=10, y=20 * i, w=80, h=12) for i in range(7)]
+    links = [dict(role="AXLink", title="8th Link", x=90, y=20 * i, w=80, h=12) for i in range(8)]
+    assert match_ax('the 7th field called "8th Link"', links + fields)[0] is fields[6]
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        'button labeled "7th Avenue 12" on the screen',
+        'button named "7th Avenue 12" on the second page',
+        "button named ‘7th Avenue 12’ please",
+    ],
+)
+def test_quoted_ordinal_name_ends_at_the_closing_quote(target):
+    wanted = dict(role="AXButton", title="7th Avenue 12", x=10, y=40, w=80, h=12)
+    other = dict(wanted, title="7th Avenue 123", id="7th Avenue 12", y=10)
+    assert match_ax(target, [other, wanted])[0] is wanted
+    assert match_ax(target, [other]) is None
+
+
+def test_ordinal_name_preserves_non_ascii_text():
+    wanted = dict(role="AXButton", label="7th 上海", x=10, y=40, w=80, h=12)
+    other = dict(wanted, label="7th 北京", y=10)
+    assert match_ax('button named "7th 上海"', [other, wanted])[0] is wanted
+
+
+@pytest.mark.parametrize(
+    "target", ["7th Avenue", "7th Avenue link", "'7th Avenue' link", "the 7th Avenue link", "7th 上海 link"]
+)
+def test_visible_ordinal_name_can_be_on_a_different_row(target):
+    street = "上海" if "上海" in target else "Avenue"
+    numbers = ["2nd", "3rd", "5th", "6th", "7th", "8th", "9th", "10th"]
+    rows = [dict(role="AXLink", title=f"{n} {street}", x=20, y=20 * i, w=80, h=16) for i, n in enumerate(numbers, 1)]
+    resolver = Resolver(AsyncMock(return_value=rows[::-1]), None, lambda: None)
+    found = asyncio.run(resolver.find(target, wait_s=0))
+    assert found and (found.x, found.y) == (60, 108)
+    assert match_ax("7th link", rows)[0] is rows[6]
+
+
+def test_quoted_ordinal_without_a_name_marker_still_requires_the_visible_name_and_role():
+    other = dict(role="button", label="7th Avenue", x=0, y=0, w=80, h=16, layer="popover")
+    links = [dict(role="link", label="9th Avenue", id="7th Avenue", x=20, y=i * 20, w=80, h=16) for i in range(8)]
+    assert match_ax("‘7th Avenue’ link", [other, *links]) is None
+    links[2]["label"] = "7TH  Avenue"
+    assert match_ax("7th Avenue link", [other, *links])[0] is links[2]
+
+
+@pytest.mark.parametrize("target", ["7th Avenue", "the 7th Avenue link", "7th 上海 link"])
+def test_missing_numbered_name_does_not_select_another_number(target):
+    street = "上海" if "上海" in target else "Avenue"
+    rows = [dict(role="AXLink", title=f"{n}th {street}", x=20, y=20 * n, w=80, h=16) for n in range(10, 18)]
+    rows[0]["id"] = f"7th {street}"  # only visible names count
+    resolver = Resolver(AsyncMock(return_value=rows[::-1]), None, lambda: None)
+    assert asyncio.run(resolver.find(target, wait_s=0)) is None
+    assert match_ax("7th link", rows)[0] is rows[6]
+
+
+@pytest.mark.parametrize("role", ["AXLink", "link"])
+@pytest.mark.parametrize("target", ["7th Avenue link.", "7th Avenue link please", "7th Avenue link, please!"])
+def test_sentence_end_does_not_turn_a_missing_name_into_a_position(role, target):
+    rows = [dict(role=role, title=f"{n}th Avenue", x=20, y=20 * n, w=80, h=16) for n in range(11, 21)]
+    assert match_ax(target, rows[::-1]) is None
+    assert match_ax("7th link.", rows[::-1])[0] is rows[6]
+    rows[3]["title"] = "7th Avenue"
+    assert match_ax(target, rows)[0] is rows[3]
+    rows[1]["title"] = target
+    assert match_ax(target, rows)[0] is rows[1]
+
+
+@pytest.mark.parametrize("role", ["link", "field", "button"])
+def test_ordinal_counts_short_client_roles(role):
+    rows = [dict(role=role, label=f"Row {i}", x=20, y=20 * i, w=80, h=16) for i in range(1, 9)]
+    assert match_ax(f"7th {role}", rows[::-1])[0] is rows[6]
+    assert match_ax(f"seventh {role}", rows[::-1])[0] is rows[6]
+    assert match_ax(f"9th {role}", rows) is None
+
+
+def test_numbered_headings_do_not_prevent_counting_links():
+    rows = [dict(role="AXLink", title=f"Chapter {i}", x=20, y=20 * i, w=80, h=16) for i in range(1, 4)]
+    headings = [dict(rows[0], role="AXStaticText", title=n) for n in ("1st Chapter", "3rd Chapter")]
+    assert match_ax("2nd chapter link", headings + rows)[0] is rows[1]
+
+
+@pytest.mark.parametrize("roles", [("AXLink",), ("link",), ("AXLink", "link")])
+def test_an_ordinal_can_still_count_repeated_labels(roles):
+    rows = [dict(role=roles[i % len(roles)], title="Download", x=20, y=20 * i, w=80, h=16) for i in range(8)]
+    other = dict(rows[0], role="AXButton", y=110)
+    for target in ("7th Download link", "seventh Download link"):
+        assert match_ax(target, [other, *reversed(rows)])[0] is rows[6]
+        assert match_ax(target, [other, *rows[:6]]) is None
+
+
+def test_counting_download_links_ignores_an_unrelated_windows_automation_id():
+    rows = [dict(role="link", title="Download", x=10, y=20 * i, w=100, h=16) for i in range(9)]
+    rows[3].update(title="Cancel", id="Download")
+    assert match_ax("7th Download link", rows)[0] is rows[7]
+    assert match_ax("seventh Download link", rows[:7]) is None
+    assert match_ax("7th link", rows)[0] is rows[6]
+
+
+def test_quoted_ordinal_rejects_a_missing_label_instead_of_counting():
+    rows = [dict(role="AXLink", title="9th Avenue", x=20, y=i * 20, w=80, h=16) for i in range(8)]
+    assert match_ax('"7th Avenue" link', rows) is None
+
+
+def test_ordinal_result_and_role_still_count_even_with_a_matching_label():
+    for noun in ("result", "link"):
+        rows = [dict(role="AXLink", title=f"{i}th {noun}", x=20, y=i * 20, w=80, h=16) for i in range(7, 16)]
+        assert match_ax(f"7th {noun}", rows)[0] is rows[6]
+
+
 def test_voiced_and_resample():
     assert voiced(tone(0.04)) and not voiced(silence(0.04))
     out = resample_pcm16(tone(0.1), 24000, 16000)
