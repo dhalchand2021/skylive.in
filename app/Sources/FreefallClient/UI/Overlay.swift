@@ -109,6 +109,9 @@ struct OverlayRootView: View {
                         .position(x: x, y: center.y)
                         .allowsHitTesting(false)
                 }
+            }
+            if (model.visible || model.confirm != nil) && onThisScreen {
+                // A confirmation must remain available even when the buddy is hidden.
                 // Pill: centred on the body centre, its centre 22 pt + half height below it.
                 PillContent(model: model, time: pose.time)
                     .background(GeometryReader { g in
