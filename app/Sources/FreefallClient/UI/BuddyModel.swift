@@ -132,13 +132,25 @@ public final class BuddyModel: ObservableObject {
         set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
 
+    var announceStatus: (String, Bool) -> Void = { Announcer.shared.announce($0, high: $1) }
+
     public func set(state s: BuddyState, text: String? = nil) {
+        update(state: s, text: text, announceChange: true)
+    }
+
+    func showStoppedHint(announce: Bool) {
+        let hint = "Stopped. Talk or type a new request."
+        update(state: .paused, text: hint, announceChange: false)
+        if announce { announceStatus(hint, true) }
+    }
+
+    private func update(state s: BuddyState, text: String?, announceChange: Bool) {
         let changed = s != state
         state = s
         labelText = text ?? s.word
-        if changed {
-            lastStateChange = Self.now
-            Announcer.shared.announce("Freefall is \(labelText.isEmpty ? "idle" : labelText)")
+        if changed { lastStateChange = Self.now }
+        if changed && announceChange {
+            announceStatus("Freefall is \(labelText.isEmpty ? "idle" : labelText)", false)
         }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }

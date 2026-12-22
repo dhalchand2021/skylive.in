@@ -130,7 +130,10 @@ public final class ClientSession {
     public let overlay: OverlayController?
     public private(set) var sessionID: String?
     public private(set) var busy = false
-    public private(set) var stopped = false
+    public private(set) var stopped = false {
+        didSet { if !stopped { announcedStopHint = false } }
+    }
+    private var announcedStopHint = false
     private var planning = false
     private var takeoverPending = false
     var acceptsTakeover: Bool {
@@ -910,7 +913,12 @@ public final class ClientSession {
                     takeoverPending = false
                     halt(nack: nil)
                 }
-                overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
+                // A Paused acknowledgement restores the local hint without changing the label event.
+                if stopped && l.label == AgentLabel.paused.rawValue {
+                    showStoppedHint()
+                } else {
+                    overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
+                }
                 events.label(l)
             }
         case EventType.commands:
@@ -1345,6 +1353,14 @@ public final class ClientSession {
 
     // MARK: - Stop paths
 
+    private func showStoppedHint() {
+        // The pill can change during one stop, or stay the same across two stops.
+        guard let model = overlay?.model else { return }
+        let announce = !announcedStopHint
+        announcedStopHint = true
+        model.showStoppedHint(announce: announce)
+    }
+
     func userInput(_ d: InputArbiter.Decision) {
         switch d {
         case .ignore: return
@@ -1352,7 +1368,7 @@ public final class ClientSession {
         case .killAll:
             halt(nack: .escape)
             stopped = true
-            overlay?.model.set(state: .paused, text: "Stopped")
+            showStoppedHint()
         }
     }
 
