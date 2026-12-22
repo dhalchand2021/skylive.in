@@ -1,9 +1,11 @@
 import Foundation
+import FreefallClient
 @testable import FreefallCore
 import Testing
 @testable import FreefallApp
 
 private let catalogOutput = #"{"vendor":"github-copilot","status":"signed-in","login":"example","models":[{"id":"first","name":"First"},{"id":"custom-copilot-model","name":"Second"}]}"#
+private let shrunkCatalogOutput = #"{"vendor":"github-copilot","status":"signed-in","login":"example","models":[{"id":"first","name":"First"}]}"#
 private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out","login":"","models":[]}"#
 
 @Suite struct GitHubCopilotStatusTests {
@@ -98,7 +100,7 @@ private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out"
         #expect(defaults.string(forKey: "provider") == GitHubCopilot.providerName)
     }
 
-    @Test func customModelsSurviveSwitchingRelaunchAndChatGPTToggle() {
+    @Test func anExplicitCopilotChoiceSurvivesRelaunchAndTheChatGPTToggle() {
         let defaults = store()
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("OpenAI", forKey: "provider")
@@ -108,31 +110,106 @@ private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out"
         s.applyBrainSettings = { applied += 1 }
         s.chooseModel(GitHubCopilot.providerName)
         s.copilot = GitHubCopilot.decode(exitCode: 0, output: catalogOutput)
-        #expect(s.model.isEmpty && s.selectedCopilotModel == nil)
+        #expect(s.model.isEmpty && s.selectedCopilotModel == nil, "Copilot has no preselected model: the user picks")
         #expect(s.copilotSummary.contains("@example"))
         s.selectCopilotModel("not-available")
         #expect(s.model.isEmpty && applied == 1)
         s.selectCopilotModel("custom-copilot-model")
         #expect(s.selectedCopilotModel?.name == "Second")
         s.selectCopilotModel("custom-copilot-model")
-        s.chooseModel("OpenAI")
-        #expect(s.model == "saved-openai-model")
-        #expect(applied == 3)
+        #expect(applied == 2)
 
         let relaunched = state(defaults)
         relaunched.applyBrainSettings = { applied += 1 }
-        relaunched.chooseModel(GitHubCopilot.providerName)
-        #expect(relaunched.model == "custom-copilot-model")
         #expect(relaunched.providerSpec == "github-copilot:custom-copilot-model")
+        #expect(!relaunched.providerPickedForMe)
         relaunched.chooseModel(GitHubCopilot.providerName)
-        #expect(applied == 4)
+        #expect(applied == 2, "choosing the selected provider again changes nothing")
         relaunched.setUseChatGPTPlan(true)
         #expect(relaunched.provider == ChatGPTPlan.providerName)
         relaunched.setUseChatGPTPlan(false)
-        #expect(relaunched.provider == GitHubCopilot.providerName)
-        #expect(relaunched.model == "custom-copilot-model")
-        #expect(applied == 6)
+        #expect(relaunched.providerSpec == "github-copilot:custom-copilot-model")
         #expect(state(defaults).providerSpec == "github-copilot:custom-copilot-model")
+    }
+
+    /// The contributor's check: an automatic first pick, then Copilot chosen
+    /// by hand; the list is refreshed without the saved model; relaunch. The
+    /// choice is kept and the app asks for a replacement, never picks one.
+    @Test func aCopilotModelThatLeftTheCatalogAsksForAReplacementAfterRelaunch() async throws {
+        KeychainStore.service = "ai.freefall.copilot-tests"  // never the real keys
+        AppState.keyPresence.clear()
+        let defaults = store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let s = state(defaults)
+        #expect(s.providerPickedForMe, "a fresh install starts on the app's own pick")
+        s.applyBrainSettings = {}
+        s.copilot = GitHubCopilot.decode(exitCode: 0, output: catalogOutput)
+        s.chooseModel(GitHubCopilot.providerName)
+        s.selectCopilotModel("custom-copilot-model")
+        #expect(!s.providerPickedForMe)
+
+        // Refresh: the account no longer offers the saved model.
+        s.copilotStatusTool = { _ in BrainLaunch.Command(executable: "/bin/echo", arguments: [shrunkCatalogOutput]) }
+        s.checkGitHubCopilot()
+        try await finishCheck(s)
+        #expect(s.providerSpec == "github-copilot:custom-copilot-model", "a refresh never changes the choice")
+        #expect(s.selectedCopilotModel == nil)
+
+        // Relaunch: the first-model pick leaves the user's choice alone.
+        let relaunched = state(defaults)
+        relaunched.copilotStatusTool = { _ in BrainLaunch.Command(executable: "/bin/echo", arguments: [shrunkCatalogOutput]) }
+        var picked = false
+        relaunched.pickFirstModel { picked = true }
+        #expect(picked && relaunched.provider == GitHubCopilot.providerName)
+        relaunched.consent.accept(relaunched.recipients(includeLive: false))
+        var started: [String] = []
+        relaunched.ensureBrain = { [weak relaunched] _, _ in started.append(relaunched?.providerSpec ?? "") }
+        relaunched.connect()
+        #expect(relaunched.copilot.signIn == .checking, "the catalog is checked before anything is sent")
+        try await finishCheck(relaunched)
+        #expect(started.isEmpty)
+        guard case .unreachable(let why) = relaunched.status else {
+            Issue.record("expected a request to choose another model, got \(relaunched.status)")
+            return
+        }
+        #expect(why.contains("custom-copilot-model") && why.contains("Choose another"))
+        #expect(relaunched.providerSpec == "github-copilot:custom-copilot-model")
+        #expect(!relaunched.providerPickedForMe)
+        #expect(defaults.string(forKey: "model") == "custom-copilot-model")
+
+        relaunched.selectCopilotModel("first")
+        #expect(started == ["github-copilot:first"])
+    }
+
+    @Test func aSavedModelStillInTheCatalogConnectsAfterTheLaunchCheck() async throws {
+        let defaults = store()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(GitHubCopilot.providerName, forKey: "provider")
+        defaults.set("custom-copilot-model", forKey: "model")
+        let s = state(defaults)
+        s.copilotStatusTool = { _ in BrainLaunch.Command(executable: "/bin/echo", arguments: [catalogOutput]) }
+        s.consent.accept(s.recipients(includeLive: false))
+        var started: [String] = []
+        s.ensureBrain = { [weak s] _, _ in started.append(s?.providerSpec ?? "") }
+        s.connect()
+        #expect(started.isEmpty)
+        try await finishCheck(s)
+        #expect(started == ["github-copilot:custom-copilot-model"])
+    }
+
+    @Test func readinessNeverReplacesTheSavedModel() {
+        let listed = GitHubCopilot.decode(exitCode: 0, output: catalogOutput)
+        #expect(GitHubCopilot.readiness(model: "first", catalog: .init(signIn: .unchecked)) == .checking)
+        #expect(GitHubCopilot.readiness(model: "first", catalog: listed) == .ready)
+        #expect(GitHubCopilot.readiness(model: "", catalog: listed) == .choose(GitHubCopilot.chooseMessage))
+        guard case .choose(let why) = GitHubCopilot.readiness(model: "retired", catalog: listed) else {
+            Issue.record("a retired model must ask for a choice")
+            return
+        }
+        #expect(why.contains("retired"))
+        // The check failed: the brain reports it (and refuses an unknown model).
+        #expect(GitHubCopilot.readiness(model: "first", catalog: .init(signIn: .unknown)) == .ready)
+        #expect(GitHubCopilot.readiness(model: "", catalog: .init(signIn: .signedOut)) == .choose(GitHubCopilot.chooseMessage))
     }
 
     @Test func choosingAModelResumesAConnectionWaitingForSelection() {

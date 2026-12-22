@@ -73,6 +73,31 @@ enum GitHubCopilot {
         }
     }
 
+    enum Readiness: Equatable, Sendable {
+        case ready
+        /// The catalog has not answered yet (at launch): check it before connecting.
+        case checking
+        /// Signed in, but no model is chosen or the saved one left the catalog.
+        case choose(String)
+    }
+
+    /// Whether `model` can be sent to Copilot. The saved model is never
+    /// replaced here; when the catalog cannot be read, the brain reports
+    /// the problem (it also refuses a model the account does not offer).
+    static func readiness(model: String, catalog: Catalog) -> Readiness {
+        switch catalog.signIn {
+        case .unchecked, .checking: return .checking
+        case .signedIn:
+            if model.isEmpty { return .choose(chooseMessage) }
+            if catalog.models.contains(where: { $0.id == model }) { return .ready }
+            return .choose("The saved GitHub Copilot model \(model) is no longer available. Choose another in Settings > Models.")
+        case .signedOut, .missing, .unknown, .brainUnavailable, .catalogError:
+            return model.isEmpty ? .choose(chooseMessage) : .ready
+        }
+    }
+
+    static let chooseMessage = "Choose a GitHub Copilot model in Settings > Models."
+
     static func check(tool: ([String]) throws -> BrainLaunch.Command,
                       environment: [String: String], home: String, timeout: TimeInterval = 18) -> Catalog {
         let command: BrainLaunch.Command
@@ -108,7 +133,11 @@ extension AppState {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result = GitHubCopilot.check(tool: tool, environment: environment, home: home)
-            DispatchQueue.main.async { self?.copilot = result }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.copilot = result
+                if self.waitingForCopilotModel { self.connect() }  // a launch or a refresh was waiting on this list
+            }
         }
     }
 }
@@ -138,7 +167,7 @@ struct CopilotModelPicker: View {
             if state.copilot.signIn == .signedIn && models.isEmpty {
                 Text("No models on this account accept screenshots.").font(.caption)
             } else if state.copilot.signIn == .signedIn && selected == nil && !state.model.isEmpty {
-                Text("Saved model unavailable. Choose another model.").font(.caption)
+                Text("Saved model \(state.model) is unavailable. Choose another model.").font(.caption)
             }
         }
     }

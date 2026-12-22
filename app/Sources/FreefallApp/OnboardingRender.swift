@@ -46,7 +46,7 @@ enum OnboardingRender {
         return s
     }
 
-    static let copilotPreview = GitHubCopilot.Catalog(signIn: .signedIn, login: "example",
+    nonisolated static let copilotPreview = GitHubCopilot.Catalog(signIn: .signedIn, login: "example",
         models: [.init(id: "vision-a", name: "Vision A"), .init(id: "vision-b", name: "Vision B")])
 
     static let shots: [Shot] = [

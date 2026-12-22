@@ -737,7 +737,8 @@ final class AppState: ObservableObject {
     // MARK: - Session
 
     private var connectionAttempt = UUID()
-    private var waitingForCopilotModel = false
+    /// connect() is waiting for a Copilot catalog check or a model choice.
+    private(set) var waitingForCopilotModel = false
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
@@ -759,10 +760,18 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
-        waitingForCopilotModel = provider == GitHubCopilot.providerName &&
-            (model.isEmpty || (copilot.signIn == .signedIn && selectedCopilotModel == nil))
-        if waitingForCopilotModel {
-            let why = "Choose a GitHub Copilot model in Settings > Models."
+        // Copilot: the saved model must still be in the account's catalog.
+        // A missing one is never swapped for another: the user picks again.
+        let copilotReadiness = provider == GitHubCopilot.providerName
+            ? GitHubCopilot.readiness(model: model, catalog: copilot) : .ready
+        waitingForCopilotModel = copilotReadiness != .ready
+        if copilotReadiness == .checking {
+            status = .connecting
+            brainNote = GitHubCopilot.SignIn.checking.summary
+            if copilot.signIn == .unchecked { checkGitHubCopilot() }  // connects again when it answers
+            return
+        }
+        if case .choose(let why) = copilotReadiness {
             status = .unreachable(why)
             brainNote = why
             failPending(why)
