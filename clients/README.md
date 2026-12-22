@@ -15,8 +15,14 @@ make appimage-linux     # Linux x86_64 only: AppImage with the bundled brain (ne
 make build-clients      # release binaries
 ```
 
-The Windows client's real backends, its fixture app, end-to-end test and MSI
-packaging: `windows/README.md`.
+See the [Windows desktop and CLI guide](windows/README.md) for the tray app,
+Drive approval, overlays, portable build, fixture and MSI.
+
+In Guide mode, the Windows and Linux command-line clients show plain v1 drawing instructions
+(`circle`, `arrow`, `highlight` and `clear`) as text in the terminal. Coordinates
+are pixels in the captured frame. For example, `circle 40 18 12` prints
+`guide (frame pixels, no overlay): circle at (40, 18), radius 12`.
+No overlay is drawn and no input is posted.
 
 Every test runs on any OS: the OS seams (`core/src/backend.rs`: capture,
 accessibility, input, process identity) have fakes (`core/src/fakes.rs`) that
@@ -34,7 +40,8 @@ cargo run --manifest-path clients/Cargo.toml -p freefall-linux -- --fake --text 
 Modes: dry-run (the default), background (needs `--private`: it acts only on
 the bound app), guide (explain, point and draw; the client refuses every
 acting command itself) and drive (needs the app's consent flow, so the
-headless binaries refuse it).
+headless binaries refuse real Drive). To simulate Drive, use
+`--fake --mode drive --drive-consent`.
 
 ## Linux client
 

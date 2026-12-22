@@ -211,6 +211,12 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
 
 impl WinInput {
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
+        // Our UI is excluded from capture. Never act on an unseen Freefall window,
+        // including a confirmation prompt or the panel reopened during a task.
+        let foreground = unsafe { GetForegroundWindow() };
+        if foreground.0.is_null() || crate::win::probe::owner_of(foreground).0 == std::process::id() {
+            return Err("off_target_window: Freefall is in front or no app has focus".into());
+        }
         // SAFETY: GetAsyncKeyState only reads key state.
         keys::modifier_guard(
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,

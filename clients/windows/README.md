@@ -1,12 +1,15 @@
 # Freefall for Windows
 
-The Windows client: the shared Rust core (`../core`) plus real Windows
-backends. One binary, `freefall-windows`, talks to the brain over the loopback
-WebSocket like the macOS app does.
+This branch includes a [desktop app](#the-app-freefall-app) and a command-line
+client. Both use the shared Rust core in `../core` and the Python brain over a
+loopback WebSocket.
+
+## Command-line client
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
                  [--mode dry-run|background|guide] [--private APP] [--seconds N]
+freefall-windows --fake --mode drive --drive-consent [--text "..."]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
@@ -43,6 +46,73 @@ session:
 $env:CARGO_TARGET_DIR = "C:\ft"
 ```
 
+## The app (`freefall-app`)
+
+Extract the entire portable ZIP on Windows x64, then open
+`Freefall-Windows\bin\freefall-app.exe`. Keep the adjacent `brain` folder.
+The app needs the Microsoft Edge WebView2 Runtime. It includes Python and
+opens a local English panel. Close hides it in the tray.
+Right-click the tray icon to quit.
+
+<p>
+  <img src="docs/desktop.png" alt="The Freefall offline demo and four modes" width="360">
+  <img src="docs/settings.png" alt="Settings for a provider, model and sharing scope" width="360">
+</p>
+
+| Mode | What happens |
+|---|---|
+| Dry run | Shows a plan. The default Demo uses a scripted sample screen, independent of your request. |
+| Guide | Draws circles, arrows and highlights in a click-through overlay. You operate the app. |
+| Background | Acts in the chosen app through accessibility or window messages. The pointer stays put. |
+| Drive | Moves the pointer, clicks, drags, scrolls and types. The panel minimizes before acting. |
+
+1. Try Demo first. It uses synthetic input and a sample frame, without a model key.
+2. Open Settings. Choose a provider and an available model. For Ollama or LM
+   Studio, start the local server with a vision model. The preset list is
+   editable. Cloud models may incur charges.
+3. For a first real task, open an empty Notepad window and set the sharing
+   scope to `notepad.exe`. Try Dry run before Drive. With an empty scope,
+   Background uses the previous app and the other modes share the primary
+   display. The app asks for permission before each non-demo task, including
+   Dry run. The selected provider can receive the prompt, screen images,
+   application text and, for voice tasks, recorded audio.
+4. Type a request and press Enter. To speak, click the microphone or hold
+   Ctrl+Space (Ctrl+Shift+Space if the first shortcut is taken). Speech input
+   requires OpenAI, Gemini or DeepSeek. Spoken replies use the Windows voice
+   and are off by default.
+5. Press **Esc twice** to stop. Use an ordinary, non-elevated window. Moving
+   the mouse during a Drive action takes control back. An action requiring
+   confirmation is declined on timeout or dismissal. Drive permission expires
+   after the task. Saving settings or restarting returns to Dry run.
+
+History is kept in the panel for this session. The model, sharing
+scope and speech preference are stored in `%APPDATA%\Freefall\desktop.txt`.
+API keys go to Windows Credential Manager under `Freefall:<ENV NAME>`.
+Remove a saved key there. The panel receives only a saved-key indicator.
+
+The app starts a private `freefall.desktop` process for each task. It receives
+only the selected provider's key and listens on an ephemeral loopback port.
+A private pipe carries the port and single-use owner token. The app and brain
+verify each other using proofs without sending the token over WebSocket. The app checks
+the model and local decider before sharing frames. The embedded panel runs
+without a local web server. See [sources and credits](panel/SOURCES.md).
+
+## Portable build
+
+Use a Windows x64 Rust toolchain, PowerShell 7.2+, Python 3.11+ and uv.
+Run these commands from the repository root.
+
+```powershell
+cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-app
+pwsh -File scripts/build-windows-portable.ps1
+```
+
+The unsigned `dist/Freefall-Windows.zip` contains the app, verified WebView2
+loader, embedded CPython, pinned wheels, sources for the Python brain and
+license notices. On later builds pass `-ReuseBrain` to recheck the staged
+runtime and refresh the app and Freefall sources. If the lock changes, move
+the previous staging directory aside and build again.
+
 ## What each part does
 
 | Part | Windows API | Decisions (tested on any OS) |
@@ -67,11 +137,9 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+Real Drive requires the desktop approval dialog. The CLI accepts
+`--fake --mode drive --drive-consent` for protocol tests with fixture input
+only. A consent flag cannot authorize desktop input.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
@@ -102,6 +170,32 @@ UI Automation, and checks that the fixture saw the press, the secret never
 appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
+
+### Desktop checks
+
+Run the following from the repository root with a local Python environment
+containing Freefall. The ignored Rust tests use fake input with a real
+loopback brain. The native smoke test uses a hidden WebView2 window and
+finishes after the scripted task returns to idle.
+
+```powershell
+$env:FREEFALL_PYTHON = (Resolve-Path .venv\Scripts\python.exe).Path
+cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --lib -- --include-ignored --test-threads=1
+python -m pytest -q tests/test_owner_token.py tests/test_desktop_owner.py
+$app = Start-Process dist\Freefall-Windows\bin\freefall-app.exe -ArgumentList '--smoke-test' -WindowStyle Hidden -PassThru -Wait
+if ($app.ExitCode -ne 0) { throw 'Freefall desktop smoke test failed' }
+```
+
+For a separate layout and interaction check with Playwright and Chromium
+installed, pass the generated document to the optional Node test.
+
+```powershell
+$html = Get-ChildItem clients/target/release/build -Recurse -Filter panel.html | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+node clients/windows/tests/panel.cjs $html.FullName .scratch/panel-check
+```
+
+These checks do not certify live Drive on a physical desktop, microphone
+input, paid model calls, the installer or parity with every macOS feature.
 
 ## Windows CI coverage
 

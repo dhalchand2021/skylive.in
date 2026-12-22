@@ -1,0 +1,2 @@
+# Keep the exported bytes identical to the SL UI source bundle.
+sl/** -text

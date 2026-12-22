@@ -1,14 +1,15 @@
 //! The command line both client binaries share.
 //!
 //! ```text
-//! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//! freefall-windows [--fake] [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
+//!                  [--mode dry-run|background|guide] [--private NAME] [--seconds N]
+//! freefall-windows --fake --mode drive --drive-consent [--text "..."]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
-//! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A headless client denies every confirmation.
+//! captured or touched. Drive on the actual desktop needs the app's consent
+//! screen. A headless client denies every confirmation.
 
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,22 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// Simulate the app's Drive consent in a fixture session only.
+    pub drive_consent: bool,
+}
+
+// The explicit flag from #787 exercises the full Drive protocol with fakes.
+// It must never give the CLI permission to move the user's actual pointer.
+fn check_drive(mode: Mode, fake: bool, consent: bool) -> Result<(), String> {
+    match (mode, fake, consent) {
+        (Mode::Drive, false, _) => Err("desktop Drive requires interactive consent in the app; \
+            the CLI can only simulate it with --fake --mode drive --drive-consent"
+            .into()),
+        (Mode::Drive, true, false) => Err("simulated Drive needs --drive-consent".into()),
+        (Mode::Drive, true, true) => Ok(()),
+        (_, _, true) => Err("--drive-consent is only valid with --fake --mode drive".into()),
+        _ => Ok(()),
+    }
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -43,6 +60,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         private: None,
         fake: false,
         seconds: 30,
+        drive_consent: false,
         yes: false,
     };
     let mut it = args.iter();
@@ -55,22 +73,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
+            "--drive-consent" => a.drive_consent = true,
             "--yes" => a.yes = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
-    }
+    check_drive(a.mode, a.fake, a.drive_consent)?;
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
     if a.mode == Mode::Background && a.private.is_none() {
@@ -82,7 +91,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|guide] \
+    [--private NAME] [--seconds N] [--yes]\nDrive simulation only: --fake --mode drive --drive-consent";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -206,6 +216,8 @@ pub fn run_with_output(
     mut hooks: RunHooks,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
+    // Callers can also construct Args and supply backends directly.
+    check_drive(a.mode, a.fake && backends.input.name() == "fake", a.drive_consent)?;
     // Don't submit a task the client would abandon at once.
     if a.text.is_some() && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
@@ -216,6 +228,7 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    cfg.drive_consent = a.drive_consent;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -271,7 +284,7 @@ pub fn run_with_output(
     }
     c.send_text(text)?;
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed(), &mut output);
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -331,6 +344,7 @@ fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    mut output: impl FnMut(String),
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     loop {
@@ -343,6 +357,9 @@ fn wait_for_task<T: Transport>(
             return Ok(());
         }
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
+        for hint in c.ink_hints.drain(..) {
+            output(format!("guide (frame pixels, no overlay): {hint}"));
+        }
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
@@ -709,9 +726,51 @@ mod tests {
             // loop waits out the whole budget and says "timed out".
             let budget = Duration::from_secs(30);
             let mut clock = [0, 0, 0, 0].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), |_| {});
             assert_eq!(outcome, Err(message.to_string()), "{client} {code}");
         }
+    }
+
+    #[test]
+    fn guide_prints_each_ink_hint_once_without_showing_raw_lines() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, h) = fakes::backends(None);
+        let mut cfg = ClientConfig::new("freefall-windows/test");
+        cfg.mode = Mode::Guide;
+        let mut c = Client::new(cfg, transport, backends);
+        let cmds = json!({"cmds": [
+            {"cmd_id":"1","line":"circle 40, 18, 12"},
+            {"cmd_id":"2","line":"arrow 10 80 40 18"},
+            {"cmd_id":"3","line":"highlight 4 10 80 16"},
+            {"cmd_id":"4","line":"clear"},
+            {"cmd_id":"5","line":"circle 1 2 3 \"not part of v1\""}
+        ]});
+        let done = json!({"task_id":1, "state":"done", "title":"test"});
+        brain
+            .send_text(encode(ev::COMMANDS, Some("s_1"), 1.0, 1, &cmds))
+            .unwrap();
+        brain
+            .send_text(encode(ev::TASK_UPDATED, Some("s_1"), 2.0, 2, &done))
+            .unwrap();
+        let mut output = Vec::new();
+        let start = Instant::now();
+        wait_for_task(&mut c, Duration::from_secs(2), || start.elapsed(), |s| output.push(s)).unwrap();
+        assert_eq!(
+            output,
+            [
+                "guide (frame pixels, no overlay): circle at (40, 18), radius 12",
+                "guide (frame pixels, no overlay): arrow from (10, 80) to (40, 18)",
+                "guide (frame pixels, no overlay): highlight at (4, 10), size 80 x 16",
+                "guide (frame pixels, no overlay): clear",
+            ]
+        );
+        assert!(!c.results[4].ok);
+        assert!(h.posted.borrow().is_empty());
+        assert!(h.acted.borrow().is_empty());
     }
 
     #[test]
@@ -745,7 +804,7 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), |_| {});
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
@@ -757,13 +816,14 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_is_the_default_and_drive_is_refused() {
+    fn dry_run_is_the_default() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!(
             (a.mode, a.fake, a.brain.as_str()),
             (Mode::DryRun, true, DEFAULT_BRAIN_URL)
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
+        assert!(!a.drive_consent);
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
         assert!(
             parse_args(&s(&["--mode", "background"]))
@@ -783,5 +843,25 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+    }
+
+    #[test]
+    fn drive_consent_is_only_for_an_explicit_simulation() {
+        for flags in [
+            &["--mode", "drive"][..],
+            &["--mode", "drive", "--drive-consent"],
+            &["--fake", "--mode", "drive"],
+            &["--drive-consent"],
+            &["--fake", "--mode", "background", "--drive-consent"],
+        ] {
+            assert!(parse_args(&s(flags)).is_err(), "{flags:?}");
+        }
+        let mut a = parse_args(&s(&["--mode", "drive", "--drive-consent", "--fake"])).unwrap();
+        assert_eq!((a.mode, a.drive_consent, a.fake), (Mode::Drive, true, true));
+
+        // A caller changing the target after parsing must not reach the brain.
+        a.fake = false;
+        let err = run("test", &a, fakes::backends(None).0).unwrap_err();
+        assert!(err.contains("interactive consent"), "{err}");
     }
 }
