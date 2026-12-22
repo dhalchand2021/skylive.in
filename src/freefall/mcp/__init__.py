@@ -96,9 +96,17 @@ class Bridge:
             try:
                 writer.write(json.dumps(request).encode() + b"\n")
                 await writer.drain()
-                response = json.loads(await reader.readline())
+                raw = await reader.readline()
             finally:
                 writer.close()
+            if not raw:
+                raise ValueError("brain closed control connection without a response")
+            try:
+                response = json.loads(raw)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"invalid response from brain: {type(exc).__name__}") from None
+            if not isinstance(response, dict):
+                raise ValueError("invalid response from brain: expected a JSON object")
             if token is not None and response.get("error") == "unauthorized":
                 response = {}  # endpoint file from an older run: use the local session
             if "error" in response:
