@@ -49,6 +49,11 @@ jobs:
             exit 1
           fi
 
+      # The release and branch CI workflows are separate runs. Read public CI
+      # metadata before signing or packaging anything.
+      - name: CI passed on main for the tagged commit
+        run: python3 scripts/ci/release_ci.py "$(git rev-parse HEAD)"
+
   dmg:
     name: dmg
     needs: version

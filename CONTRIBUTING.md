@@ -73,6 +73,9 @@ changes, so every change goes through the same steps:
   real screen or input), and the security checks above (secret scan on the
   full history, known-vulnerability audit of every pinned dependency,
   license and source checks, workflow policy).
+- **Release tags.** Wait for CI on the exact `main` commit to pass before
+  pushing a release tag. If the release CI check fails because that run is
+  pending or failed, rerun the release workflow after CI passes.
 - **The safety gate holds.** It asks before sending a
   message or email, deleting, purchases and payments, and entering
   credentials. No answer within 60 s means no, a client with no screen
