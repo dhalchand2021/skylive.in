@@ -163,6 +163,11 @@ class OpenAITranscription:
 class GeminiTranscription:
     _PROMPT = "Transcribe this audio verbatim. Return only the spoken words, or an empty string if there is no speech."
 
+    # Room for two minutes of fast speech (server.session.MAX_TALK_S), about 400
+    # words, in a language that needs several tokens a word, and as much again
+    # for a model that thinks first: Gemini counts that too. Unused room is free.
+    MAX_OUTPUT_TOKENS = 4096
+
     def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
         self.model = (model or "gemini-3.5-flash-lite").removeprefix("models/")
         self.name = f"gemini:{self.model}"
@@ -195,7 +200,7 @@ class GeminiTranscription:
                     ],
                 }
             ],
-            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
+            "generationConfig": {"temperature": 0.0, "maxOutputTokens": self.MAX_OUTPUT_TOKENS},
         }
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
@@ -207,9 +212,23 @@ class GeminiTranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
+        result = resp.json()
+        block_reason = (result.get("promptFeedback") or {}).get("blockReason")
+        if block_reason and block_reason != "BLOCK_REASON_UNSPECIFIED":
+            raise RuntimeError("Gemini blocked the transcription request")
+        # Candidates are alternatives. Joining them or accepting a cut-off
+        # phrase could turn speech into a command the user never gave.
+        candidates = result.get("candidates")
+        if not isinstance(candidates, list) or len(candidates) != 1:
+            raise RuntimeError("Gemini did not return a single transcription")
+        cand = candidates[0]
+        # Keep supporting responses that omit the optional finish reason.
+        if cand.get("finishReason") == "MAX_TOKENS":
+            raise RuntimeError("Gemini cut off the transcription at the output limit")
+        if "finishReason" in cand and cand["finishReason"] != "STOP":
+            raise RuntimeError("Gemini did not complete the transcription")
         parts = [
             part.get("text", "")
-            for cand in resp.json().get("candidates", [])
             for part in cand.get("content", {}).get("parts", [])
             if part.get("text") and not part.get("thought")
         ]
