@@ -305,6 +305,107 @@ def test_a_drained_stream_reattaches_to_the_same_interaction():
     asyncio.run(run())
 
 
+def test_requires_reconnection_on_an_open_leg_flushes_then_reattaches():
+    async def run():
+        # One envelope: a transcript sibling must still be delivered before
+        # the client reattaches; the old leg never closes.
+        first = FakeSocket(
+            [
+                {
+                    "events": [
+                        {"event_type": "output.transcript.delta", "transcript_id": "t1", "source": "user", "text": "hi"},
+                        {"event_type": "interaction.requires_reconnection"},
+                    ]
+                }
+            ]
+        )
+        second = FakeSocket(
+            [{"event_type": "function_call", "call_id": "c9", "name": "say", "arguments": {"text": "hi"}}],
+            created=False,
+        )
+        second.q.put_nowait(json.dumps({"event_type": "interaction.completed"}))
+        second.q._queue.appendleft(json.dumps({"event_type": "interaction.connected"}))
+        b, conn = backend(first, second)
+        await b.connect("", TOOLS)
+        evs = [ev async for ev in b.events()]
+        await b.close()
+        assert second.sent[0] == {"event_type": "interaction.connect", "id": "int_1"}
+        assert b.reconnects == 1 and len(conn.calls) == 2
+        assert [e.kind for e in evs] == ["transcript_in", "tool_call", "closed"]
+
+    asyncio.run(run())
+
+
+def test_a_failed_reattach_reports_error_and_closes_instead_of_hanging():
+    async def run():
+        first = FakeSocket([{"event_type": "interaction.requires_reconnection"}])
+        dead = FakeSocket([], created=False, close_after=True)  # recv raises at once
+        b, _ = backend(first, dead)
+        await b.connect("", TOOLS)
+        evs = [ev async for ev in b.events()]
+        await b.close()
+        assert b.reconnects == 0
+        assert [e.kind for e in evs] == ["error", "closed"]
+        assert "reconnect" in evs[0].text
+
+    asyncio.run(run())
+
+
+def test_step_start_decodes_string_arguments_and_reads_call_id():
+    async def run():
+        sock = FakeSocket(
+            [
+                {
+                    "event_type": "step.start",
+                    "step": {
+                        "type": "function_call",
+                        "call_id": "call_1",
+                        "id": "s1",
+                        "name": "act",
+                        "arguments": '{"lines": ["click 1 2"]}',
+                    },
+                },
+                {"event_type": "interaction.completed"},
+            ]
+        )
+        b, _ = backend(sock)
+        await b.connect("", TOOLS)
+        evs = [ev async for ev in b.events()]
+        await b.close()
+        tc = evs[0]
+        assert tc.kind == "tool_call" and tc.call_id == "call_1"
+        assert tc.args == {"lines": ["click 1 2"]}
+        assert [e.kind for e in evs] == ["tool_call", "closed"]
+
+    asyncio.run(run())
+
+
+def test_tool_call_arguments_always_arrive_as_a_dict():
+    async def run():
+        sock = FakeSocket(
+            [
+                {"event_type": "function_call", "call_id": "c1", "name": "say", "arguments": "not json"},
+                {"event_type": "function_call", "call_id": "c2", "name": "say", "arguments": '["a", "b"]'},
+                {"event_type": "function_call", "call_id": "c3", "name": "say", "arguments": "null"},
+                {"event_type": "step.start", "step": {"type": "function_call", "id": "s9", "name": "say", "arguments": 42}},
+                {"event_type": "step.start", "step": {"type": "function_call", "id": "s8", "name": "say"}},
+                {"event_type": "interaction.completed"},
+            ]
+        )
+        b, _ = backend(sock)
+        await b.connect("", TOOLS)
+        evs = [ev async for ev in b.events()]
+        await b.close()
+        assert [e.kind for e in evs] == ["tool_call"] * 5 + ["closed"]
+        assert evs[0].args == {"_raw": "not json"}
+        assert evs[1].args == {"_raw": ["a", "b"]}
+        assert evs[2].args == {}
+        assert evs[3].args == {"_raw": 42}
+        assert evs[4].args == {}
+
+    asyncio.run(run())
+
+
 def test_cumulative_usage_becomes_deltas():
     async def run():
         sock = FakeSocket(
