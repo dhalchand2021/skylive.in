@@ -536,6 +536,84 @@ def _app_provider(cfg: Config, app: str, user_named: bool) -> None:
     cfg.provider = app
 
 
+def finalize_config(cfg: Config) -> Config:
+    """The checks that run after every source is applied (files, env, overrides).
+
+    `load_config` raises these; `check_config_file` reports them, so a value
+    the loader would refuse never shows up as `ok` in `freefall config check`.
+    """
+    # Path("") is the current directory. Only store notes, tasks or logs
+    # there if the user chose it explicitly (e.g. ".").
+    if not cfg.data_dir.strip():
+        raise ConfigError("data_dir cannot be blank (check FREEFALL_DATA_DIR or the config file)")
+    if not cfg.runs_dir.strip():
+        raise ConfigError("runs_dir cannot be blank (check --runs-dir, FREEFALL_RUNS_DIR or the config file)")
+    # A zero-length deque silently drops every frame. A turn needs at least one.
+    if not 1 <= cfg.ring_size <= sys.maxsize:
+        raise ConfigError(
+            f"ring_size must be between 1 and {sys.maxsize} (check FREEFALL_RING_SIZE or the config file)"
+        )
+    if cfg.max_turns < 0:
+        raise ConfigError(
+            "max_turns must be 0 (the mode's default) or more "
+            "(check --max-turns, FREEFALL_MAX_TURNS or the config file)"
+        )
+    if cfg.frames_per_turn < 1:
+        raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    early = str(cfg.stt_early or "auto").strip().lower()
+    if early not in ("auto", "on", "off"):
+        raise ConfigError(
+            f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
+        )
+    cfg.stt_early = early
+    return cfg
+
+
+def check_config_file(path: str | Path) -> list[str]:
+    """Problems in a config TOML file, for `freefall config check`.
+
+    Returns warning lines (unknown keys, keys a working-directory config may
+    not set, values `finalize_config` would reject) and raises ConfigError
+    when the file is missing or is not a regular file. An empty list means the
+    file loads cleanly. Only the file is read: no environment variable, no
+    override, no provider.
+    """
+    out: list[str] = []
+    p = Path(path).expanduser()
+    if not p.is_file():
+        if p.exists():
+            raise ConfigError(f"cannot read config {p}: not a regular file")
+    elif p.stat().st_size > MAX_CONFIG_BYTES:
+        raise ConfigError(f"cannot read config {p}: larger than {MAX_CONFIG_BYTES} bytes")
+    try:
+        data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        detail = exc.strerror if isinstance(exc, OSError) else str(exc)
+        raise ConfigError(f"cannot read config {p}: {detail}") from exc
+    if not isinstance(data, dict):
+        return out
+    known = {f.name for f in fields(Config)} - INTERNAL_FIELDS
+    allowed = known | {"keys", "base_urls", "ollama"}
+    for raw_key in data:
+        key = str(raw_key).replace("-", "_")
+        if key not in allowed:
+            out.append(f"unknown key {raw_key!r} (not a Freefall setting; check spelling)")
+    if Path(path).expanduser().resolve() == CWD_CONFIG.resolve():
+        for raw_key in data:
+            if str(raw_key).replace("-", "_") in CWD_CONFIG_UNTRUSTED:
+                out.append(f"{raw_key!r} is ignored from ./freefall.toml (use the user config or --config)")
+        # The loader drops those keys before it validates, so a value there is
+        # reported as ignored, never as a failure to load.
+        data = {k: v for k, v in data.items() if str(k).replace("-", "_") not in CWD_CONFIG_UNTRUSTED}
+    cfg = Config()
+    try:
+        _apply(cfg, data)
+        finalize_config(cfg)
+    except ValueError as exc:
+        out.append(str(exc))
+    return out
+
+
 def load_config(
     path: str | Path | None = None,
     overrides: dict[str, Any] | None = None,
@@ -588,30 +666,7 @@ def load_config(
         _app_provider(cfg, app_provider, "provider" in named)
         named.add("provider")
     cfg.named = frozenset(named)
-    # Path("") is the current directory. Only store notes, tasks or logs
-    # there if the user chose it explicitly (e.g. ".").
-    if not cfg.data_dir.strip():
-        raise ConfigError("data_dir cannot be blank (check FREEFALL_DATA_DIR or the config file)")
-    if not cfg.runs_dir.strip():
-        raise ConfigError("runs_dir cannot be blank (check --runs-dir, FREEFALL_RUNS_DIR or the config file)")
-    # A zero-length deque silently drops every frame. A turn needs at least one.
-    if not 1 <= cfg.ring_size <= sys.maxsize:
-        raise ConfigError(
-            f"ring_size must be between 1 and {sys.maxsize} (check FREEFALL_RING_SIZE or the config file)"
-        )
-    if cfg.max_turns < 0:
-        raise ConfigError(
-            "max_turns must be 0 (the mode's default) or more "
-            "(check --max-turns, FREEFALL_MAX_TURNS or the config file)"
-        )
-    if cfg.frames_per_turn < 1:
-        raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
-    early = str(cfg.stt_early or "auto").strip().lower()
-    if early not in ("auto", "on", "off"):
-        raise ConfigError(
-            f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
-        )
-    cfg.stt_early = early
+    finalize_config(cfg)
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local

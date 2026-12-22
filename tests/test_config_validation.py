@@ -90,3 +90,104 @@ def test_valid_values_still_load(tmp_path):
         False,
         ["com.apple.Safari"],
     )
+
+
+def test_config_check_reports_unknown_keys_and_bad_values(tmp_path, capsys):
+    from freefall.cli import main
+    from freefall.config import check_config_file
+
+    bad = write(tmp_path, 'provider = "fake:demo"\nmax_turnz = 5\nmax_turns = "six"\n')
+    problems = check_config_file(bad)
+    text = "\n".join(problems)
+    assert "max_turnz" in text and "max_turns" in text
+    assert main(["config", "check", "--config", str(bad)]) == 1
+    assert "max_turnz" in capsys.readouterr().out
+
+    good = write(tmp_path, 'provider = "fake:demo"\nmax_turns = 3\n')
+    assert check_config_file(good) == []
+    assert main(["config", "check", "--config", str(good)]) == 0
+    assert "ok" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'runs_dir = " "\n',
+        'data_dir = " "\n',
+        "ring_size = 0\n",
+        'stt_early = "sometimes"\n',
+        "max_turns = -1\n",
+        "frames_per_turn = 0\n",
+    ],
+)
+def test_config_check_agrees_with_the_loader_on_bad_values(tmp_path, body, capsys):
+    # A file the loader refuses must never read as `ok`: check_config_file runs
+    # the same finalize_config the loader runs after every source is applied.
+    from freefall.cli import main
+    from freefall.config import check_config_file
+
+    path = write(tmp_path, body)
+    with pytest.raises(ConfigError):
+        load_config(path)
+    assert check_config_file(path), body
+    assert main(["config", "check", "--config", str(path)]) == 1
+    assert "ok" not in capsys.readouterr().out
+
+
+def test_config_check_accepts_the_values_the_loader_accepts(tmp_path, capsys):
+    from freefall.cli import main
+    from freefall.config import check_config_file
+
+    path = write(
+        tmp_path,
+        'provider = "fake:demo"\nring_size = 1024\nmax_turns = 0\nframes_per_turn = 1\nstt_early = "auto"\n'
+        'runs_dir = "runs"\n',
+    )
+    assert check_config_file(path) == []
+    assert main(["config", "check", "--config", str(path)]) == 0
+    assert "ok" in capsys.readouterr().out
+
+
+def test_config_check_flags_untrusted_cwd_keys(tmp_path, monkeypatch, capsys):
+    from freefall.cli import main
+    from freefall.config import check_config_file
+
+    monkeypatch.chdir(tmp_path)
+    cwd = write(tmp_path, 'provider = "fake:demo"\n')
+    assert any("ignored from ./freefall.toml" in line for line in check_config_file(cwd))
+    assert main(["config", "check"]) == 1
+    assert "ignored from ./freefall.toml" in capsys.readouterr().out
+
+
+def test_config_check_treats_an_empty_argument_like_the_loader(tmp_path, capsys):
+    # Omitted --config reads the defaults; --config "" names a path, and the
+    # loader refuses it (Path("") is the current directory), so the check does too.
+    from freefall.cli import main
+
+    assert main(["config", "check", "--config", ""]) == 2
+    assert "not a regular file" in capsys.readouterr().err
+
+
+def test_config_check_missing_explicit_file_is_an_error(tmp_path, capsys):
+    from freefall.cli import main
+
+    assert main(["config", "check", "--config", str(tmp_path / "absent.toml")]) == 2
+    assert "no such file" in capsys.readouterr().err
+
+
+def test_config_check_survives_a_code_page_that_cannot_print_the_path(tmp_path, monkeypatch, capsysbinary):
+    # A redirected cp1252 stdout used to raise UnicodeEncodeError on a path with
+    # another script's characters; the command prints it escaped instead.
+    import io
+    import sys
+
+    from freefall.cli import main
+
+    path = tmp_path / "Good 中.toml"
+    path.write_text("max_turns = 5\n", encoding="utf-8")
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict", newline="")
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert main(["config", "check", "--config", str(path)]) == 0
+    stream.flush()
+    printed = stream.buffer.getvalue()
+    assert b"Good" in printed and b"ok" in printed
