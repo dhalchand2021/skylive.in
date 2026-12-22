@@ -138,9 +138,14 @@ def test_feature1_chinese_clicks_scrolls_and_multi_clause_guards():
     last = (10.0, 0, 360, "msedge.exe")
     assert instant.match("再滚一次", last_scroll=last, now=15.0, app="msedge.exe").kind == "repeat"
     assert instant.match("再滚一点", last_scroll=last, now=15.0, app="msedge.exe").scale == 0.5
-    # Browser-only shortcuts do NOT fire in Notepad.
-    assert instant.match("关闭标签页", platform="windows", app="notepad.exe") is None
+    # Browser-only shortcuts do NOT fire in Notepad, and tab shortcuts do NOT fire in non-tabbed apps.
+    assert instant.match("刷新页面", platform="windows", app="notepad.exe") is None
     assert instant.match("聚焦地址栏", platform="windows", app="notepad.exe") is None
+    assert instant.match("关闭标签页", platform="windows", app="calc.exe") is None
+    assert instant.match("新建标签页", platform="windows", app="calc.exe") is None
+    # Windows 11 Notepad supports tabbed Ctrl+N / Ctrl+W instant shortcuts.
+    assert instant.match("新建标签页", platform="windows", app="notepad.exe").keys == ("control", "n")
+    assert instant.match("关闭标签页", platform="windows", app="notepad.exe").keys == ("control", "w")
     # Multi-clause Chinese tasks and demonstrative references MUST fall through to LLM.
     for task in (
         "打开记事本然后输入hello",

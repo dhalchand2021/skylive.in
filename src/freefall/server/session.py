@@ -1049,6 +1049,7 @@ class Session:
                 ocr_assist=getattr(cfg, "ocr_assist", True),
                 turn_history=getattr(cfg, "turn_history", 4),
                 compare_prev_frame=getattr(cfg, "compare_prev_frame", True),
+                state_diff=getattr(cfg, "state_diff", True),
             ),
         )
         b.task_mode = task_mode

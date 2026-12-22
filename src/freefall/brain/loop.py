@@ -73,7 +73,33 @@ from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
 from .prompt import build_context, plain_note, system_prompt
+from .state_diff import TurnStateSnapshot, format_state_diff, snapshot_turn_state
 from .stream_guard import StreamGuard
+
+MAX_HIST_LINE_CHARS = 140
+MAX_HIST_ASSISTANT_CHARS = 600
+MAX_DIFF_CMDS_CHARS = 200
+
+
+def _compact_history_lines(lines: list[str]) -> str:
+    """Bounded text summary of emitted assistant command lines for multi-turn chat history."""
+    out: list[str] = []
+    used = 0
+    for raw in lines[:12]:
+        line = " ".join(str(raw).split())
+        if not line:
+            continue
+        if len(line) > MAX_HIST_LINE_CHARS:
+            line = line[: MAX_HIST_LINE_CHARS - 1].rstrip() + "…"
+        sep = 1 if out else 0
+        if used + sep + len(line) > MAX_HIST_ASSISTANT_CHARS:
+            if not out:
+                out.append(line[: MAX_HIST_ASSISTANT_CHARS - 1].rstrip() + "…")
+            break
+        out.append(line)
+        used += sep + len(line)
+    return "\n".join(out)
+
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 # How long a run or batch that ends on an error, a cancel or a closed
@@ -245,6 +271,8 @@ class BrainConfig:
     # Attach the pre-action screenshot (Image 1) beside the current screen (Image 2)
     # when frames_per_turn == 1 and a previous mutating turn visibly changed the screen.
     compare_prev_frame: bool = True
+    # Include a compact, privacy-safe structured state diff on turns 2+.
+    state_diff: bool = True
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -697,12 +725,14 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
-        # Lightweight within-task multi-turn text history and pre-action visual baseline.
+        # Lightweight within-task multi-turn text history and pre-action visual/state baseline.
         self._turn_history: list[tuple[str, str]] = []
         self._prev_turn_frame: Frame | None = None
         self._prev_turn_cmds: list[str] = []
         self._prev_turn_mutated = False
+        self._prev_state: TurnStateSnapshot | None = None
         self._turn_emitted: list[str] = []
+        self._turn_ran: list[str] = []
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -2118,24 +2148,6 @@ class Brain:
                     )
                 except Exception:
                     ocr_hint = ""
-        diff_hint = ""
-        if compare_prev:
-            ran = "; ".join(prev_cmds[-6:]) if prev_cmds else "previous turn"
-            diff_hint = (
-                f"Visual diff (2 screenshots attached): Image 1 is the screen BEFORE your previous turn ({ran}); "
-                "Image 2 is the CURRENT screen AFTER those actions. Compare Image 1 vs Image 2 first: if the "
-                "screen change shows your previous action already completed the user's request (for example, a "
-                'new tab/window/line appeared or text changed), write done "summary" immediately instead of '
-                "clicking or pressing again. Write ALL new X Y coordinates from Image 2 ONLY."
-            )
-        turn_hints = list(self.hints)
-        if diff_hint:
-            turn_hints.append(diff_hint)
-        if ocr_hint:
-            turn_hints.append(ocr_hint)
-        logged_hints = [h for h in self.hints if h not in self.private_hints]
-        if diff_hint:
-            logged_hints.append(diff_hint)
         notes_target = self.notes_app() if self.app_notes else None
         app_notes_for_turn = (
             self.app_notes.for_app(notes_target, windows=resolve_platform(self.cfg.platform) == "windows")
@@ -2148,6 +2160,38 @@ class Brain:
             front_app = notes_target
         else:
             front_app = self.frontmost_app()
+        curr_state = snapshot_turn_state(frame=frame, frontmost_app=front_app, table=table, ocr_hint=ocr_hint)
+        diff_hint = ""
+        if compare_prev:
+            ran = "; ".join(prev_cmds[-6:]) if prev_cmds else "previous turn"
+            if len(ran) > MAX_DIFF_CMDS_CHARS:
+                ran = ran[: MAX_DIFF_CMDS_CHARS - 1].rstrip() + "…"
+            diff_hint = (
+                f"Visual diff (2 screenshots attached): Image 1 is the screen BEFORE your previous turn ({ran}); "
+                "Image 2 is the CURRENT screen AFTER those actions. Compare Image 1 vs Image 2 first: if the "
+                "screen change shows your previous action already completed the user's request (for example, a "
+                'new tab/window/line appeared or text changed), write done "summary" immediately instead of '
+                "clicking or pressing again. Write ALL new X Y coordinates from Image 2 ONLY."
+            )
+        state_diff_hint = ""
+        if (
+            self.cfg.state_diff
+            and not self.cfg.guide
+            and not self.cfg.dry_run
+            and self._prev_state is not None
+            and (self._prev_turn_mutated or bool(prev_cmds))
+        ):
+            state_diff_hint = format_state_diff(self._prev_state, curr_state, frame=frame, space=self.space)
+        turn_hints = list(self.hints)
+        if diff_hint:
+            turn_hints.append(diff_hint)
+        if state_diff_hint:
+            turn_hints.append(state_diff_hint)
+        if ocr_hint:
+            turn_hints.append(ocr_hint)
+        logged_hints = [h for h in self.hints if h not in self.private_hints]
+        if diff_hint:
+            logged_hints.append(diff_hint)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
@@ -2212,6 +2256,7 @@ class Brain:
             ocr_lines=ocr_hint.count("\n") if ocr_hint else 0,
             history_turns=len(history_msgs) // 2,
             compare_prev=compare_prev,
+            state_diff=bool(state_diff_hint),
         )
 
         parser = LineParser(
@@ -2236,7 +2281,12 @@ class Brain:
                 await self._dispatch(cmd, timing, frame, assessment, plan)
                 if self.killswitch.stopped or timing.extra.get("skipped"):
                     continue  # the lines left in the queue are skipped as interrupted
-                if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
+                ran_ok = timing.extra.get("verdict") != "deny" and not timing.extra.get("error")
+                if ran_ok:
+                    self._turn_ran.append(cmd.as_written)
+                if cmd.verb in MUTATING and ran_ok:
+                    self._turn_mutated = True
+                elif cmd.verb == "point" and ran_ok and self.last_point is not None and self.last_point.lines:
                     self._turn_mutated = True
                 if not self.cfg.dry_run and cmd.verb in MUTATING:
                     w = asyncio.create_task(self._watch_app_response(timing))
@@ -2421,17 +2471,21 @@ class Brain:
         )
         if n_cmds > 0 and self._turn_emitted:
             self._prev_turn_frame = frame
-            self._prev_turn_cmds = list(self._turn_emitted)
+            self._prev_turn_cmds = list(self._turn_ran)
             self._prev_turn_mutated = self._turn_mutated
+            self._prev_state = curr_state
             if history_cap > 0:
-                front_part = f", frontmost={plain_note(front_app)}" if front_app else ""
+                clean_front = plain_note(front_app)[:60] if front_app else ""
+                front_part = f", frontmost={clean_front}" if clean_front else ""
+                clean_task = plain_note(self.task)[:160]
                 hist_user = (
                     f"Turn {turn} of {self.cfg.max_turns} (screen {frame.width}x{frame.height}{front_part}, "
-                    f"frame #{frame.seq}). Task: {self.task}"
+                    f"frame #{frame.seq}). Task: {clean_task}"
                 )
-                hist_assistant = "\n".join(self._turn_emitted[:12])
-                self._turn_history.append((hist_user, hist_assistant))
-                del self._turn_history[:-history_cap]
+                hist_assistant = _compact_history_lines(self._turn_emitted)
+                if hist_assistant:
+                    self._turn_history.append((hist_user, hist_assistant))
+                    del self._turn_history[:-history_cap]
         if n_cmds == 0 and not cut and not skipped:
             # Name the first ignored line: a model that writes a shell line or a
             # menu name every turn otherwise never learns why nothing ran.
@@ -2775,6 +2829,12 @@ class Brain:
         self.interrupted.clear()
         self._interrupt_reasons.clear()
         if took_over:
+            # The user modified the screen directly: reset pre-action diff baselines so
+            # the next turn never misattributes user edits to our earlier command.
+            self._prev_turn_frame = None
+            self._prev_turn_cmds = []
+            self._prev_turn_mutated = False
+            self._prev_state = None
             self.feedback.append("The user interrupted; re-check the screen before acting.")
         return None
 
@@ -2824,6 +2884,7 @@ class Brain:
         self._prev_turn_frame = None
         self._prev_turn_cmds = []
         self._prev_turn_mutated = False
+        self._prev_state = None
         result = RunResult("max_turns")
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
@@ -2876,6 +2937,7 @@ class Brain:
             self._turn_verbs = set()
             self._turn_actions, self._turn_keys, self._repeat_blocked = [], [], []
             self._turn_emitted = []
+            self._turn_ran = []
             self._turn_opened = set()
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False

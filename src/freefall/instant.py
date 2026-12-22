@@ -97,6 +97,8 @@ _ZH_COMMANDS = {
     "上一个标签页": "previous tab",
     "关闭标签页": "close tab",
     "关掉标签页": "close tab",
+    "关闭当前标签页": "close tab",
+    "关掉当前标签页": "close tab",
     "聚焦地址栏": "focus address bar",
     "定位地址栏": "focus address bar",
     "放大": "zoom in",
@@ -110,6 +112,11 @@ _ZH_COMMANDS = {
     "返回上一页": "go back",
     "前进一页": "go forward",
     "新建标签页": "new tab",
+    "新建一个标签页": "new tab",
+    "开一个新标签页": "new tab",
+    "开个新标签页": "new tab",
+    "打开新标签页": "new tab",
+    "打开新建标签页": "new tab",
     "撤销": "undo",
     "复制": "copy",
     "拷贝": "copy",
@@ -422,7 +429,7 @@ def is_notepad(app: str | None, *, platform: str | None = None) -> bool:
             return False
         name = path.name
     name = name.removesuffix(".exe").strip()
-    return name in {"notepad", "记事本"}
+    return name in {"notepad", "windows notepad", "记事本"}
 
 
 def is_browser(app: str | None, *, platform: str | None = None) -> bool:
@@ -590,23 +597,26 @@ def match(
                 return Intent("open", text=link)
     s = request.replace("’", "'").rstrip(" .!").strip()
     zh_clean = _ZH_POLITE_LEAD.sub("", s.rstrip("。！!").strip()).strip()
+    zh_mapped = False
     if zh_clean in _ZH_COMMANDS:
         s = _ZH_COMMANDS[zh_clean]
-    else:
-        s = _ZH_COMMANDS.get(s.removesuffix("。"), s)
+        zh_mapped = True
+    elif (mapped := _ZH_COMMANDS.get(s.removesuffix("。"))) is not None:
+        s = mapped
+        zh_mapped = True
     if not s:
         return None
     # Deterministic local file search (routed through SafetyGate as `open "findfile <query>"`).
-    if m_find := (_ZH_FIND_FILE.match(zh_clean) or _EN_FIND_FILE.match(s)):
+    if m_find := ((not zh_mapped and _ZH_FIND_FILE.match(zh_clean)) or _EN_FIND_FILE.match(s)):
         if query := _clean_file_search_query(m_find.group(1)):
             return Intent("open", text=f"findfile {query}")
         return None
     # Drive letters: "打开D盘", "open D drive", "open drive D", "open D:" -> colon-free "D drive".
-    if m_drive := (_ZH_DRIVE.match(zh_clean) or _EN_DRIVE.match(s)):
+    if m_drive := ((not zh_mapped and _ZH_DRIVE.match(zh_clean)) or _EN_DRIVE.match(s)):
         letter = next(g for g in m_drive.groups() if g).upper()
         return Intent("open", text=f"{letter} drive")
     # Chinese single-target `打开 <target>` / `启动 <target>` (strict multi-clause guard).
-    if m_zh_open := _ZH_OPEN.match(zh_clean):
+    if not zh_mapped and (m_zh_open := _ZH_OPEN.match(zh_clean)):
         raw_target = _ZH_OPEN_MODAL_TAIL.sub("", m_zh_open.group(1).strip()).strip()
         raw_target = raw_target.removesuffix("一下").removesuffix("软件").removesuffix("应用").strip()
         # "打开一个新的记事本" / "打开一个新记事本" / "打开新建标签页" asks for a fresh

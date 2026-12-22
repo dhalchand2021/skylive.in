@@ -136,6 +136,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "adaptive_reasoning",
         "reasoning_effort_high",
         "ocr_assist",
+        "turn_history",
+        "compare_prev_frame",
+        "state_diff",
     }
 )
 
@@ -266,6 +269,9 @@ class Config:
     # Attach the previous turn's pre-action screenshot (Image 1) alongside the current
     # screen (Image 2) when frames_per_turn == 1 and a mutating turn changed the screen.
     compare_prev_frame: bool = True
+    # Include a compact, privacy-safe structured state diff (frontmost app, windows,
+    # tabs/layers/controls, masked-frame OCR text delta, changed region) on turns 2+.
+    state_diff: bool = True
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
     # Windows built-in WinRT OCR grounding: supplements sparse UIA element tables
