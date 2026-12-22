@@ -50,7 +50,7 @@ Tools:
     circle @"target" 30    step 1 @"target" "Type here"    label @"target" "This one"    arrow 40 40 @"target"
     answer "a written answer with details"    clear
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
-- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+- task(op, text): "delegate" hands long or multi-app jobs to the planner while you keep talking. "add" notes a task for later, "status" lists the last eight tasks, "stop" stops the delegated job. An outcome of needs_input means the planner needs the user's answer.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -779,7 +779,7 @@ class LiveAgent:
                 "ok": True,
                 "task_id": t["task_id"],
                 "state": t["state"],
-                "note": "the planner is working; you will get a note when it ends",
+                "note": "The planner is working. Task status lists recent outcomes.",
             }
         if op == "add":
             t = s.tasks.add(text)
@@ -788,7 +788,7 @@ class LiveAgent:
         if op == "stop":
             await s.stop()
             return {"ok": True}
-        return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
+        return {"ok": True, "tasks": [s.describe_mcp(t) for t in s.tasks.recent(8)]}
 
     async def _watch_delegate(self, task_id: int) -> None:
         job = self.s.job
@@ -796,7 +796,11 @@ class LiveAgent:
             await asyncio.gather(job, return_exceptions=True)
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
-        await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
+        outcome = self.s.task_outcome(task_id, d["state"])
+        if outcome is None:  # the task was activated again before this watcher woke up
+            return
+        ending = "needs user input" if outcome == "needs_input" else f"ended ({d['state']})"
+        await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} {ending}: {note}"[:500])
 
     # ----------------------------------------------------------------- report
     def summary(self) -> dict[str, Any]:
