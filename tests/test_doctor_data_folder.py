@@ -10,11 +10,12 @@ from __future__ import annotations
 import json
 import os
 import stat
+from unittest.mock import patch
 
 import pytest
 
 from freefall import datadir
-from freefall.app_notes import AppNotes
+from freefall.app_notes import AppNotes, AppNotesError
 from freefall.clock import SessionClock
 from freefall.telemetry import Telemetry
 
@@ -49,6 +50,45 @@ def test_a_notes_file_that_cannot_be_read_is_named(tmp_path):
     text = joined(datadir.report(tmp_path))
     assert "app-notes.json" in text
     assert "freefall notes clear" in text
+
+
+@pytest.mark.parametrize(
+    "contents, reason",
+    [
+        (b'{"apps":{"Mail":["private note\xff"]}}', "UTF-8"),
+        (b"  \n", "not valid JSON"),
+        (b'{"apps":[]}', "no apps table"),
+        (b'{"version":2,"apps":{"Mail":["private note"]}}', "unsupported app-notes version"),
+        (b'{"version":true,"apps":{}}', "unsupported app-notes version"),
+    ],
+)
+def test_doctor_reports_unusable_notes_and_continues(tmp_path, contents, reason):
+    store = AppNotes.in_data_dir(tmp_path)
+    store.path.write_bytes(contents)
+    (tmp_path / "runs").mkdir()
+
+    with pytest.raises(AppNotesError):
+        store.all()
+    report = joined(datadir.report(tmp_path))
+    assert store.path.name in report and reason in report
+    assert "private note" not in report and "runs/" in report
+    assert store.path.read_bytes() == contents
+
+
+def test_notes_survive_the_json_decoders_nesting_limit(tmp_path):
+    store = AppNotes.in_data_dir(tmp_path)
+    store.path.write_text("{}", encoding="utf-8")
+    # The nesting limit varies between Python builds.
+    with patch("freefall.app_notes.json.loads", side_effect=RecursionError):
+        assert store.for_app("Mail") is None
+        assert "nested too deeply" in joined(datadir.report(tmp_path))
+
+
+def test_doctor_accepts_versionless_notes_without_printing_them(tmp_path):
+    store = AppNotes.in_data_dir(tmp_path)
+    store.path.write_text('{"apps":{"Mail":["private note"]}}', encoding="utf-8")
+    report = joined(datadir.report(tmp_path))
+    assert "per-app notes" in report and "private note" not in report
 
 
 def test_a_task_store_that_is_not_a_database_is_named(tmp_path):

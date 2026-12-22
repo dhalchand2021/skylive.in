@@ -115,6 +115,21 @@ def _check_line(line: str) -> str:
     return line
 
 
+def read_app_table(path: Path) -> dict:
+    """Read the unfiltered table for the store and doctor. Use AppNotes.all() for notes."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except RecursionError as exc:
+        raise AppNotesError("app-notes JSON is nested too deeply") from exc
+    apps = raw.get("apps") if isinstance(raw, dict) else None
+    if not isinstance(apps, dict):
+        raise AppNotesError("no apps table")
+    version = raw.get("version", 1)
+    if type(version) is not int or version != 1:
+        raise AppNotesError("unsupported app-notes version")
+    return apps
+
+
 class AppNotes:
     def __init__(self, path: str | Path):
         self.path = Path(path).expanduser()
@@ -127,17 +142,11 @@ class AppNotes:
     def _read(self) -> dict[str, list[str]]:
         """The stored notes; raises AppNotesError when the file is unreadable."""
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            apps = read_app_table(self.path)
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as exc:
             raise AppNotesError(f"cannot read {self.path}: {exc}") from exc
-        apps = raw.get("apps") if isinstance(raw, dict) else None
-        if not isinstance(apps, dict):
-            raise AppNotesError(f"cannot read {self.path}: no apps table")
-        version = raw.get("version", 1)
-        if type(version) is not int or version != 1:
-            raise AppNotesError(f"cannot read {self.path}: unsupported app-notes version")
         # The file can be edited by hand: keep only what the caps allow.
         out: dict[str, list[str]] = {}
         for name, lines in apps.items():

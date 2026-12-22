@@ -234,6 +234,8 @@ freefall notes                                                         # list th
 freefall notes remove Mail                                             # or: freefall notes clear
 ```
 
+If notes stop appearing, run `freefall doctor` and look for `app-notes.json` under **Data folder**. It checks the file's encoding, JSON structure and format version without printing your notes or changing the file. Back it up before editing it or running `freefall notes clear`, which removes notes for all apps.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.

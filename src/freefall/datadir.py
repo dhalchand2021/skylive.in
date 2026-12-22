@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .app_notes import FILE_NAME as NOTES_FILE
+from .app_notes import AppNotesError, read_app_table
 
 TASKS_FILE = "tasks.sqlite"
 CATALOG_DIR = "catalog"
@@ -97,19 +98,17 @@ def _writable(folder: Path) -> str:
 
 def _notes_problem(path: Path) -> str:
     try:
-        text = path.read_text(encoding="utf-8")
+        read_app_table(path)
     except FileNotFoundError:
         return ""
     except OSError as exc:
         return f"cannot be read ({exc.strerror or type(exc).__name__})"
-    if not text.strip():
-        return ""
-    try:
-        data = json.loads(text)
+    except UnicodeDecodeError:
+        return "is not valid UTF-8 (back up the file, then save it as UTF-8)"
+    except AppNotesError as exc:
+        return f"{exc} (check the file format before replacing your notes)"
     except ValueError:
         return "is not valid JSON (fix or delete it, or run: freefall notes clear)"
-    if not isinstance(data, dict) or not isinstance(data.get("apps"), dict):
-        return "has no apps table (fix or delete it, or run: freefall notes clear)"
     return ""
 
 
