@@ -172,3 +172,51 @@ def test_a_job_key_written_plainly_still_needs_a_timeout(gate, tmp_path, key):
     text = GOOD.replace("  a:\n", key).replace("    timeout-minutes: 5\n", "")
     problems = problems_of(gate, tmp_path, text)
     assert any("job a has no timeout-minutes" in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/" + "Users/" + "someone/project/x.py",
+        "cd /" + "home/alice/.ssh",
+        "file:///" + "home/alice/notes.md",
+        "C:\\" + "Users\\someone\\code",
+        "c:\\" + "Users\\someone\\code",  # Windows drive letters are case-insensitive
+        "D:\\" + "Users\\someone",
+        "C:/" + "Users/someone/code",
+    ],
+)
+def test_a_home_folder_is_found(gate, line):
+    assert gate.MACHINE_PATH.search(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/" + "Users/Shared/x",  # a shared folder, not a person's
+        "/" + "Users/runner/work/freefall",  # the macOS CI runner's own home
+        "/" + "home/runner/work/freefall",  # the Linux CI runner's own home
+        "C:\\" + "Users\\runneradmin\\AppData",  # the Windows CI runner's own home
+        "https://docs.example.com/" + "home/alice/getting-started",  # a page, not a folder
+        "https://example.com/" + "Users/alice/profile",
+        "prefix/" + "home/alice",  # a relative path, not a home folder
+    ],
+)
+def test_what_looks_like_a_home_folder_but_is_not(gate, line):
+    assert not gate.MACHINE_PATH.search(line)
+
+
+def test_the_shared_ssh_clone_user_is_not_a_personal_email(gate):
+    """`git clone git@github.com:owner/repo.git` is in half the READMEs there are."""
+    line = "git clone git@github.com:owner/repo.git"
+    assert [m.group(0) for m in gate.EMAIL.finditer(line)] == ["git@github.com"]
+    assert gate.EMAIL_OK.search("git@github.com")
+    assert not gate.EMAIL_OK.search("someone" + "@" + "github.com")  # a person at that host still counts
+
+
+@pytest.mark.parametrize(
+    "line", ["C:/" + "Users/runneradmin/AppData", "c:/" + "Users/runneradmin", "C:\\" + "Users\\runneradmin"]
+)
+def test_the_windows_runner_home_is_not_a_home_folder(gate, line):
+    """The /Users/ half must not match inside C:/Users/runneradmin before the exclusion applies."""
+    assert not gate.MACHINE_PATH.search(line)
