@@ -198,11 +198,22 @@ extension String {
 
 /// Plays the live agent's voice (PCM16 24 kHz mono chunks) as it streams in.
 public final class VoicePlayer {
-    let engine = AVAudioEngine()
+    /// Core Audio UID of the speaker Settings picked; nil = system default.
+    /// One app-wide choice, so Live and spoken answers both follow it.
+    nonisolated(unsafe) public static var outputUID: String?
+
+    var engine = AVAudioEngine()
     let node = AVAudioPlayerNode()
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     var started = false
+    var playingUID: String?
     public var onLevel: ((Double) -> Void)?
+
+    /// The picked speaker when it is connected; a missing one plays on the system default.
+    static func outputDevice(uid: String? = outputUID, in devices: () -> [AudioInputDevice] = { CoreAudioInputs().outputDevices() }) -> AudioDeviceID? {
+        guard uid != nil else { return nil }  // system default: no device listing at all
+        return MicrophoneChoice.resolve(uid: uid, in: devices())?.id
+    }
 
     public init() {}
 
@@ -215,7 +226,17 @@ public final class VoicePlayer {
         let dst = buf.floatChannelData![0]
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
+        if started, playingUID != Self.outputUID {  // Settings picked another speaker
+            stop()
+            engine.detach(node)
+            engine = AVAudioEngine()
+        }
         if !started {
+            playingUID = Self.outputUID
+            if var id = Self.outputDevice(), let unit = engine.outputNode.audioUnit {
+                _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                         &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+            }
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
             do { try engine.start() } catch { return }

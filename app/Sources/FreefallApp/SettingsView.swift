@@ -351,6 +351,7 @@ struct SettingsView: View {
     }
 
     @ViewState var microphoneList: [AudioInputDevice] = []
+    @ViewState var speakerList: [AudioInputDevice] = []
 
     var voice: some View {
         Form {
@@ -363,8 +364,16 @@ struct SettingsView: View {
                         Text("Not connected (system default)").tag(uid)
                     }
                 }
+                Picker("Speaker", selection: Binding(get: { state.companion.speakerUID ?? "" },
+                                                      set: { state.companion.speakerUID = $0.isEmpty ? nil : $0 })) {
+                    Text("System default").tag("")
+                    ForEach(speakerList) { Text($0.name).tag($0.uid) }
+                    if let uid = state.companion.speakerUID, MicrophoneChoice.resolve(uid: uid, in: speakerList) == nil {
+                        Text("Not connected (system default)").tag(uid)
+                    }
+                }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
+                Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default. Speaker is where Freefall's voice plays (Live and spoken answers); an unplugged one plays on the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Speech to text")) {
@@ -435,7 +444,10 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
-        .onAppear { microphoneList = state.microphones.inputDevices() }
+        .onAppear {
+            microphoneList = state.microphones.inputDevices()
+            speakerList = state.microphones.outputDevices()
+        }
     }
 
     @ViewState var launchAtLogin = false

@@ -297,6 +297,7 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
+            if defaults === UserDefaults.standard { VoicePlayer.outputUID = companion.speakerUID }
             if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
                 shortcutsChanged?()
             }
@@ -462,6 +463,8 @@ final class AppState: ObservableObject {
         } else {
             companion = CompanionSettings.load(from: d)
         }
+        // The real app only: test stores never reroute this app-wide choice. didSet does not run in init.
+        if d === UserDefaults.standard { VoicePlayer.outputUID = CompanionSettings.load(from: d).speakerUID }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         if let saved = d.string(forKey: "provider") {

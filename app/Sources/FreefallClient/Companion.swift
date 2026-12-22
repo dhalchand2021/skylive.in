@@ -35,12 +35,22 @@ public enum AnswerActions {
 /// Lists audio input devices. Listing never opens a microphone.
 public protocol AudioInputListing {
     func inputDevices() -> [AudioInputDevice]
+    func outputDevices() -> [AudioInputDevice]
+}
+
+extension AudioInputListing {
+    public func outputDevices() -> [AudioInputDevice] { [] }
 }
 
 public final class CoreAudioInputs: AudioInputListing {
     public init() {}
 
-    public func inputDevices() -> [AudioInputDevice] {
+    public func inputDevices() -> [AudioInputDevice] { devices(scope: kAudioDevicePropertyScopeInput) }
+
+    /// Speakers and headphones, for Freefall's voice. Same shape as inputs.
+    public func outputDevices() -> [AudioInputDevice] { devices(scope: kAudioDevicePropertyScopeOutput) }
+
+    func devices(scope: AudioObjectPropertyScope) -> [AudioInputDevice] {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
                                               mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
@@ -48,7 +58,7 @@ public final class CoreAudioInputs: AudioInputListing {
         var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr else { return [] }
         return ids.compactMap { id in
-            guard Self.inputChannels(id) > 0, let uid = Self.string(id, kAudioDevicePropertyDeviceUID),
+            guard Self.inputChannels(id, scope: scope) > 0, let uid = Self.string(id, kAudioDevicePropertyDeviceUID),
                   let name = Self.string(id, kAudioObjectPropertyName) else { return nil }
             return AudioInputDevice(id: id, uid: uid, name: name)
         }
@@ -62,8 +72,8 @@ public final class CoreAudioInputs: AudioInputListing {
         return v.takeRetainedValue() as String
     }
 
-    static func inputChannels(_ id: AudioDeviceID) -> Int {
-        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration, mScope: kAudioDevicePropertyScopeInput,
+    static func inputChannels(_ id: AudioDeviceID, scope: AudioObjectPropertyScope = kAudioDevicePropertyScopeInput) -> Int {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration, mScope: scope,
                                               mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return 0 }

@@ -190,4 +190,16 @@ final class FakeInputs: AudioInputListing {
         let mic = MicStreamer()
         #expect(mic.deviceID == nil && !mic.running)  // default device, never opened here
     }
+
+    @Test func speakerComesFromTheListAndFallsBackToTheDefault() {
+        let speakers = [AudioInputDevice(id: 4, uid: "AirPods:output", name: "AirPods"),
+                        AudioInputDevice(id: 7, uid: "BuiltInSpeakerDevice", name: "MacBook Pro Speakers")]
+        #expect(VoicePlayer.outputDevice(uid: "BuiltInSpeakerDevice", in: { speakers }) == 7)
+        // Unplugged since Settings saved it: the system default plays it.
+        #expect(VoicePlayer.outputDevice(uid: "Gone:output", in: { speakers }) == nil)
+        // System default: the device list is never read.
+        #expect(VoicePlayer.outputDevice(uid: nil, in: { Issue.record("listed devices"); return [] }) == nil)
+        // A fake listing written before speakers existed still compiles and lists none.
+        #expect(FakeInputs([]).outputDevices().isEmpty)
+    }
 }

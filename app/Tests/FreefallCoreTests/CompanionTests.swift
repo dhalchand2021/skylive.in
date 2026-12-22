@@ -29,6 +29,7 @@ import Testing
         s.talk = Shortcut("option+cmd+k")!
         s.stop = Shortcut("control+option+cmd+.")!
         s.microphoneUID = "BuiltInMicrophoneDevice"
+        s.speakerUID = "BuiltInSpeakerDevice"
         s.memoryEnabled = false
         s.save(to: d)
         let back = CompanionSettings.load(from: d)
