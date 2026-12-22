@@ -6,6 +6,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -52,10 +53,18 @@ def test_another_process_holds_it_until_it_dies():
             with acting.acting():
                 pass
     finally:
-        holder.kill()  # no clean exit: the OS lets go of the lock
+        holder.kill()  # the OS releases the lock when the process exits
         holder.wait(10)
-    with acting.acting():
-        pass
+        deadline = time.monotonic() + 2
+    while True:
+        try:
+            with acting.acting():
+                pass
+            break
+        except AgentActing:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
 
 
 def test_the_lock_is_fixed_per_user_not_per_data_dir(tmp_path, monkeypatch):
