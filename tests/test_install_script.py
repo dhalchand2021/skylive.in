@@ -34,11 +34,59 @@ def write_sums(release: Path, entries: dict[str, str]) -> None:
     (release / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in entries.items()), encoding="utf-8")
 
 
+# Tools install.sh actually runs. Linked into a temp bin so PATH never
+# includes the host's `gh` (or any other extra tool).
+_INSTALLER_TOOLS = (
+    "sh",
+    "curl",
+    "sha256sum",
+    "shasum",
+    "awk",
+    "mktemp",
+    "mkdir",
+    "chmod",
+    "mv",
+    "rm",
+    "uname",
+    "cat",
+)
+_MAC_TOOLS = ("sw_vers", "hdiutil", "ditto", "xattr", "pgrep", "open")
+
+
+def installer_tools(tmp_path: Path, fake_gh: str | None = None) -> str:
+    """A PATH that is only a temp tool directory.
+
+    The missing-`gh` case uses this directory with no `gh` at all. Other
+    attestation cases drop a fake verifier in beside the real installer tools.
+    """
+    bindir = tmp_path / "test-tools"
+    bindir.mkdir(exist_ok=True)
+    names = list(_INSTALLER_TOOLS)
+    if IS_MAC:
+        names.extend(_MAC_TOOLS)
+    for name in names:
+        src = shutil.which(name)
+        dest = bindir / name
+        if src and not dest.exists() and not dest.is_symlink():
+            try:
+                dest.symlink_to(src)
+            except OSError:
+                shutil.copy2(src, dest)
+    if fake_gh is not None:
+        gh = bindir / "gh"
+        gh.write_text("#!/bin/sh\n" + fake_gh, encoding="utf-8")
+        gh.chmod(0o755)
+    return str(bindir)
+
+
 def run(tmp_path: Path, release: Path, dest: Path, **extra: str) -> subprocess.CompletedProcess:
     tmpdir = tmp_path / "t"
     tmpdir.mkdir(exist_ok=True)
     env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+        # Controlled tool dir, no host `gh`: an authenticated one would call
+        # the live attestation API on the fake release. Tests that exercise
+        # gh pass a PATH from installer_tools(..., fake_gh=...).
+        "PATH": installer_tools(tmp_path),
         "HOME": str(tmp_path / "home"),
         "TMPDIR": str(tmpdir),
         "FREEFALL_RELEASE_URL": release.as_uri(),
@@ -198,6 +246,113 @@ def test_missing_release_fails(tmp_path):
     r = run(tmp_path, release, dest, FREEFALL_OS="Linux", FREEFALL_ARCH="x86_64")
     assert r.returncode != 0 and "could not download" in r.stderr
     assert not dest.exists()
+
+
+def test_attestation_verified_prints_the_identity(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    r = run(
+        tmp_path,
+        linux_release,
+        tmp_path / "bin",
+        FREEFALL_OS="Linux",
+        FREEFALL_ARCH="x86_64",
+        PATH=installer_tools(tmp_path, fake_gh="exit 0"),
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Provenance verified" in r.stdout
+
+
+def test_failed_attestation_installs_nothing(tmp_path, linux_release):
+    """A tampered release: checksum matches but the asset does not attest —
+    nothing may be installed, whatever the default mode."""
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(
+        tmp_path,
+        linux_release,
+        dest,
+        FREEFALL_OS="Linux",
+        FREEFALL_ARCH="x86_64",
+        PATH=installer_tools(tmp_path, fake_gh="echo 'failed to verify' >&2; exit 1"),
+    )
+    assert r.returncode != 0
+    assert "provenance verification failed" in r.stderr
+    assert not (dest / "freefall").exists()
+
+
+def test_unauthenticated_gh_warns_but_installs(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(
+        tmp_path,
+        linux_release,
+        dest,
+        FREEFALL_OS="Linux",
+        FREEFALL_ARCH="x86_64",
+        PATH=installer_tools(tmp_path, fake_gh="echo 'error: gh auth login needed' >&2; exit 1"),
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "unauthenticated" in r.stderr and (dest / "freefall").exists()
+
+
+def test_unauthenticated_gh_is_fatal_in_strict_mode(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(
+        tmp_path,
+        linux_release,
+        dest,
+        FREEFALL_OS="Linux",
+        FREEFALL_ARCH="x86_64",
+        FREEFALL_ATTESTATION="strict",
+        PATH=installer_tools(tmp_path, fake_gh="echo 'gh auth login needed' >&2; exit 1"),
+    )
+    assert r.returncode != 0 and not (dest / "freefall").exists()
+
+
+def test_no_gh_warns_and_installs(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(
+        tmp_path,
+        linux_release,
+        dest,
+        FREEFALL_OS="Linux",
+        FREEFALL_ARCH="x86_64",
+        PATH=installer_tools(tmp_path),
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "provenance not verified" in r.stderr and (dest / "freefall").exists()
+
+
+def test_no_gh_is_fatal_in_strict_mode(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(
+        tmp_path,
+        linux_release,
+        dest,
+        FREEFALL_OS="Linux",
+        FREEFALL_ARCH="x86_64",
+        FREEFALL_ATTESTATION="strict",
+        PATH=installer_tools(tmp_path),
+    )
+    assert r.returncode != 0 and "gh is needed" in r.stderr and not (dest / "freefall").exists()
+
+
+def test_attestation_off_skips_the_check(tmp_path, linux_release):
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(
+        tmp_path,
+        linux_release,
+        dest,
+        FREEFALL_OS="Linux",
+        FREEFALL_ARCH="x86_64",
+        FREEFALL_ATTESTATION="off",
+        PATH=installer_tools(tmp_path),
+    )
+    assert r.returncode == 0 and "provenance" not in r.stderr and (dest / "freefall").exists()
 
 
 def test_linux_good_hash_installs_the_appimage(tmp_path, linux_release):

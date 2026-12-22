@@ -18,6 +18,9 @@
 #   FREEFALL_NO_OPEN=1     do not open the app when done
 #   FREEFALL_RELEASE_URL   fetch release files from here instead (mirrors, tests)
 #   FREEFALL_OS, FREEFALL_ARCH   override uname (tests)
+#   FREEFALL_ATTESTATION   "strict": require provenance verification (fail when
+#                          it cannot run); "off": checksum only. Default: verify
+#                          with `gh` when it is installed, warn otherwise.
 set -eu
 
 REPO='walidboulanouar/freefall'
@@ -85,12 +88,50 @@ verify() {
   say "Checksum OK ($2)"
 }
 
+# provenance <file> <name>: the checksum only proves the download is intact —
+# SHA256SUMS and the asset come from the same release, so a compromised release
+# would pass it. The build attestation (release.yml, actions/attest-build-
+# provenance) binds the asset to this repo's workflow: verify it when `gh` can.
+# strict makes a missing `gh` fatal; off skips; the default warns and installs.
+provenance() {
+  case "${FREEFALL_ATTESTATION:-auto}" in
+    off | OFF) return 0 ;;
+  esac
+  if command -v gh >/dev/null 2>&1; then
+    # One request, one result: a second verify could disagree with the first
+    # and mix a pass with a later failure (or the reverse).
+    if out=$(gh attestation verify "$1" --repo "$REPO" 2>&1); then
+      say "Provenance verified ($2 attests to $REPO's release workflow)"
+      return 0
+    fi
+    case "$out" in
+      *"auth login"* | *"not authenticated"* | *"401"* | *"GH_TOKEN"*)
+        # gh exists but has no login: the API cannot be asked at all. A strict
+        # caller makes that fatal; otherwise warn and continue on the checksum.
+        case "${FREEFALL_ATTESTATION:-auto}" in
+          strict | STRICT) fail "gh cannot verify provenance without auth; nothing was installed" ;;
+        esac
+        say "warning: gh is unauthenticated — provenance unchecked; installing on the checksum only" >&2
+        return 0
+        ;;
+    esac
+    # Verification ran and the asset does not attest to this repo's workflow:
+    # that is what a tampered release looks like. Always fail closed.
+    fail "provenance verification failed for $2; nothing was installed"
+  fi
+  case "${FREEFALL_ATTESTATION:-auto}" in
+    strict | STRICT) fail "gh is needed to verify provenance (or set FREEFALL_ATTESTATION=off); nothing was installed" ;;
+  esac
+  say "note: gh not found — provenance not verified; the checksum matched the release (install gh for the stronger check)" >&2
+}
+
 download_checked() {
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/freefall-install.XXXXXX")
   say "Downloading $1"
   fetch "$BASE/$SUMS_NAME" "$TMP/$SUMS_NAME"
   fetch "$BASE/$1" "$TMP/$1"
   verify "$TMP/$1" "$1"
+  provenance "$TMP/$1" "$1"
 }
 
 install_macos() {
