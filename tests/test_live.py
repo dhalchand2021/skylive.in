@@ -1407,3 +1407,47 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_openai_live_defers_response_create_while_response_active():
+    from websockets.exceptions import ConnectionClosedOK
+    from freefall.live.openai import OpenAIRealtimeBackend
+
+    sent = []
+
+    class FakeWS:
+        def __init__(self, frames):
+            self._frames = iter(frames)
+
+        async def send(self, payload):
+            sent.append(json.loads(payload))
+
+        async def recv(self):
+            try:
+                return json.dumps(next(self._frames))
+            except StopIteration:
+                raise ConnectionClosedOK(None, None)
+
+    async def run():
+        live = OpenAIRealtimeBackend(api_key="sk-test")
+        live._ws = FakeWS([{"type": "response.created"}, {"type": "response.done"}])
+
+        gen = live.events()
+        # First event: response.created sets _response_active = True (no LiveEvent yielded yet,
+        # so drive until turn_complete? No, send_tool_result after response.created).
+        live._response_active = True
+        await live.send_tool_result("c1", "act", {"ok": True})
+        await live.send_text("hello")
+        # Neither should have sent response.create while active.
+        assert [m["type"] for m in sent] == ["conversation.item.create", "conversation.item.create"]
+
+        events = [ev async for ev in gen]
+        assert any(ev.kind == "turn_complete" for ev in events)
+        # Exactly one coalesced response.create should have been sent after response.done.
+        assert [m["type"] for m in sent] == [
+            "conversation.item.create",
+            "conversation.item.create",
+            "response.create",
+        ]
+
+    asyncio.run(run())

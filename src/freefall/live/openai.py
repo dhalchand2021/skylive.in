@@ -82,6 +82,8 @@ class OpenAIRealtimeBackend:
         self.frames_sent = 0
         self.reconnects = 0
         self._last_audio = 0
+        self._response_active = False
+        self._pending_response_create = False
 
     def url(self) -> str:
         return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
@@ -170,6 +172,13 @@ class OpenAIRealtimeBackend:
         self.frames_sent += 1
         return True
 
+    async def _request_response(self) -> None:
+        if self._response_active:
+            self._pending_response_create = True
+            return
+        self._pending_response_create = False
+        await self._send({"type": "response.create"})
+
     async def send_text(self, text: str) -> None:
         await self._send(
             {
@@ -177,7 +186,7 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
             }
         )
-        await self._send({"type": "response.create"})
+        await self._request_response()
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
         await self._send(
@@ -186,7 +195,7 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(result)},
             }
         )
-        await self._send({"type": "response.create"})
+        await self._request_response()
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
@@ -197,7 +206,9 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("closed")
                 return
             kind = ev.get("type", "")
-            if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
+            if kind == "response.created":
+                self._response_active = True
+            elif kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta":
                 yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
@@ -221,13 +232,18 @@ class OpenAIRealtimeBackend:
                     args = {"_raw": ev.get("arguments")}
                 yield LiveEvent("tool_call", call_id=ev.get("call_id", ""), name=ev.get("name", ""), args=args)
             elif kind == "response.done":
+                self._response_active = False
                 resp = ev.get("response") or {}
                 if resp.get("status") == "cancelled":
                     yield LiveEvent("interrupted")
                 if resp.get("usage"):
                     yield LiveEvent("usage", usage=usage_from(resp["usage"]))
                 yield LiveEvent("turn_complete")
+                if self._pending_response_create:
+                    self._pending_response_create = False
+                    await self._send({"type": "response.create"})
             elif kind == "error":
+                self._response_active = False
                 err = ev.get("error") or {}
                 yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
 
