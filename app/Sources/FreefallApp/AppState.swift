@@ -255,6 +255,18 @@ final class AppState: ObservableObject {
             if pointerTolerance != oldValue, session != nil { connect() }  // the input tap reads it at session start
         }
     }
+    /// Let keyboard/mouse input take over a running Drive or Dry-run task
+    /// (Settings > Safety). On keeps the mode default: Drive and Dry-run stop
+    /// on your input, Background never does. Off: only Esc twice stops.
+    @Published var stopOnUserInput: Bool {
+        didSet {
+            defaults.set(stopOnUserInput, forKey: "stopOnUserInput")
+            if stopOnUserInput != oldValue, session != nil { connect() }  // the input tap reads it at session start
+        }
+    }
+    /// What the next session gets: nil keeps the per-mode default; false makes
+    /// only Esc twice stop the input tap.
+    var sessionInterruptOnUserInput: Bool? { stopOnUserInput ? nil : false }
 
     // Spoken replies (Settings > Voice). Applied to the next session.
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
@@ -518,6 +530,7 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
+        stopOnUserInput = d.object(forKey: "stopOnUserInput") as? Bool ?? true
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
@@ -919,6 +932,7 @@ final class AppState: ObservableObject {
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
+        cfg.interruptOnUserInput = sessionInterruptOnUserInput
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.drawingsVisible = drawingsVisible

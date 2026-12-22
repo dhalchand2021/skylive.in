@@ -141,6 +141,13 @@ struct SettingsView: View {
                     Text("Drive uses your real mouse and keyboard. Press Esc twice to stop.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
+            Toggle(isOn: $state.stopOnUserInput) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Let my input interrupt a running task")
+                    Text("On: touching the mouse or keyboard stops Drive and Dry-run (Background never stops on input). Off: only Esc twice stops. Esc twice always stops everything.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
             LabeledContent("Stop") { Text("Esc twice, always on").foregroundStyle(P.ink2) }
             VStack(alignment: .leading, spacing: 4) {
                 Picker("Pointer tolerance", selection: $state.pointerTolerance) {
