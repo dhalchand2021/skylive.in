@@ -43,6 +43,25 @@ session:
 $env:CARGO_TARGET_DIR = "C:\ft"
 ```
 
+## Check screen capture without sharing a frame
+
+Run `freefall-windows --check-capture` on its own in a terminal on the
+signed-in Windows desktop. It checks the Windows session and calls
+`GraphicsCaptureSession.IsSupported()` just as a real run does. It starts
+no brain, installs no input hooks and captures no pixels.
+
+- Exit 0 means Windows reports support. Opening a particular window or
+  monitor and receiving a frame are separate steps that this check skips.
+- Exit 1 prints the reason. For `0x80070005` (access denied), repeat the
+  check from a normal terminal on the signed-in desktop if the first run
+  was in a restricted environment. If it still fails on a managed PC,
+  ask the administrator whether screen capture is allowed. Include the
+  error code and where you ran the check in a bug report.
+- Exit 2 means the check was combined with another argument.
+
+A connection check without `--text` and a run with `--fake` both use
+simulated capture, so either can succeed when Windows denies the check.
+
 ## What each part does
 
 | Part | Windows API | Decisions (tested on any OS) |
