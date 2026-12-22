@@ -1,4 +1,5 @@
 import FreefallClient
+import FreefallCore
 import SwiftUI
 
 /// History: tasks by day, each action with its six clocks
@@ -33,6 +34,16 @@ struct HistoryView: View {
     static func detailTask(from tasks: [TaskRecord], matching query: String, selection: String?) -> TaskRecord? {
         let visible = filter(tasks, matching: query)
         return visible.first { $0.id == selection } ?? visible.first { $0.state != "active" } ?? visible.first
+    }
+
+    static func logText(for t: TaskRecord) -> String {
+        if t.steps.isEmpty {
+            // A task can stop before its first command. Keep requests and screen-derived notes out of the summary.
+            let state = ["active", "queued", "done", "stopped"].contains(t.state) ? t.state : "unknown"
+            let mode = InputMode(rawValue: t.mode)?.rawValue ?? "unknown"
+            return "Task \(state) · \(mode) mode · 0 actions · \(String(format: "%.1f s", t.duration))"
+        }
+        return t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
     }
 
     var body: some View {
@@ -100,10 +111,8 @@ struct HistoryView: View {
                         state.mode = .dryRun
                         state.ask(t.title, replay: true)  // never remembered: the title may be model text
                     }.buttonStyle(SecondaryButton())
-                    Button("Copy log") {
-                        let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(log, forType: .string)
+                    Button(t.steps.isEmpty ? "Copy summary" : "Copy log") {
+                        _ = state.pasteboard.write(Self.logText(for: t))
                     }.buttonStyle(SecondaryButton())
                 }
             }
