@@ -31,12 +31,17 @@ public struct SpeechSettings: Equatable, Sendable {
     public var voice: String?
     /// 0...1, 0.5 is normal speed.
     public var rate: Double = 0.5
+    /// Cloud voice only: a full URL to an OpenAI-compatible `/v1/audio/speech`
+    /// (for example a local voice server). nil or empty = OpenAI's own endpoint.
+    public var endpoint: String?
 
-    public init(enabled: Bool = false, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5) {
+    public init(enabled: Bool = false, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5,
+                endpoint: String? = nil) {
         self.enabled = enabled
         self.engine = engine
         self.voice = voice
         self.rate = rate
+        self.endpoint = endpoint
     }
 
     public static let cloudVoices = ["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"]
@@ -49,8 +54,13 @@ public enum Speech {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
         if s.engine == .openai, let key = openAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
-            let voice = s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? "alloy"
-            return OpenAISpeech(key: key, voice: voice, rate: s.rate, fallback: local)
+            let custom = s.endpoint?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let url = custom.flatMap { $0.isEmpty ? nil : URL(string: $0) }
+            // A custom server has its own voices: any name goes. OpenAI keeps its list.
+            let voice = url != nil
+                ? (s.voice ?? "alloy")
+                : (s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? "alloy")
+            return OpenAISpeech(key: key, voice: voice, rate: s.rate, endpoint: url, fallback: local)
         }
         return local
     }
@@ -118,6 +128,7 @@ public final class OpenAISpeech: SpeechEngine {
 
     let key: String
     let voice: String
+    let endpoint: URL
     let speed: Double
     let sink: PCMSink
     let fetch: Fetch
@@ -130,10 +141,12 @@ public final class OpenAISpeech: SpeechEngine {
     private var worker: Task<Void, Never>?
     private var generation = 0
 
-    public init(key: String, voice: String = "alloy", rate: Double = 0.5, sink: PCMSink = VoicePlayer(),
+    public init(key: String, voice: String = "alloy", rate: Double = 0.5, endpoint: URL? = nil,
+                sink: PCMSink = VoicePlayer(),
                 fallback: SpeechEngine? = nil, fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
         self.key = key
         self.voice = voice
+        self.endpoint = endpoint ?? Self.endpoint
         // 0.5 -> 1x; 0 -> 0.5x; 1 -> 2x (the API takes 0.25...4).
         self.speed = pow(2, (min(1, max(0, rate)) - 0.5) * 2)
         self.sink = sink
@@ -142,7 +155,7 @@ public final class OpenAISpeech: SpeechEngine {
     }
 
     public func request(for text: String) -> URLRequest {
-        var r = URLRequest(url: Self.endpoint)
+        var r = URLRequest(url: endpoint)
         r.httpMethod = "POST"
         r.timeoutInterval = 20
         r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")

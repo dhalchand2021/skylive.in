@@ -269,6 +269,26 @@ final class FakeSink: PCMSink {
         #expect(body?["speed"] as? Double == 1.0)
     }
 
+    @Test func cloudVoiceCustomEndpoint() throws {
+        // A custom OpenAI-compatible voice server: its own URL and its own voice names.
+        let custom = "http://127.0.0.1:5051/v1/audio/speech"
+        let made = Speech.make(SpeechSettings(enabled: true, engine: .openai, voice: "it-IT-ElsaNeural",
+                                             endpoint: custom), openAIKey: { "k" })
+        let tts = try #require(made as? OpenAISpeech)
+        let req = tts.request(for: "Ciao")
+        #expect(req.url?.absoluteString == custom)
+        let body = try JSONSerialization.jsonObject(with: try #require(req.httpBody)) as? [String: Any]
+        #expect(body?["voice"] as? String == "it-IT-ElsaNeural")
+
+        // Empty endpoint or no endpoint: OpenAI itself, and only its voice list.
+        let plain = try #require(Speech.make(SpeechSettings(enabled: true, engine: .openai, voice: "Elsa",
+                                                            endpoint: "  "), openAIKey: { "k" }) as? OpenAISpeech)
+        let plainReq = plain.request(for: "Hello")
+        #expect(plainReq.url == OpenAISpeech.endpoint)
+        let plainBody = try JSONSerialization.jsonObject(with: try #require(plainReq.httpBody)) as? [String: Any]
+        #expect(plainBody?["voice"] as? String == "alloy")
+    }
+
     @Test func stopCancelsCloudPlayback() async {
         let sink = FakeSink()
         let reqs = Box<[URLRequest]>([])
