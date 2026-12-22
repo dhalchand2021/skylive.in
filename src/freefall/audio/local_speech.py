@@ -104,16 +104,23 @@ _QWEN_ASR_CONTEXT_EN = (
 _QWEN_ASR_CONTEXT_MAX_CHARS = 400
 
 
+def _primary_language_code(language_hint: str) -> str:
+    raw = language_hint.strip().lower()
+    if not raw:
+        return ""
+    return raw.split("-", 1)[0].split("_", 1)[0]
+
+
 def qwen_asr_context(language_hint: str = "", data_dir: str | Path | None = None) -> str:
     """Build a compact desktop-control hotword context for Qwen3-ASR biasing.
 
-    Combines curated desktop command terms with any user-defined targets from
-    ``custom_vocab.json`` in ``data_dir``, capped to keep decoder overhead negligible.
+    Prioritizes user-defined targets from ``custom_vocab.json`` in ``data_dir``
+    ahead of curated desktop command terms, capped to keep decoder overhead negligible.
     """
-    lang = language_hint.strip().lower()
+    lang = _primary_language_code(language_hint)
     base = _QWEN_ASR_CONTEXT_EN if lang == "en" else _QWEN_ASR_CONTEXT_ZH if lang in ("", "zh") else ""
-    parts: list[str] = [p.strip() for p in base.split(",") if p.strip()]
-    seen: set[str] = {p.casefold() for p in parts}
+    parts: list[str] = []
+    seen: set[str] = set()
     if data_dir is not None:
         try:
             from .vocab import load_vocab
@@ -126,6 +133,11 @@ def qwen_asr_context(language_hint: str = "", data_dir: str | Path | None = None
                     parts.append(clean)
         except Exception:
             pass
+    for raw_term in base.split(","):
+        term = raw_term.strip()
+        if term and term.casefold() not in seen:
+            seen.add(term.casefold())
+            parts.append(term)
     out = ""
     for term in parts:
         candidate = f"{out}, {term}" if out else term
@@ -1951,7 +1963,7 @@ class Qwen3ASRModelRunner:
             return ""
         if self._proc is None or self._proc.poll() is not None:
             self._start_and_load()
-        lang_name = _QWEN_ASR_LANGUAGE.get(language_hint.strip().lower(), "")
+        lang_name = _QWEN_ASR_LANGUAGE.get(_primary_language_code(language_hint), "")
         ctx = context.strip()[:_QWEN_ASR_CONTEXT_MAX_CHARS]
         audio_s = len(even) / (rate * 2)
         fd, temp_path = tempfile.mkstemp(prefix="freefall-qwen3-asr-", suffix=".wav")

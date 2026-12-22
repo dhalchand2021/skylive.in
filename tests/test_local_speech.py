@@ -1450,11 +1450,12 @@ def test_qwen_asr_context_merges_custom_vocab_and_forwards_to_worker(tmp_path, m
         json.dumps({"推波箱": "标签页", "达斯": "DaaSBank"}),
         encoding="utf-8",
     )
-    ctx_zh = local_speech.qwen_asr_context("zh", tmp_path)
-    assert "记事本" in ctx_zh and "浏览器" in ctx_zh and "WPS" in ctx_zh and "DaaSBank" in ctx_zh
+    ctx_zh = local_speech.qwen_asr_context("zh-CN", tmp_path)
+    assert ctx_zh.startswith("标签页, DaaSBank")  # user custom vocab takes priority before defaults
+    assert "记事本" in ctx_zh and "浏览器" in ctx_zh and "WPS" in ctx_zh
     assert len(ctx_zh) <= local_speech._QWEN_ASR_CONTEXT_MAX_CHARS
-    ctx_en = local_speech.qwen_asr_context("en", tmp_path)
-    assert "Notepad" in ctx_en and "DaaSBank" in ctx_en
+    ctx_en = local_speech.qwen_asr_context("en-US", tmp_path)
+    assert ctx_en.startswith("标签页, DaaSBank") and "Notepad" in ctx_en
 
     # Worker receives both language and context; stderr diagnostics log lang/ctx counts without speech text.
     seen_file = tmp_path / "seen.json"
@@ -1496,3 +1497,75 @@ def test_qwen_asr_context_merges_custom_vocab_and_forwards_to_worker(tmp_path, m
     # History hint explicitly forbids reopening closed earlier apps on unclear/misheard commands.
     hint = history_hint([("打开记事本", "done", True)])
     assert "NEVER reopen that earlier app" in hint
+
+
+def test_qwen_asr_worker_falls_back_cleanly_when_model_rejects_context(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+    import wave
+
+    stub_dir = tmp_path / "stubs"
+    stub_dir.mkdir()
+    (stub_dir / "torch.py").write_text(
+        "float32 = 'float32'\nclass cuda:\n    @staticmethod\n    def is_available(): return False\n",
+        encoding="utf-8",
+    )
+    calls_file = tmp_path / "calls.json"
+    (stub_dir / "qwen_asr.py").write_text(
+        "import json, pathlib\n"
+        f"LOG = pathlib.Path({str(calls_file)!r})\n"
+        "class _Res:\n"
+        "    def __init__(self, text): self.text = text\n"
+        "class Qwen3ASRModel:\n"
+        "    @classmethod\n"
+        "    def from_pretrained(cls, path, **kw): return cls()\n"
+        "    def transcribe(self, **kwargs):\n"
+        "        prev = json.loads(LOG.read_text('utf-8')) if LOG.exists() else []\n"
+        "        prev.append(sorted(kwargs.keys()))\n"
+        "        LOG.write_text(json.dumps(prev), encoding='utf-8')\n"
+        "        if 'context' in kwargs:\n"
+        "            raise TypeError(\"unexpected keyword argument 'context'\")\n"
+        "        return [_Res('打开浏览器')]\n",
+        encoding="utf-8",
+    )
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    wav_path = tmp_path / "clip.wav"
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x01\x00" * 3200)
+
+    worker_script = Path(local_speech.__file__).with_name("qwen_asr_worker.py")
+    env = {**os.environ, "PYTHONPATH": str(stub_dir)}
+    reqs = "\n".join(
+        json.dumps(r, ensure_ascii=False)
+        for r in (
+            {"cmd": "load", "model_dir": str(model_dir)},
+            {"cmd": "transcribe", "wav_path": str(wav_path), "language": "Chinese", "context": "记事本, 浏览器"},
+            {"cmd": "transcribe", "wav_path": str(wav_path), "language": "Chinese", "context": "记事本, 浏览器"},
+            {"cmd": "quit"},
+        )
+    )
+    proc = subprocess.run(
+        [sys.executable, "-u", "-X", "utf8", str(worker_script)],
+        input=reqs + "\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=15,
+        check=True,
+    )
+    replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    assert len(replies) == 4 and all(r["ok"] for r in replies)
+    assert replies[1]["text"] == "打开浏览器" and replies[2]["text"] == "打开浏览器"
+    # Call 1 tried with context -> TypeError -> retried without context; Call 2 skipped context immediately.
+    assert json.loads(calls_file.read_text("utf-8")) == [
+        ["audio", "context", "language"],
+        ["audio", "language"],
+        ["audio", "language"],
+    ]

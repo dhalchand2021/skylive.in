@@ -455,7 +455,16 @@ def main() -> int:
                     if context and supports_context:
                         call_kwargs["context"] = context
                     with infer_ctx:
-                        result = model.transcribe(**call_kwargs)
+                        try:
+                            result = model.transcribe(**call_kwargs)
+                        except TypeError as exc:
+                            if "context" in call_kwargs:
+                                _log(f"transcribe(context=...) unsupported ({exc}); retrying without context")
+                                supports_context = False
+                                call_kwargs.pop("context", None)
+                                result = model.transcribe(**call_kwargs)
+                            else:
+                                raise
                     if (
                         torch_mod is not None
                         and str(runtime_info.get("device", "")).startswith("cuda")

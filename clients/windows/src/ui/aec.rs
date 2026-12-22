@@ -550,6 +550,7 @@ pub struct ClickToTalkVad {
     chunks: u32,
     elapsed_ms: u64,
     speech_ms: u64,
+    pre_onset_gap_ms: u64,
     silence_ms: u64,
     steady_ms: u64,
     steady_lo_db: f32,
@@ -609,6 +610,7 @@ impl ClickToTalkVad {
             chunks: 0,
             elapsed_ms: 0,
             speech_ms: 0,
+            pre_onset_gap_ms: 0,
             silence_ms: 0,
             steady_ms: 0,
             steady_lo_db: 0.0,
@@ -674,7 +676,7 @@ impl ClickToTalkVad {
             sum_sq += yd * yd;
         }
         self.hp_prev_x = prev_x;
-        self.hp_prev_y = prev_y;
+        self.hp_prev_y = if prev_y.abs() < 1e-12 { 0.0 } else { prev_y };
         let rms = (sum_sq / samples as f64).sqrt();
         if rms <= 1e-6 {
             return -96.0;
@@ -756,6 +758,7 @@ impl ClickToTalkVad {
 
         if is_voice {
             self.speech_ms = self.speech_ms.saturating_add(chunk_ms);
+            self.pre_onset_gap_ms = 0;
             self.silence_ms = 0;
             if db > self.peak_speech_dbfs {
                 self.peak_speech_dbfs = db;
@@ -772,10 +775,13 @@ impl ClickToTalkVad {
         }
 
         if !self.heard_speech {
-            // Transient click/bump shorter than `min_speech_ms` resets on quiet so
-            // scattered noise bursts cannot accumulate into a false onset.
-            if is_quiet {
+            // Transient click/bump shorter than `min_speech_ms` resets on quiet or after
+            // 120 ms of non-voice hum so scattered knocks never accumulate into false onset
+            // and never leave a stale peak_speech_dbfs that prematurely trips steady escape.
+            self.pre_onset_gap_ms = self.pre_onset_gap_ms.saturating_add(chunk_ms);
+            if is_quiet || self.pre_onset_gap_ms >= 120 {
                 self.speech_ms = 0;
+                self.peak_speech_dbfs = -96.0;
             }
             if let Some(timeout_ms) = self.no_speech_timeout_ms
                 && self.elapsed_ms >= timeout_ms
@@ -1225,5 +1231,51 @@ mod tests {
             }
         }
         assert_eq!(stopped, VadDecision::EndOfSpeech);
+    }
+
+    #[test]
+    fn continuous_vad_resets_pre_onset_peak_and_gap_across_scattered_knocks() {
+        let mut vad = ClickToTalkVad::new_continuous();
+        let quiet = vec![0u8; 960 * 2]; // 40 ms @ 24 kHz
+        for _ in 0..4 {
+            assert_eq!(vad.feed_pcm16(&quiet, 24_000), VadDecision::Continue);
+        }
+        // Very loud 80 ms desk knock (-4 dBFS), followed by 160 ms moderate hum (-44 dBFS, between
+        // quiet_thresh and voice_thresh), followed by another 80 ms knock: must NEVER accumulate
+        // to onset and must reset peak_speech_dbfs back to -96.0.
+        let knock: Vec<u8> = (0..960)
+            .flat_map(|i| {
+                let s = (0.85 * (2.0 * core::f32::consts::PI * 500.0 * i as f32 / 24_000.0).sin() * 32767.0) as i16;
+                s.to_le_bytes()
+            })
+            .collect();
+        let hum: Vec<u8> = (0..960)
+            .flat_map(|i| {
+                let s = (0.009 * (2.0 * core::f32::consts::PI * 280.0 * i as f32 / 24_000.0).sin() * 32767.0) as i16;
+                s.to_le_bytes()
+            })
+            .collect();
+        for _ in 0..2 {
+            assert_eq!(vad.feed_pcm16(&knock, 24_000), VadDecision::Continue);
+        }
+        for _ in 0..4 {
+            assert_eq!(vad.feed_pcm16(&hum, 24_000), VadDecision::Continue);
+        }
+        assert!(!vad.snapshot().heard_speech);
+        assert!(vad.snapshot().peak_speech_dbfs < -90.0);
+
+        // Now user speaks steadily at -24 dBFS for 1.2 s: must NOT trip SteadyNoiseEscape from the
+        // earlier -4 dBFS knock!
+        let speech: Vec<u8> = (0..960)
+            .flat_map(|i| {
+                let s = (0.09 * (2.0 * core::f32::consts::PI * 440.0 * i as f32 / 24_000.0).sin() * 32767.0) as i16;
+                s.to_le_bytes()
+            })
+            .collect();
+        for _ in 0..30 {
+            assert_eq!(vad.feed_pcm16(&speech, 24_000), VadDecision::Continue);
+        }
+        assert!(vad.snapshot().heard_speech);
+        assert!(vad.snapshot().peak_speech_dbfs < -18.0);
     }
 }

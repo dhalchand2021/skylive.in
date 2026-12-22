@@ -145,10 +145,12 @@ _ZH_TASKY = re.compile(
     r"(?:然后|并且|并|再|接着|去|把|给|里|中|搜索|查找|找一下|输入|打字|写入|填写|发送|发给|点击|点开|"
     r"看看|播放|登录|购买|下单|下载|安装|卸载|删除|修改|编辑|[，,；;？?！!：:])"
 )
-_ZH_OPEN = re.compile(r"^(?:打开|启动)\s*(.+)$")
+_ZH_OPEN = re.compile(r"^(?:打开|启动)(?:一下)?\s*(.+)$")
 _ZH_OPEN_MODAL_TAIL = re.compile(r"(?:(?<!贴)(?<!唱)吧|[啊呀呢嘛哦噢啦])+$")
-_ZH_OPEN_INDEF_LEAD = re.compile(r"^一个(?!新的|新)")
-_ZH_OPEN_NEW_LEAD = re.compile(r"^(?:一个)?新的|^新(?:窗口|标签页|文档|文件|页面|记事本|浏览器)")
+_ZH_OPEN_INDEF_LEAD = re.compile(r"^(?:一个|个(?!性|人))")
+_ZH_OPEN_NEW_LEAD = re.compile(
+    r"^(?:一?个)?(?:新的|新建|新(?:窗口|标签页|文档|文件|页面|记事本|浏览器|表格|演示|幻灯片))"
+)
 _ZH_DRIVE = re.compile(r"^(?:打开|进入)?\s*([a-zA-Z])\s*盘$")
 _EN_DRIVE = re.compile(r"^open\s+(?:(?:the\s+)?([a-zA-Z])\s+drive|drive\s+([a-zA-Z])|([a-zA-Z]):\\?)$", re.I)
 _ZH_FIND_FILE = re.compile(
@@ -591,10 +593,12 @@ def match(
     if m_zh_open := _ZH_OPEN.match(zh_clean):
         raw_target = _ZH_OPEN_MODAL_TAIL.sub("", m_zh_open.group(1).strip()).strip()
         raw_target = raw_target.removesuffix("一下").removesuffix("软件").removesuffix("应用").strip()
-        # "打开一个新的记事本" / "打开新记事本" asks for a fresh document/window (not merely
-        # focusing an existing app): route to the planner so it can open and press Ctrl+N.
+        # "打开一个新的记事本" / "打开一个新记事本" / "打开新建标签页" asks for a fresh
+        # document/window (not merely focusing an existing app): route to the planner.
         if _ZH_OPEN_NEW_LEAD.match(raw_target):
             return None
+        if raw_target and (alias := _match_open_alias(raw_target)):
+            return Intent("open", text=alias)
         raw_target = _ZH_OPEN_INDEF_LEAD.sub("", raw_target).strip()
         if raw_target:
             if alias := _match_open_alias(raw_target):

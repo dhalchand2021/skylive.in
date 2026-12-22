@@ -1893,6 +1893,8 @@ impl App {
         }
         self.relayout_pages();
         self.relayout();
+        // Sync brain when UI language changes effective Qwen3-ASR default language (fingerprint-gated).
+        self.brain_settings_changed();
         // SAFETY: our own tray icon and edit control.
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &self.tray_data());

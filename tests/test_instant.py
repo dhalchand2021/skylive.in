@@ -570,16 +570,28 @@ def test_a_repeat_with_no_app_reported_keeps_the_plain_window():
 def test_mandarin_open_strips_modal_particles_and_routes_new_window_to_planner():
     assert instant.match("打开WPS啊！", platform="windows") == instant.Intent("open", text="WPS")
     assert instant.match("打开WPS啊。", platform="windows") == instant.Intent("open", text="WPS")
+    assert instant.match("打开WPS一下啊！", platform="windows") == instant.Intent("open", text="WPS")
+    assert instant.match("打开一下记事本。", platform="windows") == instant.Intent("open", text="记事本")
     assert instant.match("打开记事本吧。", platform="windows") == instant.Intent("open", text="记事本")
     assert instant.match("打开一个浏览器。", platform="windows") == instant.Intent("open", text="浏览器")
-    # Preserve real app/site names ending in 吧 or starting with 新.
+    assert instant.match("打开个浏览器。", platform="windows") == instant.Intent("open", text="浏览器")
+    # Preserve real app/site/settings names ending in 吧 or starting with 新 / 个.
     assert instant.match("打开百度贴吧", platform="windows") == instant.Intent("open", text="百度贴吧")
     assert instant.match("打开新浪", platform="windows") == instant.Intent("open", text="新浪")
-    # Requests for a fresh/new document or window go to the planner instead of failing as open "一个新的记事本".
+    assert instant.match("打开个性化设置", platform="windows") == instant.Intent(
+        "open", text="Personalization settings"
+    )
+    # Degenerate or fresh-document/window requests never fire invalid instant open commands.
     for phrase in (
+        "打开吧",
+        "打开一个",
+        "打开软件",
         "打开一个新的记事本。",
+        "打开一个新记事本",
+        "打开个新窗口",
         "打开新的记事本",
         "打开新记事本",
+        "打开新建标签页",
         "打开新窗口",
         "打开新标签页",
         "打开另一个浏览器",
