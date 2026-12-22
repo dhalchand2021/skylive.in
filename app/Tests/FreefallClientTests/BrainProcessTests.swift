@@ -293,6 +293,17 @@ import Testing
         #expect(b.ownerToken(for: ours) == nil)  // the next brain gets a new one
     }
 
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func openAIEndpointIsPassedSeparatelyFromKeys() {
+        let brain = repoBrain("endpoint")
+        defer { brain.stop() }
+        let endpoint = "http://127.0.0.1:8080/v1"
+        brain.baseEnvironment["FREEFALL_OPENAI_BASE_URL"] = "https://example.org/v1"
+        #expect(brain.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo",
+                            openAIBaseURL: endpoint, keys: [:]) == .started)
+        #expect(brain.process?.environment?["FREEFALL_OPENAI_BASE_URL"] == endpoint)
+        #expect(brain.process?.environment?["FREEFALL_APP_KEYS"] == "")
+    }
+
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func changedKeyRestartsOurBrain() throws {
         let b = repoBrain("restart")
         let port = freePort()

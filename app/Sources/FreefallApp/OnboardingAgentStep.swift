@@ -37,7 +37,8 @@ extension OnboardingView {
         let model = provider == state.provider ? state.model : ModelChoice.preselectedModel(provider: provider)
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
-                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
+                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal,
+                                      baseURL: { state.brainBaseURL(vendor: $0) })
         return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
     }
 
@@ -45,6 +46,7 @@ extension OnboardingView {
         let before = state.provider
         state.chooseModel(name)  // restarts a running brain (Run onboarding again)
         if state.provider != before {
+            endpointDraft = nil
             keyDraft = KeychainDraft()
             keyCheck = .idle
         }
@@ -228,6 +230,7 @@ extension OnboardingView {
                             Text(BrainLaunch.localPullHint(model: state.model))
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else {
+                            if state.provider == "OpenAI" { endpointRow }
                             keyRow
                         }
                         modelRow
@@ -242,6 +245,52 @@ extension OnboardingView {
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))
             }
+        }
+    }
+
+    var endpointValue: String {
+        (endpointDraft ?? state.openAIBaseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var endpointPending: Bool {
+        state.provider == "OpenAI" && endpointValue != (state.openAIBaseURL ?? "")
+    }
+
+    func applyEndpoint() {
+        guard endpointPending, AppState.validEndpoint(endpointValue), keyCheck != .checking else { return }
+        state.setOpenAIBaseURL(endpointValue)
+        endpointDraft = nil
+        keyCheck = .idle
+    }
+
+    @ViewBuilder var endpointRow: some View {
+        let fallback = Disclosure.baseURL(vendor: "openai", env: ProcessInfo.processInfo.environment,
+                                          configText: state.brainConfigText) ?? "https://api.openai.com/v1"
+        HStack {
+            Text("Endpoint URL").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+            Group {
+                if isStatic {
+                    OBFieldLook(text: state.openAIBaseURL ?? fallback, placeholder: state.openAIBaseURL == nil)
+                } else {
+                    TextField(fallback, text: Binding(get: { endpointDraft ?? state.openAIBaseURL ?? "" },
+                                                      set: { endpointDraft = $0 }))
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(applyEndpoint)
+                        .disabled(keyCheck == .checking)
+                }
+            }
+            .obControl("OpenAI endpoint URL", hint: "Enter the API base URL including /v1. Clear and apply to restore the default.")
+            Button("Apply", action: applyEndpoint).buttonStyle(OBSecondaryButton())
+                .disabled(!endpointPending || !AppState.validEndpoint(endpointValue) || keyCheck == .checking)
+                .obControl("Apply endpoint", hint: "Use this address for OpenAI requests, including any saved key.")
+        }
+        if !AppState.validEndpoint(endpointValue) {
+            Text("Use HTTPS or local HTTP, without credentials, query parameters or fragments.")
+                .font(.callout).foregroundStyle(OB.ink)
+        } else if endpointPending || state.openAIBaseURL != nil || fallback != "https://api.openai.com/v1" {
+            let host = URL(string: endpointValue.isEmpty ? fallback : endpointValue)?.host ?? "the configured server"
+            Text("OpenAI requests and your key will go to \(host). Only use a server you trust.")
+                .font(.callout).foregroundStyle(OB.ink2)
         }
     }
 
@@ -265,11 +314,11 @@ extension OnboardingView {
                     .obControl("\(chosen.name) API key", hint: "Checked with \(chosen.name), then saved to the login Keychain, never to a file. Return does this.")
                     Button(keyCheck == .checking ? "Checking" : "Check and save", action: checkAndSaveKey)
                         .buttonStyle(OBSecondaryButton())
-                        .disabled(!keyDraft.canSave || keyCheck == .checking)
+                        .disabled(endpointPending || !keyDraft.canSave || keyCheck == .checking)
                         .obControl("Check and save key", hint: "Asks \(chosen.name) whether the key works (a free request, no screenshot), then saves it to the login Keychain")
                 }
             }
-            if case .done(let verdict) = keyCheck {
+            if case .done(let verdict) = keyCheck, !endpointPending {
                 HStack(spacing: 10) {
                     Label(verdict.message, systemImage: verdict.saves ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .font(.callout).foregroundStyle(verdict.saves ? OB.ok : OB.ink)
@@ -314,7 +363,7 @@ extension OnboardingView {
     /// screenshot), then saves it. A refused key is not saved; with no answer
     /// the user may save it anyway.
     func checkAndSaveKey() {
-        guard chosen.keyAccount != nil, keyDraft.canSave, keyCheck != .checking else { return }
+        guard !endpointPending, chosen.keyAccount != nil, keyDraft.canSave, keyCheck != .checking else { return }
         let provider = chosen.name, key = keyDraft.value
         keyCheck = .checking
         Task { @MainActor in

@@ -20,6 +20,7 @@ struct OnboardingView: View {
     @StateObject var mic = MicrophonePermission()
     @StateObject var speech: SpeechModels
     @ViewState var flow: OnboardingFlow
+    @ViewState var endpointDraft: String?
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyCheck: KeyCheckPhase = .idle
     @ViewState var manualOpen: Bool?
@@ -135,6 +136,7 @@ struct OnboardingView: View {
 
     var primaryEnabled: Bool {
         switch flow.step {
+        case .agent: return !endpointPending
         case .share: return !(state.captureMode == .app && state.sharedApp == nil)
         case .practice: return flow.canFinish(facts)
         default: return true

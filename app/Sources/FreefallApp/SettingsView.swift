@@ -316,15 +316,29 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder var talkShortcut: some View {
+        LabeledContent("Push to talk (hold)") {
+            ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
+                             clearable: false) { s in
+                if let s { state.companion.talk = s }
+            }
+        }
+        if let note = state.shortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
+        if state.companion.talk != .defaultTalk {
+            Button("Restore ⌃Space") { state.companion.restoreTalk() }
+                .buttonStyle(LinkButton())
+                .disabled(!state.companion.canRestoreTalk)
+            if !state.companion.canRestoreTalk {
+                Text("Change the Open or Stop shortcut in Shortcuts before restoring ⌃Space.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+        }
+    }
+
     var shortcuts: some View {
         Form {
             Section(header: FormHeader("Keys")) {
-                LabeledContent("Push to talk (hold)") {
-                    ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
-                                     clearable: false) { s in
-                        if let s { state.companion.talk = s }
-                    }
-                }
+                talkShortcut
                 LabeledContent("Open the command box") {
                     ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop],
                                      clearable: true) { s in
@@ -340,12 +354,8 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Confirm / cancel") { HStack { Keycap(text: "Return"); Keycap(text: "Esc") } }
-                if let note = state.shortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
                 Text("Esc twice always stops everything and cannot be changed. Shortcuts macOS already uses (Spotlight, screenshots, app switching and others) are refused.")
                     .font(T.callout).foregroundStyle(P.ink2)
-                if state.companion.talk != .defaultTalk {
-                    Button("Restore ⌃Space") { state.companion.talk = .defaultTalk }.buttonStyle(LinkButton())
-                }
             }
         }
     }
@@ -354,7 +364,12 @@ struct SettingsView: View {
 
     var voice: some View {
         Form {
-            Section(header: FormHeader("Voice")) {
+            Section(header: FormHeader("Listening")) {
+                talkShortcut
+                Text("Click Change, then press a function key or a combination with Control, Option or Command. Hold the shortcut to talk and release to send.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("Microphone")) {
                 Picker("Microphone", selection: Binding(get: { state.companion.microphoneUID ?? "" },
                                                         set: { state.companion.microphoneUID = $0.isEmpty ? nil : $0 })) {
                     Text("System default").tag("")
@@ -364,7 +379,7 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
+                Text("The microphone stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Speech to text")) {

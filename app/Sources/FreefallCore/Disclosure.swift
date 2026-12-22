@@ -119,6 +119,10 @@ public enum Disclosure {
         add(deciderCompany(decider))
         if openAIKey { add("OpenAI") }
         brainSpecs.forEach { add(recipient(spec: $0, baseURL: baseURL)) }
+        if (provider == "OpenAI" || openAIKey), let raw = baseURL("openai"),
+           let host = URL(string: raw)?.host, host.lowercased() != "api.openai.com" {
+            add("the OpenAI endpoint at \(host)")
+        }
         return out
     }
 

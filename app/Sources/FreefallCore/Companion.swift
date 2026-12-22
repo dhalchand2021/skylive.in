@@ -11,6 +11,15 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
     /// Opens the command box from any app (default ⇧⌘Space; nil = none). It
     /// is how the box opens when the menu-bar icon hides behind the notch.
     public var open: Shortcut? = Shortcut.defaultOpen
+    public var canRestoreTalk: Bool {
+        open != .defaultTalk && stop != .defaultTalk
+    }
+
+    public mutating func restoreTalk() {
+        guard canRestoreTalk else { return }
+        talk = .defaultTalk
+    }
+
     /// Core Audio device UID of the chosen microphone; nil = system default.
     public var microphoneUID: String?
     /// Remember recent tasks and stated preferences (~/.freefall/memory.json).

@@ -151,6 +151,7 @@ final class AppState: ObservableObject {
             }
         }
     }
+    @Published private(set) var openAIBaseURL: String?
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String {
         didSet {
@@ -463,6 +464,7 @@ final class AppState: ObservableObject {
             companion = CompanionSettings.load(from: d)
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
+        openAIBaseURL = d.string(forKey: "openAIBaseURL")
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         if let saved = d.string(forKey: "provider") {
             provider = saved
@@ -610,7 +612,28 @@ final class AppState: ObservableObject {
     /// its config file); nil for the company's own API. The onboarding key
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
-        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        if vendor == "openai", let openAIBaseURL { return openAIBaseURL }
+        return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+    }
+
+    // An empty override restores the environment/config file, then OpenAI's default.
+    static func validEndpoint(_ value: String) -> Bool {
+        if value.isEmpty { return true }
+        guard !value.contains(where: { $0.isWhitespace || $0 == "\\" }),
+              let url = URLComponents(string: value), url.query == nil, url.fragment == nil,
+              let host = url.host, !host.contains("%"), url.url != nil,
+              (1...65535).contains(url.port ?? 443) else { return false }
+        return KeyCheck.brainAllows(baseURL: value, allowCleartext:
+            ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1")
+    }
+
+    func setOpenAIBaseURL(_ value: String) {
+        guard Self.validEndpoint(value) else { return }
+        let override = value.isEmpty ? nil : value
+        guard override != openAIBaseURL else { return }
+        openAIBaseURL = override
+        defaults.set(override, forKey: "openAIBaseURL")
+        applyBrainSettings()
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
@@ -813,7 +836,7 @@ final class AppState: ObservableObject {
         let accounts = self.brainAccounts
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          openAIBaseURL: self.firstLook ? nil : self.openAIBaseURL, keys: { read(accounts) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
