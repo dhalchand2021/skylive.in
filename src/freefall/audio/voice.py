@@ -19,6 +19,7 @@ from typing import AsyncIterator, Awaitable, Callable
 from ..decide import base as dq
 from ..decide.base import Decider
 from .early import EarlyTranscriber
+from .local_speech import LocalTranscription
 from .stt import STT
 from .utterance import clean_transcript
 from .vad import EnergyVAD
@@ -114,6 +115,12 @@ class VoicePipeline:
             await r
 
     async def run(self, chunks: AsyncIterator[tuple[bytes, int]]) -> list[VoiceEvent]:
+        # A model on this computer loads while the audio is read, so nothing
+        # said meanwhile is lost, but nothing is transcribed before it is in.
+        # An engine that cannot start ends the run with LocalSpeechError and
+        # its reason, instead of failing every utterance under its exception
+        # type alone.
+        warming = asyncio.create_task(self.stt.warm()) if isinstance(self.stt, LocalTranscription) else None
         start = time.monotonic()
         vad: EnergyVAD | None = None
         last_partial = 0.0
@@ -123,6 +130,12 @@ class VoicePipeline:
         pending_fired = False
         accept_partials = False
         early: EarlyTranscriber | None = None
+
+        async def loaded() -> None:
+            nonlocal warming
+            if warming is not None:
+                task, warming = warming, None
+                await task  # LocalSpeechError when the engine cannot start
 
         async def partial(pcm: bytes, rate: int) -> None:
             nonlocal pending_fired
@@ -149,6 +162,7 @@ class VoicePipeline:
             nonlocal pending, accept_partials, early
             # A recognizer or decider may still return a result when cancelled.
             accept_partials = False
+            await loaded()  # an utterance that ended while the model loads waits for it
             # Stop unpublished partials. An intent callback that already
             # started may need the final transcript before it can return.
             if pending is not None and not pending_fired:
@@ -164,18 +178,21 @@ class VoicePipeline:
 
         try:
             async for pcm, rate in chunks:
+                if warming is not None and warming.done():
+                    await loaded()
                 if vad is None:
                     vad = EnergyVAD(rate=rate)
                 # Copy the utterance so far only when we can submit it.
                 partial_due = (
-                    accept_partials
+                    warming is None
+                    and accept_partials
                     and (pending is None or pending.done())
                     and time.monotonic() - last_partial >= self.partial_every_s
                 )
                 fed = False
                 for ev in vad.feed(pcm, emit_speech=partial_due):
                     if ev.kind == "start":
-                        if self.early:
+                        if self.early and warming is None:
                             # Starts from the floor the VAD has learned, so a
                             # fan heard before the request is not taken for voice.
                             early = EarlyTranscriber(self.stt, rate, noise_db=vad.noise_db)
@@ -203,11 +220,16 @@ class VoicePipeline:
             if vad is not None:
                 for ev in vad.flush():
                     await finish_utterance(ev.pcm, rate)
+            await loaded()
             if pending is not None:
                 await pending
             return self.events
         finally:
             accept_partials = False
+            if warming is not None:
+                # Stopped while the model loads: its thread finishes on its own.
+                warming.cancel()
+                await asyncio.gather(warming, return_exceptions=True)
             if pending is not None:
                 pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)

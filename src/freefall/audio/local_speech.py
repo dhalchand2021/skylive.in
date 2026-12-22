@@ -393,6 +393,21 @@ _model: Model | None = None
 _lock = threading.Lock()  # one load, and one utterance at a time
 
 
+def cannot_start(spec: str, exc: Exception) -> LocalSpeechError:
+    """A downloaded model whose engine does not load, with the reason.
+
+    The packages and files can be in place while ONNX Runtime still fails to
+    load (on Windows: "DLL load failed"). Its own message is the only clue,
+    so it is kept; the exception type alone reads like a failed request."""
+    text = str(exc).strip()
+    reason = (text.splitlines()[0][:300].rstrip(". ") if text else "") or type(exc).__name__
+    message = f"The speech model {spec} could not start: {reason}."
+    if "DLL load failed" in text:
+        # ONNX Runtime's Windows wheels need the Microsoft C++ runtime.
+        message += " On Windows, install the latest Microsoft Visual C++ Redistributable (x64), then try again."
+    return LocalSpeechError(message)
+
+
 def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "") -> str:
     global _model
     with _lock:
@@ -400,14 +415,26 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
             if why := problem(spec):
                 raise LocalSpeechError(why)
             _model = None  # free the other one first
-            _model = Model(spec)
+            try:
+                _model = Model(spec)
+            except Exception as exc:
+                raise cannot_start(spec, exc) from exc
         return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
+
+
+def _preload(spec: str) -> None:
+    try:
+        _run(spec, None)
+    except LocalSpeechError as exc:
+        # A note in the brain's console, not a thread traceback. Push to talk
+        # reports it again and tries the load once more.
+        print(f"note: push to talk will not work yet. {exc}", flush=True)
 
 
 def preload(spec: str) -> None:
     """Load the model in the background, so the first request does not wait."""
     if problem(spec) is None:
-        threading.Thread(target=_run, args=(spec, None), name="speech-model", daemon=True).start()
+        threading.Thread(target=_preload, args=(spec,), name="speech-model", daemon=True).start()
 
 
 class LocalTranscription:
@@ -417,7 +444,8 @@ class LocalTranscription:
         self.last_ms = 0.0
 
     async def warm(self) -> None:
-        """Load the model now (seconds), so the first request does not wait."""
+        """Load the model now (seconds), so the first request does not wait.
+        Raises LocalSpeechError when it cannot run."""
         await asyncio.to_thread(_run, self.name, None)
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
