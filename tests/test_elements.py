@@ -565,7 +565,7 @@ def test_windows_refused_insert_checks_the_resized_frame_and_its_table(monkeypat
                 return
             last = (await until(ws, "computer.commands"))["cmds"][0]
             assert last["line"] == 'done "checked"' and last["seq"] == 19
-            assert "Resized" in planner.calls[1]["messages"][1].content
+            assert "Resized" in planner.calls[1]["messages"][-1].content
             await ack(ws, last)
             await until(ws, "task.updated", state="done")
 
