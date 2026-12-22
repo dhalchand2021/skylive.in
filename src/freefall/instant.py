@@ -52,6 +52,19 @@ _TASKY = re.compile(
     r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
+_UI_TARGET = re.compile(
+    r"\b(first|second|third|fourth|fifth|last|latest|newest|oldest|top|bottom|unread|"
+    r"message|messages|email|emails|thread|threads|inbox|post|link|result|item|row|card|"
+    r"menu|sidebar|dialog|modal|dropdown|button|video|report)\b",
+    re.I,
+)
+# macOS app names that are also UI-target words: "open Messages" must stay an
+# instant app launch, not go to the planner.
+_UI_TARGET_APPS = {"messages"}
+# A single dotted token names an explicit local target: an app bundle
+# ("Messages.app"), a bundle identifier ("com.apple.Messages") or a file
+# ("inbox.md"), not a description of a UI element.
+_DOTTED_NAME = re.compile(r"^[\w-]+(?:\.[\w-]+)+$")
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
 _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
 # For trailing words (also app, folder and key below), match only the last
@@ -276,9 +289,25 @@ def match(
         return Intent("type", text=body)
 
     if verb == "open" and rest:
+        has_article = bool(re.match(r"^(the|my)\s+", rest, flags=re.I))
+        has_kind = bool(re.search(r"\s(app|application|folder)$", rest, flags=re.I))
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
+        # An explicit local target stays instant even when its name holds a
+        # UI word: a suffixed kind ("Downloads folder"), an app bundle or
+        # identifier ("Messages.app", "com.apple.Messages") or a path
+        # ("~/Inbox"). Bare phrases ("open the latest email") are UI targets
+        # for the planner.
+        explicit = (
+            has_kind
+            or name.lower().endswith(".app")
+            or "/" in name
+            or name.startswith("~")
+            or bool(_DOTTED_NAME.match(name))
+        )
+        if has_article and not explicit:
+            return None
         if (
             not name
             or len(name) > MAX_OPEN_CHARS
@@ -286,6 +315,7 @@ def match(
             or not _OPEN_NAME.match(name)
             or _ARTICLE.match(name)
             or _TASKY.search(name)
+            or (not explicit and name.lower() not in _UI_TARGET_APPS and _UI_TARGET.search(name))
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None

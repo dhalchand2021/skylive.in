@@ -78,6 +78,18 @@ def test_app_folder_and_longer_tasks_keep_their_meaning():
     assert instant.match("open example.com and find the docs") is None
 
 
+def test_explicit_local_targets_with_ui_words_stay_instant():
+    # App bundles, bundle identifiers and paths name a concrete local target,
+    # so a UI word inside them ("Messages", "Inbox") must not send them to the
+    # planner, unlike "open unread messages" or "open the latest email".
+    for name in ["Messages.app", "com.apple.Messages", "~/Inbox", "/tmp/Inbox"]:
+        assert instant.match("open " + name).text == name
+    assert instant.match("Open Messages.app.").text == "Messages.app"
+    assert instant.match("open the Messages.app").text == "Messages.app"
+    assert instant.plan(instant.match("open ~/Inbox"), 640, 400) == ['open "~/Inbox"']
+    assert instant.match("open the latest email") is None
+
+
 def test_sentence_punctuation_only_leaves_a_bare_domain():
     # Quoted addresses are exact, and a path may really end in punctuation.
     assert instant.match('open "example.com."') is None
