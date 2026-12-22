@@ -10,6 +10,7 @@ use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
 use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
+use freefall_client_core::session::MAX_CAPTURE_FAILURES;
 use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
 use freefall_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
@@ -331,6 +332,51 @@ fn private_capture_stops_for_good_when_the_pid_is_reused() {
     assert!(brain.idle(), "nothing sent after the guard tripped");
     assert_eq!(*h.grabs.borrow(), 2);
     assert!(c.log.iter().any(|l| l.contains("pid was reused")));
+}
+
+#[test]
+fn a_failed_grab_skips_one_frame_and_the_next_grab_sends() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    *h.fail_grabs.borrow_mut() = 1;
+    assert!(!c.capture_once().unwrap(), "no frame this tick");
+    assert!(brain.idle(), "nothing sent for a failed grab");
+    assert!(
+        c.log.iter().any(|l| l == "no frame: capture: window gone (fake)"),
+        "{:?}",
+        c.log
+    );
+    assert!(c.capture_once().unwrap(), "the next grab sends a frame");
+    assert_eq!(brain.expect("media")["seq"], json!(1));
+}
+
+#[test]
+fn a_good_frame_resets_the_failure_count() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    // One short of the limit, a good frame, then one short again: only
+    // failures in a row end the run.
+    for _ in 0..2 {
+        *h.fail_grabs.borrow_mut() = MAX_CAPTURE_FAILURES - 1;
+        for i in 1..MAX_CAPTURE_FAILURES {
+            assert!(!c.capture_once().unwrap(), "failure {i} is retried");
+        }
+        assert!(c.capture_once().unwrap(), "a good frame after the failures");
+        while !brain.idle() {}
+    }
+    assert_eq!(*h.grabs.borrow(), 2 * MAX_CAPTURE_FAILURES);
+}
+
+#[test]
+fn the_thirtieth_failure_in_a_row_ends_the_run_with_its_reason() {
+    assert_eq!(MAX_CAPTURE_FAILURES, 30);
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    *h.fail_grabs.borrow_mut() = u32::MAX;
+    for i in 1..30 {
+        assert!(!c.capture_once().unwrap(), "failure {i} keeps the run going");
+    }
+    let err = c.capture_once().unwrap_err();
+    assert_eq!(err, "capture failed 30 times in a row: capture: window gone (fake)");
+    assert_eq!(*h.grabs.borrow(), 30);
+    assert!(brain.idle(), "no frame was sent");
 }
 
 #[test]

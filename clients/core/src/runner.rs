@@ -662,6 +662,32 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_first_grab_is_logged_and_the_run_goes_on() {
+        // The first grab of a run fails (a window closed under it): the
+        // session still starts, says why, sends the request and finishes.
+        let (url, brain) = stub_brain(anthropic_brain());
+        let a = parse_args(&s(&["--brain", &url, "--text", "hi", "--seconds", "5"])).unwrap();
+        let (backends, h) = fakes::backends(None);
+        *h.fail_grabs.borrow_mut() = 1;
+        let mut out = Vec::new();
+        run_with_output("test", &a, backends, RunHooks::fake(), |l| out.push(l)).unwrap();
+        let got = brain.join().unwrap();
+        assert!(out.iter().any(|l| l.starts_with("session s_1")), "{out:?}");
+        assert!(
+            out.contains(&"capture: no frame: capture: window gone (fake)".to_string()),
+            "{out:?}"
+        );
+        assert!(out.contains(&"first capture sent no frame".to_string()), "{out:?}");
+        assert_eq!(got.frames, 0, "{out:?}");
+        assert!(
+            got.kinds.iter().any(|k| k == crate::protocol::ev::INPUT_TEXT_APPEND),
+            "{:?}",
+            got.kinds
+        );
+        assert_eq!(*h.grabs.borrow(), 1);
+    }
+
+    #[test]
     fn yes_is_a_flag() {
         assert!(parse_args(&s(&["--yes"])).unwrap().yes);
         assert!(!parse_args(&s(&[])).unwrap().yes);
