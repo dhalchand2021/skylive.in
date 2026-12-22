@@ -206,7 +206,20 @@ freefall run --voice --provider gemini:gemini-3.1-flash-lite           # microph
 freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voice stays on this Mac (below)
 freefall replay runs/                                                  # timing table of the last run
+freefall receipt runs/example.jsonl -o receipt.html                    # export a recorded session
 ```
+
+### Export a JSONL receipt
+
+For the CLI, pass a single recorded JSONL file to `freefall receipt`. Open the new HTML file in any browser, offline.
+Each task shows the recorded commands, gate decisions, errors, timings and any recorded completion score. Expand **Six clocks** for the
+timing breakdown. A task without a final result is marked incomplete. The report only covers events in
+the log, which has no screenshots. A confirmation decision alone does not tell you how the user answered.
+
+By default the export omits command arguments, prompts, replies, summaries and raw errors.
+`--include-commands` includes command text, which can contain private messages, paths and typed input.
+Review it before sharing. The exporter refuses to overwrite files. Exported files are separate copies
+and must be deleted separately.
 
 ### Voice that stays on your Mac
 
