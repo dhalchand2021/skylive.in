@@ -77,6 +77,16 @@ CPU reads directly. Tiled DMA-BUF layouts are not offered. If the compositor
 and Freefall find no format in common, PipeWire's error ("no more input
 formats") stops capture at once instead of after the 5 seconds.
 
+For a Wayland capture issue, set `FREEFALL_PIPEWIRE_DIAGNOSTICS=1` for one
+run. After the ScreenCast portal hands off the stream, the client prints one
+line to stderr when the first raw frame is ready or the wait fails. It shows
+elapsed milliseconds from PipeWire startup (not picker time or JPEG encoding),
+the buffer type and last observed stage. `buffer=none` means no buffer type
+was recorded at that stage. `desktop` and `drm_drivers` are local hints, not
+proof of which GPU or portal backend served the frame. The line contains no
+screen contents, window names or device paths. It does not start a capture
+by itself or change the usual consent prompts.
+
 `--private NAME` matches /proc comm, the executable name, X11 WM_CLASS or the
 AT-SPI application name; two running instances are refused (use `pid:N`).
 The client sends `platform: "linux"` in session.create (the core derives it

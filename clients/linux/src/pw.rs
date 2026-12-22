@@ -12,6 +12,8 @@
 //!
 //! Building this feature requires libpipewire-0.3 and clang.
 
+mod diagnostics;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
@@ -205,6 +207,7 @@ struct Negotiated {
     /// The format carries the linear modifier, so a DMA-BUF buffer is rows
     /// of pixels. A DMA-BUF under any other format is not read.
     linear: bool,
+    progress: diagnostics::Diagnostics,
 }
 
 impl PipeWireFrames {
@@ -215,6 +218,9 @@ impl PipeWireFrames {
         let (stop, stop_rx) = pw::channel::channel::<()>();
         let (ready_tx, ready_rx) = mpsc::channel();
         let shared = latest.clone();
+        let diagnostics = diagnostics::Diagnostics::new(std::env::var("FREEFALL_PIPEWIRE_DIAGNOSTICS").ok().as_deref());
+        let progress = diagnostics.clone();
+        let started = std::time::Instant::now();
         std::thread::Builder::new()
             .name("freefall-pipewire".into())
             .spawn(move || {
@@ -268,12 +274,14 @@ impl PipeWireFrames {
                     Err(e) => return fail(&ready_tx, e),
                 };
                 let first_frame = ready_tx.clone();
+                progress.note(None, "negotiating");
                 let failed = ready_tx.clone();
                 let listener = stream
                     .add_local_listener_with_user_data(Negotiated {
                         format: None,
                         size: [0, 0],
                         linear: false,
+                        progress,
                     })
                     .state_changed(move |_, _, _, new| {
                         // Format negotiation failing ("no more input formats",
@@ -292,6 +300,16 @@ impl PipeWireFrames {
                             n.format = layout(info.format());
                             n.size = [info.size().width, info.size().height];
                             n.linear = is_linear(info);
+                            n.progress.note(
+                                None,
+                                if n.format.is_some() {
+                                    "awaiting-buffer"
+                                } else {
+                                    "unsupported-format"
+                                },
+                            );
+                        } else {
+                            n.progress.note(None, "invalid-format");
                         }
                     })
                     .process(move |stream, n| {
@@ -300,13 +318,18 @@ impl PipeWireFrames {
                             return;
                         };
                         let datas = buffer.datas_mut();
-                        let Some(d) = datas.first_mut() else { return };
+                        let Some(d) = datas.first_mut() else {
+                            n.progress.note(None, "empty-buffer");
+                            return;
+                        };
+                        let kind = d.type_();
                         let (offset, size, stride) = {
                             let c = d.chunk();
                             (c.offset() as usize, c.size() as usize, c.stride())
                         };
                         let [w, h] = n.size;
                         if w == 0 || h == 0 {
+                            n.progress.note(Some(kind), "empty-dimensions");
                             return;
                         }
                         let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
@@ -314,16 +337,19 @@ impl PipeWireFrames {
                         let data = if let Some(bytes) = d.data() {
                             let end = offset.saturating_add(size).min(bytes.len());
                             if end <= offset || end - offset < needed {
+                                n.progress.note(Some(kind), "short-buffer");
                                 return;
                             }
                             bytes[offset..end].to_vec()
-                        } else if n.linear && d.type_() == spa::buffer::DataType::DmaBuf {
+                        } else if n.linear && kind == spa::buffer::DataType::DmaBuf {
                             let max = d.as_raw().maxsize as usize;
                             let Some(bytes) = read_dmabuf(d.fd(), offset, needed, max) else {
+                                n.progress.note(Some(kind), "read-failed");
                                 return;
                             };
                             bytes
                         } else {
+                            n.progress.note(Some(kind), "unmapped-or-unsupported-layout");
                             return;
                         };
                         let frame = RawFrame {
@@ -333,6 +359,8 @@ impl PipeWireFrames {
                             format,
                             data,
                         };
+                        n.progress.note(Some(kind), "copied");
+                        n.progress = Default::default();
                         publish_frame(&shared, frame, &first_frame);
                     })
                     .register();
@@ -365,7 +393,9 @@ impl PipeWireFrames {
             .map_err(|e| format!("pipewire thread: {e}"))?;
         // Construct before waiting so Drop also stops the loop on timeout.
         let frames = PipeWireFrames { latest, stop };
-        wait_for_first_frame(&ready_rx, FIRST_FRAME_TIMEOUT)?;
+        let result = wait_for_first_frame(&ready_rx, FIRST_FRAME_TIMEOUT);
+        diagnostics.report(result.is_ok(), started.elapsed());
+        result?;
         Ok(frames)
     }
 }
