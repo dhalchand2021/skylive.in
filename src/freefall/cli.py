@@ -1093,6 +1093,8 @@ async def _run_async(args, cfg: Config) -> int:
             monitor.stop()
         if voice_task:
             voice_task.cancel()
+            # A canceled transcription can release the last user of a retired pool.
+            await asyncio.gather(voice_task, return_exceptions=True)
         await aclose_all()
 
     if result.status == "unverified":
