@@ -22,6 +22,11 @@ py -3.12 -m venv .venv
 
 Keep Win32 calls behind platform checks. Test event encoding with a fake dispatcher, use synthetic frames, and bind local test servers to loopback only. The Swift app builds on macOS only.
 
+### Everyday requests
+
+To check spoken requests against a simulated Mac, [run the offline benchmark](tests/bench/everyday_requests/README.md).
+It uses the Python test environment above and needs no model key or desktop permissions.
+
 ## The merge gate: `make ci`
 
 Nothing merges unless `make ci` passes. CI runs the same targets, one job per
