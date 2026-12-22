@@ -94,6 +94,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_threshold",
         "risk_timeout_s",
         "risk_fast_path",
+        "only_target_app",
         "confirmations",
         "drive_allowed",
         "pointer",
@@ -219,6 +220,11 @@ class Config:
     # skips the decider call; pixel lines never do (docs/safety.md layer 4).
     # False: every mutating command waits for the decider.
     risk_fast_path: bool = True
+    # One-app mode: a session with a target app is denied every line the
+    # gate knows would act outside it (`open` of another app, a file or a
+    # folder; keys and clicks while another app is in front in Drive on the
+    # whole screen). False: the client's own limits alone (Private mode).
+    only_target_app: bool = False
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: ask only before quit and close shortcuts; deny
     # rules still apply. Only the app

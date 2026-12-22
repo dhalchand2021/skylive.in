@@ -138,10 +138,26 @@ class WireGate(SafetyGate):
             confirmations=getattr(session, "confirmations", True),
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
+            target_app=getattr(session, "target_app", None),
+            only_target_app=cfg.only_target_app,
         )
 
         self.held = session.held
         self.line = session.typed_line
+
+    def front(self) -> tuple[str | None, str | None]:
+        """The app the client last reported in front (client.state), only
+        where keys and clicks follow it: Drive on the whole screen.
+        Background posts keys to the target's process, and so does Drive in
+        Private mode, where the client also names no app but the target. A
+        report the gate cannot read names no app."""
+        s = self.s
+        if s.mode != "drive" or s.private_capture:
+            return None, None
+        name, bundle = s.state.get("frontmost_app"), s.state.get("frontmost_bundle")
+        if not isinstance(name, str) or len(name) > 255:
+            return None, None
+        return name, bundle if isinstance(bundle, str) and len(bundle) <= 255 else None
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the

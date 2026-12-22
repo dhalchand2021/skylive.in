@@ -46,6 +46,14 @@ which still ask; deny rules still apply.
 On Windows and Linux, Shift+Delete confirms and ctrl navigation combos skip
 the risk check; the Windows shell deny rules apply to a Windows client.
 
+One-app mode (`only_target_app`, with a target app): a line known to act
+outside the target is denied, not asked. `open` reaches only the target (or
+an http(s) link, which the client keeps in the target), and where keys
+follow the app in front (Drive on the whole screen) an acting line is denied
+while the client reports another app there. The client's own limits
+(`off_target_app`, `off_target_window`) stay the first line; this is the
+brain's copy, and it is a deny whatever the confirmations switch says.
+
 In dry-run nothing is injected, so `confirm` verdicts are reported as
 "would ask" and the run continues. In live mode the user is asked in the
 terminal and a missing answer counts as "no".
@@ -63,6 +71,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Iterable, Sequence
 
 from ..commands import (
+    MUTATING,
     Command,
     command_element,
     describe_command,
@@ -1699,6 +1708,26 @@ CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type"
 # question), `type #N "..."` like type (deny rules too). `focus #N` only moves
 # keyboard focus inside the target app, like a move: no risk check.
 TEXT_VERBS = {"type", "el_type"}
+# Lines that act in the app in front. Scrolling only looks, and `open` is
+# judged by what it opens (SafetyGate.outside).
+FRONT_VERBS = MUTATING - {"scroll", "open"}
+
+
+def app_key(name: str) -> str:
+    """An app's name as two spellings of it compare: "Notes", "notes.app"
+    and " NOTES " are one app. A path is kept whole, so it equals no name:
+    "/tmp/x/Notes.app" is another bundle that only ends like the target."""
+    key = name.strip().casefold()
+    for suffix in (".app", ".exe"):
+        key = key.removesuffix(suffix)
+    return key.strip()
+
+
+def web_link(target: str) -> bool:
+    """`open` of an address written out in full. With a target app the
+    client opens it only in the target, and only when that is a browser."""
+    return target.strip().lower().startswith(("http://", "https://"))
+
 
 # Fast path (first tier). Pressing an ordinary text field by its element id
 # only moves focus, and one line typed into it by id cannot send, delete or
@@ -1868,8 +1897,16 @@ class SafetyGate:
         confirmations: bool = True,
         platform: str | None = None,
         fast_path: bool = True,
+        target_app: str | None = None,
+        only_target_app: bool = False,
     ):
         self.fast_path = fast_path
+        # The app the user picked for this session (session.create
+        # `target_app`: a name or a bundle id), and whether a line known to
+        # act outside it is denied (`outside`). Without a target there is
+        # nothing to keep to.
+        self.target_app = target_app.strip() if isinstance(target_app, str) and target_app.strip() else None
+        self.only_target_app = bool(only_target_app and self.target_app)
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -2187,6 +2224,9 @@ class SafetyGate:
         bundle id of the app the line goes to, when the brain knows it is
         still in front (None: unknown); only an editor app in EDITOR_APPS
         lets Return in a text area run without asking."""
+        why = self.outside(cmd)
+        if why is not None:
+            return Verdict("deny", why)
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
@@ -2232,6 +2272,33 @@ class SafetyGate:
                 v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
 
+    def front(self) -> tuple[str | None, str | None]:
+        """The name and bundle id of the app in front, when keys and clicks
+        follow it and the host knows it; (None, None) otherwise. This gate
+        is told nothing; the server's reads the client's last report."""
+        return None, None
+
+    def outside(self, cmd: Command) -> str | None:
+        """Why this line would act outside the target app in one-app mode,
+        or None. Only what is known counts: an unknown front app denies
+        nothing (Private mode and Background post keys to the target's
+        process, and the client names no other app there). Scrolling, moving
+        the pointer and letting go are never outside."""
+        if not self.only_target_app or self.target_app is None:
+            return None
+        target = self.target_app
+        if cmd.verb == "open":
+            text = str(cmd.args.get("text") or "")
+            if app_key(text) == app_key(target) or web_link(text):
+                return None
+            return f'this session only acts in {target}: open reaches only "{target}" or an http(s) link'
+        if cmd.verb not in FRONT_VERBS:
+            return None
+        name, bundle = self.front()
+        if not name or app_key(target) in {app_key(x) for x in (name, bundle) if x}:
+            return None
+        return f'this session only acts in {target}, and {name} is in front: open "{target}" first'
+
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
 
@@ -2242,6 +2309,10 @@ class SafetyGate:
         # cmd+delete` even when both were assessed at once (public #332).
         # Holding a key does not ask by itself. With confirmations off,
         # only quit and close shortcuts ask; deny rules still hold.
+        why = self.outside(cmd)
+        if why is not None and v.action != "deny":
+            # The app in front now, not when the line was assessed.
+            return Verdict("deny", why, v.risk, v.decision_ms, v.backend)
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
