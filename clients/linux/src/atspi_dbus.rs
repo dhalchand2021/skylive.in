@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use zbus::blocking::Connection;
+use zbus::blocking::{Connection, connection::Builder};
 use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type, Value};
 
 use crate::atspi::{NodeInfo, ObjRef, Source, press_action_index};
@@ -40,7 +40,12 @@ impl DbusSource {
     /// Called only for Private mode (an element table of the bound target);
     /// full-screen sessions never connect, so they never switch it on.
     pub fn connect() -> Result<DbusSource, String> {
-        let session = Connection::session().map_err(e)?;
+        Self::connect_on(Builder::session().map_err(e)?)
+    }
+
+    fn connect_on(bus: Builder<'_>) -> Result<DbusSource, String> {
+        // Bound calls to the accessibility launcher as well as to apps.
+        let session = bus.method_timeout(CALL_TIMEOUT).build().map_err(e)?;
         // org.a11y.Status.IsEnabled = true: GTK4 and Qt only expose their
         // trees once an assistive technology is announced. Best effort.
         let _ = session.call_method(
@@ -62,7 +67,7 @@ impl DbusSource {
             .body()
             .deserialize()
             .map_err(e)?;
-        let conn = zbus::blocking::connection::Builder::address(address.as_str())
+        let conn = Builder::address(address.as_str())
             .map_err(e)?
             .method_timeout(CALL_TIMEOUT)
             .build()
@@ -210,5 +215,31 @@ impl Source for DbusSource {
         } else {
             Err("bad_command: the field refused the text".into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "starts a private dbus-daemon"]
+    fn an_unresponsive_launcher_cannot_block_discovery() {
+        let bus = crate::test_bus::TestBus::start();
+        // Hold the name without serving requests. Neither the best-effort
+        // IsEnabled change nor GetAddress will receive a reply.
+        let launcher = bus.connection().build().unwrap();
+        launcher.request_name("org.a11y.Bus").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let client = bus.connection();
+        std::thread::spawn(move || {
+            let result = DbusSource::connect_on(client).map(|_| ());
+            let _ = tx.send(result);
+        });
+        let err = rx
+            .recv_timeout(CALL_TIMEOUT * 3)
+            .expect("discovery stalled")
+            .unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
     }
 }

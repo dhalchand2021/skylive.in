@@ -85,9 +85,13 @@ impl Portal {
             .cache_properties(CacheProperties::No)
             .build()
             .map_err(e)?;
-        // Subscribe before the call so the Response can not be missed; wait
-        // for it on a helper thread so a portal that never answers times out.
+        // Subscribe first so an immediate Response is queued. Only start a
+        // waiter once the method succeeds: a rejected call has no Response
+        // and a blocked iterator would keep the portal connection alive.
         let mut responses = proxy.receive_signal("Response").map_err(e)?;
+        self.conn
+            .call_method(Some(DESTINATION), OBJECT, Some(iface), method, body)
+            .map_err(e)?;
         let (answer, answered) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("freefall-portal-response".into())
@@ -95,9 +99,6 @@ impl Portal {
                 let _ = answer.send(responses.next());
             })
             .map_err(|err| format!("portal thread: {err}"))?;
-        self.conn
-            .call_method(Some(DESTINATION), OBJECT, Some(iface), method, body)
-            .map_err(e)?;
         let msg = match answered.recv_timeout(RESPONSE_TIMEOUT) {
             Ok(Some(msg)) => msg,
             Ok(None) => return Err("the portal went away".into()),
@@ -578,5 +579,88 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(streams(props), vec![want]);
+    }
+
+    struct EarlyPortal;
+
+    #[zbus::interface(name = "org.freedesktop.portal.ScreenCast")]
+    impl EarlyPortal {
+        async fn create_session(
+            &self,
+            options: HashMap<String, OwnedValue>,
+            #[zbus(header)] header: zbus::message::Header<'_>,
+            #[zbus(connection)] conn: &zbus::Connection,
+        ) -> OwnedObjectPath {
+            let token = <&str>::try_from(&options["handle_token"]).unwrap();
+            let path = portal::request_path(header.sender().unwrap().as_str(), token);
+            let results = HashMap::from([("session_handle", Value::from("/session/early"))]);
+            // Queue the signal before zbus sends the method reply.
+            conn.emit_signal(
+                None::<&str>,
+                path.as_str(),
+                "org.freedesktop.portal.Request",
+                "Response",
+                &(0u32, results),
+            )
+            .await
+            .unwrap();
+            OwnedObjectPath::try_from(path).unwrap()
+        }
+    }
+
+    #[test]
+    #[ignore = "starts a private dbus-daemon"]
+    fn response_before_method_reply_reaches_the_waiter() {
+        let bus = crate::test_bus::TestBus::start();
+        let service = bus.connection().build().unwrap();
+        service.object_server().at(OBJECT, EarlyPortal).unwrap();
+        service.request_name(DESTINATION).unwrap();
+        let mut client = Portal {
+            conn: bus.connection().method_timeout(CALL_TIMEOUT).build().unwrap(),
+            tokens: 0,
+        };
+        // Bound a missed signal without waiting out the full picker timeout.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(client.create_session("org.freedesktop.portal.ScreenCast"));
+        });
+        let session = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("missed early Response")
+            .unwrap();
+        assert_eq!(session.as_str(), "/session/early");
+    }
+
+    #[test]
+    #[ignore = "starts a private dbus-daemon"]
+    fn rejected_request_releases_the_bus_connection() {
+        use zbus::blocking::fdo::DBusProxy;
+
+        let bus = crate::test_bus::TestBus::start();
+        let connect = || bus.connection().method_timeout(CALL_TIMEOUT).build().unwrap();
+        // Own the name on the private bus, but expose no portal methods.
+        let service = connect();
+        service.request_name(DESTINATION).unwrap();
+        let _server = service.object_server();
+        let client = Portal {
+            conn: connect(),
+            tokens: 0,
+        };
+        let name = client.conn.unique_name().unwrap().to_owned();
+        let dbus = DBusProxy::new(&service).unwrap();
+        assert!(dbus.name_has_owner(name.clone().into()).unwrap());
+        let err = client
+            .request("org.freedesktop.portal.ScreenCast", "CreateSession", "test", &())
+            .unwrap_err();
+        assert!(err.contains("Unknown"), "{err}");
+        drop(client);
+        // A thread still waiting for Response would keep the name alive.
+        for _ in 0..100 {
+            if !dbus.name_has_owner(name.clone().into()).unwrap() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("a rejected portal call kept its connection open");
     }
 }

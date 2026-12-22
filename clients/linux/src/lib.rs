@@ -27,6 +27,9 @@
 //! (pixels, ownership, paint tracking, the AT-SPI walk, key maps, event
 //! mapping, portal parsing) are pure and tested on any OS.
 
+#[cfg(all(test, target_os = "linux"))]
+mod test_bus;
+
 pub mod atspi;
 pub mod ax;
 pub mod display;
