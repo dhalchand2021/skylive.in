@@ -22,6 +22,7 @@ from websockets.asyncio.server import unix_serve
 
 from freefall.cli import _key_vendor, chatgpt_plan_check
 from freefall.config import Config
+from freefall.platforms import resolve_platform
 from freefall.providers import chatgpt, get_provider
 from freefall.providers.base import Message, ProviderError
 from freefall.server import Hub
@@ -527,6 +528,31 @@ def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
     init = next(m for m in t.sent if m.get("method") == "initialize")["params"]
     assert init["capabilities"] == {"experimentalApi": True}
     assert not any(m.get("method") == "turn/interrupt" for m in t.sent)  # completed turns are not interrupted
+
+
+def test_the_tool_description_names_the_computer_it_plans_for():
+    """The Codex tool description uses the same platform policy as the planner
+    prompt (`resolve_platform`). On Windows and Linux the prompt writes ctrl+t,
+    so the tool example must not say cmd+t (the Windows/Super key there) or
+    name a Mac. With no platform, both take the brain's own OS; thread/start
+    sends that description."""
+    mac = chatgpt.tool_description("macos")
+    assert "on the user's Mac" in mac and "press cmd+t" in mac
+    for platform, where in (("windows", "Windows PC"), ("linux", "Linux computer")):
+        spec = chatgpt.tool_spec(platform)
+        text = spec["description"]
+        assert spec["name"] == chatgpt.TOOL_NAME
+        assert spec["inputSchema"] == chatgpt.TOOL_SPEC["inputSchema"]
+        assert f"on the user's {where}" in text and "press ctrl+t" in text
+        assert "Mac" not in text and "cmd+t" not in text
+    here = resolve_platform(None)
+    assert chatgpt.tool_description() == chatgpt.tool_description(here)
+    assert chatgpt.TOOL_DESCRIPTION == chatgpt.tool_description(here)
+    assert chatgpt.TOOL_SPEC == chatgpt.tool_spec(here)
+    assert ("press ctrl+t" in chatgpt.TOOL_DESCRIPTION) == (here != "macos")
+    provider = chatgpt.ChatGPTProvider()
+    assert provider._thread_params("SYSTEM")["dynamicTools"] == [chatgpt.tool_spec()]
+    assert provider._thread_params("SYSTEM")["dynamicTools"][0]["description"] == chatgpt.tool_description(here)
 
 
 def test_a_cancelled_request_is_cancelled_at_every_loop_step():

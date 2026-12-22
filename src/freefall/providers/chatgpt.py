@@ -47,36 +47,58 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
+from ..platforms import resolve_platform
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "freefall_commands"
 MAX_LINES_PER_CALL = 24
 MAX_LINE_CHARS = 2000
 
-TOOL_DESCRIPTION = (
-    "Hand Freefall the next command lines to run on the user's Mac. Each string is one command in the "
-    'Freefall grammar from your instructions (for example: press cmd+t, click 412 230, type "hello", '
-    'done "summary"). Freefall checks every line with its safety gate before anything happens.'
-)
-TOOL_SPEC: dict[str, Any] = {
-    "type": "function",
-    "name": TOOL_NAME,
-    "description": TOOL_DESCRIPTION,
-    "inputSchema": {
-        "type": "object",
-        "properties": {
-            "lines": {
-                "type": "array",
-                "items": {"type": "string"},
-                "minItems": 1,
-                "maxItems": MAX_LINES_PER_CALL,
-                "description": "Command lines, in order, one command per string.",
-            }
+# The computer the Codex model plans for, as the tool description names it.
+# The example key chord is the one the planner prompt writes on that OS: cmd on
+# macOS; ctrl on Windows and Linux, where cmd is the Windows/Super key.
+_TOOL_PLACES = {"macos": ("Mac", "cmd+t"), "windows": ("Windows PC", "ctrl+t"), "linux": ("Linux computer", "ctrl+t")}
+
+
+def tool_description(platform: str | None = None) -> str:
+    """The `freefall_commands` description for `platform`.
+
+    None takes the same default as the planner prompt (`resolve_platform`),
+    so the tool example and the prompt shortcuts always name one keyboard.
+    """
+    where, chord = _TOOL_PLACES[resolve_platform(platform)]
+    return (
+        f"Hand Freefall the next command lines to run on the user's {where}. Each string is one command in the "
+        f'Freefall grammar from your instructions (for example: press {chord}, click 412 230, type "hello", '
+        'done "summary"). Freefall checks every line with its safety gate before anything happens.'
+    )
+
+
+def tool_spec(platform: str | None = None) -> dict[str, Any]:
+    """The one tool Codex gets for a turn, described for `platform` (None: this computer)."""
+    return {
+        "type": "function",
+        "name": TOOL_NAME,
+        "description": tool_description(platform),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lines": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": MAX_LINES_PER_CALL,
+                    "description": "Command lines, in order, one command per string.",
+                }
+            },
+            "required": ["lines"],
+            "additionalProperties": False,
         },
-        "required": ["lines"],
-        "additionalProperties": False,
-    },
-}
+    }
+
+
+TOOL_DESCRIPTION = tool_description()
+TOOL_SPEC: dict[str, Any] = tool_spec()
 
 TOOL_PREAMBLE = (
     "You are running inside Freefall through the Codex CLI. You have exactly one tool, "
@@ -794,7 +816,7 @@ class ChatGPTProvider:
             "sandbox": "read-only",
             "approvalPolicy": "never",
             "ephemeral": True,
-            "dynamicTools": [TOOL_SPEC],
+            "dynamicTools": [tool_spec()],
             "config": {"web_search": "disabled"},
             "serviceName": "freefall",
         }
