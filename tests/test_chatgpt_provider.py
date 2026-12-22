@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import stat
+import subprocess
 import sys
 from io import BytesIO
 from pathlib import Path
@@ -20,6 +21,7 @@ from PIL import Image
 from websockets.asyncio.client import unix_connect
 from websockets.asyncio.server import unix_serve
 
+from freefall import accounts
 from freefall.cli import _key_vendor, chatgpt_plan_check
 from freefall.config import Config
 from freefall.providers import chatgpt, get_provider
@@ -31,9 +33,24 @@ from freefall.types import Frame
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
-# Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
-# trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
+# Windows trusts a Codex by owner and DACL, but the stub below runs by
+# shebang, which Windows cannot execute.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the Codex stub runs by shebang, which Windows cannot execute")
+
+
+@pytest.fixture(autouse=True)
+def _clean_windows_tmp_acl(tmp_path):
+    """%TEMP% on Windows can carry extra inherited ACEs (sandbox groups, other
+    accounts). Give each test's tmp_path a clean protected DACL so the Windows
+    trust tests reflect real install folders, not the test machine's Temp."""
+    if sys.platform == "win32":
+        sid = chatgpt._win32_current_user_sid(chatgpt._win32_api())
+        if sid:
+            subprocess.run(
+                ["icacls", str(tmp_path), "/inheritance:r", "/grant:r",
+                 f"*{sid}:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"],
+                capture_output=True,
+            )
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +68,7 @@ def codex(tmp_path, monkeypatch):
     Codex a trimmed environment, so the stub's settings travel in a file the
     wrapper loads, not in environment variables."""
     if sys.platform == "win32":
-        pytest.skip("no Codex is trusted on Windows yet")
+        pytest.skip("the stub runs by shebang, which Windows cannot execute")
     exe = tmp_path / "bin" / "codex"
     exe.parent.mkdir()
     settings = tmp_path / "stub-settings.json"
@@ -119,9 +136,11 @@ def unexpected_status(_):
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    """With no ownership check (no getuid, no native Windows check), neither
+    discovery nor an explicit path can establish trust."""
     exe = make_exe(tmp_path / "bin/codex")
     monkeypatch.delattr(os, "getuid", raising=False)
+    monkeypatch.setattr(chatgpt, "_win32_ownership_supported", lambda: False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("PATH", str(exe.parent))
     monkeypatch.delenv("FREEFALL_CODEX_BIN", raising=False)
@@ -139,6 +158,178 @@ def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
     assert chatgpt_plan_check(Config(provider="chatgpt:"), status=unexpected_status) == (line, fix)
     with pytest.raises(ProviderError, match="ownership"):
         collect(get_provider("codex:", cfg))
+
+
+win32_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows owner/DACL trust check")
+
+
+def _set_conditional_dacl(path: Path, rights: str) -> None:
+    """Replace `path`'s DACL with a clean one plus a conditional (callback,
+    type 9) ACE granting `rights` (SDDL FR/FW) to BUILTIN\\Users. The
+    condition always holds; only its placement after the SID matters here."""
+    import ctypes
+    import ctypes.wintypes as wt
+
+    me = chatgpt._win32_current_user_sid(chatgpt._win32_api())
+    assert me
+    advapi32 = ctypes.windll.advapi32
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wt.LPCWSTR, wt.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wt.ULONG)]
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wt.BOOL
+    advapi32.GetSecurityDescriptorDacl.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(wt.BOOL), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wt.BOOL)]
+    advapi32.GetSecurityDescriptorDacl.restype = wt.BOOL
+    advapi32.SetNamedSecurityInfoW.argtypes = [
+        wt.LPCWSTR, ctypes.c_int, wt.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    advapi32.SetNamedSecurityInfoW.restype = wt.DWORD
+    sddl = f"O:{me}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{me})(XA;;{rights};;;S-1-5-32-545;(1 == 1))"
+    sd = ctypes.c_void_p()
+    assert advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(sd), None), ctypes.get_last_error()
+    try:
+        present, dacl, defaulted = wt.BOOL(0), ctypes.c_void_p(), wt.BOOL(0)
+        assert advapi32.GetSecurityDescriptorDacl(sd, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)), ctypes.get_last_error()
+        rc = advapi32.SetNamedSecurityInfoW(str(path), 1, 0x00000004, None, None, dacl, None)  # SE_FILE_OBJECT, DACL only
+        assert rc == 0, f"SetNamedSecurityInfoW rc={rc} err={ctypes.get_last_error()}"
+    finally:
+        ctypes.windll.kernel32.LocalFree(sd)
+
+
+@win32_only
+@pytest.mark.parametrize(
+    "grant,remove",
+    [
+        ("*S-1-1-0:(F)", "*S-1-1-0"),  # Everyone
+        ("*S-1-5-32-545:(M)", "*S-1-5-32-545"),  # BUILTIN\Users (545; 546 is Guests)
+        ("*S-1-5-4:(M)", "*S-1-5-4"),  # INTERACTIVE: any other SID at all (allow-list)
+    ],
+)
+def test_win32_safe_owner_refuses_untrusted_write(tmp_path, grant, remove):
+    exe = make_exe(tmp_path / "bin/codex.exe")
+    assert chatgpt.ownership_issue() is None
+    assert chatgpt._safe_owner(tmp_path / "bin")
+    assert chatgpt.trusted_executable(exe) == str(exe)
+    subprocess.run(["icacls", str(tmp_path / "bin"), "/grant", grant], check=True, capture_output=True)
+    try:
+        assert not chatgpt._safe_owner(tmp_path / "bin")
+        assert chatgpt.trusted_executable(exe) is None
+        assert chatgpt.find_codex(None, env={"PATH": str(tmp_path / "bin")}, home=tmp_path / "nobody") is None
+    finally:
+        subprocess.run(["icacls", str(tmp_path / "bin"), "/remove:g", remove], capture_output=True)
+    assert chatgpt._safe_owner(tmp_path / "bin")
+
+
+@win32_only
+def test_win32_find_codex_finds_exe_in_home(tmp_path):
+    home = tmp_path / "home"
+    exe = make_exe(home / ".local" / "bin" / "codex.exe")
+    assert chatgpt.find_codex(None, env={"PATH": ""}, home=home) == str(exe)
+
+
+@win32_only
+def test_win32_find_codex_ignores_extensionless_shim(tmp_path):
+    """npm's extensionless `codex` is a shell script Windows cannot run."""
+    home = tmp_path / "home"
+    shim = make_exe(home / ".local" / "bin" / "codex")
+    assert chatgpt.trusted_executable(shim) is None
+    assert chatgpt.find_codex(None, env={"PATH": ""}, home=home) is None
+
+
+@win32_only
+def test_win32_conditional_read_ace_for_users_accepted(tmp_path):
+    """A conditional (type 9) read-only ACE for Users is not write access.
+    Its SID sits at offset 8, right after the mask; the condition follows it."""
+    exe = make_exe(tmp_path / "bin/codex.exe")
+    _set_conditional_dacl(tmp_path / "bin", "FR")
+    assert chatgpt._safe_owner(tmp_path / "bin")
+    assert chatgpt.trusted_executable(exe) == str(exe)
+
+
+@win32_only
+def test_win32_conditional_write_ace_for_users_refused(tmp_path):
+    """A conditional (type 9) write ACE for Users still refuses."""
+    exe = make_exe(tmp_path / "bin/codex.exe")
+    _set_conditional_dacl(tmp_path / "bin", "FW")
+    assert not chatgpt._safe_owner(tmp_path / "bin")
+    assert chatgpt.trusted_executable(exe) is None
+
+
+@win32_only
+def test_win32_current_user_sid():
+    sid = chatgpt._win32_current_user_sid(chatgpt._win32_api())
+    assert sid is not None and sid.startswith("S-1-5-21-") and len(sid.split("-")) == 8
+
+
+@win32_only
+@pytest.mark.parametrize("cli_id,binary", [("claude", "claude.exe"), ("antigravity", "agy.exe")])
+def test_win32_accounts_find_other_clis(tmp_path, cli_id, binary):
+    """The other account helpers find their `.exe` the same way codex does."""
+    home = tmp_path / "home"
+    exe = make_exe(home / ".local" / "bin" / binary)
+    cli = next(c for c in accounts.CLIS if c.id == cli_id)
+    assert accounts.find(cli, env={"PATH": ""}, home=home) == str(exe)
+
+
+@win32_only
+def test_win32_stub_round_trip(tmp_path):
+    """A native .exe stub runs the full handshake on Windows with no local Codex
+    install, through the discovered-.exe route: find_codex picks codex.exe from
+    PATH, and the provider then launches it (features/mcp list, initialize,
+    account/read, locked-down thread/turn) under the win32 child environment."""
+    csc = next(
+        (c for c in (
+            Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe",
+            Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framework" / "v4.0.30319" / "csc.exe",
+        ) if c.is_file()),
+        None,
+    )
+    if csc is None:
+        pytest.skip("no .NET Framework C# compiler to build the native stub")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    settings = tmp_path / "stub-settings.json"
+    log = tmp_path / "codex.jsonl"
+    settings.write_text(json.dumps({"CODEX_STUB_LOG": str(log), "CODEX_STUB_MODE": "lines"}), encoding="utf-8")
+    wrapper = bin_dir / "codex_wrapper.py"
+    wrapper.write_text(
+        "import json, os, runpy\n"
+        f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
+        f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    exe = bin_dir / "codex.exe"
+    source = bin_dir / "codex_stub.cs"
+    source.write_text(
+        "using System;\n"
+        "using System.Diagnostics;\n"
+        "class Stub {\n"
+        "  static int Main(string[] args) {\n"
+        f"    var python = {json.dumps(sys.executable)};\n"
+        f"    var script = {json.dumps(str(wrapper))};\n"
+        '    var psi = new ProcessStartInfo(python);\n'
+        '    psi.Arguments = "\\"" + script + "\\"";\n'
+        '    foreach (var a in args) psi.Arguments += " \\"" + a.Replace("\\"", "\\\\\\"") + "\\"";\n'
+        "    psi.UseShellExecute = false;\n"
+        "    using (var p = Process.Start(psi)) { p.WaitForExit(); return p.ExitCode; }\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    subprocess.run([str(csc), "/nologo", f"/out:{exe}", str(source)], check=True, capture_output=True, text=True)
+    assert chatgpt.find_codex(None, env={"PATH": str(bin_dir)}, home=tmp_path / "nobody") == str(exe)
+    cfg = Config(provider="chatgpt:", codex_bin=str(exe), data_dir=str(tmp_path / "data"))
+    p = get_provider("chatgpt:", cfg)
+    assert p.codex_bin == str(exe)
+    assert collect(p) == 'press cmd+t\ndone "opened a new Safari tab"\n'
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (1200, 30)
+    entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    argvs = [e["argv"] for e in entries if "argv" in e]
+    assert ["features", "list"] in argvs and any(a[-3:] == ["mcp", "list", "--json"] for a in argvs)
+    sent = [e["in"] for e in entries if "in" in e]
+    methods = [m.get("method") for m in sent]
+    assert methods[:5] == ["initialize", "initialized", "account/read", "mcpServerStatus/list", "mcpServerStatus/list"]
+    start = sent[methods.index("thread/start")]["params"]
+    assert Path(start["cwd"]) == tmp_path / "data" / "chatgpt-workdir"
+    assert not list(Path(start["cwd"]).iterdir())
 
 
 @posix_only

@@ -9,7 +9,9 @@ What Freefall does and does not do here:
 - It finds `codex` in the usual install folders, then absolute PATH folders
   (never empty, relative or current-folder entries), or takes an absolute
   `codex_bin` / FREEFALL_CODEX_BIN. The file and its folder must be owned by
-  root or the user and not writable by others. It never installs or downloads
+  root or the user and not writable by others (on Windows: owned by SYSTEM,
+  Administrators or the user, with no write access for Everyone or Users).
+  It never installs or downloads
   it, and every Codex command runs with that one path, a trimmed environment
   (no API keys) and the home or an empty folder as working folder.
 - It never reads, copies or forwards the user's Codex credentials. It only
@@ -41,6 +43,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -180,22 +183,222 @@ def _candidate_dirs(home: Path) -> list[str]:
         str(home / ".volta/bin"),
         str(home / ".cargo/bin"),
     ]
+    if sys.platform == "win32":
+        # The standalone Windows installer's visible bin folder.
+        local = os.environ.get("LOCALAPPDATA")
+        base = Path(local) if local else home / "AppData" / "Local"
+        dirs.insert(0, str(base / "Programs" / "OpenAI" / "Codex" / "bin"))
+        # npm installs the runnable binary inside its package; the shims
+        # beside it (%APPDATA%\npm\codex.cmd) are not run (see _binary_names).
+        roaming = os.environ.get("APPDATA") or str(home / "AppData" / "Roaming")
+        npm_native = Path(roaming) / "npm" / "node_modules" / "@openai" / "codex" / "node_modules"
+        dirs[1:1] = sorted(glob(str(npm_native / "@openai" / "codex-win32-*" / "vendor" / "*" / "bin")), reverse=True)
+        # The Microsoft Store app.
+        program_files = os.environ.get("PROGRAMFILES") or r"C:\Program Files"
+        dirs[1:1] = sorted(glob(str(Path(program_files) / "WindowsApps" / "OpenAI.Codex_*" / "app" / "resources")), reverse=True)
     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
     return dirs
 
 
+def _binary_names(name: str = "codex") -> list[str]:
+    """File names to try for a CLI called `name` in one folder. On Windows
+    only the `.exe`: the extensionless npm shim is a shell script Windows
+    cannot run, and the `.cmd` shim needs node on the trimmed child PATH."""
+    if sys.platform == "win32" and not name.lower().endswith(".exe"):
+        return [f"{name}.exe"]
+    return [name]
+
+
+def _win32_ownership_supported() -> bool:
+    """True when the native Windows owner/DACL check below can run."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        ctypes.windll.advapi32
+        ctypes.windll.kernel32
+    except (AttributeError, OSError):
+        return False
+    return True
+
+
+# Windows trust, the native form of the POSIX rule ("nobody but root, admin
+# or this user can write"): an allow-list. The owner must be SYSTEM, the
+# Administrators group, TrustedInstaller or this user, and no allow ACE that
+# applies to the object may grant a write bit to any other SID (OWNER RIGHTS
+# counts as the verified owner). Allow/deny ACE shapes we do not parse fail
+# closed. stdlib ctypes only, like cli.py's IsUserAnAdmin.
+_WIN32_TRUSTED_OWNERS = {
+    "S-1-5-18",  # SYSTEM
+    "S-1-5-32-544",  # Administrators
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",  # TrustedInstaller
+}
+_WIN32_WRITE_MASK = (
+    0x0002  # FILE_WRITE_DATA / FILE_ADD_FILE
+    | 0x0004  # FILE_APPEND_DATA
+    | 0x0010  # FILE_WRITE_EA / FILE_ADD_SUBDIRECTORY
+    | 0x0040  # FILE_DELETE_CHILD
+    | 0x0100  # FILE_WRITE_ATTRIBUTES
+    | 0x00010000  # DELETE
+    | 0x00040000  # WRITE_DAC
+    | 0x00080000  # WRITE_OWNER
+    | 0x10000000  # GENERIC_ALL
+    | 0x40000000  # GENERIC_WRITE
+)
+_WIN32_READ_EXEC_MASK = 0x0001 | 0x0020 | 0x10000000 | 0x20000000 | 0x80000000
+# ACE type -> offset of its SID (header + mask, then the SID). Callback
+# (conditional) ACEs put their condition after the SID, so 9/10 are offset 8
+# like the plain forms. Object ACEs (5/6/11/12) place the SID after whichever
+# GUIDs their flags say are present, so their offset varies; files do not
+# normally carry them and they fail closed below instead of being parsed.
+_WIN32_ALLOW_ACE_SID_OFF = {0: 8, 9: 8}  # allowed, callback (conditional)
+_WIN32_DENY_ACE_SID_OFF = {1: 8, 10: 8}  # denied, callback (conditional)
+_WIN32_SKIP_ACE_TYPES = {2, 3, 13, 14, 15}  # audit/alarm/mandatory-label/scoped-policy: grant nothing
+_win32_state: dict[str, Any] = {}
+
+
+def _win32_api() -> dict[str, Any]:
+    if "advapi32" not in _win32_state:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        advapi32, kernel32 = ctypes.windll.advapi32, ctypes.windll.kernel32
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        kernel32.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)]
+        kernel32.OpenProcessToken.restype = wt.BOOL
+        kernel32.GetCurrentProcess.restype = wt.HANDLE
+        advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.LPWSTR)]
+        advapi32.ConvertSidToStringSidW.restype = wt.BOOL
+        advapi32.GetTokenInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD)]
+        advapi32.GetTokenInformation.restype = wt.BOOL
+        advapi32.GetNamedSecurityInfoW.argtypes = [
+            wt.LPCWSTR,
+            ctypes.c_int,
+            wt.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.GetNamedSecurityInfoW.restype = wt.DWORD
+        advapi32.GetAclInformation.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wt.DWORD, wt.DWORD]
+        advapi32.GetAclInformation.restype = wt.BOOL
+        advapi32.GetAce.argtypes = [ctypes.c_void_p, wt.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+        advapi32.GetAce.restype = wt.BOOL
+        _win32_state.update(advapi32=advapi32, kernel32=kernel32, wt=wt, me=None, me_done=False)
+    return _win32_state
+
+
+def _win32_sid_string(state: dict[str, Any], sid_ptr: int) -> str | None:
+    import ctypes
+
+    wt = state["wt"]
+    text = wt.LPWSTR()
+    if not state["advapi32"].ConvertSidToStringSidW(ctypes.c_void_p(sid_ptr), ctypes.byref(text)):
+        return None
+    out = text.value
+    state["kernel32"].LocalFree(ctypes.cast(text, ctypes.c_void_p).value)
+    return out
+
+
+def _win32_current_user_sid(state: dict[str, Any]) -> str | None:
+    if state["me_done"]:
+        return state["me"]
+    state["me_done"] = True
+    import ctypes
+
+    wt = state["wt"]
+    token = wt.HANDLE()
+    if not state["kernel32"].OpenProcessToken(state["kernel32"].GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        return None
+    try:
+        needed = wt.DWORD(0)
+        state["advapi32"].GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))  # TokenUser: probe the size
+        buf = ctypes.create_string_buffer(needed.value)
+        if not state["advapi32"].GetTokenInformation(token, 1, buf, needed, ctypes.byref(needed)):
+            return None
+        state["me"] = _win32_sid_string(state, ctypes.c_void_p.from_address(ctypes.addressof(buf)).value)
+        return state["me"]
+    finally:
+        state["kernel32"].CloseHandle(token)
+
+
+def _safe_owner_win32(path: Path) -> bool:
+    try:
+        path.stat()
+    except OSError:
+        return False
+    try:
+        import ctypes
+
+        state = _win32_api()
+        advapi32, wt = state["advapi32"], state["wt"]
+        owner, dacl, sec = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        if advapi32.GetNamedSecurityInfoW(str(path), 1, 0x00000001 | 0x00000004, ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(sec)) != 0:
+            return False
+        try:
+            if not owner.value or not dacl.value:  # no owner, or a NULL DACL (everyone may do anything)
+                return False
+            me = _win32_current_user_sid(state)
+            trusted_owners = _WIN32_TRUSTED_OWNERS | ({me} if me else set())
+            if _win32_sid_string(state, owner.value) not in trusted_owners:
+                return False
+
+            class _AclSizeInfo(ctypes.Structure):
+                _fields_ = [("AceCount", wt.DWORD), ("AclBytesInUse", wt.DWORD), ("AclBytesFree", wt.DWORD)]
+
+            info = _AclSizeInfo()
+            if not advapi32.GetAclInformation(dacl, ctypes.byref(info), ctypes.sizeof(info), 2):  # AclSizeInformation
+                return False
+            trusted_aces = trusted_owners | {"S-1-3-4"}  # OWNER RIGHTS: only the owner verified above
+            for i in range(info.AceCount):
+                ace_ptr = ctypes.c_void_p()
+                if not advapi32.GetAce(dacl, i, ctypes.byref(ace_ptr)) or not ace_ptr.value:
+                    return False
+                ace_type = ctypes.c_ubyte.from_address(ace_ptr.value).value
+                ace_flags = ctypes.c_ubyte.from_address(ace_ptr.value + 1).value
+                ace_size = ctypes.c_uint16.from_address(ace_ptr.value + 2).value
+                if ace_flags & 0x08:  # INHERIT_ONLY_ACE: does not apply to this object
+                    continue
+                if ace_type in _WIN32_SKIP_ACE_TYPES:
+                    continue
+                sid_off = _WIN32_ALLOW_ACE_SID_OFF.get(ace_type, _WIN32_DENY_ACE_SID_OFF.get(ace_type))
+                if sid_off is None or ace_size <= sid_off:
+                    return False  # fail closed on an allow/deny ACE shape we do not parse
+                mask = ctypes.c_uint32.from_address(ace_ptr.value + 4).value
+                ace_sid = _win32_sid_string(state, ace_ptr.value + sid_off)
+                if ace_sid is None:
+                    return False
+                if ace_type in _WIN32_ALLOW_ACE_SID_OFF and (mask & _WIN32_WRITE_MASK) and ace_sid not in trusted_aces:
+                    return False
+                if ace_type in _WIN32_DENY_ACE_SID_OFF and me and ace_sid == me and (mask & _WIN32_READ_EXEC_MASK):
+                    return False
+            return True
+        finally:
+            if sec.value:
+                state["kernel32"].LocalFree(sec)
+    except Exception:
+        return False  # fail closed: a check that cannot run cannot establish trust
+
+
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
-        return (
-            "Freefall could not find a trusted Codex CLI because file ownership checks "
-            "are unavailable on this platform. Choose another provider."
-        )
-    return None
+    """The platform's ownership check, or why trust cannot be established."""
+    if hasattr(os, "getuid") or _win32_ownership_supported():
+        return None
+    return (
+        "Freefall could not find a trusted Codex CLI because file ownership checks "
+        "are unavailable on this platform. Choose another provider."
+    )
 
 
 def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    if _win32_ownership_supported():
+        return _safe_owner_win32(path)
     if ownership_issue():
         return False
     try:
@@ -220,6 +423,23 @@ def trusted_executable(path: str | Path) -> str | None:
         return None
     if not real.is_file() or not os.access(real, os.X_OK):
         return None
+    if sys.platform == "win32":
+        # Only a real executable. A .cmd/.bat/.ps1 shim is refused even when
+        # explicitly configured: it needs node and a shell the trimmed child
+        # environment does not provide, and discovery finds the native .exe
+        # instead (see _binary_names). An extensionless file must be a PE
+        # image, not the shell script npm drops beside its shims.
+        if real.suffix.lower() == ".exe":
+            pass
+        elif real.suffix == "":
+            try:
+                with real.open("rb") as f:
+                    if f.read(2) != b"MZ":
+                        return None
+            except OSError:
+                return None
+        else:
+            return None
     if all(_safe_owner(x) for x in {p.parent, real, real.parent}):
         return str(p)
     return None
@@ -260,9 +480,10 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
-            return found
+        for binary in _binary_names():
+            found = trusted_executable(os.path.join(folder, binary))
+            if found:
+                return found
     return None
 
 
@@ -289,6 +510,25 @@ _ENV_KEEP = {
     "all_proxy",
     "__CF_USER_TEXT_ENCODING",
 }
+# Windows-only additions, kept out of _ENV_KEEP so other platforms' child
+# environments stay exactly as trimmed as before: Codex resolves its home
+# from USERPROFILE, its sqlite state uses TEMP/TMP, and its network stack
+# loads system TLS from SYSTEMROOT. COMSPEC/PATHEXT let an explicitly
+# configured .cmd shim run; the Program Files vars locate node's folder.
+_WIN32_ENV_KEEP = {
+    "USERPROFILE",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "COMSPEC",
+    "PATHEXT",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES",
+}
+_ENV_KEEP_UPPER = {name.upper() for name in _ENV_KEEP | _WIN32_ENV_KEEP}
 
 
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
@@ -296,13 +536,25 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     `codex` was found, where it really lives (an npm install runs
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    # Windows environment names are case-insensitive and usually stored
+    # upper-case (SYSTEMROOT), so match the keep-list without case there.
+    win32 = sys.platform == "win32"
+    keep = _ENV_KEEP | _WIN32_ENV_KEEP if win32 else _ENV_KEEP
+    out = {k: v for k, v in env.items() if k in keep or (win32 and k.upper() in _ENV_KEEP_UPPER) or k.startswith("LC_")}
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),
         *_candidate_dirs(home or Path.home()),
         *_SYSTEM_PATH,
     ]
+    if win32:
+        # System32 (cmd.exe and other system helpers a child may spawn) and
+        # node's folder, if present. The loop below keeps only folders that
+        # pass the same owner check as the binary itself.
+        folders.append(str(Path(env.get("SYSTEMROOT") or env.get("SystemRoot") or r"C:\Windows") / "System32"))
+        for var in ("PROGRAMFILES", "ProgramFiles(x86)"):
+            if pf := env.get(var):
+                folders.append(str(Path(pf) / "nodejs"))
     path: list[str] = []
     for f in folders:
         if f not in path and os.path.isdir(f) and _safe_owner(Path(f)):
