@@ -29,6 +29,13 @@ struct SettingsView: View {
     @ViewState var noteText = ""
     /// The app whose notes Remove is about to delete (asks first).
     @ViewState var removeNotesApp: String?
+    /// Draft for the Model field (see OnboardingView): binds locally and
+    /// commits on submit, never live to `state.model`.
+    @ViewState var modelDraft = ""
+    /// Draft for the self-hosted Server URL field (committed on submit/Test).
+    @ViewState var serverDraft = ""
+    @ViewState var serverProbe: String?
+    @ViewState var serverProbing = false
 
     var body: some View {
         NavigationSplitView {
@@ -71,7 +78,17 @@ struct SettingsView: View {
         Form {
             Section(header: FormHeader("Behaviour")) {
                 LabeledContent("Input mode") {
-                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
+                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent, onRequestDrive: { state.allowDriveAndSelect() }).frame(width: 320)
+                        .confirmationDialog(
+                            "Allow Drive mode?",
+                            isPresented: $state.driveConfirmPending,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Allow Drive") { state.selectDrive() }
+                            Button("Cancel", role: .cancel) { state.driveConfirmPending = false }
+                        } message: {
+                            Text("Drive uses your real mouse and keyboard. Press Esc twice to stop.")
+                        }
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
@@ -180,9 +197,14 @@ struct SettingsView: View {
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    TextField("", text: $modelDraft).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                        .onAppear { modelDraft = state.model }
+                        .onSubmit { commitSettingsModelDraft() }
                 }
+            }
+            if BrainLaunch.provider(named: state.provider).vendor == "openai-compatible"
+                || BrainLaunch.provider(named: state.provider).vendor == "ollama" {
+                settingsServerRow
             }
             ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
@@ -305,6 +327,68 @@ struct SettingsView: View {
         var apps = AppState.shareableApps()
         if !saved.isEmpty, !apps.contains(saved) { apps.insert(saved, at: 0) }
         return apps
+    }
+
+    /// Server URL for a self-hosted provider, set here in the app. Presets +
+    /// Test probe; saved per vendor and handed to the brain the app starts.
+    @ViewBuilder var settingsServerRow: some View {
+        let vendor = BrainLaunch.provider(named: state.provider).vendor
+        LabeledContent("Server") {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    TextField("http://127.0.0.1:8095/v1", text: $serverDraft)
+                        .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 260)
+                        .onAppear { if serverDraft.isEmpty { serverDraft = state.effectiveBaseURL(vendor: vendor) ?? "" } }
+                        .onSubmit { commitSettingsServerDraft() }
+                    Button(serverProbing ? "Testing" : "Test", action: probeSettingsServer)
+                        .disabled(serverProbing)
+                }
+                HStack(spacing: 6) {
+                    ForEach(KeyCheck.localServerPresets, id: \.name) { preset in
+                        Button(preset.name) { serverDraft = preset.url; commitSettingsServerDraft() }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                if let serverProbe {
+                    Text(serverProbe).font(T.callout).foregroundStyle(P.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("Saved here in the app; no config file to edit. A loopback address keeps everything on this Mac.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    func commitSettingsServerDraft() {
+        let vendor = BrainLaunch.provider(named: state.provider).vendor
+        let v = serverDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if v.isEmpty { state.baseURLByVendor.removeValue(forKey: vendor) }
+        else { state.baseURLByVendor[vendor] = v }
+        serverDraft = state.effectiveBaseURL(vendor: vendor) ?? ""
+        state.brainSettingsChanged()
+    }
+
+    func probeSettingsServer() {
+        let url = serverDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { serverProbe = "Type the server address first, e.g. http://127.0.0.1:8095/v1"; return }
+        serverProbing = true
+        Task { @MainActor in
+            let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+            let (ok, detail) = await KeyCheck.probeLocalServer(baseURL: url, allowCleartext: cleartext)
+            serverProbe = detail
+            serverProbing = false
+            if ok { commitSettingsServerDraft() }
+        }
+    }
+
+    /// Commit the Settings Model field's draft (trimmed; blank falls back
+    /// to the provider default). Never writes partial text live.
+    func commitSettingsModelDraft() {
+        let v = modelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        state.model = v.isEmpty ? BrainLaunch.provider(named: state.provider).defaultModel : v
+        modelDraft = state.model
+        state.applyBrainSettings()
     }
 
     func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {

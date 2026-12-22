@@ -172,7 +172,58 @@ final class AppState: ObservableObject {
         set { defaults.set(newValue, forKey: "providerPickedForMe") }
     }
     var pickingFirstModel = false
+    /// Server URL for the selected provider when it is self-hosted (Local
+    /// custom server / Ollama), set in the app's own field — never by
+    /// editing config.toml. Saved per vendor; passed to the brain the app
+    /// starts as FREEFALL_<VENDOR>_BASE_URL. Empty = the brain's default.
+    @Published var baseURLByVendor: [String: String] {
+        didSet { defaults.set(baseURLByVendor, forKey: "baseURLByVendor") }
+    }
+    /// The URL the fields show: the app's saved value, else what the brain
+    /// would read today (environment, then config file), else nil.
+    func effectiveBaseURL(vendor: String) -> String? {
+        // Trimmed: a whitespace-only saved value (legacy/hand-edited) counts
+        // as unset, never as a server address.
+        if let saved = baseURLByVendor[vendor]?.trimmingCharacters(in: .whitespacesAndNewlines), !saved.isEmpty { return saved }
+        return brainBaseURL(vendor: vendor)
+    }
+    /// Base-URL overrides handed to the brain this app starts: the selected
+    /// vendor's saved URL (when set). Changing it restarts that brain.
+    var brainBaseURLs: [String: String] {
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        // Only a non-empty trimmed in-app value is an override; a
+        // whitespace-only stored value must not leak the env/config URL
+        // in as if it were the app's choice.
+        guard let saved = baseURLByVendor[vendor]?.trimmingCharacters(in: .whitespacesAndNewlines), !saved.isEmpty else { return [:] }
+        return [vendor: saved]
+    }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
+
+    /// True while the first-grant Drive confirmation is on screen.
+    @Published var driveConfirmPending = false
+
+    /// Tap on Drive in the mode picker. Drive moves the real mouse and
+    /// keyboard, so the *first* grant (consent currently off) asks once
+    /// via `driveConfirmPending`; after that, one tap selects Drive and
+    /// reconnects so the session gets the new mode. Replaces the old
+    /// silent downgrade (Drive greyed out, effectiveMode fell back to
+    /// Background) that left users thinking Drive was broken.
+    func allowDriveAndSelect() {
+        if !driveConsent {
+            driveConfirmPending = true
+            return
+        }
+        selectDrive()
+    }
+
+    /// The confirmation's affirmative answer (and the already-consented tap).
+    func selectDrive() {
+        driveConfirmPending = false
+        driveConsent = true
+        mode = .drive
+        if session == nil || status != .connected { connect() }
+        else { brainSettingsChanged() }
+    }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall asks only before quitting an app or closing a window
     /// or tab. Sent to the brain in session.create.
@@ -245,7 +296,7 @@ final class AppState: ObservableObject {
     /// The popover's "Download…" on the update note (set by the app delegate).
     var openUpdate: () -> Void = {}
     /// "Voice stays on this Mac": speech-to-text on a local Whisper server (README: Voice that stays on your Mac).
-    @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal") } }
+    @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal"); if !live { liveDetail = nil } } }
     /// Spoken language, ISO 639-1 ("" = detect).
     @Published var voiceLanguage: String { didSet { defaults.set(voiceLanguage, forKey: "voiceLanguage") } }
     /// How much pointer motion counts as "you took control" in Drive and Dry-run.
@@ -342,6 +393,7 @@ final class AppState: ObservableObject {
         didSet {
             guard speechModel != oldValue else { return }
             defaults.set(speechModel, forKey: "speechModel")
+            if !live { liveDetail = nil }  // the blocking choice changed: clear the refusal reason
             if !speechModel.isEmpty && live { endLive(notify: true) }
             brainSettingsChanged()
         }
@@ -467,6 +519,19 @@ final class AppState: ObservableObject {
         if let saved = d.string(forKey: "provider") {
             provider = saved
             model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
+        } else if let seeded = Self.seededFromBrainConfig(d) {
+            // No saved app choice, but the brain's own config.toml names a
+            // provider this app offers (e.g. provider =
+            // "openai-compatible:qwen4-35b-a3b-oq4e-mtp" with base_urls
+            // openai-compatible = "http://127.0.0.1:8095/v1"): an existing
+            // local setup, not a fresh install. The first-model pick never
+            // chooses a custom server, so seeding here keeps that setup
+            // instead of silently defaulting to a cloud provider. Saved as
+            // the user's choice: the disclosure names its recipients.
+            provider = seeded.provider
+            model = seeded.model
+            d.set(seeded.provider, forKey: "provider")
+            d.set(seeded.model, forKey: "model")
         } else if Self.existingInstall(d) {
             // An install from before the first-model pick saved the provider
             // only when it changed: its implicit choice was OpenAI. Keep it
@@ -491,6 +556,7 @@ final class AppState: ObservableObject {
             d.set(first.model, forKey: "model")
             d.set(true, forKey: "providerPickedForMe")
         }
+        baseURLByVendor = (d.dictionary(forKey: "baseURLByVendor") as? [String: String]) ?? [:]
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -584,11 +650,22 @@ final class AppState: ObservableObject {
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
-                              baseURL: { self.brainBaseURL(vendor: $0) })
+                              // The brain will read the in-app Server URL
+                              // first, so disclosure must resolve through it
+                              // too — never env/config alone.
+                              baseURL: { self.effectiveBaseURL(vendor: $0) })
     }
 
-    /// Where the Local (Ollama) model runs, as the brain will read it.
-    var localBaseURL: String? { brainBaseURL(vendor: "ollama") }
+    /// Where the Local model runs, as the brain will read it: Ollama for the
+    /// Local provider, or the custom OpenAI-compatible server's URL (e.g.
+    /// oMLX on 127.0.0.1:8095) for Local (custom server). nil otherwise.
+    var localBaseURL: String? {
+        switch BrainLaunch.provider(named: provider).vendor {
+        case "ollama": return effectiveBaseURL(vendor: "ollama")
+        case "openai-compatible": return effectiveBaseURL(vendor: "openai-compatible")
+        default: return nil
+        }
+    }
 
     /// What the connected brain says its safety checker is
     /// (`session.created.decider`); nil before it says so.
@@ -602,8 +679,23 @@ final class AppState: ObservableObject {
     }
 
     var brainConfigText: String? {
-        let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/freefall/config.toml")
+        // Canonical home (passwd db), never $HOME: the brain the app starts
+        // reads this same file, so the app must look where the brain looks.
+        let home = BrainLaunch.canonicalHome(env: ProcessInfo.processInfo.environment)
+        let config = URL(fileURLWithPath: home).appendingPathComponent(".config/freefall/config.toml")
         return try? String(contentsOf: config, encoding: .utf8)
+    }
+
+    /// First launch with no saved app choice: the provider/model the brain's
+    /// own config.toml names, when this app offers that vendor. nil when the
+    /// config names nothing usable (the first-model pick then decides).
+    static func seededFromBrainConfig(_ d: UserDefaults) -> (provider: String, model: String)? {
+        let home = BrainLaunch.canonicalHome(env: ProcessInfo.processInfo.environment)
+        let path = URL(fileURLWithPath: home).appendingPathComponent(".config/freefall/config.toml")
+        guard let cfgText = try? String(contentsOf: path, encoding: .utf8),
+              let spec = Disclosure.configProviderSpec(configText: cfgText),
+              let seeded = BrainLaunch.provider(forSpec: spec) else { return nil }
+        return (seeded.name, d.string(forKey: "model") ?? BrainLaunch.model(forSpec: spec, provider: seeded))
     }
 
     /// A vendor's custom base URL as the brain will read it (environment, then
@@ -813,7 +905,7 @@ final class AppState: ObservableObject {
         let accounts = self.brainAccounts
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          keys: { read(accounts) }, baseURLs: self.brainBaseURLs, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -1305,9 +1397,14 @@ final class AppState: ObservableObject {
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
             wantsLive = false
-            notify(.liveRefused(model: LocalSpeechModel.named(speechModel), whisperServer: voiceLocal), state: .error)
+            let notice = CompanionNotice.liveRefused(model: LocalSpeechModel.named(speechModel), whisperServer: voiceLocal)
+            // Keep the reason on the Live row after the pill clears, so the
+            // switch does not look broken: it stays off, and says why.
+            liveDetail = notice.short
+            notify(notice, state: .error)
             return
         }
+        liveDetail = nil  // a fresh attempt clears the last refusal reason
         // The Live model's company must be in what the user accepted; if it
         // is new, ask first (accepting turns Live on). No audio or frame before.
         guard consent.covers(recipients(includeLive: true)) else {
@@ -1577,15 +1674,48 @@ final class PermissionsModel: ObservableObject {
     func poll() {
         stopPolling()
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+        // Common modes, not default: the default mode pauses while the user
+        // interacts (tracking), which is exactly when they return from
+        // System Settings after toggling a permission. With the default
+        // mode the row could stay stale ("Not yet") after authorization
+        // instead of turning green and advancing to the next permission.
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
     }
     func stopPolling() {
         timer?.invalidate()
         timer = nil
     }
+    private let refreshQueue = DispatchQueue(label: "ai.freefall.permissions")
+    private var refreshInFlight = false
+    private let refreshLock = NSLock()
+
     func refresh() {
-        screen = CGPreflightScreenCaptureAccess()
-        accessibility = AXIsProcessTrusted()
+        // Read off-main, publish on-main only when something changed: the
+        // TCC checks can block briefly, and while the user is in System
+        // Settings the main queue is busy tracking — a main-queue read
+        // there can stall or coalesce, leaving the row stale ("Not yet")
+        // after authorization instead of turning green and advancing.
+        // The timer fires on main, so this dispatches the read itself;
+        // @Published storage is only touched on main, in the publish block.
+        refreshLock.lock()
+        if refreshInFlight { refreshLock.unlock(); return }
+        refreshInFlight = true
+        refreshLock.unlock()
+        refreshQueue.async { [weak self] in
+            let nextScreen = CGPreflightScreenCaptureAccess()
+            let nextAccessibility = AXIsProcessTrusted()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.refreshLock.lock()
+                self.refreshInFlight = false
+                self.refreshLock.unlock()
+                guard nextScreen != self.screen || nextAccessibility != self.accessibility else { return }
+                self.screen = nextScreen
+                self.accessibility = nextAccessibility
+            }
+        }
     }
     /// This app's grants as `InputReadiness` reads them (no prompt).
     static var current: InputReadiness.Permissions {

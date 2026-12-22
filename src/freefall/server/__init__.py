@@ -30,7 +30,12 @@ from .session import Session
 
 
 def socket_path(port):
-    directory = Path.home() / ".freefall"
+    # Canonical home (passwd db, FREEFALL_HOME wins): one implementation in
+    # config, so the CLI and the app-started brain can never split the
+    # control socket between two homes. See config._canonical_home.
+    from ..config import _canonical_home
+
+    directory = _canonical_home() / ".freefall"
     if sys.platform == "win32":
         directory.mkdir(parents=True, exist_ok=True)
         return directory / f"control-{port}.json"
@@ -43,7 +48,30 @@ def socket_path(port):
         info = directory.stat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise PermissionError("~/.freefall must be private (0700)")
-    return directory / f"control-{port}.sock"
+    # Short name + short dir: a unix-socket path is capped at ~104 bytes
+    # on macOS, so a deep HOME (e.g. a sandbox Documents folder) overflows
+    # even with a short filename, and start_unix_server dies with AF_UNIX
+    # path too long — which cmd_serve then misreported as the TCP port
+    # being taken. Hash the full path to a fixed short name, and fall back
+    # to a short temp dir when home itself is too deep to fit either way.
+    digest = hashlib.sha256(str(directory / f"control-{port}.sock").encode()).hexdigest()[:16]
+    candidate = directory / f"c-{digest}.sock"
+    if len(str(candidate).encode()) > 100:
+        # tempfile.gettempdir() can itself be deep in a sandbox; /tmp is
+        # the reliable short base (a symlink to private/tmp on macOS). The
+        # socket still needs a private (0700) home: /tmp itself is
+        # world-writable, so put the socket in a per-user 0700 subdir.
+        for base in (Path("/tmp"), Path(tempfile.gettempdir())):
+            priv = base / f"ff-{digest}"
+            short = priv / "c.sock"
+            if len(str(short).encode()) <= 100:
+                priv.mkdir(mode=0o700, exist_ok=True)
+                info = priv.stat()
+                if info.st_uid == os.getuid() and info.st_mode & 0o077 and not info.st_mode & 0o022:
+                    priv.chmod(0o700)
+                if priv.stat().st_uid == os.getuid() and not (priv.stat().st_mode & 0o077):
+                    return short
+    return candidate
 
 
 # The app that starts this brain puts a fresh random token here (public
@@ -291,7 +319,7 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
+async def serve(host, port, cfg, on_ready=None):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
@@ -300,6 +328,12 @@ async def serve(host, port, cfg):
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
+            # Both sockets are bound now. Only here may callers claim the
+            # brain is listening: printing that before bind raced a second
+            # brain into the same port, which then died "already in use"
+            # while its log claimed it was up.
+            if on_ready is not None:
+                on_ready()
             try:
                 await asyncio.Future()
             finally:

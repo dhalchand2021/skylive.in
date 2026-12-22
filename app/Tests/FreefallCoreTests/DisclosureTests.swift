@@ -3,6 +3,31 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct DisclosureTests {
+    @Test func probeRefusesUnsafeLocalURLs() async {
+        // Cleartext to a non-loopback host is refused before any request
+        // (the brain would not send frames there either).
+        let (okCleartext, _) = await KeyCheck.probeLocalServer(baseURL: "http://gpu-box.example.net:8095/v1")
+        #expect(!okCleartext)
+        let (okEmpty, _) = await KeyCheck.probeLocalServer(baseURL: "  ")
+        #expect(!okEmpty)
+        #expect(KeyCheck.localServerPresets.contains { $0.url == "http://127.0.0.1:8095/v1" })
+    }
+
+    @Test func configProviderSpecReadsTopLevelProvider() {
+        let toml = """
+        provider = "openai-compatible:qwen4-35b-a3b-oq4e-mtp"
+        decider = "http:laya"
+        [base_urls]
+        openai-compatible = "http://127.0.0.1:8095/v1"
+        """
+        #expect(Disclosure.configProviderSpec(configText: toml) == "openai-compatible:qwen4-35b-a3b-oq4e-mtp")
+        #expect(Disclosure.configValue("decider", configText: toml) == "http:laya")
+        // Section keys are not top-level provider/model.
+        #expect(Disclosure.configValue("openai-compatible", configText: toml) == nil)
+        #expect(Disclosure.configProviderSpec(configText: nil) == nil)
+        #expect(Disclosure.configProviderSpec(configText: "decider = \"local\"") == nil)
+    }
+
     @Test func firstRunTextNamesTheProvider() {
         #expect(Disclosure.firstRun(recipients: ["OpenAI"])
             == "Freefall sends your screen, your voice and the text of the app you are using to OpenAI, while it is running.")
@@ -197,6 +222,15 @@ import Testing
         #expect(!Disclosure.firstRun(recipients: remote).contains("this Mac"))
         #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
                                       localBaseURL: "http://192.168.1.20:11434/v1") == ["the Ollama server at 192.168.1.20"])
+        // Custom local server (oMLX/LM Studio/vLLM on a custom port): loopback
+        // stays on this Mac (no recipient); a remote host is named.
+        for url in ["http://localhost:8095/v1", "http://127.0.0.1:8095/v1", "http://[::1]:8095/v1"] {
+            #expect(Disclosure.recipients(provider: "Local (custom server)", liveProvider: nil, openAIKey: false, localBaseURL: url).isEmpty)
+        }
+        #expect(Disclosure.recipients(provider: "Local (custom server)", liveProvider: nil, openAIKey: false,
+                                      localBaseURL: "https://gpu-box.example.net/v1") == ["your local server at gpu-box.example.net"])
+        #expect(Disclosure.notesRecipient(provider: "Local (custom server)", model: "qwen4-35b-a3b-oq4e-mtp",
+                                           localBaseURL: "http://127.0.0.1:8095/v1") == nil)
         #expect(!Disclosure.isLoopback(host: "127.example.com") && Disclosure.isLoopback(host: "127.0.0.2"))
         // A remote Ollama is a new recipient: accepting "this Mac" does not cover it.
         var consent = Disclosure.Consent()

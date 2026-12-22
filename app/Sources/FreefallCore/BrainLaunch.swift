@@ -53,6 +53,9 @@ public enum BrainLaunch {
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
+        Provider(name: "Local (custom server)", vendor: "openai-compatible", keyAccount: nil,
+                 defaultModel: "qwen4-35b-a3b-oq4e-mtp",
+                 keyHint: "oMLX, LM Studio or vLLM on this Mac (set its URL in Settings), no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
@@ -87,21 +90,46 @@ public enum BrainLaunch {
         return upper.hasSuffix("_API_KEY") || keyAccounts.contains(upper)
     }
 
+    /// Env var a base URL override travels in (`FREEFALL_<VENDOR>_BASE_URL`),
+    /// matching `Config.base_url_unchecked` in the brain. The app sets it
+    /// from its own Server URL field so users never edit config.toml.
+    public static func baseURLEnv(_ vendor: String) -> String {
+        "FREEFALL_\(vendor.uppercased().replacingOccurrences(of: "-", with: "_"))_BASE_URL"
+    }
+
     /// Environment for the brain the app starts: the app's own environment
     /// without inherited model API keys (public #1220: the app names only the
     /// companies whose key is saved in it, so only those keys may reach its
     /// brain), plus the Keychain keys (child process only; never arguments,
-    /// files or the WebSocket), plus the key names (never values) so the brain
-    /// can say where its key came from, plus the exit-with-app switch: the
-    /// brain quits when the app closes its stdin, so a crashed app never
-    /// leaves a brain with stale keys behind. A brain started by hand keeps
-    /// its own environment; this is only the app's launch.
+    /// files or the WebSocket), plus any base-URL overrides from the app's
+    /// Server URL field, plus the key names (never values) so the brain can
+    /// say where its key came from, plus the exit-with-app switch: the brain
+    /// quits when the app closes its stdin, so a crashed app never leaves a
+    /// brain with stale keys behind. A brain started by hand keeps its own
+    /// environment; this is only the app's launch.
+    /// The real user's home from the passwd database, never $HOME: a
+    /// sandbox/IDE can override $HOME (e.g. into a project folder), which
+    /// silently moved the brain's config/models/control-socket roots —
+    /// the app then reported "not downloaded"/"not connected" while a
+    /// shell with the sandbox HOME reported everything ready. One user,
+    /// one home. Falls back to $HOME only when the lookup fails.
+    public static func canonicalHome(env: [String: String]) -> String {
+        if let override = env["FREEFALL_HOME"], !override.isEmpty { return override }
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
+            return String(cString: dir)
+        }
+        return env["HOME"] ?? NSHomeDirectory()
+    }
+
     public static func childEnvironment(base: [String: String], keys: [String: String],
-                                        ownerToken: String? = nil) -> [String: String] {
+                                        ownerToken: String? = nil,
+                                        baseURLs: [String: String] = [:]) -> [String: String] {
         var env = base.filter { !isInheritedAPIKeyEnv($0.key) }
+        env["HOME"] = canonicalHome(env: base)
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
+        for (vendor, url) in baseURLs where !url.isEmpty { env[baseURLEnv(vendor)] = url }
         if let ownerToken { env[ownerTokenEnv] = ownerToken }
         env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
         env["FREEFALL_EXIT_WITH_APP"] = "1"
@@ -258,6 +286,23 @@ public enum BrainLaunch {
             t = t.replacingOccurrences(of: p, with: r, options: ci ? [.regularExpression, .caseInsensitive] : .regularExpression)
         }
         return t
+    }
+
+    /// The app provider offering a brain spec's vendor (`openai-compatible:x`
+    /// -> Local (custom server), `ollama:x` -> Local). First match wins;
+    /// nil when no listed provider uses that vendor.
+    public static func provider(forSpec spec: String) -> Provider? {
+        let vendor = spec.split(separator: ":").first.map(String.init)?.lowercased() ?? ""
+        return providers.first { $0.vendor.lowercased() == vendor }
+    }
+
+    /// The model part of a brain spec (`openai-compatible:x` -> `x`);
+    /// the provider's default when the spec has no model.
+    public static func model(forSpec spec: String, provider: Provider) -> String {
+        let parts = spec.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2 else { return provider.defaultModel }
+        let m = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        return m.isEmpty ? provider.defaultModel : m
     }
 
     /// Every Keychain account a key may be saved under: each provider's, the

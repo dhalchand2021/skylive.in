@@ -236,7 +236,7 @@ struct PopoverView: View {
             Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
+                Text(state.live ? (state.liveDetail ?? "Listening and watching") : (state.liveDetail ?? "Talk while it watches and acts"))
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()
@@ -249,7 +249,17 @@ struct PopoverView: View {
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
             liveToggle.padding(.bottom, 3)
-            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
+            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent, onRequestDrive: { state.allowDriveAndSelect() })
+                .confirmationDialog(
+                    "Allow Drive mode?",
+                    isPresented: $state.driveConfirmPending,
+                    titleVisibility: .visible
+                ) {
+                    Button("Allow Drive") { state.selectDrive() }
+                    Button("Cancel", role: .cancel) { state.driveConfirmPending = false }
+                } message: {
+                    Text("Drive uses your real mouse and keyboard. Press Esc twice to stop.")
+                }
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)

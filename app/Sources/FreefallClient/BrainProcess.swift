@@ -23,6 +23,9 @@ public final class BrainProcess {
     /// The command of the brain this object started last (nil before the first start).
     public private(set) var lastCommand: BrainLaunch.Command?
     private(set) var keysPrint: Int?
+    /// Base-URL overrides the running child was started with (vendor -> URL);
+    /// a change restarts it, like a spec/key change.
+    private(set) var baseURLsPrint: [String: String] = [:]
     private var stdinPipe: Pipe?
     /// The owner token of the brain this object started, and where it
     /// listens (public #958). Behind a lock: start() runs on `queue` and can
@@ -145,17 +148,25 @@ public final class BrainProcess {
     /// a brain this object starts or already owns. Calls `done` on the main queue.
     /// `arguments`: extra `serve` flags (voice settings); a change restarts our child too.
     public func ensure(brainURL: String, providerSpec: String, arguments: [String] = [],
-                       keys: @escaping () -> [String: String], done: @escaping (Outcome) -> Void) {
+                       keys: @escaping () -> [String: String], baseURLs: [String: String] = [:],
+                       done: @escaping (Outcome) -> Void) {
         guard let ep = BrainLaunch.localEndpoint(brainURL) else {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
             return
         }
-        queue.async { [self] in
+        // Fully serialized on `queue`, including the keys read: a second
+        // ensure() arriving mid-restart used to read keys and inspect state
+        // off-queue, then race this one into start() — two brains binding
+        // the same port, the loser dying with "already in use" and the app
+        // reporting a foreign listener. stopNow() now also waits for the
+        // port to free before the next start() binds it.
+        queue.sync {
             var current: [String: String]?
             if running {
                 let k = keys()
                 current = k
-                if spec != providerSpec || args != arguments || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+                if spec != providerSpec || args != arguments || keysPrint != BrainLaunch.fingerprint(k)
+                    || baseURLsPrint != baseURLs { stopNow() }
             }
             // The brain URL changed (another port) while our brain runs, maybe
             // on the port it moved to: it is not the brain for this URL, and a
@@ -186,7 +197,7 @@ public final class BrainProcess {
                 port = next
             }
             let outcome = start(host: ep.host, port: port, requested: ep.port, providerSpec: providerSpec,
-                                arguments: arguments, keys: current ?? keys())
+                                arguments: arguments, keys: current ?? keys(), baseURLs: baseURLs)
             DispatchQueue.main.async { done(outcome) }
         }
     }
@@ -228,7 +239,31 @@ public final class BrainProcess {
     }
 
     func start(host: String, port: Int, requested: Int? = nil, providerSpec: String, arguments: [String] = [],
-               keys: [String: String]) -> Outcome {
+               keys: [String: String], baseURLs: [String: String] = [:]) -> Outcome {
+        // Never spawn a rival brain: if our own child is already starting
+        // (or running) on this port, adopt it instead of binding again.
+        // The listening() check in ensure() misses this window — the child
+        // has not bound yet — which is how two brains raced one port and
+        // the loser died "already in use" while the winner kept serving.
+        if running, let mine = process, mine.isRunning {
+            if spec == providerSpec, args == arguments,
+               keysPrint == BrainLaunch.fingerprint(keys), baseURLsPrint == baseURLs {
+                return .started
+            }
+            stopNow()
+        }
+        // Wait for the port to actually free (a just-stopped child can hold
+        // it briefly), so start() never binds against a dying predecessor.
+        // If it never frees, do NOT spawn a rival that dies on bind (the
+        // login-item relaunch case: the previous instance's brain may
+        // still be exiting). Fail cleanly; ensure()'s caller retries.
+        let freeDeadline = Date().addingTimeInterval(3)
+        while Self.listening(host: host, port: port), Date() < freeDeadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if Self.listening(host: host, port: port) {
+            return .failed("Port \(port) is still in use by a brain that is shutting down. Retry in a moment, or quit the other Freefall and try again.")
+        }
         let cmd: BrainLaunch.Command
         do {
             cmd = try BrainLaunch.command(
@@ -243,7 +278,7 @@ public final class BrainProcess {
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
         let token = BrainLaunch.newOwnerToken()
-        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
+        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token, baseURLs: baseURLs)
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
         // The last run's log moves to brain.1.log first, so a restart after the
@@ -265,6 +300,7 @@ public final class BrainProcess {
         spec = providerSpec
         args = arguments
         keysPrint = BrainLaunch.fingerprint(keys)
+        baseURLsPrint = baseURLs
         stdinPipe = pipe
         let deadline = Date().addingTimeInterval(startTimeout)
         while Date() < deadline {
@@ -292,10 +328,21 @@ public final class BrainProcess {
     func stopNow() {
         guard let p = process else { return }
         if p.isRunning {
+            // Close stdin first: the brain's exit-with-app watcher sees EOF
+            // and exits on its own, releasing the port cleanly.
+            try? stdinPipe?.fileHandleForWriting.close()
             p.terminate()
             let deadline = Date().addingTimeInterval(3)
             while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
             if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            // Wait for the port itself to free (TIME_WAIT / slow exit), so a
+            // restart's start() never binds a port our own child still holds.
+            if let owner {
+                let portDeadline = Date().addingTimeInterval(3)
+                while Self.listening(host: owner.host, port: owner.port), Date() < portDeadline {
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+            }
         }
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil

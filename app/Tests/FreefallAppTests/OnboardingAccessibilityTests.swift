@@ -144,3 +144,110 @@ let expectedLabels: [OnboardingStep: [String]] = [
     #expect(labels.contains("Add Anthropic key"))
     #expect(!labels.contains { $0.hasPrefix("Use Claude") })
 }
+
+// MARK: - Window surfacing (access prompt must reach the user)
+
+/// Freefall is an LSUIElement (menu-bar accessory) app. `AppDelegate.show`
+/// must activate the app BEFORE ordering its window front, or the window
+/// (onboarding/disclosure, and the macOS permission prompts it triggers)
+/// can stay behind the previously frontmost app and the user never sees
+/// the prompt to accept. Window ordering itself needs a live WindowServer,
+/// so this pins the source order in `show(_:)` against regression.
+@Test func showActivatesBeforeOrderingFront() throws {
+    // Tests run from the package root (app/); main.swift is under Sources.
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // FreefallAppTests
+        .deletingLastPathComponent()  // Tests
+        .deletingLastPathComponent()  // app
+    let src = try String(contentsOf: root.appendingPathComponent("Sources/FreefallApp/main.swift"), encoding: .utf8)
+    guard let showStart = src.range(of: "func show(_ name: String)") else {
+        Issue.record("show(_:) not found in main.swift")
+        return
+    }
+    let body = String(src[showStart.lowerBound...])
+    let activate = try #require(body.firstRange(of: "NSApp.activate(ignoringOtherApps: true)"))
+    let orderFront = try #require(body.firstRange(of: "makeKeyAndOrderFront(nil)"))
+    #expect(activate.lowerBound < orderFront.lowerBound)
+}
+
+// MARK: - Model field must not bind live to state.model
+
+/// The onboarding/Settings Model fields bind to a local draft committed on
+/// submit. A live two-way binding to `state.model` truncated a seeded model
+/// id ("qwen4-...") to its first character on appear. Pin: no
+/// `TextField(..., text: $state.model)` may remain in the app sources.
+@Test func modelFieldsBindToDraftsNotLiveState() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let fm = FileManager.default
+    let sources = root.appendingPathComponent("Sources/FreefallApp")
+    let files = try fm.contentsOfDirectory(at: sources, includingPropertiesForKeys: nil)
+        .filter { $0.pathExtension == "swift" }
+    var offenders: [String] = []
+    for f in files {
+        let text = try String(contentsOf: f, encoding: .utf8)
+        if text.contains("text: $state.model") { offenders.append(f.lastPathComponent) }
+    }
+    #expect(offenders.isEmpty, "live model bindings remain in: \(offenders)")
+}
+
+// MARK: - Permission polling must not pause during interaction
+
+/// `PermissionsModel.poll()` previously used `scheduledTimer` (default
+/// run-loop mode), which pauses during event tracking — exactly while the
+/// user returns from System Settings after authorizing. The row then stayed
+/// stale ("Not yet") instead of turning green and advancing focus to the
+/// next permission. Pin: the poll timer is added in `.common` modes.
+@Test func permissionsPollUsesCommonRunLoopModes() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let src = try String(contentsOf: root.appendingPathComponent("Sources/FreefallApp/AppState.swift"), encoding: .utf8)
+    #expect(src.contains("RunLoop.main.add(t, forMode: .common)"))
+    #expect(!src.contains("scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }"))
+    // Returning to the app re-checks grants immediately (onboarding view).
+    let onboarding = try String(contentsOf: root.appendingPathComponent("Sources/FreefallApp/OnboardingView.swift"), encoding: .utf8)
+    #expect(onboarding.contains("didBecomeActiveNotification"))
+}
+
+// MARK: - Onboarding window must surface over the frontmost app
+
+/// Freefall launches as an LSUIElement accessory app. `activate` alone does
+/// not reliably bring an accessory app's window forward while another app
+/// is frontmost, so first-run onboarding could stay hidden. `show()` must
+/// switch to `.regular` for onboarding/disclosure (and back to `.accessory`
+/// when the last such window closes). Pin the source pattern; live window
+/// ordering needs a WindowServer and is covered by the manual check.
+@Test func showMakesOnboardingAFrontmostWindow() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let src = try String(contentsOf: root.appendingPathComponent("Sources/FreefallApp/main.swift"), encoding: .utf8)
+    #expect(src.contains("func updateActivationPolicyForWindows()"))
+    #expect(src.contains("NSApp.setActivationPolicy(needsRegular ? .regular : .accessory)"))
+    #expect(src.contains("if name == \"onboarding\" || name == \"disclosure\""))
+    // Policy is refreshed after ordering front and on window close.
+    #expect(src.contains("updateActivationPolicyForWindows()"))
+}
+
+// MARK: - Onboarding window must land on the main screen
+
+/// With multiple displays, `NSWindow.center()` centers on the key screen,
+/// which left first-run onboarding parked on an upper display (y=-860)
+/// while the user looked at the main one: frontmost, but invisible.
+/// `show()` must center on the main screen's visible frame instead.
+@Test func showCentersOnMainScreenVisibleFrame() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let src = try String(contentsOf: root.appendingPathComponent("Sources/FreefallApp/main.swift"), encoding: .utf8)
+    #expect(src.contains("NSScreen.screens.first(where: { $0.frame.contains(NSPoint.zero) })"))
+    #expect(src.contains("visibleFrame"))
+    #expect(src.contains("setFrameOrigin(origin)"))
+    #expect(!src.contains("\n        w.center()\n"))
+    // Re-showing an existing window must re-center it too: a window created
+    // (or restored) on the wrong display otherwise stays stranded there.
+    #expect(src.contains("func centerOnPrimaryScreen(_ w: NSWindow)"))
+    #expect(src.contains("centerOnPrimaryScreen(w)"))
+    // Size must come from the content's fitting size, not w.frame.size at
+    // creation (a fresh hosting window is 1x32 until first layout).
+    #expect(src.contains("host.view.fittingSize"))
+    #expect(src.contains("layoutSubtreeIfNeeded()"))
+}

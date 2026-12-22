@@ -15,6 +15,7 @@ extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
         ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("Local (custom server)", "Custom local"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -227,6 +228,8 @@ extension OnboardingView {
                         if state.provider == "Local" {
                             Text(BrainLaunch.localPullHint(model: state.model))
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                        } else if state.provider == "Local (custom server)" {
+                            serverURLRow
                         } else {
                             keyRow
                         }
@@ -294,6 +297,63 @@ extension OnboardingView {
         }
     }
 
+    /// Server URL for a self-hosted provider, set in the app (saved per
+    /// vendor, handed to the brain it starts). Presets cover the common
+    /// local servers; Test probes GET /models with no key.
+    @ViewBuilder var serverURLRow: some View {
+        let vendor = chosen.vendor
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text("Server").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+                TextField("http://127.0.0.1:8095/v1", text: $serverDraft)
+                    .font(.system(.body, design: .monospaced))
+                    .textFieldStyle(.roundedBorder).frame(width: 250)
+                    .onAppear { if serverDraft.isEmpty { serverDraft = state.effectiveBaseURL(vendor: vendor) ?? "" } }
+                    .onSubmit { commitServerDraft() }
+                    .obControl("Local server address", hint: "Where your local model server answers, e.g. http://127.0.0.1:8095/v1 for oMLX")
+                Button(serverProbing ? "Testing" : "Test", action: probeServer)
+                    .buttonStyle(OBSecondaryButton()).disabled(serverProbing)
+                    .obControl("Test local server", hint: "Asks the server for its model list. No key, nothing is sent to a model.")
+            }
+            HStack(spacing: 6) {
+                ForEach(KeyCheck.localServerPresets, id: \.name) { preset in
+                    Button(preset.name) { serverDraft = preset.url; commitServerDraft() }
+                        .buttonStyle(OBTextButton())
+                        .obControl("\(preset.name): \(preset.url)", hint: "Use \(preset.url)")
+                }
+            }
+            if let serverProbe {
+                Text(serverProbe).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("No key. A loopback address (127.0.0.1) keeps everything on this Mac. Saved here in the app; no config file to edit.")
+                .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Commit the Server URL draft: trimmed; blank clears the override
+    /// (the brain's default applies). Restarts our brain when it runs.
+    func commitServerDraft() {
+        let v = serverDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let vendor = chosen.vendor
+        if v.isEmpty { state.baseURLByVendor.removeValue(forKey: vendor) }
+        else { state.baseURLByVendor[vendor] = v }
+        serverDraft = state.effectiveBaseURL(vendor: vendor) ?? ""
+        state.applyBrainSettings()
+    }
+
+    func probeServer() {
+        let url = serverDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { serverProbe = "Type the server address first, e.g. http://127.0.0.1:8095/v1"; return }
+        serverProbing = true
+        Task { @MainActor in
+            let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+            let (ok, detail) = await KeyCheck.probeLocalServer(baseURL: url, allowCleartext: cleartext)
+            serverProbe = detail
+            serverProbing = false
+            if ok { commitServerDraft() }
+        }
+    }
+
     var modelRow: some View {
         HStack(spacing: 10) {
             Text("Model").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
@@ -301,13 +361,23 @@ extension OnboardingView {
                 if isStatic {
                     OBFieldLook(text: state.model, mono: true).frame(width: 220)
                 } else {
-                    TextField("Model", text: $state.model).font(.system(.body, design: .monospaced))
+                    TextField("Model", text: $modelDraft).font(.system(.body, design: .monospaced))
                         .textFieldStyle(.roundedBorder).frame(width: 220)
-                        .onSubmit { state.applyBrainSettings() }  // as in Settings: a running brain picks it up
+                        .onAppear { if modelDraft.isEmpty { modelDraft = state.model } }
+                        .onSubmit { commitModelDraft() }  // as in Settings: a running brain picks it up
                 }
             }
             .obControl("Model name", hint: "The model id for \(chosen.name). The default is fine.")
         }
+    }
+
+    /// Commit the Model field's draft: trimmed, falling back to the
+    /// provider's default when blank. Never writes partial text live.
+    func commitModelDraft() {
+        let v = modelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        state.model = v.isEmpty ? chosen.defaultModel : v
+        modelDraft = state.model
+        state.applyBrainSettings()
     }
 
     /// Asks the provider whether the key works (one free request, no

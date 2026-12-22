@@ -398,22 +398,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         updateItem.isEnabled = u.menuEnabled
     }
 
+    /// Onboarding/disclosure are document-like windows the user must see
+    /// and answer. Freefall normally runs as an LSUIElement accessory app
+    /// (menu-bar only, no Dock icon): as an accessory, `activate` does not
+    /// reliably bring its windows forward while another app is frontmost,
+    /// so first-run onboarding could stay hidden behind the user's current
+    /// app. While one of these windows is shown the app becomes `.regular`
+    /// (Dock icon + normal activation); when the last one closes it returns
+    /// to `.accessory`. Other windows (Settings/History) keep accessory
+    /// behavior, reached from the menu bar / command box.
+    func updateActivationPolicyForWindows() {
+        let needsRegular = ["onboarding", "disclosure"].contains { windows[$0]?.isVisible == true }
+        NSApp.setActivationPolicy(needsRegular ? .regular : .accessory)
+    }
+
+    /// Center a window on the PRIMARY screen's visible frame. Neither
+    /// w.center() (key screen) nor NSScreen.main (screen with keyboard
+    /// focus) is reliable with multiple displays: both left first-run
+    /// onboarding parked on an upper display (y=-860) while the user
+    /// looked at the primary one — present, frontmost, invisible. The
+    /// primary screen is the one whose frame contains the origin (0,0).
+    /// Applied on every show(), including an already-created window:
+    /// re-showing must re-center, or a window created on the wrong display
+    /// (or left there by state restoration) stays stranded there.
+    func centerOnPrimaryScreen(_ w: NSWindow) {
+        // Size from the content first: a freshly made hosting window is
+        // 1x32 until its first layout, so centering on w.frame.size then
+        // (and letting AppKit grow it in place on the key/focus screen)
+        // strands onboarding on the wrong display. The content's fitting
+        // size is its real size before it is ever ordered front.
+        if let host = w.contentViewController as? NSHostingController<AnyView> {
+            host.view.layoutSubtreeIfNeeded()
+            let fitting = host.view.fittingSize
+            if fitting.width > 1, fitting.height > 1 {
+                let content = w.contentRect(forFrameRect: NSRect(origin: .zero, size: fitting))
+                w.setContentSize(content.size)
+            }
+        }
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint.zero) }) ?? NSScreen.main {
+            let vf = screen.visibleFrame
+            let size = w.frame.size
+            let origin = NSPoint(
+                x: vf.minX + max(0, (vf.width - size.width) / 2),
+                y: vf.minY + max(0, (vf.height - size.height) / 2))
+            w.setFrameOrigin(origin)
+        } else {
+            w.center()
+        }
+    }
+
     func show(_ name: String) {
         popover.performClose(nil)
+        // Activate FIRST, then order the window front. Freefall is an
+        // LSUIElement (menu-bar accessory) app: ordering a window front
+        // while another app is frontmost can leave it behind that app, so
+        // an onboarding/disclosure window (and the macOS permission prompts
+        // it triggers) may never surface for the user to accept. Activating
+        // first (as .regular for onboarding/disclosure) makes the window
+        // reliably visible and key.
+        if name == "onboarding" || name == "disclosure" {
+            NSApp.setActivationPolicy(.regular)
+        }
+        NSApp.activate(ignoringOtherApps: true)
         if let w = windows[name] {
+            centerOnPrimaryScreen(w)
             w.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            updateActivationPolicyForWindows()
             return
         }
         let w = AppWindows.make(name, state: state) { [weak self] in
             self?.windows[name]?.close()
+            self?.updateActivationPolicyForWindows()
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
         }
         w.isReleasedWhenClosed = false
-        w.center()
+        centerOnPrimaryScreen(w)
         windows[name] = w
         w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        updateActivationPolicyForWindows()
     }
 }
 

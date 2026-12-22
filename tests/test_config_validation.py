@@ -18,6 +18,22 @@ def write(tmp_path, text: str):
     return path
 
 
+def test_reasoning_effort_values_are_validated(tmp_path, monkeypatch):
+    monkeypatch.delenv("FREEFALL_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("FREEFALL_REASONING_EFFORT_HIGH", raising=False)
+    for ok in ("none", "minimal", "low", "medium", "high", "xhigh", ""):
+        path = write(tmp_path, f'reasoning_effort = "{ok}"\nreasoning_effort_high = "{ok or "medium"}"\n')
+        cfg = load_config(path)
+        assert cfg.reasoning_effort == ok
+    for bad in ("x-high", "ultra", "123", "medium!"):
+        path = write(tmp_path, f'reasoning_effort = "{bad}"\n')
+        with pytest.raises(ValueError):
+            load_config(path)
+    # Case/whitespace normalize at load, matching payload-time handling.
+    path = write(tmp_path, 'reasoning_effort = " High "\n')
+    assert load_config(path).reasoning_effort == "high"
+
+
 def test_utf8_config_from_windows_powershell(tmp_path, monkeypatch):
     monkeypatch.delenv("FREEFALL_PROVIDER", raising=False)
     path = tmp_path / "freefall.toml"

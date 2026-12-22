@@ -106,6 +106,46 @@ public enum KeyCheck {
         return .send(req, custom: isCustom)
     }
 
+    /// Well-known local OpenAI-compatible servers, for the Custom local
+    /// preset chips. oMLX commonly listens on 8095; LM Studio on 1234;
+    /// vLLM and Ollama's OpenAI-compat endpoint on 8000/11434.
+    public static let localServerPresets: [(name: String, url: String)] = [
+        ("oMLX", "http://127.0.0.1:8095/v1"),
+        ("LM Studio", "http://127.0.0.1:1234/v1"),
+        ("vLLM", "http://127.0.0.1:8000/v1"),
+        ("Ollama (compat)", "http://127.0.0.1:11434/v1"),
+    ]
+
+    /// Probe a local OpenAI-compatible server: GET <base>/models, no key.
+    /// Returns (reachable, plain-words detail). A refused URL (the brain
+    /// would not send frames there) never probes.
+    public static func probeLocalServer(baseURL: String, allowCleartext: Bool = false) async -> (Bool, String) {
+        let base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !base.isEmpty, brainAllows(baseURL: base, allowCleartext: allowCleartext) else {
+            return (false, "That URL can't be used: use http://127.0.0.1:<port>/v1 for a server on this Mac, or an https:// address.")
+        }
+        guard let url = URL(string: base + "/models") else {
+            return (false, "That doesn't look like a server address.")
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        req.httpMethod = "GET"
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200 else { return (false, "Answered HTTP \(code), not a models list. Is it an OpenAI-compatible server?") }
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let models = obj["data"] as? [[String: Any]] {
+                let ids = models.compactMap { $0["id"] as? String }
+                if ids.isEmpty { return (true, "Reachable, but no models loaded yet.") }
+                return (true, "Reachable \u{00B7} \(ids.count) model\(ids.count == 1 ? "" : "s"): \(ids.prefix(3).joined(separator: ", "))\(ids.count > 3 ? "\u{2026}" : "")")
+            }
+            return (false, "Answered, but not an OpenAI models list.")
+        } catch {
+            return (false, "No answer at \(base). Is the server running?")
+        }
+    }
+
     /// The check request for a provider's own API (BrainLaunch provider name),
     /// nil when it has no key to check.
     public static func request(provider: String, key: String) -> URLRequest? {

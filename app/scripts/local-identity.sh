@@ -15,12 +15,22 @@
 # running as you can read it too. It is not a Developer ID: builds signed with
 # it run only here. Remove it with:
 #   security delete-keychain ~/Library/Keychains/freefall-signing.keychain-db
-#   rm "$HOME/Library/Application Support/Freefall/signing-keychain.pass"
+#   rm ~/Library/Application\ Support/Freefall/signing-keychain.pass
+# ($HOME is deliberately not used: see REAL_HOME below.)
 set -eu
 
 NAME="Freefall Local Signing"
-KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
-SUPPORT="$HOME/Library/Application Support/Freefall"
+# Canonical home from the passwd database, NEVER $HOME: an IDE/sandbox can
+# override $HOME (e.g. into a project folder), which silently minted a
+# *second* signing identity under that HOME. macOS ties TCC grants to the
+# certificate leaf, so builds signed with the other cert (or ad-hoc) read
+# as "not allowed" even though System Settings shows the app ON. One Mac,
+# one identity: always the real user's home. Override only via
+# FREEFALL_SIGN_HOME (tests).
+REAL_HOME="$(python3 -c 'import pwd,os; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || echo "$HOME")"
+[ -n "${FREEFALL_SIGN_HOME:-}" ] && REAL_HOME="$FREEFALL_SIGN_HOME"
+KC="$REAL_HOME/Library/Keychains/freefall-signing.keychain-db"
+SUPPORT="$REAL_HOME/Library/Application Support/Freefall"
 PASSFILE="$SUPPORT/signing-keychain.pass"
 
 identity() { security find-certificate -c "$NAME" -Z "$KC" 2>/dev/null | awk '/SHA-1/{print $3; exit}'; }

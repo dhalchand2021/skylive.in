@@ -21,6 +21,16 @@ struct OnboardingView: View {
     @StateObject var speech: SpeechModels
     @ViewState var flow: OnboardingFlow
     @ViewState var keyDraft = KeychainDraft()
+    /// Draft for the Model field. The field binds to this, never live to
+    /// `state.model`: a two-way binding writes on every keystroke (and can
+    /// write a partial value when the view first appears), which truncated
+    /// a seeded model id to its first character. Committed on submit.
+    @ViewState var modelDraft = ""
+    /// Draft for the Custom-local Server URL field (committed on submit,
+    /// like modelDraft). The probe result is plain words for the user.
+    @ViewState var serverDraft = ""
+    @ViewState var serverProbe: String?
+    @ViewState var serverProbing = false
     @ViewState var keyCheck: KeyCheckPhase = .idle
     @ViewState var manualOpen: Bool?
     @ViewState var apps: [String] = []

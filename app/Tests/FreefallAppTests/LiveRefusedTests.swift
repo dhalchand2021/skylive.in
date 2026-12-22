@@ -52,6 +52,37 @@ import Testing
         #expect(!said.full.contains("turn off") && !said.full.contains("choose Cloud"))
     }
 
+    /// The refusal reason stays on the Live row (liveDetail) after the pill
+    /// clears, so the switch does not read as broken; changing the blocking
+    /// setting clears it.
+    @Test func refusalReasonStaysOnTheLiveRowUntilTheSettingChanges() {
+        let state = onboardingState()
+        state.speechModel = "parakeet:v3"
+        state.voiceLocal = true
+        state.setLive(true)
+        #expect(!state.live)
+        #expect(state.liveDetail == "Parakeet v3 is picked: Live is off")
+        state.speechModel = ""  // cloud STT picked: no longer blocked by the model
+        #expect(state.liveDetail == nil)
+        state.voiceLocal = false
+        state.setLive(true)  // now only the disclosure stands in the way
+        #expect(state.liveDetail == nil)
+    }
+
+    /// Drive's first grant asks once (real mouse/keyboard); after consent,
+    /// one tap selects Drive immediately.
+    @Test func driveFirstGrantAsksOnceThenSelectsImmediately() {
+        let state = onboardingState()
+        #expect(!state.driveConsent)
+        state.allowDriveAndSelect()
+        #expect(state.driveConfirmPending && !state.driveConsent && state.mode != .drive)
+        state.selectDrive()  // the confirmation's affirmative answer
+        #expect(state.driveConsent && state.mode == .drive && !state.driveConfirmPending)
+        state.mode = .background
+        state.allowDriveAndSelect()  // already consented: no second ask
+        #expect(state.mode == .drive && !state.driveConfirmPending)
+    }
+
     @Test func onboardingSaysASpeechModelKeepsLiveOff() {
         let state = onboardingState()
         #expect(!OnboardingView(state: state, flow: .walked(to: .voice)).speechNote.contains("Live"))

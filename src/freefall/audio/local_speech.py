@@ -186,13 +186,31 @@ def is_local(spec: str) -> bool:
     return spec in MODELS
 
 
+def _canonical_home() -> Path:
+    """The real user's home from the passwd database, never $HOME.
+
+    $HOME can be overridden by a sandbox/IDE shell, which silently moved
+    the models root: the CLI then reported the model "ready" while the
+    app-started brain (real HOME) found nothing downloaded and
+    push-to-talk produced no transcript. Same rule as the local signing
+    identity: one user, one home. FREEFALL_MODELS_DIR still wins.
+    """
+    try:
+        import pwd
+
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except Exception:
+        return Path.home()
+
+
 def models_root() -> Path:
     root = os.environ.get("FREEFALL_MODELS_DIR")
     if root:
         return Path(root).expanduser()
+    home = _canonical_home()
     if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/Freefall/models"
-    return Path.home() / ".freefall/models"
+        return home / "Library/Application Support/Freefall/models"
+    return home / ".freefall/models"
 
 
 def model_dir(spec: str) -> Path:
@@ -201,7 +219,7 @@ def model_dir(spec: str) -> Path:
 
 def other_copies() -> list[Path]:
     """Model folders of another app that may hold the same files (Handy)."""
-    return [Path.home() / "Library/Application Support/com.pais.handy/models"] if sys.platform == "darwin" else []
+    return [_canonical_home() / "Library/Application Support/com.pais.handy/models"] if sys.platform == "darwin" else []
 
 
 def python_supported() -> bool:

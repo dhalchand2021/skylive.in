@@ -8,12 +8,37 @@ import Testing
         #expect(BrainLaunch.spec(provider: "OpenRouter", model: "google/gemini-3.1-flash-lite") == "openrouter:google/gemini-3.1-flash-lite")
         #expect(BrainLaunch.spec(provider: "Anthropic", model: "  ") == "anthropic:claude-haiku-5-5")
         #expect(BrainLaunch.spec(provider: "Local", model: "llava") == "ollama:llava")
+        // Custom local server (oMLX/LM Studio/vLLM): vendor reaches the brain,
+        // URL comes from user config base_urls (e.g. http://127.0.0.1:8095/v1).
+        #expect(BrainLaunch.spec(provider: "Local (custom server)", model: "") == "openai-compatible:qwen4-35b-a3b-oq4e-mtp")
+        #expect(BrainLaunch.provider(named: "Local (custom server)").keyAccount == nil)
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
                                             "DEEPSEEK_API_KEY"])
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
+    }
+
+    @Test func providerForSpecMapsLocalVendors() {
+        // A config.toml brain spec seeds the matching app provider on first launch.
+        #expect(BrainLaunch.provider(forSpec: "openai-compatible:qwen4-35b-a3b-oq4e-mtp")?.name == "Local (custom server)")
+        #expect(BrainLaunch.provider(forSpec: "ollama:qwen2.5vl:7b")?.name == "Local")
+        #expect(BrainLaunch.provider(forSpec: "openrouter:google/gemini-3.1-flash-lite")?.name == "OpenRouter")
+        #expect(BrainLaunch.provider(forSpec: "unknown-vendor:x") == nil)
+        let custom = BrainLaunch.provider(named: "Local (custom server)")
+        #expect(BrainLaunch.model(forSpec: "openai-compatible:qwen4-35b-a3b-oq4e-mtp", provider: custom) == "qwen4-35b-a3b-oq4e-mtp")
+        #expect(BrainLaunch.model(forSpec: "openai-compatible:", provider: custom) == custom.defaultModel)
+        #expect(BrainLaunch.model(forSpec: "openai-compatible", provider: custom) == custom.defaultModel)
+    }
+
+    @Test func childEnvironmentCarriesBaseURLs() {
+        // The app's Server URL field reaches the brain it starts, per vendor.
+        let env = BrainLaunch.childEnvironment(base: [:], keys: [:],
+                                               baseURLs: ["openai-compatible": "http://127.0.0.1:8095/v1", "ollama": ""])
+        #expect(env[BrainLaunch.baseURLEnv("openai-compatible")] == "http://127.0.0.1:8095/v1")
+        #expect(env["FREEFALL_OPENAI_COMPATIBLE_BASE_URL"] == "http://127.0.0.1:8095/v1")
+        #expect(env[BrainLaunch.baseURLEnv("ollama")] == nil)  // empty never overrides
     }
 
     @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {

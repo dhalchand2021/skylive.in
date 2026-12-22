@@ -238,6 +238,9 @@ def test_serve_parser_accepts_provider_flags():
 
 def test_serve_treats_off_and_none_pointer_as_disabled(monkeypatch, capsys):
     async def fake_serve(*args, **kwargs):
+        ready = kwargs.get("on_ready")
+        if ready is not None:
+            ready()
         return None
 
     monkeypatch.setattr("freefall.server.serve", fake_serve)

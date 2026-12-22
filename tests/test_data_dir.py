@@ -1,7 +1,6 @@
 """~/.freefall holds the brain's control socket, so it must stay private (0700)."""
 
 import ntpath
-import sys
 
 import pytest
 
@@ -15,7 +14,9 @@ def mode(path):
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    # socket_path resolves home via config._canonical_home (passwd db,
+    # never $HOME), so tests point it at tmp_path with FREEFALL_HOME.
+    monkeypatch.setenv("FREEFALL_HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     return tmp_path
 
@@ -29,8 +30,16 @@ def test_cli_then_brain_works_on_a_fresh_home(home):
     # Check Windows home resolution even on POSIX runners.
     assert ntpath.expanduser("~") == str(home)
     TaskStore(home / ".freefall" / "tasks.sqlite").close()
-    endpoint = "control-8765.json" if sys.platform == "win32" else "control-8765.sock"
-    assert socket_path(8765) == home / ".freefall" / endpoint
+    # Short hashed name (AF_UNIX paths cap at ~104 bytes); the long
+    # "control-<port>.sock" name only fit shallow homes.
+    path = socket_path(8765)
+    # Either the private ~/.freefall dir (shallow home) or the short /tmp
+    # fallback (deep home) is correct; the invariant is a path that fits
+    # the AF_UNIX limit, inside a 0700 directory.
+    assert path.parent.name == ".freefall" or path.parent.name.startswith("ff-")
+    assert path.suffix == ".sock"
+    assert len(str(path).encode()) <= 104
+    assert mode(path.parent) == 0o700
 
 
 def test_brain_tightens_a_dir_others_could_only_read(home):

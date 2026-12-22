@@ -64,7 +64,12 @@ case "$SIGNING" in
   adhoc|stable) ;;
   *) echo "error: FREEFALL_SIGNING must be adhoc or stable, not $SIGNING" >&2; exit 2 ;;
 esac
-LOCAL_KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
+# Canonical home (passwd db), never $HOME: a sandbox/IDE may override
+# $HOME, which would split the signing identity in two and orphan the
+# Accessibility/Screen Recording grants it holds. FREEFALL_SIGN_HOME wins.
+REAL_HOME="$(python3 -c 'import pwd,os; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || echo "$HOME")"
+[ -n "${FREEFALL_SIGN_HOME:-}" ] && REAL_HOME="$FREEFALL_SIGN_HOME"
+LOCAL_KC="$REAL_HOME/Library/Keychains/freefall-signing.keychain-db"
 SIGNED_WITH=""
 if [ -n "$SIGN_ID" ]; then
   SIGNED_WITH="the identity in FREEFALL_SIGN_ID"
