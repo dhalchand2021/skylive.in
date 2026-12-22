@@ -68,6 +68,51 @@ import Testing
         }
     }
 
+    @Test func aGuideAnswerWaitsForEarlierInkButNotAnUnrelatedAXRead() async throws {
+        let (s, done, _) = session()
+        let store = try #require(s.overlay?.drawing.store)
+        let answer = WireCommand(cmdID: "first", line: #"answer "Ready""#, mode: "guide")
+        let box = WireCommand(cmdID: "box", line: "box 0 0 40 40", mode: "guide")
+        s.readingElements = true
+        s.axWork.suspend()
+        defer { s.axWork.resume() }
+        s.queue = [answer]
+        s.pump()
+        // A free answer is still deferred to the main queue, so Stop can invalidate it.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(store.items.map { $0.spec.text } == ["Ready"])
+        #expect(done.value.count == 1 && done.value.first?.1.ok == true)
+        s.queue = [box, WireCommand(cmdID: "second", line: #"answer "Later""#, mode: "guide")]
+        s.pump()
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(s.inFlight?.cmd_id == "box")
+        #expect(done.value.count == 1 && store.items.count == 1)
+        #expect(s.executor.postedCount == 0)
+        s.halt(nack: nil)
+    }
+
+    @Test func aPendingAnswerHonorsPermissionLossAndStop() async throws {
+        for hold in [true, false] {
+            let (s, done, _) = session()
+            let store = try #require(s.overlay?.drawing.store)
+            s.readingElements = true
+            s.axWork.suspend()
+            defer { s.axWork.resume() }
+            s.queue = [WireCommand(cmdID: "pending", line: #"answer "Pending""#, mode: "guide")]
+            s.pump()
+            if hold { s.framesHeld = (.noAccess, 0) } else { s.halt(nack: nil) }
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            #expect(done.value.isEmpty && store.items.isEmpty)
+            s.halt(nack: nil)
+        }
+    }
+
     @Test func neverOverAPasswordField() async {
         // The fake app has a password field at 150,100 (global points): line 300 100 in frame px.
         let (s, done, _) = session(fields: [CGRect(x: 240, y: 90, width: 120, height: 24)])
