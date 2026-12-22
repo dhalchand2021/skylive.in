@@ -1,0 +1,120 @@
+{
+  "workload": {
+    "description": "One active hour of desktop assistance: 30 planner turns with Freefall's default frames_per_turn=1 (1 changed 1280x720 frame per turn, ~1,000 base image tokens, scaled by any model-specific image_token_multiplier), 1,200 text input tokens and 350 output tokens per turn; 120 separate decider checks (2/min, 400 input + 40 output tokens each); and 10 minutes of voice input (STT).",
+    "requests_per_hour": 30,
+    "frames_per_turn": 1,
+    "tokens_per_frame": 1000,
+    "text_input_tokens_per_request": 1200,
+    "output_tokens_per_request": 350,
+    "decider_checks_per_hour": 120,
+    "decider_input_tokens": 400,
+    "decider_output_tokens": 40,
+    "speech_minutes_per_hour": 10
+  },
+  "models": [
+    {
+      "role": "planner",
+      "provider": "OpenRouter (default)",
+      "model": "openrouter:google/gemini-3.1-flash-lite",
+      "input_per_1m_usd": 0.25,
+      "output_per_1m_usd": 1.50,
+      "image_token_multiplier": 1.0,
+      "local": false,
+      "source_url": "https://openrouter.ai/pricing",
+      "price_date": "2026-12-16",
+      "notes": "Freefall CLI default planner; pass-through model rate (credit purchase fee not included)"
+    },
+    {
+      "role": "planner",
+      "provider": "Google Gemini",
+      "model": "gemini:gemini-3.1-flash-lite",
+      "input_per_1m_usd": 0.25,
+      "output_per_1m_usd": 1.50,
+      "image_token_multiplier": 1.0,
+      "local": false,
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "price_date": "2026-12-16",
+      "notes": "Direct Gemini API streaming"
+    },
+    {
+      "role": "planner",
+      "provider": "Anthropic (app default)",
+      "model": "anthropic:claude-haiku-5-5",
+      "input_per_1m_usd": 0.10,
+      "output_per_1m_usd": 0.50,
+      "image_token_multiplier": 1.0,
+      "local": false,
+      "source_url": "https://www.anthropic.com/pricing",
+      "price_date": "2026-12-16",
+      "notes": "Default macOS app model (<=100k prompt tier)"
+    },
+    {
+      "role": "planner",
+      "provider": "OpenAI",
+      "model": "openai:gpt-6-luna",
+      "input_per_1m_usd": 0.10,
+      "output_per_1m_usd": 0.50,
+      "image_token_multiplier": 1.62,
+      "local": false,
+      "source_url": "https://openai.com/api/pricing/",
+      "price_date": "2026-12-16",
+      "notes": "Standard tier; applies OpenAI mini-class image-token multiplier (1.62x)"
+    },
+    {
+      "role": "planner",
+      "provider": "ChatGPT Plan",
+      "model": "chatgpt:",
+      "input_per_1m_usd": 0.0,
+      "output_per_1m_usd": 0.0,
+      "image_token_multiplier": 1.0,
+      "local": false,
+      "source_url": "https://openai.com/chatgpt/pricing/",
+      "price_date": "2026-12-16",
+      "notes": "$0 marginal API cost; included in ChatGPT plan (subject to plan rate limits)"
+    },
+    {
+      "role": "planner",
+      "provider": "Local (Ollama / LM Studio / vLLM)",
+      "model": "ollama:<vision-model>",
+      "input_per_1m_usd": 0.0,
+      "output_per_1m_usd": 0.0,
+      "image_token_multiplier": 1.0,
+      "local": true,
+      "source_url": "https://ollama.com/",
+      "price_date": "2026-12-16",
+      "notes": "$0 API cost; runs locally (recommended: Apple Silicon 16 GB+ unified memory or 12 GB+ VRAM GPU)"
+    },
+    {
+      "role": "decider",
+      "provider": "OpenAI (default decider)",
+      "model": "openai:gpt-6-luna",
+      "input_per_1m_usd": 0.10,
+      "output_per_1m_usd": 0.50,
+      "local": false,
+      "source_url": "https://openai.com/api/pricing/",
+      "price_date": "2026-12-16",
+      "notes": "Default --decider; priced separately on 120 checks/hr"
+    },
+    {
+      "role": "decider",
+      "provider": "Local heuristics",
+      "model": "local",
+      "input_per_1m_usd": 0.0,
+      "output_per_1m_usd": 0.0,
+      "local": true,
+      "source_url": "https://github.com/walidboulanouar/freefall#use-any-model",
+      "price_date": "2026-12-16",
+      "notes": "$0 offline decider (--decider local)"
+    },
+    {
+      "role": "speech",
+      "provider": "OpenAI STT (default)",
+      "model": "openai:gpt-4o-mini-transcribe",
+      "speech_per_min_usd": 0.003,
+      "local": false,
+      "source_url": "https://openai.com/api/pricing/",
+      "price_date": "2026-12-16",
+      "notes": "Default stt model ($0.003/min; gpt-transcribe is $0.0045/min, gpt-live-transcribe is $0.017/min)"
+    }
+  ]
+}
