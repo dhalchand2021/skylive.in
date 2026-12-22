@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from brain_host import as_brain_host
 
 from freefall.audio import stt as stt_mod
 from freefall.audio import write_wav
@@ -37,6 +38,7 @@ def silence(seconds):
 
 
 def run(tmp_path, monkeypatch, pcm, base_url="http://127.0.0.1:8000/v1"):
+    as_brain_host(monkeypatch, "macos")
     wav = tmp_path / "request.wav"
     write_wav(wav, pcm, RATE)
     script = tmp_path / "script.txt"

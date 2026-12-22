@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from brain_host import as_brain_host
 
 from freefall import audio, cli
 from freefall.brain import RunResult
@@ -19,6 +20,7 @@ def answer(probability):
 
 
 def run_file(tmp_path, monkeypatch, *decisions):
+    as_brain_host(monkeypatch, "linux")
     _fake_capture(monkeypatch)
     path = tmp_path / "request.wav"
     # 300 ms of voiced PCM and enough silence for the VAD to close each utterance.

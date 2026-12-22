@@ -51,6 +51,49 @@ def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
     assert "0-1000 grid" in system_prompt("norm1000", platform="windows")
 
 
+@pytest.mark.parametrize(
+    ("host", "want"),
+    [("win32", "windows"), ("linux", "linux"), ("linux2", "linux"), ("darwin", "macos")],
+)
+def test_own_platform_is_the_host_os(monkeypatch, host, want):
+    monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform=host))
+    assert platforms.own_platform() == want
+    # Exercise the real fallback before as_brain_host stubs it in session tests.
+    assert platforms.resolve_platform(None) == ("windows" if host == "win32" else "macos")
+
+
+@pytest.mark.parametrize("host", ["linux", "windows", "macos"])
+def test_local_run_uses_the_host_platform(monkeypatch, tmp_path, host):
+    from freefall import cli
+    from freefall.brain import Brain
+    from freefall.providers.fake import FakeProvider
+    from test_voice_local import _fake_capture
+
+    as_brain_host(monkeypatch, host)
+    _fake_capture(monkeypatch)
+    provider = FakeProvider(script=['note "sample"\n', 'done "ok"\n'])
+    monkeypatch.setattr("freefall.providers.get_provider", lambda *_: provider)
+    cfg = cli.Config(
+        provider="fake:scripted",
+        decider="fake",
+        data_dir=str(tmp_path),
+        runs_dir=str(tmp_path / "runs"),
+        max_turns=1,
+    )
+    monkeypatch.setattr(cli, "load_config", lambda *_: cfg)
+    seen = {}
+    original = Brain.run
+
+    async def record(self, task):
+        seen["gate"] = self.gate.platform
+        seen["brain"] = self.cfg.platform
+        return await original(self, task)
+
+    monkeypatch.setattr(Brain, "run", record)
+    assert cli.main(["run", "--text", "hello", "--no-tap"]) == 0
+    assert seen == {"gate": host, "brain": host}
+
+
 def test_session_create_reads_the_platform(monkeypatch):
     async def create(**extra):
         s = Session(Config(provider="fake", decider="fake"))
@@ -65,11 +108,13 @@ def test_session_create_reads_the_platform(monkeypatch):
     platform, planner, gate = asyncio.run(create(platform="windows"))
     assert (platform, planner, gate.platform) == ("windows", "windows", "windows")
     assert {"shift", "forwarddelete"} in gate.confirm_combos
-    # No platform named (older clients): the brain's own OS, here a Mac.
-    as_brain_host(monkeypatch, "macos")
-    platform, planner, gate = asyncio.run(create())
-    assert (platform, planner, gate.platform) == (None, None, "macos"), "absent: the brain's own OS"
-    assert {"shift", "forwarddelete"} not in gate.confirm_combos
+    # Older clients can omit their OS. Even on a Linux host this keeps
+    # the legacy macOS fallback, independent of the local CLI choice.
+    for host in ("macos", "linux"):
+        as_brain_host(monkeypatch, host)
+        platform, planner, gate = asyncio.run(create())
+        assert (platform, planner, gate.platform) == (None, None, "macos")
+        assert {"shift", "forwarddelete"} not in gate.confirm_combos
     with pytest.raises(ValueError):
         asyncio.run(create(platform="beos"))
     with pytest.raises(ValueError):

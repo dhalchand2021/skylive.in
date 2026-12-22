@@ -2,6 +2,8 @@
 
 from contextlib import closing
 
+from brain_host import as_brain_host
+
 from freefall import cli
 from freefall.providers.fake import FakeProvider
 from freefall.tasks import TaskStore
@@ -9,6 +11,7 @@ from test_voice_local import _fake_capture
 
 
 def run_request(monkeypatch, tmp_path, title, script, *, max_turns=3):
+    as_brain_host(monkeypatch, "linux")
     _fake_capture(monkeypatch)
     planner = script if isinstance(script, FakeProvider) else FakeProvider(script=script)
     monkeypatch.setattr("freefall.providers.get_provider", lambda *_: planner)

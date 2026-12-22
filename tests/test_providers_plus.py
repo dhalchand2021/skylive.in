@@ -215,7 +215,10 @@ def test_tool_call_lines_follow_the_declared_argument_order():
 def test_run_dry_run_with_vercel_against_the_fake_gateway(offline, server, monkeypatch, tmp_path, capsys):
     """Done check: `freefall run --provider vercel:<model>` plans in dry run
     through the fake gateway (tool call turn, then a text turn)."""
+    from brain_host import as_brain_host
     from test_voice_local import _fake_capture
+
+    as_brain_host(monkeypatch, "macos")
 
     turns = iter(
         [

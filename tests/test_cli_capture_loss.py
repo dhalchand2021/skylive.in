@@ -5,6 +5,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from brain_host import as_brain_host
 from PIL import Image
 
 from freefall import cli, providers
@@ -19,6 +20,7 @@ from freefall.types import DisplayGeometry
 
 @pytest.mark.parametrize("when", ["startup", "between turns", "during turn"])
 def test_capture_loss(monkeypatch, tmp_path, capsys, when):
+    as_brain_host(monkeypatch, "linux")
     display = DisplayGeometry(1, 0, 0, 64, 48)
     provider = FakeProvider()
     turns = []

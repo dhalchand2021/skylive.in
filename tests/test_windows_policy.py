@@ -328,7 +328,10 @@ def test_windows_capture_never_silently_ignores_exclusions():
 
 
 def test_cli_dry_run_on_secondary_monitor(monkeypatch, tmp_path, capsys):
+    from brain_host import as_brain_host
     from contextlib import nullcontext
+
+    as_brain_host(monkeypatch, "windows")
 
     import mss
     from freefall import cli

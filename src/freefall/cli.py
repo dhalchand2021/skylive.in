@@ -16,7 +16,7 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import TextIO
 
-from . import __version__, app_status
+from . import __version__, app_status, platforms
 from .config import Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
@@ -973,6 +973,7 @@ async def _run_async(args, cfg: Config) -> int:
     )
     capturer.start()
 
+    platform = platforms.own_platform()
     gate = SafetyGate(
         decider,
         threshold=cfg.risk_threshold,
@@ -981,6 +982,7 @@ async def _run_async(args, cfg: Config) -> int:
         confirm=terminal_confirm,
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
+        platform=platform,
         fast_path=cfg.risk_fast_path,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
@@ -1011,6 +1013,7 @@ async def _run_async(args, cfg: Config) -> int:
             app_response_timeout_s=cfg.app_response_timeout_s,
             coordinate_space=cfg.coordinate_space,
             language=cfg.stt_language,
+            platform=platform,
             dry_run=not live,
             show_events=not args.quiet,
         ),

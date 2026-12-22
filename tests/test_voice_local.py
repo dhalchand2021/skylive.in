@@ -20,6 +20,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from brain_host import as_brain_host
 
 from freefall.audio import write_wav
 from freefall.audio.local_speech import LocalSpeechError
@@ -242,6 +243,7 @@ def test_cleartext_override_never_lets_local_stt_leave_the_mac(monkeypatch):
 
 
 def test_run_with_a_remote_local_stt_url_exits_with_a_plain_message(tmp_path, monkeypatch):
+    as_brain_host(monkeypatch, "macos")
     monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", "http://203.0.113.7:8178/v1")
     _fake_capture(monkeypatch)
     conf = tmp_path / "c.toml"
