@@ -85,6 +85,9 @@ def test_vision_model_prefers_the_local_default_then_a_vision_name():
     assert first_model.vision_model(["gemma3:4b", "qwen3-vl:4b-instruct"]) == "qwen3-vl:4b-instruct"
     assert first_model.vision_model(["llama3:8b", "qwen2.5vl:7b"]) == "qwen2.5vl:7b"
     assert first_model.vision_model(["ahmadwaqar/holo-3.1:4b-q4"]) == "ahmadwaqar/holo-3.1:4b-q4"
+    assert first_model.vision_model(["bge-m3:latest", "gemma4:12b"]) == "gemma4:12b"
+    gemma = "hf.co/unsloth/gemma-4-12b-it-GGUF:UD-Q5_K_XL"
+    assert first_model.vision_model(["bge-m3:latest", gemma]) == gemma
     assert first_model.vision_model(["llama3:8b", " "]) is None
 
 

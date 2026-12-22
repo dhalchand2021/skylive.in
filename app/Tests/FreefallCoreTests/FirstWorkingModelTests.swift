@@ -92,6 +92,9 @@ import Testing
     @Test func visionModelPrefersTheLocalDefaultThenAVisionName() {
         #expect(ModelChoice.visionModel(["gemma3:4b", "qwen3-vl:4b-instruct"]) == "qwen3-vl:4b-instruct")
         #expect(ModelChoice.visionModel(["llama3:8b", "qwen2.5vl:7b"]) == "qwen2.5vl:7b")
+        #expect(ModelChoice.visionModel(["bge-m3:latest", "gemma4:12b"]) == "gemma4:12b")
+        let gemma = "hf.co/unsloth/gemma-4-12b-it-GGUF:UD-Q5_K_XL"
+        #expect(ModelChoice.visionModel(["bge-m3:latest", gemma]) == gemma)
         #expect(ModelChoice.visionModel(["llama3:8b", " "]) == nil)
     }
 
