@@ -59,6 +59,29 @@ def test_layout_key_up_uses_original_code():
     assert sent == [((12, True), 0x20000), ((12, False), 0x20000)]
 
 
+def test_text_chunks_are_paced_for_browser_fields(monkeypatch):
+    from types import SimpleNamespace
+
+    from freefall.act import quartz
+
+    backend = quartz.QuartzBackend.__new__(quartz.QuartzBackend)
+    backend.source = None
+    backend.Q = SimpleNamespace(
+        CGEventCreateKeyboardEvent=lambda source, code, down: [code, down],
+        CGEventKeyboardSetUnicodeString=lambda ev, n, text: ev.append(text),
+    )
+    sent, pauses = [], []
+    backend._post = lambda event, flags: sent.append(event)
+    monkeypatch.setattr(quartz.time, "sleep", pauses.append)
+
+    chunks = [ev for ev in plan('type "' + "x" * 50 + '"') if ev.kind == "unicode"]
+    for ev in chunks:
+        backend.post(ev)
+
+    assert len(chunks) > 1 and len(sent) == 2 * len(chunks)
+    assert pauses == [quartz.TYPE_PACE_S] * len(chunks) and quartz.TYPE_PACE_S >= 0.02
+
+
 def test_parse_combo_plus_and_safety():
     from freefall.safety.gate import SafetyGate
 
