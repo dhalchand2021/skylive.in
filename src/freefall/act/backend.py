@@ -12,6 +12,12 @@ def live_backend():
         from .windows import WindowsBackend
 
         return WindowsBackend()
+    if sys.platform != "darwin":
+        # Headless hosts plan in dry-run and let the host
+        # agent perform approved input through its own tools.
+        raise RuntimeError(
+            f"live input injection is not available on {sys.platform}; use dry-run with the glimpse backend"
+        )
     from .quartz import QuartzBackend
 
     return QuartzBackend()

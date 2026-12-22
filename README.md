@@ -381,6 +381,8 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+On a headless host with no desktop to capture (a Linux VM, CI, a container), `freefall mcp --capture-backend glimpse` serves a simulated 1280×800 desktop instead, or screenshots you supply with `--glimpse-image PATH` (one file, or a directory cycled in name order; `FREEFALL_CAPTURE_BACKEND` / `FREEFALL_GLIMPSE_IMAGE` set the same from the environment). `freefall_observe` labels these frames `simulated: true`, and the session stays dry-run: an MCP client can observe and plan against the fed pixels, and nothing is injected. The same backend works for the CLI demo: `freefall run --capture-backend glimpse --provider fake:demo --decider local --text "show me a dry run"`. `--live` is refused with it.
+
 ## Use any model
 
 | Provider string | Uses |

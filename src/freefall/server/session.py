@@ -310,6 +310,12 @@ class Session:
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None
+        # which backend feeds a local (MCP, no app) session,
+        # and whether its frames are simulated/file-fed rather than a real
+        # screen. Reported by observe so MCP clients (Codex etc.) never
+        # mistake a simulated frame for the user's desktop.
+        self.capture_backend_name = None
+        self.capture_simulated = False
         self.transcription = None
         # Transcribes push to talk in the pause before the keys are released
         # (audio/early.py); one per recording, handed to listen() at the end.
@@ -1721,9 +1727,21 @@ class Session:
             from ..capture.displays import pick_display
             from ..capture.gate import ChangeGate
 
+            # cfg.capture_backend may select the headless
+            # glimpse backend (simulated/file-fed screen, dry-run only --
+            # local sessions never leave dry-run), so MCP clients on a
+            # desktop-less host can still observe and plan.
+            backend = make_backend(
+                getattr(self.cfg, "capture_backend", "auto") or "auto",
+                self.cfg.exclude_bundle_ids,
+                glimpse_image=getattr(self.cfg, "glimpse_image", "") or None,
+            )
+            display = backend.display if getattr(backend, "simulated", False) else pick_display(self.cfg.display)
+            self.capture_backend_name = backend.name
+            self.capture_simulated = bool(getattr(backend, "simulated", False))
             self.capture = Capturer(
-                make_backend("auto", self.cfg.exclude_bundle_ids),
-                pick_display(self.cfg.display),
+                backend,
+                display,
                 self.clock,
                 self.ring,
                 fps=self.cfg.fps,
@@ -1748,6 +1766,13 @@ class Session:
                     label=self.status,
                     mode=self.mode,
                     tasks=await self.call("tasks"),
+                    # say where the pixels came from. A
+                    # simulated/file-fed frame must never read as the
+                    # user's real desktop to an MCP client.
+                    capture_backend=self.capture_backend_name or ("client" if not self.local else "auto"),
+                    simulated=self.capture_simulated,
+                    width=f.width,
+                    height=f.height,
                 )
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]

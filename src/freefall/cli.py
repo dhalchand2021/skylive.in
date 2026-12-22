@@ -97,6 +97,9 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        # --capture-backend/--glimpse-image override config/env.
+        "capture_backend": getattr(args, "capture_backend", None),
+        "glimpse_image": getattr(args, "glimpse_image", None),
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
@@ -894,13 +897,34 @@ def watch_user_input(brain, executor, loop):
     return on_user_input
 
 
+def _capture_setup(args, cfg: Config):
+    """(display, backend, cursor_fn, simulated) for run/bench.
+
+    The glimpse backend needs no OS display: geometry comes
+    from the simulated/file-fed screen and the cursor sits at its centre.
+    """
+    from .capture.backends import make_backend
+    from .capture.displays import cursor_position, pick_display
+
+    backend_name = getattr(args, "capture_backend", None) or cfg.capture_backend or "auto"
+    if backend_name == "glimpse":
+        backend = make_backend(
+            "glimpse",
+            cfg.exclude_bundle_ids,
+            glimpse_image=getattr(args, "glimpse_image", None) or cfg.glimpse_image or None,
+        )
+        display = backend.display
+        return display, backend, (lambda: (display.width_pt / 2, display.height_pt / 2)), True
+    display = pick_display(cfg.display)
+    backend = make_backend(backend_name, cfg.exclude_bundle_ids)
+    return display, backend, cursor_position, False
+
+
 async def _run_async(args, cfg: Config) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
-    from .capture.backends import make_backend
     from .capture.capturer import Capturer
-    from .capture.displays import cursor_position, pick_display
     from .capture.gate import ChangeGate
     from .capture.ring import FrameRing
     from .clock import SessionClock
@@ -937,12 +961,18 @@ async def _run_async(args, cfg: Config) -> int:
     )
 
     try:
-        display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        display, backend, cursor_fn, simulated = _capture_setup(args, cfg)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
         tele.close()
         return 2
+    if simulated and live:
+        # A simulated or file-fed screen must never drive real input.
+        out("refusing --live with the glimpse capture backend: it is dry-run only")
+        tele.close()
+        return 2
+    if simulated:
+        out("capture is simulated (glimpse backend): the host agent owns real pixels and real input")
     killswitch = KillSwitch()
     exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
@@ -966,7 +996,7 @@ async def _run_async(args, cfg: Config) -> int:
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
         on_capture_lost=capture_lost,
     )
-    unit = "px" if sys.platform == "win32" else "pt"
+    unit = "px" if simulated or sys.platform == "win32" else "pt"
     out(
         f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated"
@@ -998,11 +1028,11 @@ async def _run_async(args, cfg: Config) -> int:
         tasks=tasks,
         killswitch=killswitch,
         printer=out,
-        cursor=cursor_position,
-        ax_chain=None if sys.platform == "win32" else element_chain,
+        cursor=cursor_fn,
+        ax_chain=None if simulated or sys.platform == "win32" else element_chain,
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
-        front_app=make_front_app() if live else None,
+        front_app=make_front_app() if live and not simulated else None,
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,
@@ -1017,7 +1047,9 @@ async def _run_async(args, cfg: Config) -> int:
     )
 
     monitor = None
-    if not args.no_tap:
+    if simulated:
+        out("input tap off: simulated capture has no local keyboard/mouse to watch")
+    elif not args.no_tap:
         from .act.interrupt import UserInputMonitor
 
         loop = asyncio.get_running_loop()
@@ -1364,14 +1396,11 @@ def cmd_bench(args) -> int:
             return asyncio.run(bench_live(args, cfg))
         except KeyboardInterrupt:
             return 130
-    from .capture.backends import make_backend
-    from .capture.displays import pick_display
     from .capture.gate import encode_jpeg
 
     cfg = _config_from_args(args)
     try:
-        display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        display, backend, _cursor_fn, _simulated = _capture_setup(args, cfg)
     except Exception as exc:
         print(f"capture unavailable: {exc}", file=sys.stderr)
         return 2
@@ -1464,7 +1493,17 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument(
             "--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)"
         )
-        sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
+        sp.add_argument(
+            "--capture-backend",
+            choices=["auto", "sck", "mss", "glimpse"],
+            help="capture source (default: config/env, else auto; glimpse = headless simulated/file-fed, dry-run only)",
+        )
+        sp.add_argument(
+            "--glimpse-image",
+            metavar="PATH",
+            help="glimpse backend only: screenshot file, or directory of screenshots cycled in name order "
+            "(default: a synthetic desktop; or set FREEFALL_GLIMPSE_IMAGE)",
+        )
 
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
@@ -1576,6 +1615,22 @@ def build_parser() -> argparse.ArgumentParser:
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    mcp.add_argument("--config", help="TOML config path")
+    # let an MCP client (Codex etc.) on a headless host
+    # observe the simulated/file-fed screen: freefall mcp
+    # --capture-backend glimpse [--glimpse-image PATH]
+    mcp.add_argument(
+        "--capture-backend",
+        choices=["auto", "sck", "mss", "glimpse"],
+        help="local-session capture source (default: config/env, else auto; "
+        "glimpse = headless simulated/file-fed, dry-run only)",
+    )
+    mcp.add_argument(
+        "--glimpse-image",
+        metavar="PATH",
+        help="glimpse backend only: screenshot file, or directory of screenshots cycled in name order "
+        "(default: a synthetic desktop; or set FREEFALL_GLIMPSE_IMAGE)",
+    )
     mcp.set_defaults(func=cmd_mcp)
     from .update import add_parser as add_update_parser
 
@@ -1931,7 +1986,12 @@ def cmd_speech_model(args):
 def cmd_mcp(args):
     from .mcp import run
 
-    run(args.http)
+    run(
+        args.http,
+        config=getattr(args, "config", None),
+        capture_backend=getattr(args, "capture_backend", None),
+        glimpse_image=getattr(args, "glimpse_image", None),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

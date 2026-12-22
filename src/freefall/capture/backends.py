@@ -4,6 +4,8 @@
   that can exclude apps by bundle id. The GPU scales to the target size, so a
   5K display costs about the same as a 1280 px one.
 - mss: portable fallback (CGWindowListCreateImage on macOS). Scales on CPU.
+- glimpse: headless simulated/file-fed screen for agent hosts with no
+  desktop (see capture/glimpse.py). Dry-run only.
 """
 
 from __future__ import annotations
@@ -138,7 +140,17 @@ class MSSBackend:
         return downscale(img, max_edge)
 
 
-def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):
+def make_backend(
+    prefer: str = "auto",
+    exclude_bundle_ids: list[str] | None = None,
+    glimpse_image: str | None = None,
+):
+    if prefer in ("glimpse", "simulated", "headless"):
+        if exclude_bundle_ids:
+            raise CaptureError("--exclude-app needs a real macOS display; the glimpse backend has no apps to exclude")
+        from .glimpse import GlimpseBackend
+
+        return GlimpseBackend(glimpse_image)
     errors = []
     if sys.platform == "win32":
         if exclude_bundle_ids:

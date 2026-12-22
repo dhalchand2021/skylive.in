@@ -117,6 +117,12 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Which display is captured, and the frame guard's allowed box.
         "display",
         "pointer_guard_box",
+        # which capture backend feeds local/MCP sessions, and
+        # which screenshot file/directory the glimpse backend serves. A
+        # cloned repo must not swap the real screen for fed pixels (or the
+        # other way round) or point the backend at files it chose.
+        "capture_backend",
+        "glimpse_image",
         # Per-app notes go into the planner prompt: a user who turned them off
         # keeps them off whatever a cloned repo says.
         "app_notes",
@@ -198,6 +204,12 @@ class Config:
     ring_size: int = 8
     display: int = 0  # 0 = display under the cursor, else CGDirectDisplayID index (1-based)
     exclude_bundle_ids: list[str] = field(default_factory=list)
+    # local/MCP capture source. "auto" is upstream behaviour
+    # (real display); "glimpse" is the headless simulated/file-fed screen,
+    # dry-run only. FREEFALL_CAPTURE_BACKEND / FREEFALL_GLIMPSE_IMAGE set
+    # these from the environment (e.g. in a Codex MCP server entry).
+    capture_backend: str = "auto"
+    glimpse_image: str = ""
 
     # brain
     # 0: the mode's default, DRIVE_MAX_TURNS in Drive (and a live terminal
@@ -612,6 +624,13 @@ def load_config(
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    backend = str(cfg.capture_backend or "auto").strip().lower()
+    if backend not in ("auto", "sck", "mss", "glimpse"):
+        raise ConfigError(
+            f"capture_backend must be auto, sck, mss or glimpse, not {cfg.capture_backend!r} "
+            "(check FREEFALL_CAPTURE_BACKEND or the config file)"
+        )
+    cfg.capture_backend = backend
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local

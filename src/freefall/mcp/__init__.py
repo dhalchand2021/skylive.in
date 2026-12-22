@@ -54,8 +54,11 @@ class Decision(BaseModel):
 
 
 class Bridge:
-    def __init__(self):
+    def __init__(self, cfg=None):
         self.local = None
+        # the config a local (no app) session runs with, so
+        # `freefall mcp --capture-backend glimpse` reaches the session.
+        self.cfg = cfg
 
     async def close(self):
         if self.local:
@@ -107,7 +110,7 @@ class Bridge:
                 await self.close()
                 return response["value"]
         if not self.local:
-            self.local = Session(load_config())
+            self.local = Session(self.cfg or load_config())
         return await self.local.call(op, **args)
 
 
@@ -134,7 +137,12 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_observe():
-        """Return the latest JPEG, frame sequence, mode, label and task states."""
+        """Return the latest JPEG, frame sequence, mode, label and task states.
+
+        The JSON also names `capture_backend` and `simulated`: with the
+        glimpse backend (`freefall mcp --capture-backend glimpse`) the frame
+        is a simulated or host-fed screenshot on a headless host, not the
+        user's real desktop, and tasks stay dry-run."""
         data = await bridge.call("observe")
         jpeg = data.pop("jpeg")
         return [
@@ -206,16 +214,20 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     return m
 
 
-def run(http):
+def run(http, config=None, capture_backend=None, glimpse_image=None):
+    # --capture-backend/--glimpse-image (or the matching
+    # FREEFALL_* env vars) pick the local session's capture source.
+    overrides = {"capture_backend": capture_backend, "glimpse_image": glimpse_image}
+    cfg = load_config(config, overrides)
     if not http:
-        return build().run()
+        return build(Bridge(cfg)).run()
     host, port = http.rsplit(":", 1)
     if host != "127.0.0.1":
         raise ValueError("MCP HTTP requires 127.0.0.1")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
-        bridge = Bridge()
+        bridge = Bridge(cfg)
         try:
             await build(bridge, host, int(port), http=True).run_streamable_http_async()
         finally:
