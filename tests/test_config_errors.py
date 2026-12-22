@@ -105,3 +105,54 @@ def test_cli_reports_invalid_env_var_cleanly(monkeypatch, tmp_path, capsys):
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert "FREEFALL_MAX_TURNS" in payload["error"]
+
+
+@pytest.mark.parametrize(
+    ("env_name", "bad_value"),
+    [
+        ("FREEFALL_CONFIRMATIONS", "enabled"),
+        ("FREEFALL_CONFIRMATIONS", "maybe"),
+        ("FREEFALL_DRY_RUN", "2"),
+        ("FREEFALL_DRIVE_ALLOWED", "y"),
+        ("FREEFALL_LOG_SESSIONS", ""),
+        ("FREEFALL_APP_NOTES", "enable"),
+        ("FREEFALL_RISK_FAST_PATH", "TRUE."),
+        ("FREEFALL_DEXTER_ALLOW_CLEARTEXT", "always"),
+    ],
+)
+def test_invalid_boolean_env_raises_config_error(env_name, bad_value, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv(env_name, bad_value)
+    with pytest.raises(config.ConfigError, match=f"{env_name} must be true or false"):
+        config.load_config()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("1", True),
+        ("1 ", True),
+        (" TRUE ", True),
+        ("True", True),
+        ("yes", True),
+        ("ON", True),
+        ("0", False),
+        ("off", False),
+        ("FALSE", False),
+        ("no ", False),
+    ],
+)
+def test_boolean_env_words_are_trimmed_and_spelled(value, expected, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_CONFIRMATIONS", value)
+    assert config.load_config().confirmations is expected
+
+
+def test_cli_reports_invalid_boolean_env_var_cleanly(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_DRY_RUN", "soon")
+
+    assert main(["doctor"]) == 2
+    captured = capsys.readouterr()
+    assert "FREEFALL_DRY_RUN" in captured.err
+    assert captured.out == ""
