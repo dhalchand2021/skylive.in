@@ -33,6 +33,7 @@ VENDORS: dict[str, str] = {
     "chatgpt": "chatgpt",
     "codex": "chatgpt",
     "fake": "fake",
+    "opencode": "opencode",
 }
 
 
