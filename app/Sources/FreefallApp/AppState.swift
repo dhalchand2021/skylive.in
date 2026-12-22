@@ -1504,7 +1504,8 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
+        let dryRun = c.mode == InputMode.dryRun.rawValue || out.via == "dry-run"
+        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line, dryRun: dryRun), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
@@ -1522,9 +1523,30 @@ final class AppState: ObservableObject {
 }
 
 extension Step {
-    /// Plain words for a command line ("click 712 116" -> "Clicked").
-    static func words(for line: String) -> String {
-        guard let c = CommandParser.parse(line)?.command else { return line }
+    /// Plain words for a command line ("click 712 116" -> "Clicked"). A dry
+    /// run posts nothing, so its steps say what was planned and its final
+    /// summary says plainly that nothing ran, whatever words the model used.
+    static func words(for line: String, dryRun: Bool = false) -> String {
+        guard let c = CommandParser.parse(line)?.command else { return dryRun ? "Planned: \(line)" : line }
+        if dryRun {
+            switch c {
+            case .type(let t): return "Would type \"\(t)\""
+            case .click: return "Would click"
+            case .double: return "Would double click"
+            case .press(let k): return "Would press \(k.joined(separator: "+"))"
+            case .scroll: return "Would scroll"
+            case .drag: return "Would drag"
+            case .move: return "Would move"
+            case .say(let t): return "Would say \"\(t)\""
+            case .done(let t): return t.isEmpty ? "Dry run. Nothing ran." : "Dry run. Nothing ran. \(t)"
+            case .pressElement: return "Would press"
+            case .typeElement(_, let t): return "Would type \"\(t)\""
+            case .focusElement: return "Would focus"
+            case .open(let name): return "Would open \(name)"
+            case .wait(_), .inspect, .pointAt(_, _, _), .pointElement(_, _), .draw(_), .clearInk: break
+            default: return "Planned: \(line)"
+            }
+        }
         switch c {
         case .type(let t): return "Typed \"\(t)\""
         case .click: return "Clicked"

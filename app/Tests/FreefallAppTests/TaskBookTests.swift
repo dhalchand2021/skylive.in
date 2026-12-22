@@ -96,3 +96,11 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(!tasks.contains { $0.id == "stale" })
     #expect(tasks.contains { $0.title == "B" && $0.state == "active" })
 }
+
+@Test func dryRunStepsSayWhatWasPlanned() {
+    #expect(Step.words(for: "click 545 253 left", dryRun: true) == "Would click")
+    #expect(Step.words(for: #"type "hello""#, dryRun: true) == #"Would type "hello""#)
+    #expect(Step.words(for: "press return", dryRun: true) == "Would press return")
+    #expect(Step.words(for: #"done "I clicked the tab""#, dryRun: true) == "Dry run. Nothing ran. I clicked the tab")
+    #expect(Step.words(for: "click 545 253 left") == "Clicked")
+}
