@@ -95,6 +95,14 @@ What has run where:
 - Wayland Private mode: the portal does not say which process owns the
   window the user picked, so the binding is the user's pick in the dialog.
 
+`Freefall.AppImage prompt` opens a GTK 4 window (system Python with
+PyGObject: `pacman -S gtk4 python-gobject`). The menu entry runs it. It starts
+its own owner-verified loopback brain with `chatgpt:gpt-6-luna` and
+`--only-named-hosted` (Codex refuses its newest models inside Freefall), shows
+the brain's hosted services and asks for consent in the window before the first
+capture, asks dry-run full-screen questions, and stops the brain when the
+window closes. A Hyprland bind can run the same command.
+
 The AppImage script remaps build paths in the binary (`--remap-path-prefix`),
 drops pip's `direct_url.json`, and fails if the home or repo path appears in
 the client, the brain or its metadata.

@@ -62,7 +62,7 @@ def run(appdir, *args, os_release="", pipewire=False):
         ("ID=nixos\n", "your distribution's PipeWire library package (it provides libpipewire-0.3.so.0)"),
     ],
 )
-@pytest.mark.parametrize("args", [(), ("client", "--help")])
+@pytest.mark.parametrize("args", [(), ("client", "--help"), ("prompt",)])
 def test_missing_libpipewire_prints_the_install_command_and_starts_nothing(appdir, os_release, command, args):
     done = run(appdir, *args, os_release=os_release)
     assert done.returncode == 1

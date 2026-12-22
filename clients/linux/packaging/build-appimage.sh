@@ -69,6 +69,7 @@ if [ -n "$FEATURES" ]; then
   mkdir -p "$APPDIR/usr/share/freefall"
   : >"$APPDIR/usr/share/freefall/needs-libpipewire"
 fi
+install -D -m 0644 "$ROOT/clients/linux/packaging/prompt.py" "$APPDIR/usr/share/freefall/prompt.py"
 
 echo "3/6 standalone CPython"
 tar -xzf "$(fetch "$PYTHON")" -C "$APPDIR"   # extracts python/
