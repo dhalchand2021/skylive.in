@@ -1765,7 +1765,7 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
-        images = list(frames) + self.extra_images
+        images = (list(frames) + self.extra_images) if getattr(self.provider, "supports_images", True) else []
         self.extra_images = []
         prompt = system_prompt(
             self.space,
@@ -1775,6 +1775,7 @@ class Brain:
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            open_app=getattr(getattr(self.executor, "backend", None), "open_app", None) is not None,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
@@ -2014,7 +2015,11 @@ class Brain:
             return False  # a turn without actions (say, wait) neither repeats nor resets
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
-        moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
+        moved = (
+            "open" not in self._turn_verbs
+            and changes0 is not None
+            and getattr(self.ring, "changes", changes0) > changes0
+        )
         if acts == self._prev_actions and not moved:
             self._repeat_streak += 1
         else:

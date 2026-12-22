@@ -20,7 +20,7 @@ from ..decide import base as dq
 from ..decide.base import Decider
 from .early import EarlyTranscriber
 from .stt import STT
-from .utterance import clean_transcript
+from .utterance import clean_transcript, wake_command
 from .vad import EnergyVAD
 
 INTENT_COMPLETE = dq.Question(
@@ -81,6 +81,7 @@ class VoicePipeline:
     min_words_for_intent: int = 4
     # Transcribe the final in the VAD's hangover pause (audio/early.py).
     early: bool = False
+    wake_word: str = "Freefall"
     events: list[VoiceEvent] = field(default_factory=list)
     # Reasons of the final transcriptions that failed (stt_failure_reason).
     stt_failures: list[str] = field(default_factory=list)
@@ -136,14 +137,15 @@ class VoicePipeline:
             stt_ms = (time.perf_counter() - t0) * 1000
             ev = VoiceEvent("partial", text, time.monotonic() - start, stt_ms=stt_ms)
             self.events.append(ev)
-            if self._fired or len(text.split()) < self.min_words_for_intent:
+            command = wake_command(text, self.wake_word)
+            if not command or self._fired or len(text.split()) < self.min_words_for_intent:
                 return
             p, dms = await self._addressed(text, partial=True)
             if accept_partials and p is not None and p >= self.act_threshold and not self._fired:
                 self._fired = True
                 pending_fired = True
                 self.events.append(VoiceEvent("intent", text, time.monotonic() - start, p, stt_ms, dms))
-                await self._emit(self.on_intent, text)
+                await self._emit(self.on_intent, command)
 
         async def finish_utterance(pcm: bytes, rate: int) -> None:
             nonlocal pending, accept_partials, early
@@ -229,6 +231,10 @@ class VoicePipeline:
         stt_ms = (time.perf_counter() - t0) * 1000
         if not text:
             return
+        command = wake_command(text, self.wake_word)
+        if not command:
+            self.events.append(VoiceEvent("ignored", text, time.monotonic() - start))
+            return
         fired = self._fired
         p, dms = (1.0, 0.0) if fired else await self._addressed(text)
         # p is None only when a configured decider failed or gave no answer:
@@ -240,5 +246,5 @@ class VoicePipeline:
         if kind == "final":
             if not self._fired:
                 self._fired = True
-                await self._emit(self.on_intent, text)
-            await self._emit(self.on_final, text)
+                await self._emit(self.on_intent, command)
+            await self._emit(self.on_final, command)

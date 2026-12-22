@@ -18,7 +18,6 @@ publish = false
 [workspace.dependencies]
 freefall-client-core = { path = "core" }
 freefall-protocol = { path = "protocol" }
-freefall-gate = { path = "brain/gate" }
 freefall-pycompat = { path = "brain/pycompat" }
 freefall-lines = { path = "brain/lines" }
 serde = { version = "=1.0.230", features = ["derive"] }

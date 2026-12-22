@@ -92,11 +92,11 @@ def test_macos_key_descriptions_keep_quartz_codes_and_flags(monkeypatch):
 def test_normalize_absolute_handles_multi_monitor_and_clamps():
     from freefall.act.windows import normalize_absolute
 
-    assert normalize_absolute(0, 0, 0, 0, 1920, 1080) == (0, 0)
-    assert normalize_absolute(1919, 1079, 0, 0, 1920, 1080) == (65535, 65535)
+    assert normalize_absolute(0, 0, 0, 0, 1920, 1080) == (17, 30)
+    assert normalize_absolute(1919, 1079, 0, 0, 1920, 1080) == (65519, 65506)
     assert normalize_absolute(0, 0, -1920, -200, 3200, 1280) == (
-        round(1920 * 65535 / 3199),
-        round(200 * 65535 / 1279),
+        39332,
+        10266,
     )
     assert normalize_absolute(-9999, 9999, 0, 0, 1920, 1080) == (0, 65535)
 
@@ -112,9 +112,33 @@ def test_mouse_move_is_absolute_virtual_desk_and_tagged(backend):
     inp = sent[0][0]
     assert inp.type == W.INPUT_MOUSE
     assert inp.mi.dwFlags == (W.MOUSEEVENTF_MOVE | W.MOUSEEVENTF_ABSOLUTE | W.MOUSEEVENTF_VIRTUALDESK)
-    assert inp.mi.dx == round(959.5 * 65535 / 1919)
-    assert inp.mi.dy == round(539.5 * 65535 / 1079)
+    assert inp.mi.dx == 32751
+    assert inp.mi.dy == 32738
     assert inp.mi.dwExtraInfo == OUR_TAG
+
+
+def test_safe_app_open_is_fixed_and_uses_no_shell(monkeypatch, backend):
+    b, _ = backend
+    calls = []
+
+    def popen(argv, **kwargs):
+        calls.append((argv, kwargs))
+
+    monkeypatch.setattr("freefall.act.windows.subprocess.Popen", popen)
+    assert b.open_app("Notepad") == "Notepad"
+    assert b.open_app("unknown") is None
+    assert calls == [
+        (
+            ["notepad.exe"],
+            {
+                "shell": False,
+                "close_fds": True,
+                "stdin": -3,
+                "stdout": -3,
+                "stderr": -3,
+            },
+        )
+    ]
 
 
 def test_mouse_buttons_and_double_click(backend):

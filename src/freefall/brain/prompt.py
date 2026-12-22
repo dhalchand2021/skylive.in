@@ -258,6 +258,7 @@ def system_prompt(
     platform: str | None = None,
     language: str = "",
     app_client: bool = False,
+    open_app: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
 ) -> str:
@@ -265,6 +266,7 @@ def system_prompt(
 
     app_client: the Freefall app executes the lines (it has `open "Name"`):
     on macOS the prompt lists it and stops suggesting Spotlight.
+    open_app: the local backend has a safe app launcher.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -285,6 +287,8 @@ def system_prompt(
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
         )
+    elif open_app and not guide:
+        prompt = prompt.replace("wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1)
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":

@@ -102,7 +102,7 @@ def test_a_silent_wav_is_still_no_utterance(tmp_path, monkeypatch, capsys):
 
 
 def test_a_200_transcript_runs_the_task(tmp_path, monkeypatch, capsys):
-    with mocked(lambda req: httpx.Response(200, json={"text": "Open a new tab."})):
+    with mocked(lambda req: httpx.Response(200, json={"text": "Freefall, Open a new tab."})):
         code = run(tmp_path, monkeypatch, silence(0.3) + tone(1.0) + silence(0.8))
     out = capsys.readouterr().out
     assert code == 0, out
@@ -182,7 +182,7 @@ def test_speech_meant_for_someone_else_is_no_utterance_not_a_failure(tmp_path, m
 
 
 def test_a_later_utterance_that_works_still_runs_the_task(tmp_path, monkeypatch, capsys):
-    answers = iter([httpx.Response(503), httpx.Response(200, json={"text": "Open a new tab."})])
+    answers = iter([httpx.Response(503), httpx.Response(200, json={"text": "Freefall, Open a new tab."})])
     with mocked(lambda req: next(answers)):
         code = run(tmp_path, monkeypatch, TWO_UTTERANCES)
     out = capsys.readouterr().out

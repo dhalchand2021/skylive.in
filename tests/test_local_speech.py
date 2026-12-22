@@ -208,3 +208,24 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
+
+
+@pytest.mark.parametrize("spec", ["whisper:small", "whisper:turbo"])
+def test_whisper_explicit_language_is_passed_without_disabling_auto(spec, monkeypatch):
+    seen = []
+
+    class Recognizer:
+        def recognize(self, wave, *, sample_rate, **options):
+            seen.append((wave.shape, sample_rate, options))
+            return "spoken words"
+
+    model = local_speech.Model.__new__(local_speech.Model)
+    model.np = __import__("numpy")
+    model.spec = spec
+    model.options = {}
+    model.asr = Recognizer()
+
+    assert model.transcribe(b"\x00\x00" * 16000, 16000, "en") == "spoken words"
+    assert model.transcribe(b"\x00\x00" * 16000, 16000, "") == "spoken words"
+    assert seen[0][2] == {"language": "en"}
+    assert seen[1][2] == {}

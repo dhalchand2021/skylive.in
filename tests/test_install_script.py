@@ -30,6 +30,20 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def shell() -> tuple[str, str]:
+    found = shutil.which("sh")
+    if found:
+        return found, os.environ.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    if sys.platform == "win32":
+        found = Path(os.environ.get("ProgramFiles", "")) / "Git" / "bin" / "sh.exe"
+        if found.is_file():
+            git_bin = found.parent
+            usr_bin = git_bin.parent / "usr" / "bin"
+            path = os.pathsep.join([str(git_bin), str(usr_bin), os.environ.get("PATH", "")])
+            return str(found), path
+    pytest.skip("POSIX sh is not installed")
+
+
 def write_sums(release: Path, entries: dict[str, str]) -> None:
     (release / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in entries.items()), encoding="utf-8")
 
@@ -37,8 +51,9 @@ def write_sums(release: Path, entries: dict[str, str]) -> None:
 def run(tmp_path: Path, release: Path, dest: Path, **extra: str) -> subprocess.CompletedProcess:
     tmpdir = tmp_path / "t"
     tmpdir.mkdir(exist_ok=True)
+    shell_executable, path = shell()
     env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+        "PATH": path,
         "HOME": str(tmp_path / "home"),
         "TMPDIR": str(tmpdir),
         "FREEFALL_RELEASE_URL": release.as_uri(),
@@ -46,7 +61,7 @@ def run(tmp_path: Path, release: Path, dest: Path, **extra: str) -> subprocess.C
         "FREEFALL_NO_OPEN": "1",
         **extra,
     }
-    return subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
+    return subprocess.run([shell_executable, str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
 
 
 def leftovers(tmp_path: Path) -> list[Path]:

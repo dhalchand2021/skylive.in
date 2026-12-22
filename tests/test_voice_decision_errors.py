@@ -21,8 +21,8 @@ def answer(probability):
 def run_file(tmp_path, monkeypatch, *decisions):
     _fake_capture(monkeypatch)
     path = tmp_path / "request.wav"
-    # 300 ms of voiced PCM and enough silence for the VAD to close each utterance.
-    speech = b"\x00\x20" * 4800 + bytes(19200)
+    # 1.0 s of voiced PCM and enough silence for the VAD to close each utterance.
+    speech = b"\x00\x20" * 16000 + bytes(19200)
     audio.write_wav(path, speech * len(decisions) or bytes(19200), 16_000)
     chunks = audio.wav_chunks
     monkeypatch.setattr(audio, "wav_chunks", lambda path, realtime: chunks(path, realtime=False))
@@ -35,7 +35,7 @@ def run_file(tmp_path, monkeypatch, *decisions):
     cfg = Config(
         provider="fake:demo",
         decider="fake",
-        stt="fake:private-transcript",
+        stt="fake:Freefall private-transcript",
         data_dir=str(tmp_path),
         runs_dir=str(tmp_path / "runs"),
     )
@@ -70,7 +70,7 @@ def test_silence_and_background_speech_are_still_no_request(tmp_path, monkeypatc
 
 
 def test_later_addressed_speech_can_still_start_a_task(tmp_path, monkeypatch, capsys):
-    transcribe = AsyncMock(side_effect=["private-transcript", "next request"])
+    transcribe = AsyncMock(side_effect=["Freefall private-transcript", "Freefall next request"])
     monkeypatch.setattr(audio, "make_stt", lambda *args: SimpleNamespace(name="fake", transcribe=transcribe))
     code, run = run_file(tmp_path, monkeypatch, TimeoutError(), answer(1.0))
     out = capsys.readouterr().out

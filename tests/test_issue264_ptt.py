@@ -18,7 +18,7 @@ def test_quick_tap_without_audio_is_not_a_bad_event():
             err = await until(ws, "error")
             assert err["code"] == "audio_empty", err
             # The session still works afterwards.
-            await ws.send(HEADER.pack(2, 0, 1) + voiced(160))
+            await ws.send(HEADER.pack(2, 0, 1) + voiced(48000))
             await send(ws, "input.audio.end")
             await until(ws, "task.updated", title="search")
 

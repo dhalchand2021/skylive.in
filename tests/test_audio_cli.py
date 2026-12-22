@@ -124,7 +124,7 @@ def test_voice_pipeline_acts_before_utterance_ends(tmp_path):
     write_wav(path, silence(0.3) + tone(2.5) + silence(0.8), RATE)
     intents, finals = [], []
     pipe = VoicePipeline(
-        FakeSTT("search for jev in the browser please"),
+        FakeSTT("Freefall search for jev in the browser please"),
         FakeDecider({"addressed_to_agent": 0.95, "intent_complete": 0.9}),
         partial_every_s=0.3,
         on_intent=intents.append,
@@ -144,7 +144,7 @@ def test_voice_pipeline_ignores_background_talk(tmp_path):
     write_wav(path, tone(0.8) + silence(0.8), RATE)
     intents = []
     pipe = VoicePipeline(
-        FakeSTT("yeah see you tomorrow"), FakeDecider({"addressed_to_agent": 0.1}), on_intent=intents.append
+        FakeSTT("Freefall yeah see you tomorrow"), FakeDecider({"addressed_to_agent": 0.1}), on_intent=intents.append
     )
     events = asyncio.run(pipe.run(wav_chunks(path, realtime=False)))
     assert intents == [] and [e.kind for e in events][-1] == "ignored"
@@ -159,12 +159,12 @@ def test_voice_pipeline_ignores_speech_when_the_decider_fails(tmp_path):
             raise RuntimeError("offline")
 
     intents, finals = [], []
-    pipe = VoicePipeline(FakeSTT("delete the folder"), Broken(), on_intent=intents.append, on_final=finals.append)
+    pipe = VoicePipeline(FakeSTT("Freefall delete the folder"), Broken(), on_intent=intents.append, on_final=finals.append)
     events = asyncio.run(pipe.run(wav_chunks(path, realtime=False)))
     assert intents == [] and finals == [] and [e.kind for e in events][-1] == "ignored"
-    # No decider configured still means every utterance is for the agent.
+    # Without a decider, a wake-word request is accepted.
     finals = []
-    pipe = VoicePipeline(FakeSTT("open mail"), None, on_final=finals.append)
+    pipe = VoicePipeline(FakeSTT("Freefall open mail"), None, on_final=finals.append)
     asyncio.run(pipe.run(wav_chunks(path, realtime=False)))
     assert finals == ["open mail"]
 

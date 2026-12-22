@@ -366,7 +366,8 @@ def parse_line(
     s = _clean(line)
     if not s or s.startswith("#") or s.startswith("//"):
         return None
-    m = re.match(r"([A-Za-z_]+)\b(.*)$", s)
+    flags = re.DOTALL if re.match(r"say\b", s, re.IGNORECASE) else 0
+    m = re.match(r"([A-Za-z_]+)\b(.*)$", s, flags)
     if not m:
         return None
     verb = m.group(1).lower()
@@ -654,9 +655,41 @@ class LineParser:
     def feed(self, chunk: str) -> list[Parsed]:
         self.buffer += chunk
         out: list[Parsed] = []
+
         while "\n" in self.buffer:
+            match = re.match(r"""^\s*say\s+(["'])""", self.buffer, re.IGNORECASE)
+            if match:
+                quote_char = match.group(1)
+                i = match.end()
+                escaped = False
+                closing = -1
+
+                while i < len(self.buffer):
+                    char = self.buffer[i]
+                    if escaped:
+                        escaped = False
+                    elif char == "\\":
+                        escaped = True
+                    elif char == quote_char:
+                        closing = i
+                        break
+                    i += 1
+
+                if closing == -1:
+                    break
+
+                end_line = self.buffer.find("\n", closing)
+                if end_line == -1:
+                    break
+
+                line = self.buffer[:end_line]
+                self.buffer = self.buffer[end_line + 1:]
+                out.extend(self._line(line))
+                continue
+
             line, self.buffer = self.buffer.split("\n", 1)
             out.extend(self._line(line))
+
         return out
 
     def flush(self) -> list[Parsed]:

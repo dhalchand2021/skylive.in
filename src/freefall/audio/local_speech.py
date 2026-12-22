@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.metadata
+import logging
 import os
 import shutil
 import sys
@@ -32,6 +33,7 @@ import httpx
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
+logger = logging.getLogger(__name__)
 
 
 UNSUPPORTED = (
@@ -66,6 +68,7 @@ class LocalModel:
     kind: str  # onnx-asr's model type
     variant: str  # the file name suffix onnx-asr looks for
     languages: tuple[str, ...] = ()  # must be told the language, one of these; () detects it
+    language_hint: bool = False  # accepts an explicit language while still detecting when no hint is supplied
 
 
 MODELS = {
@@ -139,6 +142,7 @@ MODELS = {
         },
         "whisper",
         "quantized",
+        language_hint=True,
     ),
     "whisper:turbo": LocalModel(
         "whisper-large-v3-turbo-quantized",
@@ -165,6 +169,7 @@ MODELS = {
         },
         "whisper",
         "quantized",
+        language_hint=True,
     ),
 }
 DEFAULT = "parakeet:v3"
@@ -362,8 +367,26 @@ class Model:
         if len(wave) < RATE // 10:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
-        options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
-        return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
+        model = MODELS[self.spec]
+        options = (
+            {"language": language_hint}
+            if language_hint and (language_hint in model.languages or model.language_hint)
+            else self.options
+        )
+        text = str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
+        if not text:
+            peak = float(np.abs(wave).max())
+            rms = float(np.sqrt(np.mean(wave * wave)))
+            logger.debug(
+                "local speech returned no text: spec=%s rate=%d samples=%d peak=%.4f rms=%.4f language=%s",
+                self.spec,
+                rate,
+                len(wave),
+                peak,
+                rms,
+                language_hint or "auto",
+            )
+        return text
 
 
 _model: Model | None = None

@@ -25,7 +25,9 @@ def recording_agent():
         turns.append("taken")
         yield True
 
-    session = SimpleNamespace(ring=FrameRing(), clock=SessionClock(), live_act=act, live_turn=live_turn)
+    from freefall.config import Config
+
+    session = SimpleNamespace(ring=FrameRing(), clock=SessionClock(), live_act=act, live_turn=live_turn, cfg=Config(), emit=AsyncMock())
     agent = LiveAgent(session, FakeLiveBackend(), None, None)
     resolve = AsyncMock(side_effect=lambda line: (line, None))
     agent._resolve_line = resolve
@@ -73,6 +75,7 @@ def test_a_batch_at_the_limit_runs_every_line(multiline):
 def test_redelivered_oversized_call_never_runs_a_prefix():
     async def run():
         agent, act, turns, _resolve = recording_agent()
+        await agent._on_event(LiveEvent("transcript_in", text="Freefall press tab", final=True))
         event = LiveEvent("tool_call", name="act", call_id="a", args={"lines": ["press tab"] * 13})
         await agent._on_event(event)
         await asyncio.gather(*list(agent.tasks))

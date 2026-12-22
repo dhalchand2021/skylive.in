@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from ..commands import model_space
 from ..config import _is_loopback
+from ..first_model import vision_model
 from ..redact import redact_provider_text
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
@@ -56,6 +57,7 @@ class OpenAICompatibleProvider:
     ):
         if vendor:
             self.vendor = vendor
+        self.supports_images = not is_ollama(self.vendor, base_url) or vision_model([model]) is not None
         # Ollama thinking models spend seconds thinking before the first
         # command line; off unless config keeps it on (is_ollama, create).
         self.think_off = think_off
@@ -106,14 +108,26 @@ class OpenAICompatibleProvider:
                 err = ev["error"]
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
-            for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+            choices = ev.get("choices")
+            if choices is not None and not isinstance(choices, list):
+                raise ProviderError(f"{self.vendor} returned invalid stream choices")
+            for choice in choices or []:
+                if not isinstance(choice, dict):
+                    raise ProviderError(f"{self.vendor} returned an invalid stream choice")
+                delta = choice.get("delta")
+                if delta is not None and not isinstance(delta, dict):
+                    raise ProviderError(f"{self.vendor} returned an invalid stream delta")
+                text = (delta or {}).get("content")
+                if text is not None and not isinstance(text, str):
+                    raise ProviderError(f"{self.vendor} returned invalid stream content")
                 if text:
                     self.timing.mark_token()
                     yield text
                 if choice.get("finish_reason") == "length":
                     self.timing.truncated = True
             usage = ev.get("usage")
+            if usage is not None and not isinstance(usage, dict):
+                raise ProviderError(f"{self.vendor} returned invalid stream usage")
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")

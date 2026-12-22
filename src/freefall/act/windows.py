@@ -7,6 +7,8 @@ tell agent input from real user input, like kCGEventSourceUserData on macOS.
 from __future__ import annotations
 
 import ctypes
+import math
+import subprocess
 import time
 from ctypes import wintypes
 
@@ -33,6 +35,13 @@ KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 
 WHEEL_DELTA = 120
+
+SAFE_APPS = {
+    "notepad": "notepad.exe",
+    "calculator": "calc.exe",
+    "explorer": "explorer.exe",
+    "file explorer": "explorer.exe",
+}
 
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
@@ -100,8 +109,12 @@ def normalize_absolute(x: float, y: float, left: int, top: int, width: int, heig
     def axis(value: float, origin: int, span: int) -> int:
         if span <= 1:
             return 0
-        scaled = round((value - origin) * 65535 / (span - 1))
-        return max(0, min(65535, int(scaled)))
+        pixel = math.floor(value) - origin
+        if pixel < 0:
+            return 0
+        if pixel >= span:
+            return 65535
+        return math.ceil((pixel + 0.5) * 65536 / span - 0.5)
 
     return axis(x, left, width), axis(y, top, height)
 
@@ -194,6 +207,24 @@ class WindowsBackend:
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
         self._user32.SendInput.restype = wintypes.UINT
+
+    def open_app(self, name: str) -> str | None:
+        """Launch one of the fixed, safe Windows apps without a shell."""
+        exe = SAFE_APPS.get(name.strip().lower())
+        if exe is None:
+            return None
+        try:
+            subprocess.Popen(
+                [exe],
+                shell=False,
+                close_fds=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return None
+        return name
 
     def _dispatch(self, inputs: list[INPUT]) -> None:
         if not inputs:

@@ -67,14 +67,14 @@ def _started(monkeypatch, cfg):
     ],
 )
 def test_a_downloaded_model_on_this_computer_answers_when_the_configured_one_cannot(monkeypatch, exc):
-    asked = _route(monkeypatch, _Raises(exc), _Says("open safari"))
+    asked = _route(monkeypatch, _Raises(exc), _Says("Freefall open safari"))
     said, events = _started(monkeypatch, Config(stt="openai:gpt-4o-mini-transcribe"))
     assert said == ["open safari"] and events == []
     assert asked == ["openai:gpt-4o-mini-transcribe", "parakeet:v3"]
 
 
 def test_the_configured_speech_comes_first(monkeypatch):
-    asked = _route(monkeypatch, _Says("open mail"), _Says("never"))
+    asked = _route(monkeypatch, _Says("Freefall open mail"), _Says("never"))
     said, _ = _started(monkeypatch, Config(stt="openai:gpt-4o-mini-transcribe"))
     assert said == ["open mail"] and asked == ["openai:gpt-4o-mini-transcribe"]
 
@@ -107,7 +107,7 @@ def test_a_failing_downloaded_model_reports_the_configured_error(monkeypatch):
 
 
 def test_a_failure_after_the_speech_was_recognized_never_asks_for_a_fallback(monkeypatch):
-    _route(monkeypatch, _Says("open safari"), downloaded=None)
+    _route(monkeypatch, _Says("Freefall open safari"), downloaded=None)
 
     async def start(text, user=False):
         raise RuntimeError("planner down")
@@ -188,7 +188,7 @@ def _receive(data, pointer_before=None):
 
 
 def test_a_spoken_transcript_from_the_app_starts_a_user_task_and_keeps_the_release_pointer():
-    started, stopped, events, pointer = _receive({"text": "open safari", "spoken": True}, pointer_before=(40, 60))
+    started, stopped, events, pointer = _receive({"text": "Freefall open safari", "spoken": True}, pointer_before=(40, 60))
     assert started == [("open safari", True)] and not stopped and not events
     assert pointer == (40, 60)  # from input.audio.end, not cleared by the text
 

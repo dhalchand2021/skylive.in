@@ -18,6 +18,9 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     script = tmp_path / SCRIPT
     script.parent.mkdir(parents=True)
     shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
+    checker = script.parents[3] / "scripts/ci/check_msi.py"
+    checker.parent.mkdir(parents=True, exist_ok=True)
+    checker.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     client = tmp_path / "clients/target/release/freefall-windows.exe"
     client.parent.mkdir(parents=True)
     client.write_bytes(b"fixture")

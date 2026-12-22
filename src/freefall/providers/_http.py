@@ -125,6 +125,14 @@ def model_not_found_hint(model_spec: str) -> str:
     )
 
 
+def ollama_runner_hint(text: str) -> str:
+    """Actionable CPU-fallback hint when Ollama's local runner crashes on GPU/CUDA."""
+    low = text.lower()
+    if "cuda error" in low or "llama-server process has terminated" in low:
+        return " Ollama's local runner crashed (CUDA/GPU initialization failed). Restart Ollama or set OLLAMA_NUM_GPU=0 for CPU fallback."
+    return ""
+
+
 async def sse_json(
     url: str,
     *,
@@ -142,9 +150,12 @@ async def sse_json(
             timing.mark_headers()
         if resp.status_code >= 400:
             body = await resp.aread()
-            text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}"
+            detail = _safe_error_text(body)
+            text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {detail}"
             if resp.status_code == 404 and model_spec:
                 text += model_not_found_hint(model_spec)
+            elif resp.status_code >= 500 and model_spec.startswith("ollama:"):
+                text += ollama_runner_hint(detail)
             raise ProviderError(
                 text,
                 status=resp.status_code,

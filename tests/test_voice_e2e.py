@@ -241,7 +241,7 @@ def test_spoken_request_reaches_the_planner_and_the_fixture(lang, offline, whisp
     the fixture gets the planned actions, the reply comes back as `say`, and
     nothing leaves the Mac."""
     as_brain_host(monkeypatch, "macos")
-    whisper.text = RECORDED[f"{lang}_open_type"]
+    whisper.text = f"Freefall {RECORDED[f'{lang}_open_type']}"
 
     async def body(c, created, planner):
         await c.speak(f"{lang}_open_type")
@@ -282,7 +282,7 @@ def test_stop_mid_task_stops_before_the_next_command(how, offline, whisper, monk
     twice) then ends the task and no later command comes down."""
     as_brain_host(monkeypatch, "macos")
     lang = how.removeprefix("voice-") if how != "esc" else "en"
-    whisper.text = RECORDED[f"{lang}_open_type"]
+    whisper.text = f"Freefall {RECORDED[f'{lang}_open_type']}"
 
     async def body(c, created, planner):
         c.hold.clear()
@@ -319,7 +319,7 @@ def test_noise_starts_nothing_and_the_session_still_answers(name, offline, whisp
         assert c.of("error") == [{"code": "audio", "message": "No speech heard"}]
         assert planner.calls == [] and c.lines == [] and c.of("task.updated") == []
         mark = len(c.events)
-        whisper.text = RECORDED["en_open_type"]
+        whisper.text = f"Freefall {RECORDED['en_open_type']}"
         await c.speak("en_open_type")
         assert (await c.wait(finished, 10, mark))["data"]["state"] == "done"
 
@@ -332,7 +332,7 @@ def test_a_very_fast_speaker_does_not_crash_the_session(offline, whisper, monkey
     """Check 5: whisper mishears a 480 wpm request; it is planned like any
     other request (push to talk is addressed to Freefall) and nothing breaks."""
     as_brain_host(monkeypatch, "macos")
-    whisper.text = RECORDED["en_fast"]
+    whisper.text = f"Freefall {RECORDED['en_fast']}"
 
     async def body(c, created, planner):
         await c.speak("en_fast")
@@ -355,7 +355,7 @@ def test_cloud_speech_names_openai_and_sends_the_audio_once(offline, monkeypatch
 
     def handler(request: httpx.Request):
         posts.append(str(request.url))
-        return httpx.Response(200, json={"text": RECORDED["en_open_type"]})
+        return httpx.Response(200, json={"text": f"Freefall {RECORDED['en_open_type']}"})
 
     monkeypatch.setattr(
         "freefall.audio.stt.client", lambda base_url="": httpx.AsyncClient(transport=httpx.MockTransport(handler))
