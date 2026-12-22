@@ -644,6 +644,18 @@ final class AppState: ObservableObject {
         return Array(Set(names)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
+    /// "Pick a window…" and the popover's Share menu: share this app in
+    /// Private mode. `value` is what the app list stores for it (for a picked
+    /// window, PrivateAppPick).
+    func sharePickedApp(_ value: String) {
+        guard !value.isEmpty else { return }
+        privateApp = value
+        captureMode = .app
+    }
+
+    /// The popover's Share menu, closed.
+    var shareTitle: String { Disclosure.shareTitle(capture: captureMode, targetApp: sharedApp) }
+
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
         guard changed, session != nil else { return }

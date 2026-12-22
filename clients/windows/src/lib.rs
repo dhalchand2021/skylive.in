@@ -33,6 +33,7 @@ pub mod win;
 
 use freefall_client_core::consent::Gate;
 use freefall_client_core::fakes;
+use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
 pub const CLIENT_NAME: &str = concat!(
@@ -61,10 +62,21 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A local query only. Never start the brain, capture, or install hooks.
+    if args.iter().any(|arg| arg == "--list-apps") {
+        if args.len() != 1 {
+            eprintln!("use --list-apps on its own");
+            return 2;
+        }
+        return runner::exit_code(list_apps());
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
+            if e.ends_with(runner::USAGE) {
+                eprintln!("       freefall-windows --list-apps    list local names for --private");
+            }
             return 2;
         }
     };
@@ -80,9 +92,34 @@ pub fn main() -> i32 {
     runner::exit_code(result)
 }
 
+#[cfg(windows)]
+fn list_apps() -> Result<(), String> {
+    use std::io::Write;
+
+    win::init()?;
+    let names = winlist::private_app_names(&win::probe::windows(), &win::probe::image_path);
+    if names.is_empty() {
+        eprintln!("No apps found for --private. Open or restore an app window and try again.");
+    }
+    let mut out = std::io::stdout().lock();
+    for name in names {
+        writeln!(out, "{name}").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn list_apps() -> Result<(), String> {
+    Err("--list-apps requires Windows".into())
+}
+
 /// A real run, with the bundled brain started first when none listens
 /// (public #1213), before anything is shared.
 fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
+    // A --private app that is not there, or is refused, is said before a
+    // brain starts or the disclosure says it is shared.
+    // A run without --text binds no app (see below), so it looks for none.
+    let target = if a.text.is_some() { private_target(a)? } else { None };
     let exe = std::env::current_exe().unwrap_or_default();
     let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
     let mut started = ensured.started;
@@ -108,7 +145,7 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
         };
         runner::run_with_output(CLIENT_NAME, a, backends, hooks, print)
     } else {
-        real(a, owner_token, print)
+        real(a, target, owner_token, print)
     };
     match &mut started {
         // The brain this run started: if it died, its own output says why.
@@ -131,9 +168,23 @@ pub fn explain(error: String) -> String {
 }
 
 #[cfg(windows)]
-fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
+fn private_target(a: &Args) -> Result<Option<TargetBinding>, String> {
     win::init()?;
-    let target = a.private.as_deref().map(win::find_target).transpose()?;
+    a.private.as_deref().map(win::find_target).transpose()
+}
+
+#[cfg(not(windows))]
+fn private_target(_: &Args) -> Result<Option<TargetBinding>, String> {
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn real(
+    a: &Args,
+    target: Option<TargetBinding>,
+    owner_token: Option<String>,
+    output: impl FnMut(String),
+) -> Result<(), String> {
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
@@ -149,7 +200,7 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
 }
 
 #[cfg(not(windows))]
-fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, _: Option<TargetBinding>, owner_token: Option<String>, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
@@ -197,7 +248,7 @@ mod tests {
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), None, |_| {})
+            real(&runner::parse_args(&[]).unwrap(), None, None, |_| {})
                 .unwrap_err()
                 .contains("Windows only")
         );

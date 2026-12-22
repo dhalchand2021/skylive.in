@@ -8,11 +8,14 @@ WebSocket like the macOS app does.
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
                  [--mode dry-run|background|guide] [--private APP] [--seconds N]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
+freefall-windows --list-apps     # local executable names for --private
 ```
 
 Dry-run is the default. Full screen is the default capture scope; `--private
 APP` (the executable name, e.g. `notepad`) binds the session to the topmost
-running instance of that app (pid plus process creation time). Background
+running instance of that app (pid plus process creation time). The taskbar
+and the desktop are never part of an app, so `--private explorer` binds a File
+Explorer window and shares neither. Background
 mode needs `--private APP`: it only acts on the bound app, and a full-screen
 session binds none. The client prints what it shares before the first
 frame, and Windows draws its yellow capture border around it while the run
@@ -26,6 +29,20 @@ matches, the error lists the visible windows it considered (title, executable
 file name, and why each did not count); titles can name your files, so edit
 them before sharing that list.
 Esc twice stops everything.
+
+To find the executable name for an app such as Calculator, open its window
+and run `--list-apps` on its own. Use the name you see in the next command.
+
+```powershell
+freefall-windows --list-apps
+freefall-windows --private CalculatorApp.exe --mode guide --text "Where is the square root button?"
+```
+
+The list prints one name per line, once per app. It omits minimized windows,
+Windows Terminal and the shared Store app frame host. It stays local and
+starts no brain or capture. Window titles and full paths are never printed.
+The next run resolves the topmost instance again, so bring the window you
+want to the front first if several instances are open.
 
 Command results and replies go to stdout. The exit status is 0 when the task
 is done, when you stopped it with Esc twice, or when there was no `--text`
@@ -82,8 +99,9 @@ Coordinates: the client is per-monitor DPI aware (v2), so global points are
 physical pixels and every display reports scale 1. Full-screen capture uses
 the primary monitor (display 1). At startup, `--private APP` picks the monitor
 showing the largest part of the app's topmost visible window. It stays on
-that monitor for the session. If you move the app to another monitor, start
-a new session there.
+that monitor for the session, even if another monitor becomes primary. If
+the selected monitor disappears, Private mode stops. Start a new session
+after reconnecting the monitor or moving the app to another screen.
 
 ## Tests
 

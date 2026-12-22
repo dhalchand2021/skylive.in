@@ -8,6 +8,17 @@
 
 use freefall_client_core::privacy::{TargetBinding, WindowInfo};
 
+/// Private mode keeps the display ids announced at startup. A new monitor
+/// cannot take over an old id, even if Windows puts it in the same slot.
+/// Full screen follows the current primary monitor (index zero).
+pub fn display_id(private_handles: Option<&[isize]>, index: usize, handle: isize) -> Option<u32> {
+    let index = match private_handles {
+        Some(initial) => initial.iter().position(|&h| h == handle)?,
+        None => index,
+    };
+    Some(index as u32 + 1)
+}
+
 /// Which monitor streams a re-enumerated layout invalidates (#748), pure:
 /// a stream (keyed by -(display index + 1)) survives only when its monitor
 /// still exists at the same index with the same handle and rect. Handles
@@ -114,14 +125,19 @@ pub fn is_frame_host_image(image_path: &str) -> bool {
 /// without that child (the app is suspended) stays with the frame host and
 /// never matches a Store app target. (From public #75 by Kaviraj19.)
 pub fn owner(w: &RawWindow) -> (u32, isize) {
-    if w.class == FRAME_HOST_CLASS
-        && w.frame_host
-        && let Some((_, pid, hwnd)) = w
+    if w.class == FRAME_HOST_CLASS && w.frame_host {
+        // During a transition, picking the first CoreWindow can bind a different
+        // app as the enumeration order changes. Wait for one unambiguous owner.
+        let mut candidates = w
             .hosted
             .iter()
-            .find(|(class, pid, _)| class == CORE_WINDOW_CLASS && *pid != w.pid)
-    {
-        return (*pid, *hwnd);
+            .filter(|(class, pid, _)| class == CORE_WINDOW_CLASS && *pid != w.pid);
+        if let (Some((_, pid, hwnd)), None) = (candidates.next(), candidates.next())
+            && *pid != 0
+            && *hwnd != 0
+        {
+            return (*pid, *hwnd);
+        }
     }
     (w.pid, w.hwnd)
 }
@@ -142,10 +158,11 @@ impl RawWindow {
 
 /// Visible windows (not cloaked, not minimized) with their owning app
 /// instance; windows whose process start time cannot be read are left out
-/// (they can never match a binding). Order kept: topmost first.
+/// (they can never match a binding), and so are the shell's surfaces
+/// ([`SHELL_CLASSES`]). Order kept: topmost first.
 pub fn window_infos(raws: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>) -> Vec<(isize, WindowInfo)> {
     raws.iter()
-        .filter(|w| w.visible)
+        .filter(|w| w.visible && !is_shell_window(&w.class))
         .filter_map(|w| {
             let (pid, _) = owner(w);
             let start_time = start_time(pid)?;
@@ -176,6 +193,34 @@ pub fn paint_order(windows: &[(isize, WindowInfo)], binding: TargetBinding) -> V
 /// `fallback` (the target's topmost window). Background keys go there.
 pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
+}
+
+/// Local suggestions for `--private`. Keep the spelling of the topmost
+/// instance and use the same ASCII case folding as `exe_matches`.
+pub fn private_app_names(windows: &[(isize, WindowInfo)], image: &dyn Fn(u32) -> Option<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut names = std::collections::BTreeMap::new();
+    for (_, window) in windows {
+        if !window.on_screen || !seen.insert(window.owner.pid) {
+            continue;
+        }
+        let Some(path) = image(window.owner.pid) else {
+            continue;
+        };
+        let name = path.rsplit(['\\', '/']).next().unwrap_or_default();
+        let key = name.to_ascii_lowercase();
+        // Do not suggest a shared host or print control characters to the terminal.
+        if !key.ends_with(".exe")
+            || key == ".exe"
+            || name.chars().any(char::is_control)
+            || is_frame_host_image(name)
+            || exe_matches(&key, TERMINAL)
+        {
+            continue;
+        }
+        names.entry(key).or_insert_with(|| name.to_string());
+    }
+    names.into_values().collect()
 }
 
 /// `--private NAME`: the executable's file stem, case-insensitive
@@ -415,6 +460,11 @@ mod tests {
             "not ApplicationFrameHost.exe: never re-attributed"
         );
         let list = window_infos(&[frame.clone()], &|pid| Some(pid as u64));
+        let names = private_app_names(&list, &|pid| match pid {
+            42 => Some(r"C:\Apps\CalculatorApp.exe".into()),
+            _ => Some(FRAME_HOST_IMAGE.into()),
+        });
+        assert_eq!(names, ["CalculatorApp.exe"]);
         assert_eq!(
             (list[0].0, list[0].1.owner.pid),
             (1, 42),
@@ -427,6 +477,26 @@ mod tests {
         let mut other = raw(2, 7, [0, 0, 1, 1]);
         other.hosted = vec![(CORE_WINDOW_CLASS.into(), 42, 12)];
         assert_eq!(owner(&other), (7, 2));
+    }
+
+    #[test]
+    fn ambiguous_or_stale_core_windows_do_not_bind_by_enumeration_order() {
+        let mut frame = raw(1, 500, [0, 0, 300, 400]);
+        frame.class = FRAME_HOST_CLASS.into();
+        frame.frame_host = true;
+        let core = |pid, hwnd| (CORE_WINDOW_CLASS.to_owned(), pid, hwnd);
+        for children in [
+            vec![core(42, 12), core(43, 13)],
+            vec![core(43, 13), core(42, 12)],
+            vec![core(42, 12), core(42, 13)],
+            vec![core(0, 12)],
+            vec![core(42, 0)],
+        ] {
+            frame.hosted = children;
+            assert_eq!(owner(&frame), (500, 1));
+        }
+        frame.hosted = vec![core(42, 12)];
+        assert_eq!(owner(&frame), (42, 12));
     }
 
     #[test]
@@ -637,6 +707,48 @@ mod tests {
     }
 
     #[test]
+    fn private_app_names_are_unique_visible_targets_without_paths() {
+        let mut hidden = raw(1, 1, [0, 0, 10, 10]);
+        hidden.iconic = true;
+        let list = window_infos(
+            &[
+                hidden,
+                raw(2, 2, [0, 0, 10, 10]),
+                raw(3, 2, [0, 0, 10, 10]),
+                raw(4, 3, [0, 0, 10, 10]),
+                raw(5, 4, [0, 0, 10, 10]),
+            ],
+            &|_| Some(1),
+        );
+        let image = |pid| match pid {
+            2 => Some(r"C:\Apps\笔记.exe".into()),
+            3 => Some(r"D:\Apps\My Editor.EXE".into()),
+            4 => Some("C:/Tools/my editor.exe".into()),
+            _ => panic!("queried a minimized window"),
+        };
+        let names = private_app_names(&list, &image);
+        assert_eq!(names, ["My Editor.EXE", "笔记.exe"]);
+        for name in names {
+            assert!(find_target(&list, &name, &image).is_ok());
+        }
+    }
+
+    #[test]
+    fn private_app_names_skip_shared_hosts_and_unreadable_images() {
+        let images = [
+            Some("WindowsTerminal.exe"),
+            Some(FRAME_HOST_IMAGE),
+            None,
+            Some("bad\nname.exe"),
+        ];
+        let raw_windows: Vec<_> = (0..images.len())
+            .map(|i| raw(i as isize, i as u32, [0, 0, 10, 10]))
+            .collect();
+        let windows = window_infos(&raw_windows, &|_| Some(1));
+        assert!(private_app_names(&windows, &|pid| images[pid as usize].map(String::from)).is_empty());
+    }
+
+    #[test]
     fn finds_the_target_by_executable_name() {
         assert!(exe_matches(r"C:\Windows\System32\notepad.exe", "Notepad"));
         assert!(exe_matches(r"C:\x\freefall-fixture.exe", "freefall-fixture.exe"));
@@ -746,6 +858,49 @@ mod tests {
         assert_eq!(find_target(&list, "powershell", &image).unwrap(), shell);
         assert_eq!(find_target(&list, "PowerShell.exe", &image).unwrap(), shell);
     }
+
+    #[test]
+    fn the_taskbar_and_desktop_never_belong_to_an_app() {
+        // Seen on Windows 11: the shell (pid 10) draws the always-on-top
+        // taskbar and the desktop; File Explorer (pid 20) is below the taskbar.
+        let shell = |class: &str, bounds| RawWindow {
+            class: class.into(),
+            ..raw(1, 10, bounds)
+        };
+        let explorer = RawWindow {
+            class: "CabinetWClass".into(),
+            ..raw(2, 20, [673, 0, 1798, 634])
+        };
+        let mut raws = vec![
+            shell("Shell_TrayWnd", [0, 0, 48, 1080]),
+            explorer,
+            shell("Shell_SecondaryTrayWnd", [1920, 1040, 3840, 1080]),
+            shell("WorkerW", [0, 0, 1920, 1080]),
+            shell("Progman", [0, 0, 1920, 1080]),
+        ];
+        for (i, w) in raws.iter_mut().enumerate() {
+            w.hwnd = i as isize + 1;
+        }
+        let list = window_infos(&raws, &|pid| Some(pid as u64));
+        assert_eq!(list.iter().map(|(h, _)| *h).collect::<Vec<_>>(), [2], "{list:?}");
+        let image = |_| Some(r"C:\Windows\explorer.exe".to_string());
+        let target = find_target(&list, "explorer", &image).unwrap();
+        assert_eq!(target.pid, 20, "the File Explorer window, not the taskbar");
+        // Even when File Explorer runs in the shell's own process, only its
+        // own window is captured and read.
+        let same = window_infos(
+            &raws
+                .iter()
+                .map(|w| RawWindow { pid: 10, ..w.clone() })
+                .collect::<Vec<_>>(),
+            &|pid| Some(pid as u64),
+        );
+        let shell_binding = TargetBinding {
+            pid: 10,
+            start_time: 10,
+        };
+        assert_eq!(paint_order(&same, shell_binding), [(2, [673.0, 0.0, 1125.0, 634.0])]);
+    }
 }
 
 #[cfg(test)]
@@ -822,10 +977,37 @@ mod shell_tests {
 
 #[cfg(test)]
 mod layout_tests {
-    use super::stale_monitor_keys;
+    use super::{display_id, stale_monitor_keys};
 
     fn m(handle: isize, rect: [i32; 4]) -> (isize, [i32; 4]) {
         (handle, rect)
+    }
+
+    #[test]
+    fn private_display_tracks_the_original_monitor_after_an_insertion() {
+        let initial = [10, 20];
+        let live = [
+            m(10, [0, 0, 100, 100]),
+            m(30, [-100, 0, 0, 100]),
+            m(20, [100, 20, 300, 120]),
+        ];
+        let (_, bounds) = live
+            .iter()
+            .enumerate()
+            .find_map(|(i, m)| (display_id(Some(&initial), i, m.0) == Some(2)).then_some(m))
+            .unwrap();
+        assert_eq!(*bounds, [100, 20, 300, 120]);
+    }
+
+    #[test]
+    fn a_replacement_monitor_cannot_take_over_a_private_display_id() {
+        assert_eq!(display_id(Some(&[10, 20]), 1, 30), None);
+    }
+
+    #[test]
+    fn only_full_screen_follows_a_new_primary_monitor() {
+        assert_eq!(display_id(None, 0, 20), Some(1));
+        assert_eq!(display_id(Some(&[10, 20]), 0, 20), Some(2));
     }
 
     #[test]

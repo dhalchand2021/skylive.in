@@ -334,6 +334,14 @@ public enum Disclosure {
         return "\(capture == .screen ? "Screen" : app ?? "") → \(recipients.joined(separator: ", "))"
     }
 
+    /// The popover's Share menu, closed: "Whole screen", "Private: Safari",
+    /// or "Private: pick an app" while Private mode has no app yet.
+    public static func shareTitle(capture: CaptureMode, targetApp: String?) -> String {
+        guard capture == .app else { return "Whole screen" }
+        let app = targetApp.flatMap { $0.isEmpty ? nil : $0 }
+        return "Private: \(app ?? "pick an app")"
+    }
+
     /// The indicator sentence (tooltip, popover, Settings): what is sent, and
     /// to whom; while idle, that it is shared only when you ask.
     public static func indicator(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true,
