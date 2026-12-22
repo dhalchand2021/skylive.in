@@ -1009,6 +1009,7 @@ async def _run_async(args, cfg: Config) -> int:
             max_tokens=cfg.max_tokens,
             frames_per_turn=cfg.frames_per_turn,
             app_response_timeout_s=cfg.app_response_timeout_s,
+            settle_quiet_s=cfg.settle_quiet_s,
             coordinate_space=cfg.coordinate_space,
             language=cfg.stt_language,
             dry_run=not live,

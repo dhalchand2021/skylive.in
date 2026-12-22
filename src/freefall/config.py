@@ -208,6 +208,11 @@ class Config:
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
+    # After Return or open, wait until the screen has been still this long (at
+    # most 3 s, longer while a browser shows "Stop loading") before the next
+    # screenshot: a page load or an app switch shows a first change (a menu
+    # closing) long before its result. 0 = off.
+    settle_quiet_s: float = 0.0
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
     # safety

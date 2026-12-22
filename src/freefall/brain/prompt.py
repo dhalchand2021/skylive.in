@@ -163,6 +163,8 @@ focus #N                  (focus element #N)
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.
 - Elements marked (in open menu), (in open popover), (in open sheet) or (in open dialog) are on top and listed first. When one matches, use it: a control with the same name behind it may be covered.
 - Use coordinates only for things the list does not have. If an element command fails with stale_target, the app changed: use the next turn's list.
+- type adds text at the caret; it never clears the field. When the field already holds text (its = value), press cmd+a right before type to replace it.
+- After press return in a browser the page can take seconds to load. If the field still shows your text and nothing else changed, wait 1500 and look again; never type it a second time.
 """
 
 
