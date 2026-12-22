@@ -76,4 +76,15 @@ import Testing
         #expect(throws: MediaFrame.DecodeError.tooShort) { try MediaFrame.decode(Data([1, 2])) }
         #expect(throws: MediaFrame.DecodeError.unknownKind(9)) { try MediaFrame.decode(Data(repeating: 9, count: 13)) }
     }
+
+    func testJSONIntegerAccessPreservesRoundingAndRejectsUnsupportedValues() {
+        XCTAssertEqual(JSONValue.number(1.5).int, 2)
+        XCTAssertEqual(JSONValue.string("-1.5").int, -2)
+        XCTAssertEqual(JSONValue.number(Double(Int.min)).int, Int.min)
+        XCTAssertNil(JSONValue.number(Double(Int.max)).int)
+        XCTAssertNil(JSONValue.number(Double.greatestFiniteMagnitude).int)
+        XCTAssertNil(JSONValue.string("nan").int)
+        XCTAssertNil(JSONValue.string("inf").int)
+        XCTAssertNil(JSONValue.string("invalid").int)
+    }
 }
