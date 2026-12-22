@@ -14,7 +14,16 @@ from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MAX_ACT_LINES,
+    MUTATING,
+    Command,
+    describe_command,
+    parse_line,
+)
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
@@ -658,9 +667,21 @@ class SessionBrain(Brain):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
+        if any(not isinstance(line, str) for line in lines):
+            # A batch is text. Refuse a number or a null here, where the caller
+            # can see which of its lines was not a string, instead of letting the
+            # line parser fail with an AttributeError deep in the call.
+            raise ValueError("invalid command batch: every line must be a string")
         # The table read for this frame, as a planner turn waits for it
         # (BrainLoop._turn): the client sends it just after the frame.
         table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        if len(lines) > MAX_ACT_LINES:
+            # Refused before any line is parsed or posted: running only the first
+            # few and reporting on them would make the caller retry the batch and
+            # repeat what already ran.
+            raise ValueError(
+                f"invalid command batch: {len(lines)} lines; one act call takes at most {MAX_ACT_LINES} and none ran"
+            )
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")

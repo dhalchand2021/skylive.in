@@ -172,7 +172,9 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_act(lines: list[str]) -> list[str]:
-        """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
+        """Run validated command lines in order through safety in the current mode. Coordinates are
+        JPEG pixels. At most 12 lines per call (the shared act cap); a longer batch is refused
+        whole and no line runs."""
         return await bridge.call("act", lines=lines)
 
     @m.tool()
