@@ -25,6 +25,12 @@ def test_the_package_reports_it():
     assert freefall.__version__ == VERSION
 
 
+def test_model_requests_name_it():
+    from freefall.providers import _http
+
+    assert _http.USER_AGENT == f"freefall/{VERSION}"
+
+
 def test_the_client_crates_and_their_lock_entries_carry_it():
     cargo = tomllib.loads((ROOT / "clients" / "Cargo.toml").read_text(encoding="utf-8"))
     assert cargo["workspace"]["package"]["version"] == VERSION
