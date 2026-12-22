@@ -119,8 +119,9 @@ def unexpected_status(_):
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    """No getuid and no Windows ACLs: neither discovery nor an explicit path can establish trust."""
     exe = make_exe(tmp_path / "bin/codex")
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delattr(os, "getuid", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("PATH", str(exe.parent))
@@ -885,3 +886,57 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+def test_windows_acl_trust_rule():
+    """The Windows counterpart of the POSIX owner check: trusted owner, no broad-group write."""
+    user = "S-1-5-21-1000"
+    write = 0x00000002  # FILE_WRITE_DATA
+    read = 0x00000001  # FILE_READ_DATA
+    assert chatgpt.windows_acl_trusted(user, [("S-1-5-32-545", read)], user)
+    assert chatgpt.windows_acl_trusted("S-1-5-18", [], user)  # SYSTEM
+    assert chatgpt.windows_acl_trusted("S-1-5-32-544", [("S-1-1-0", read)], user)  # Administrators
+    assert not chatgpt.windows_acl_trusted("S-1-5-21-2000", [], user)  # somebody else owns it
+    assert not chatgpt.windows_acl_trusted(user, [("S-1-1-0", write)], user)  # Everyone can write
+    assert not chatgpt.windows_acl_trusted(user, [("S-1-5-11", write)], user)  # Authenticated Users
+    assert not chatgpt.windows_acl_trusted(user, [("S-1-5-32-545", 0x10000000)], user)  # Users, GENERIC_ALL
+    assert not chatgpt.windows_acl_trusted(None, [], user)
+
+
+def test_windows_cmd_launcher_runs_through_cmd_exe(monkeypatch):
+    """npm's codex.cmd cannot be CreateProcess'd directly; codex.exe can."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
+    argv = chatgpt.command_argv([r"C:\Users\First Last\AppData\Roaming\npm\codex.cmd", "login", "status"])
+    # /s + one outer quote pair: cmd.exe strips the outer pair and keeps the
+    # quoted launcher path intact despite the space in the folder name.
+    assert argv == [
+        r"C:\Windows\System32\cmd.exe",
+        "/d",
+        "/s",
+        "/c",
+        r'""C:\Users\First Last\AppData\Roaming\npm\codex.cmd" login status"',
+    ]
+    exe = [r"C:\Program Files\Codex\codex.exe", "login", "status"]
+    assert chatgpt.command_argv(exe) == exe
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="launches a real .cmd shim; Windows only")
+def test_windows_cmd_shim_in_folder_with_space_actually_runs(tmp_path):
+    """Reviewer-found: argv assertions passed while cmd.exe never reached a
+    shim under a folder with a space. Launch one for real, both ways."""
+    folder = tmp_path / "With Space"
+    folder.mkdir()
+    shim = folder / "codex.cmd"
+    shim.write_text("@echo off\r\necho shim-ran %1\r\n")
+    done = chatgpt._run([str(shim), "status"])
+    assert done is not None and done.returncode == 0 and "shim-ran status" in done.stdout
+
+    async def go():
+        transport = chatgpt.ProcessTransport([str(shim), "status"])
+        await transport.start()
+        out, _ = await transport.proc.communicate()
+        return transport.proc.returncode, out.decode()
+
+    code, out = asyncio.run(go())
+    assert code == 0 and "shim-ran status" in out
