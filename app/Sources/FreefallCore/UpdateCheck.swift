@@ -125,12 +125,20 @@ public enum UpdateCheck {
 
     public static let module = ["-m", "freefall.cli", "update"]
 
+    /// The update feed's name for this build: an Intel build must never be
+    /// offered the Apple silicon DMG (it asks for Freefall-macOS-intel.dmg).
+    #if arch(x86_64)
+    public static let platform = "macos-x86_64"
+    #else
+    public static let platform = "macos-arm64"
+    #endif
+
     public static func checkArguments(current: String) -> [String] {
-        module + ["check", "--json", "--current", current, "--platform", "macos-arm64"]
+        module + ["check", "--json", "--current", current, "--platform", platform]
     }
 
     public static func downloadArguments(current: String, to dir: String) -> [String] {
-        module + ["download", "--json", "--progress", "--current", current, "--platform", "macos-arm64", "--to", dir]
+        module + ["download", "--json", "--progress", "--current", current, "--platform", platform, "--to", dir]
     }
 
     // MARK: - When to check and when to install

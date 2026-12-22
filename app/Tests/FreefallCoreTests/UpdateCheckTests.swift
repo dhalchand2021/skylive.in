@@ -132,7 +132,12 @@ import Testing
 
     @Test func argumentsAndInterpreter() throws {
         #expect(UpdateCheck.checkArguments(current: "0.2.0")
-            == ["-m", "freefall.cli", "update", "check", "--json", "--current", "0.2.0", "--platform", "macos-arm64"])
+            == ["-m", "freefall.cli", "update", "check", "--json", "--current", "0.2.0", "--platform", UpdateCheck.platform])
+        #if arch(x86_64)
+        #expect(UpdateCheck.platform == "macos-x86_64")
+        #else
+        #expect(UpdateCheck.platform == "macos-arm64")
+        #endif
         #expect(UpdateCheck.downloadArguments(current: "0.2.0", to: "/p/Updates").suffix(2) == ["--to", "/p/Updates"])
         let bundle = "/Applications/Freefall.app"
         let bundled = try BrainLaunch.pythonCommand(UpdateCheck.module, install: nil, bundlePath: bundle, uvCandidates: [],

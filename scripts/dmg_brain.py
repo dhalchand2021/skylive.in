@@ -15,7 +15,8 @@ and tested on its own:
                                                                pip installed exact pins only (build-msi.ps1)
 
 The runtime is a relocatable CPython from python-build-standalone, pinned by
-exact release, version and SHA-256 below. The brain's dependencies are the
+exact release, version and SHA-256 below, one per architecture (Apple silicon,
+and Intel for Freefall-macOS-intel.dmg: see "intel" below). The brain's dependencies are the
 exact pins in pyproject.toml, installed from scripts/brain-lock.txt with
 --require-hashes --no-deps from PyPI only; staging fails if the lock and the
 pins differ. Nothing here uploads anything; notarization runs only from
@@ -28,12 +29,14 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import plistlib
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,12 +44,26 @@ ROOT = Path(__file__).resolve().parent.parent
 # ---------------------------------------------------------------- the pin
 # Bump deliberately: change all four together (the release's SHA256SUMS has
 # the checksum), then rebuild and run scripts/check_dmg.sh.
-RUNTIME = {
-    "python": "3.13.18",
-    "release": "20261124",
-    "asset": "cpython-3.13.18+20261124-aarch64-apple-darwin-install_only_stripped.tar.gz",
-    "sha256": "296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967",
+RUNTIMES = {
+    "arm64": {
+        "python": "3.13.18",
+        "release": "20261124",
+        "asset": "cpython-3.13.18+20261124-aarch64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967",
+    },
+    "x86_64": {
+        "python": "3.13.18",
+        "release": "20261124",
+        "asset": "cpython-3.13.18+20261124-x86_64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "bb16e167ec9e38368118ce3e43ba2c7852fea2cdba16e1852555a8997747f78a",
+    },
 }
+# The Mac the DMG is for: the build machine's own architecture (build_dmg.sh
+# passes `uname -m`; staging runs the bundled Python, so there is no cross
+# build). Anything that is not an Intel Mac keeps the Apple silicon pins.
+ARCH = os.environ.get("FREEFALL_DMG_ARCH") or (platform.machine() if sys.platform == "darwin" else "arm64")
+INTEL = ARCH == "x86_64"
+RUNTIME = RUNTIMES["x86_64" if INTEL else "arm64"]
 RUNTIME_URL = (
     "https://github.com/astral-sh/python-build-standalone/releases/download/"
     f"{RUNTIME['release']}/{RUNTIME['asset'].replace('+', '%2B')}"
@@ -323,6 +340,169 @@ def check_report(report: dict, pins: dict[str, str], project: str = "freefall") 
     return sorted(rows, key=lambda r: r["name"])
 
 
+# ---------------------------------------------------------------- intel
+# cryptography has shipped no Intel Mac wheel since version 49, so the Intel
+# DMG builds that one wheel here: from the sdist whose SHA-256 is in the hash
+# lock (pip --require-hashes), linked statically against OpenSSL built from the
+# source release pinned below, with the build backend pinned by hash in
+# scripts/cryptography-build-lock.txt and the crates pinned by the sdist's own
+# Cargo.lock. The build machine needs cargo (the workflows' RUST_TOOLCHAIN).
+# Bump OPENSSL like the runtime: version and checksum together (the release's
+# .sha256 file), staying on an LTS series.
+OPENSSL = {
+    "version": "3.5.10",
+    "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+}
+OPENSSL_URL = (
+    "https://github.com/openssl/openssl/releases/download/"
+    f"openssl-{OPENSSL['version']}/openssl-{OPENSSL['version']}.tar.gz"
+)
+# Compiled into libcrypto as where it would look for openssl.cnf and
+# providers. macOS keeps /var/empty empty, so nothing on the user's Mac is
+# ever read from there, and no path of this build machine is in the library.
+OPENSSL_PREFIX = "/var/empty/freefall-openssl"
+SOURCE_BUILT = "cryptography"  # the one package the Intel DMG builds instead of downloading
+BUILD_LOCK = ROOT / "scripts" / "cryptography-build-lock.txt"  # its build backend (maturin), by SHA-256
+ED25519_CHECK = (
+    "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey as K; "
+    "k = K.generate(); k.public_key().verify(k.sign(b'freefall'), b'freefall')"
+)
+
+
+def lock_block(text: str, name: str) -> str:
+    """The lines of one package in a pip hash lock (its `name==version \\`
+    line and the `--hash` lines under it)."""
+    keep, inside = [], False
+    for line in text.splitlines(keepends=True):
+        if not line.lstrip().startswith("--hash="):
+            inside = _norm(line.split("==", 1)[0].strip()) == name
+        if inside:
+            keep.append(line)
+    return "".join(keep)
+
+
+def _download(url: str, dest: Path, want: str) -> Path:
+    """Like fetch(): https only, verified on every use, deleted on a mismatch."""
+    if not dest.exists():
+        log(f"downloading {dest.name}")
+        tmp = dest.with_suffix(".part")
+        subprocess.run(
+            ["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "2", "-o", str(tmp), url],
+            check=True,
+        )
+        tmp.rename(dest)
+    got = sha256(dest)
+    if got != want:
+        dest.unlink()
+        raise SystemExit(f"error: {dest.name} has SHA-256 {got}, expected {want}; deleted it")
+    return dest
+
+
+def _quiet(cmd: list, what: str, **kw) -> None:
+    out = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if out.returncode != 0:
+        raise SystemExit(f"error: could not {what}:\n{out.stdout[-2000:]}{out.stderr[-4000:]}")
+
+
+def static_openssl(cache: Path, target: str) -> Path:
+    """The pinned OpenSSL as static libraries for macOS `target` and later,
+    built once into `cache`. Returns the folder to pass as OPENSSL_DIR."""
+    name = f"openssl-{OPENSSL['version']}"
+    dest = cache / f"{name}-x86_64-macos{target}"
+    out = Path(str(dest) + OPENSSL_PREFIX)
+    if (out / "lib" / "libcrypto.a").exists():
+        log(f"OpenSSL {OPENSSL['version']} (static) already built")
+        return out
+    tarball = _download(OPENSSL_URL, cache / f"{name}.tar.gz", OPENSSL["sha256"])
+    src = cache / "openssl-src"
+    shutil.rmtree(src, ignore_errors=True)
+    shutil.rmtree(dest, ignore_errors=True)
+    src.mkdir(parents=True)
+    with tarfile.open(tarball) as tar:
+        for m in tar.getmembers():
+            p = Path(m.name)
+            if p.is_absolute() or ".." in p.parts or not p.parts or p.parts[0] != name:
+                raise SystemExit(f"error: unexpected path in the OpenSSL tarball: {m.name}")
+        tar.extractall(src, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))  # noqa: S202
+    log(f"building OpenSSL {OPENSSL['version']} (static, a few minutes)")
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.environ.get("HOME", "/"), "LC_ALL": "C"}
+    configure = [
+        "./Configure",
+        "darwin64-x86_64-cc",
+        "no-shared",
+        "no-module",
+        "no-comp",
+        "no-apps",
+        "no-docs",
+        "no-tests",
+        f"--prefix={OPENSSL_PREFIX}",
+        f"--openssldir={OPENSSL_PREFIX}/ssl",
+        "--libdir=lib",
+        f"-mmacosx-version-min={target}",
+    ]
+    _quiet(configure, "configure OpenSSL", cwd=src / name, env=env)
+    _quiet(["make", f"-j{os.cpu_count() or 2}"], "build OpenSSL", cwd=src / name, env=env)
+    _quiet(["make", "install_sw", f"DESTDIR={dest}"], "install OpenSSL into the build folder", cwd=src / name, env=env)
+    shutil.rmtree(src, ignore_errors=True)
+    return out
+
+
+def build_cryptography(py: Path, cache: Path, work: Path, env: dict[str, str], pip_flags: list[str]) -> Path:
+    """The cryptography wheel for the Intel brain, built with the staged
+    runtime (which already has cffi and setuptools from the hash lock)."""
+    cargo = shutil.which("cargo")
+    if not cargo:
+        raise SystemExit(
+            "error: the Intel DMG builds the cryptography wheel and needs Rust on the build machine: https://rustup.rs"
+        )
+    target = subprocess.run(
+        [py, "-I", "-c", "import sysconfig; print(sysconfig.get_config_var('MACOSX_DEPLOYMENT_TARGET'))"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    openssl = static_openssl(cache, target)
+    # maturin goes into a throwaway environment on top of the staged runtime,
+    # never into the brain itself.
+    venv = work / "cryptography-build"
+    _quiet([py, "-I", "-m", "venv", "--without-pip", "--system-site-packages", str(venv)], "create the build venv")
+    vpy = venv / "bin" / "python3"
+    _quiet(
+        [vpy, *pip_flags, "--require-hashes", "--only-binary", ":all:", "--index-url", INDEX_URL, "-r", BUILD_LOCK],
+        "install the pinned build backend",
+        env=env,
+        cwd=work,
+    )
+    req = work / "cryptography-sdist.txt"
+    req.write_text(lock_block(LOCK.read_text(encoding="utf-8"), SOURCE_BUILT), encoding="utf-8")
+    out = work / "wheel"
+    home = os.environ.get("HOME", "")
+    log("building the cryptography wheel from its hash-locked sdist (a few minutes)")
+    # maturin writes the build folder's full path into the wheel (its SBOM), so
+    # this one build runs in a neutral temporary folder, and rustc is told to
+    # leave that folder and the home folder out of the library.
+    with tempfile.TemporaryDirectory(prefix="freefall-cryptography-", dir="/private/tmp") as tmp:
+        remap = [f"--remap-path-prefix={tmp}=/build"] + ([f"--remap-path-prefix={home}=/home"] if home else [])
+        build_env = dict(
+            env,
+            TMPDIR=tmp,
+            PATH=f"{venv / 'bin'}:{Path(cargo).parent}:/usr/bin:/bin",
+            OPENSSL_DIR=str(openssl),
+            OPENSSL_STATIC="1",
+            MACOSX_DEPLOYMENT_TARGET=target,
+            CARGO_ENCODED_RUSTFLAGS="\x1f".join(remap),
+        )
+        wheel_cmd = [vpy, "-I", "-m", "pip", "wheel", "--quiet", "--disable-pip-version-check", "--no-cache-dir"]
+        wheel_cmd += ["--no-deps", "--no-build-isolation", "--require-hashes", "--no-binary", SOURCE_BUILT]
+        wheel_cmd += ["--index-url", INDEX_URL, "--wheel-dir", str(out), "-r", str(req)]
+        _quiet(wheel_cmd, "build the cryptography wheel", env=build_env, cwd=work)
+    wheels = sorted(out.glob("cryptography-*.whl"))
+    if len(wheels) != 1 or not wheels[0].name.endswith("_x86_64.whl"):
+        raise SystemExit(f"error: expected one Intel cryptography wheel, got {[w.name for w in wheels]}")
+    log(f"built {wheels[0].name} sha256 {sha256(wheels[0])}")
+    return wheels[0]
+
+
 # ---------------------------------------------------------------- stage
 def _safe_members(tar: tarfile.TarFile):
     for m in tar.getmembers():
@@ -430,6 +610,12 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
         if out.returncode != 0:
             raise SystemExit(f"error: pip could not {what}:\n{out.stdout[-2000:]}{out.stderr[-4000:]}")
 
+    lock_file = LOCK
+    if INTEL:
+        # Everything but cryptography comes from the same lock as a wheel.
+        text = LOCK.read_text(encoding="utf-8")
+        lock_file = work / "lock-wheels.txt"
+        lock_file.write_text(text.replace(lock_block(text, SOURCE_BUILT), ""), encoding="utf-8")
     pip(
         common
         + [
@@ -441,16 +627,27 @@ def stage(app: Path, cache: Path, root: Path = ROOT) -> Path:
             "--report",
             str(report_path),
             "-r",
-            str(LOCK),
+            str(lock_file),
         ],
         "install the locked wheels",
     )
     rows = [
         r for r in check_report(json.loads(report_path.read_text(encoding="utf-8")), pins) if r["name"] in runtime_pins
     ]
+    if INTEL:
+        wheel = build_cryptography(py, cache, work, env, common)
+        pip(common + ["--no-index", str(wheel)], "install the cryptography wheel built here")
+        built = {"name": SOURCE_BUILT, "version": pins[SOURCE_BUILT], "sha256": sha256(wheel)}
+        built["built"] = f"here from the hash-locked sdist, static OpenSSL {OPENSSL['version']}"
+        rows = sorted(rows + [built], key=lambda r: r["name"])
     pip(common + ["--no-build-isolation", "--no-index", str(project)], "install the brain")
     pip(["-I", "-m", "pip", "check"], "confirm every dependency is installed")
-    log(f"brain installed with {len(rows)} hash-locked dependencies")
+    if INTEL:
+        log(
+            f"brain installed with {len(rows)} dependencies ({len(rows) - 1} hash-locked wheels, cryptography built here)"
+        )
+    else:
+        log(f"brain installed with {len(rows)} hash-locked dependencies")
     strip_install_paths(brain / "python")
 
     prune(brain / "python")
@@ -614,6 +811,11 @@ def smoke(py: Path) -> None:
     if out.returncode != 0:
         raise SystemExit(f"error: the staged brain did not import:\n{out.stderr[-2000:]}")
     log(f"smoke import ok (Python {out.stdout.strip()}, no outside interpreter)")
+    if INTEL:  # the wheel built here: the update check's signature primitive really runs
+        out = subprocess.run([py, "-I", "-B", "-c", ED25519_CHECK], capture_output=True, text=True, env=env, cwd="/")
+        if out.returncode != 0:
+            raise SystemExit(f"error: the cryptography wheel built here cannot verify Ed25519:\n{out.stderr[-2000:]}")
+        log("Ed25519 sign and verify ok (cryptography built here)")
 
 
 # ---------------------------------------------------------------- sign
@@ -638,13 +840,23 @@ def macho_files(brain: Path) -> tuple[list[Path], list[Path]]:
     return libs, exes
 
 
+INTEL_FFI_ENTITLEMENT = "com.apple.security.cs.allow-unsigned-executable-memory"
+FFI_CHECK = "import ctypes; assert ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int)(lambda x: x + 1)(41) == 42"
+
+
 def brain_entitlements(adhoc: bool, out_dir: Path) -> Path:
     """The brain's own entitlements. With a Developer ID every library shares
     the team ID, so library validation stays on; an ad-hoc signature has no
-    team ID, so the ad-hoc build turns it off for the brain only."""
+    team ID, so the ad-hoc build turns it off for the brain only. On Intel
+    the brain also needs unsigned executable memory: libffi builds its
+    callbacks (ctypes, pyobjc: screen capture, displays) in memory there, and
+    the hardened runtime refuses that otherwise ("Cannot create libffi
+    closure"). Apple silicon uses prebuilt trampolines and needs nothing."""
     base = plistlib.loads((ROOT / "app/Resources/Brain.entitlements").read_bytes())
     if adhoc:
         base["com.apple.security.cs.disable-library-validation"] = True
+    if INTEL:
+        base[INTEL_FFI_ENTITLEMENT] = True
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / ("Brain-adhoc.entitlements" if adhoc else "Brain.entitlements")
     path.write_bytes(plistlib.dumps(base))
@@ -677,6 +889,9 @@ def sign(app: Path, identity: str | None, work: Path) -> None:
     app_ents = ROOT / "app/Resources/Freefall.entitlements"
     subprocess.run(codesign_args(identity, app_ents) + [str(app)], check=True, stderr=subprocess.DEVNULL)
     subprocess.run(["codesign", "--verify", "--strict", "--deep", str(app)], check=True)
+    if INTEL:  # the signed brain, under the hardened runtime, can still make callbacks
+        env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/")}
+        _quiet([brain / PY_REL, "-I", "-B", "-c", FFI_CHECK], "create a libffi callback in the signed brain", env=env)
     log(
         f"signed {len(libs)} libraries, {len(exes)} brain executables and the app "
         f"({'Developer ID' if identity else 'ad-hoc'}, hardened runtime)"

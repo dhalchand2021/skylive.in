@@ -55,7 +55,7 @@ MAX_REDIRECTS = 5
 GITHUB_HOSTS = frozenset(
     {"github.com", "api.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 )
-PLATFORMS = ("macos-arm64", "windows-x64", "linux-x86_64")
+PLATFORMS = ("macos-arm64", "macos-x86_64", "windows-x64", "linux-x86_64")
 KEYS_FILE = Path(__file__).with_name("update_keys.json")
 
 # End to end tests only (app/scripts/e2e_update.sh): a fake GitHub on this
@@ -71,6 +71,7 @@ SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 TOP_KEYS = {"schema", "version", "tag", "published", "notes_url", "assets"}
 ASSET_KEYS = {
     "macos-arm64": {"name", "sha256", "size", "team_id"},
+    "macos-x86_64": {"name", "sha256", "size", "team_id"},  # Freefall-macOS-intel.dmg
     "windows-x64": {"name", "sha256", "size", "publisher"},
     "linux-x86_64": {"name", "sha256", "size"},
 }
@@ -241,6 +242,8 @@ def platform_id(system: str | None = None, machine: str | None = None) -> str:
     machine = (machine or platform.machine()).lower()
     if system == "darwin" and machine in ("arm64", "aarch64"):
         return "macos-arm64"
+    if system == "darwin" and machine == "x86_64":
+        return "macos-x86_64"
     if system == "windows" and machine in ("amd64", "x86_64"):
         return "windows-x64"
     if system == "linux" and machine in ("x86_64", "amd64"):

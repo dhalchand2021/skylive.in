@@ -2,6 +2,7 @@
 # a DRAFT release with them, SHA256SUMS, an SBOM and build provenance
 # attestations. Never publishes: a maintainer reads the draft and publishes it.
 #   Freefall-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh
+#   Freefall-macOS-intel.dmg        the same scripts on an Intel runner (job dmg-intel)
 #   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
 #   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (bundles the
 #                                   pinned python.org embeddable Python, signed by the PSF)
@@ -163,6 +164,128 @@ jobs:
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8"
           if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/signing.keychain-db"; fi
 
+  # The same build on GitHub's last Intel image (offered until the macOS 15
+  # image is retired, autumn 2027). The cryptography package has no Intel Mac
+  # wheel, so build_dmg.sh compiles it there (pinned sdist, pinned OpenSSL
+  # source, this Rust toolchain).
+  dmg-intel:
+    name: dmg-intel
+    needs: version
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    # The signing and notary secrets live in this environment only (Settings,
+    # Environments, release), so no other job or workflow can read them.
+    environment: release
+    env:
+      HAS_SIGNING: ${{ secrets.MACOS_CERT_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' }}
+      HAS_NOTARY: ${{ secrets.NOTARY_KEY != '' && secrets.NOTARY_KEY_ID != '' && secrets.NOTARY_ISSUER != '' }}
+    steps:
+      # A half-configured environment would ship a build that is signed but
+      # blocked by Gatekeeper, or quietly unsigned: refuse it instead.
+      - name: Signing secrets are all set or all absent
+        env:
+          SET_CERT_P12: ${{ secrets.MACOS_CERT_P12 != '' }}
+          SET_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD != '' }}
+          SET_NOTARY_KEY: ${{ secrets.NOTARY_KEY != '' }}
+          SET_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID != '' }}
+          SET_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER != '' }}
+        run: |
+          set=""; missing=""
+          for name in CERT_P12 CERT_PASSWORD NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER; do
+            secret="$name"
+            case "$name" in CERT_*) secret="MACOS_$name" ;; esac
+            if [ "$(printenv "SET_$name")" = true ]; then set="$set $secret"; else missing="$missing $secret"; fi
+          done
+          if [ -z "$set" ]; then
+            echo "::notice::no signing secrets in the release environment: the DMG is ad-hoc signed and not notarized"
+          elif [ -n "$missing" ]; then
+            echo "::error::signing secrets are only partly set. Missing:$missing. Set all five or none."
+            exit 1
+          else
+            echo "signing and notary secrets: all five set"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Rust toolchain (pinned)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Is the DMG build in this tree?
+        id: has
+        run: |
+          if [ -x scripts/build_dmg.sh ] && [ -f scripts/cryptography-build-lock.txt ]; then echo "dmg=true" >> "$GITHUB_OUTPUT"
+          else echo "dmg=false" >> "$GITHUB_OUTPUT"; echo "::notice::no Intel DMG build in this tree: no Intel DMG in this release"; fi
+      - name: Signing certificate into a temporary keychain
+        if: steps.has.outputs.dmg == 'true' && env.HAS_SIGNING == 'true'
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          SIGN_ID: ${{ secrets.MACOS_SIGN_ID }}
+        run: |
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kcpw="$(uuidgen)"
+          printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" login.keychain-db
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # The identity: MACOS_SIGN_ID when set, else the one Developer ID
+          # Application certificate the .p12 holds (its name is not a secret).
+          if [ -z "$SIGN_ID" ]; then
+            SIGN_ID="$(security find-identity -p codesigning "$kc" \
+              | sed -n 's/^ *[0-9][0-9]*) [0-9A-F]* "\(Developer ID Application: .*\)"$/\1/p' | sort -u)"
+            n="$(printf '%s' "$SIGN_ID" | grep -c . || true)"
+            if [ "$n" != 1 ]; then
+              echo "::error::MACOS_CERT_P12 holds $n Developer ID Application identities, expected 1 (or set MACOS_SIGN_ID)"
+              exit 1
+            fi
+          fi
+          echo "signing as: $SIGN_ID"
+          echo "FREEFALL_SIGN_ID=$SIGN_ID" >> "$GITHUB_ENV"
+      - name: Notary key file
+        if: steps.has.outputs.dmg == 'true' && env.HAS_SIGNING == 'true' && env.HAS_NOTARY == 'true'
+        env:
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          echo "FREEFALL_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+      - name: Build Freefall-macOS-intel.dmg (ad-hoc unless signing secrets exist)
+        if: steps.has.outputs.dmg == 'true'
+        # FREEFALL_SIGN_ID comes from the keychain step, which runs only with the
+        # signing secrets; without it build_dmg.sh signs ad hoc.
+        env:
+          FREEFALL_NOTARY_KEY_ID: ${{ env.HAS_NOTARY == 'true' && secrets.NOTARY_KEY_ID || '' }}
+          FREEFALL_NOTARY_ISSUER: ${{ env.HAS_NOTARY == 'true' && secrets.NOTARY_ISSUER || '' }}
+        run: scripts/build_dmg.sh
+      - name: Mount it and prove the app runs its bundled brain
+        if: steps.has.outputs.dmg == 'true'
+        run: scripts/check_dmg.sh
+      - name: Release name
+        if: steps.has.outputs.dmg == 'true'
+        run: |
+          mkdir -p out
+          cp dist/Freefall-macOS-intel.dmg out/Freefall-macOS-intel.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: steps.has.outputs.dmg == 'true'
+        with:
+          name: release-dmg-intel
+          path: out/Freefall-macOS-intel.dmg
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove the keychain and key
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8"
+          if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/signing.keychain-db"; fi
+
   appimage:
     name: appimage
     needs: version
@@ -246,7 +369,7 @@ jobs:
 
   release:
     name: draft-release
-    needs: [version, dmg, appimage, msi]
+    needs: [version, dmg, dmg-intel, appimage, msi]
     if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     timeout-minutes: 20

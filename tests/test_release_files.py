@@ -35,7 +35,7 @@ RELEASE = [
 
 
 def test_the_expected_release_passes(tmp_path, capsys):
-    dist = make(tmp_path / "dist", RELEASE + ["freefall.rb"])
+    dist = make(tmp_path / "dist", RELEASE + ["freefall.rb", "Freefall-macOS-intel.dmg"])
     assert release_files.problems(dist) == []
     assert release_files.main(["x", str(dist)]) == 0
     assert "release files: ok" in capsys.readouterr().out

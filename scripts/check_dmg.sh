@@ -5,6 +5,7 @@
 # app started its bundled brain, picked the Demo model and finished a dry run.
 #
 #   scripts/check_dmg.sh [path/to/Freefall.dmg]      default: dist/Freefall.dmg
+#                                                    (on an Intel Mac: dist/Freefall-macOS-intel.dmg)
 #
 # Uses only tools every Mac has (hdiutil, codesign, plutil, grep). Writes the
 # self-test output (result.json, brain.log, three onboarding PNGs) to
@@ -15,7 +16,11 @@ set -eu
 # Resolved (pwd -P), as dmg_brain.py resolves the paths it builds from, so a
 # checkout reached through a symlink is still found by the leak check below.
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-DMG="${1:-$ROOT/dist/Freefall.dmg}"
+case "$(uname -m)" in
+  x86_64) DEFAULT_DMG="$ROOT/dist/Freefall-macOS-intel.dmg" ;;
+  *) DEFAULT_DMG="$ROOT/dist/Freefall.dmg" ;;
+esac
+DMG="${1:-$DEFAULT_DMG}"
 OUTPUT_ROOT="${FREEFALL_CHECK_OUT:-$ROOT/build/dmg/check}"
 MNT="$ROOT/build/dmg/mnt"
 CLEAN_PATH=/bin:/sbin
