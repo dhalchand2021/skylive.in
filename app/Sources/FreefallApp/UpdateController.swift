@@ -122,6 +122,13 @@ final class UpdateController: NSObject {
 
     // MARK: - Steps
 
+    // runModal() pumps AppKit events but cannot drain a main queue
+    // that's still running our callback. Deliver results that can show
+    // a prompt on the default run loop, outside the dispatch block.
+    static func onPromptLoop(_ body: @escaping @Sendable () -> Void) {
+        RunLoop.main.perform(inModes: [.default], block: body)
+    }
+
     func check(_ trigger: UpdateCheck.Trigger) {
         guard phase == .idle, UpdateCheck.shouldCheck(trigger, dailyOptIn: state.updateDaily, lastCheck: lastCheck) else { return }
         guard let r = runner() else {
@@ -132,7 +139,7 @@ final class UpdateController: NSObject {
         let current = self.current
         work.async { [weak self] in
             let outcome = r.check(current: current)
-            DispatchQueue.main.async {
+            Self.onPromptLoop { [weak self] in
                 guard let self else { return }
                 self.state.defaults.set(Date(), forKey: "updateLastCheck")
                 self.phase = .idle
@@ -190,7 +197,7 @@ final class UpdateController: NSObject {
                 }
             }
             guard case .downloaded(let got) = outcome, let path = got.path else {
-                DispatchQueue.main.async {
+                Self.onPromptLoop { [weak self] in
                     self?.phase = .idle
                     if case .failed(let why, let u) = outcome { self?.fail(why, releases: u ?? o.releasesURL) }
                     else { self?.fail(UpdateCheck.unreadable, releases: o.releasesURL) }
@@ -202,7 +209,7 @@ final class UpdateController: NSObject {
                                     manifestTeamID: got.asset.teamID)
             }
             try? FileManager.default.removeItem(atPath: path)  // the DMG is not needed once staged
-            DispatchQueue.main.async {
+            Self.onPromptLoop { [weak self] in
                 guard let self else { return }
                 switch staged {
                 case .success(let s):
@@ -263,7 +270,7 @@ final class UpdateController: NSObject {
     func brainResult(ok: Bool) {
         if case .offerRollback = installer.recordBrain(ok: ok, version: current) {
             changed()
-            DispatchQueue.main.async { self.askToRollback() }
+            Self.onPromptLoop { self.askToRollback() }
         }
     }
 

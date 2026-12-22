@@ -206,3 +206,20 @@ private let restingStates: [(ConnectionStatus, BuddyState)] = [
     #expect(s.executor.held.isEmpty)
     #expect(!u.taskRunning)
 }
+
+/// A synchronous update prompt spins a nested loop. It must leave the
+/// main queue available for other work, including menu and task changes.
+@Test func updatePromptLeavesTheMainQueueAvailable() async {
+    let serviced = await withCheckedContinuation { continuation in
+        UpdateController.onPromptLoop {
+            var arrived = false
+            DispatchQueue.main.async { arrived = true }
+            let end = Date().addingTimeInterval(1)
+            while !arrived, Date() < end {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            continuation.resume(returning: arrived)
+        }
+    }
+    #expect(serviced)
+}
