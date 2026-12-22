@@ -9,6 +9,7 @@ from freefall.decide.base import Question
 from freefall.decide.jev import JevDecider
 from freefall.decide.nemotron import NemotronDecider
 from freefall.decide.openai_decisions import OpenAIDecisions
+from freefall.decide.opencode_go import OpenCodeGoDecider
 from freefall.decide.structured import StructuredDecider
 from freefall.providers.base import Frame, Message, ProviderError, ToolSpec
 from freefall.providers.openai_realtime import OpenAIRealtime
@@ -73,6 +74,43 @@ class AdapterTests(IsolatedAsyncioTestCase):
         self.assertEqual(result[1].probabilities, {"a": 0.8, "b": 0.2})
         self.assertEqual(result[2].score, 1.25)
         self.assertGreater(result[0].latency_ms, 0)
+
+    async def test_opencode_go_decisions(self):
+        calls = []
+
+        def handle(request):
+            calls.append(request)
+            body = json.loads(request.content)
+            self.assertEqual(request.url.host, "opencode.ai")
+            self.assertEqual(request.url.path, "/inference/go/openai/v1/decisions")
+            self.assertEqual(request.headers["authorization"], "Bearer oc-test")
+            self.assertTrue(request.headers["x-opencode-session"])
+            self.assertEqual(body["model"], "gpt-6-luna-decision")
+            content = body["input"][0]["content"]
+            self.assertEqual([part["type"] for part in content], ["input_text", "input_json", "input_image"])
+            self.assertEqual(content[2]["image_url"], "data:image/jpeg;base64,YWJj")
+            return httpx.Response(200, json={"answers": [{"name": "done", "type": "predicate", "probability": 0.4}]})
+
+        with mock_http(handle):
+            result = await OpenCodeGoDecider(api_key="oc-test").decide(
+                QUESTIONS[:1], text="test", state={"a": 1}, images=[FRAME]
+            )
+        self.assertEqual(result[0].probability, 0.4)
+        self.assertEqual(result[0].backend, "opencode-go:gpt-6-luna-decision")
+        self.assertEqual(len(calls), 1)
+
+    def test_opencode_go_decider_spec_uses_the_go_key(self):
+        from freefall.cli import _key_vendor
+        from freefall.config import Config
+        from freefall.decide import get_decider
+
+        with patch.dict("os.environ", {"OPENCODE_API_KEY": "oc-test"}, clear=False):
+            d = get_decider("opencode-go:gpt-6-luna-decision", Config())
+        self.assertEqual(
+            (d.name, d.base_url, d.api_key),
+            ("opencode-go:gpt-6-luna-decision", "https://opencode.ai/inference/go/openai/v1", "oc-test"),
+        )
+        self.assertEqual(_key_vendor("opencode-go:gpt-6-luna-decision"), "opencode-go")
 
     async def test_jev(self):
         def handle(request):

@@ -9,6 +9,7 @@ public enum Disclosure {
     public static func company(vendor: String) -> String? {
         switch vendor.lowercased() {
         case "openrouter": return "OpenRouter"
+        case "opencode", "opencode-go": return "OpenCode"  // the Go gateway; a model maker when known
         case "openai", "openai-responses", "openai-realtime", "realtime": return "OpenAI"
         case "openai-decisions", "decisions": return "OpenAI"  // the safety check's Decisions API
         case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
@@ -48,9 +49,26 @@ public enum Disclosure {
     /// The planner's recipient as people read it: "OpenAI", or for a router
     /// that passes the request on, "OpenRouter (Google model)".
     public static func plannerName(provider: String, model: String?) -> String? {
-        guard let company = company(vendor: BrainLaunch.provider(named: provider).vendor) else { return nil }
-        guard let model, let routed = modelCompany(model), routed != company else { return company }
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        guard let company = company(vendor: vendor) else { return nil }
+        guard let model else { return company }
+        let routed = modelCompany(model) ?? (vendor == "opencode-go" || vendor == "opencode" ? goModelCompany(model) : nil)
+        guard let routed, routed != company else { return company }
         return "\(company) (\(routed) model)"
+    }
+
+    /// The model maker behind an OpenCode Go id. Go ids have no `vendor/`
+    /// prefix, so map the known families; nil when the family is unknown.
+    public static func goModelCompany(_ model: String) -> String? {
+        let name = model.lowercased()
+        let families = [
+            ("gpt-", "OpenAI"), ("claude-", "Anthropic"), ("gemini-", "Google"), ("grok-", "xAI"),
+            ("deepseek-", "DeepSeek"), ("glm-", "Zhipu AI"), ("kimi-", "Moonshot AI"),
+            ("qwen", "Alibaba Cloud"), ("minimax-", "MiniMax"), ("mimo-", "Xiaomi"),
+            ("longcat", "Meituan"), ("nemotron-", "NVIDIA"), ("step-", "StepFun"),
+            ("hunyuan", "Tencent"), ("hy4-", "Tencent"),
+        ]
+        return families.first { name.hasPrefix($0.0) }?.1
     }
 
     /// Brain specs that send nothing anywhere: the offline safety checks, the
@@ -85,7 +103,8 @@ public enum Disclosure {
         if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
         if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
         guard let company = company(vendor: vendor) else { return vendor }
-        if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
+        let routedModel = modelCompany(rest) ?? (vendor == "opencode-go" || vendor == "opencode" ? goModelCompany(rest) : nil)
+        if let routed = routedModel, routed != company { return "\(company) (\(routed) model)" }
         return company
     }
 
@@ -134,7 +153,8 @@ public enum Disclosure {
     /// config) sends the proposed action, the task and the newest frame to.
     /// nil for the offline and self-hosted checkers, and for OpenAI Decisions
     /// (the default): it runs only with the OpenAI key, which already names
-    /// OpenAI. `structured:<provider>` is named by that provider's company.
+    /// OpenAI. `structured:<provider>` is named by that provider's company, and
+    /// also the model's company when OpenCode Go routes that model.
     public static func deciderCompany(_ spec: String?) -> String? {
         guard let spec = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !spec.isEmpty else { return nil }
         let parts = spec.split(separator: ":", maxSplits: 1).map(String.init)
@@ -142,10 +162,20 @@ public enum Disclosure {
         let rest = parts.count > 1 ? parts[1] : ""
         switch vendor {
         case "gemini-decision", "gemini": return "Google"  // gemini:gemini-decision-2 too
+        case "opencode-go":
+            guard let routed = goModelCompany(rest), routed != "OpenCode" else { return "OpenCode" }
+            return "OpenCode (\(routed) model)"
         case "jev", "typesafe": return rest.hasPrefix("openrouter:") ? "OpenRouter" : "TypeSafe"
         case "structured":
-            guard let inner = rest.split(separator: ":").first else { return nil }
-            return inner.lowercased() == "openai" ? nil : company(vendor: String(inner))
+            let inner = rest.split(separator: ":", maxSplits: 1).map(String.init)
+            guard let innerVendor = inner.first else { return nil }
+            if innerVendor.lowercased() == "openai" { return nil }
+            if innerVendor.lowercased() == "opencode-go" {
+                let model = inner.count > 1 ? inner[1] : ""
+                guard let routed = goModelCompany(model), routed != "OpenCode" else { return "OpenCode" }
+                return "OpenCode (\(routed) model)"
+            }
+            return company(vendor: innerVendor)
         default: return nil  // local, heuristic, none, fake, nemotron, openai and its aliases
         }
     }

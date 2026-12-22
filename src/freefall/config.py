@@ -28,6 +28,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "anthropic": ["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"],
     "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     "openrouter": ["OPENROUTER_API_KEY"],
+    "opencode-go": ["OPENCODE_API_KEY"],
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
@@ -48,6 +49,9 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "anthropic": "https://api.anthropic.com/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
+    # OpenCode Go: every text model through Chat Completions (the gateway
+    # translates the ones with another native API).
+    "opencode-go": "https://opencode.ai/inference/go/openai/v1",
     "deepseek": "https://api.deepseek.com",
     "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",

@@ -56,6 +56,9 @@ public enum KeyCheck {
             return Route(vendor: "gemini", base: "https://generativelanguage.googleapis.com/v1beta", path: "/models",
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)
+        case "OpenCode Go":
+            return Route(vendor: "opencode-go", base: "https://opencode.ai/inference/go/openai/v1", path: "/models",
+                         headers: bearer)
         case "DeepSeek": return Route(vendor: "deepseek", base: "https://api.deepseek.com", path: "/models", headers: bearer)
         default: return nil
         }

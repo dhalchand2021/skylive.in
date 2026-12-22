@@ -22,9 +22,23 @@ def question(q):
 class OpenAIDecisions:
     name = "openai:gpt-6-luna"
 
-    def __init__(self, *, api_key=None, base_url="https://api.openai.com/v1"):
+    def __init__(
+        self,
+        *,
+        api_key=None,
+        base_url="https://api.openai.com/v1",
+        model="gpt-6-luna",
+        name=None,
+        key_env="OPENAI_API_KEY",
+        headers=None,
+    ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.key_env = key_env
+        self.extra_headers = dict(headers or {})
+        if name is not None:
+            self.name = name
 
     async def decide(self, questions, *, text="", images=(), state=None):
         if not questions:
@@ -36,17 +50,17 @@ class OpenAIDecisions:
             parts.append({"type": "input_json", "data": state})
         parts.extend(image_part(frame) for frame in images)
         body = {
-            "model": "gpt-6-luna",
+            "model": self.model,
             "input": [{"role": "user", "content": parts}],
             "questions": [question(q) for q in questions],
         }
-        key = self.api_key or os.environ["OPENAI_API_KEY"]
+        key = self.api_key or os.environ[self.key_env]
         # Pooled per base URL: risk, step_done and replan questions reuse one
         # warm TLS connection instead of a fresh handshake per call.
         response = await client(self.base_url).post(
             f"{self.base_url}/decisions",
             json=body,
-            headers={"Authorization": f"Bearer {key}"},
+            headers={"Authorization": f"Bearer {key}", **self.extra_headers},
             timeout=httpx.Timeout(30.0, connect=10.0),
         )
         response.raise_for_status()

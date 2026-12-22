@@ -20,14 +20,10 @@ enum ApplicationNames {
         if keys.contains(where: { equal(bundle.infoDictionary?[$0] as? String) }) { return .identity }
         for key in keys {
             for tag in bundle.localizations {
-                let value: String?
-                if #available(macOS 15.4, *), tag != "Base" {
-                    value = bundle.localizedString(forKey: key, value: nil, table: "InfoPlist",
-                                                   localizations: [Locale.Language(identifier: tag)])
-                } else {
-                    value = bundle.url(forResource: tag, withExtension: "lproj")
-                        .flatMap { Bundle(url: $0) }?.localizedString(forKey: key, value: nil, table: "InfoPlist")
-                }
+                // Use the .lproj lookup: it reads the same translated name and
+                // works on SDKs without the newer `localizations:` overload.
+                let value = bundle.url(forResource: tag, withExtension: "lproj")
+                    .flatMap { Bundle(url: $0) }?.localizedString(forKey: key, value: nil, table: "InfoPlist")
                 if value != key, equal(value) { return .localized }
             }
         }

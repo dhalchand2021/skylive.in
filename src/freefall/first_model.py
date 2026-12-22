@@ -46,6 +46,7 @@ STATIC_DEFAULTS = (
     ("openai", "gpt-6-luna"),
     ("anthropic", "claude-haiku-5-5"),
     ("gemini", "gemini-3.1-flash-lite"),
+    ("opencode-go", "qwen3.8-flash"),
     ("deepseek", "deepseek-flash"),
 )
 

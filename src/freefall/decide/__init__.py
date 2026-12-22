@@ -6,6 +6,8 @@ Specs:
   gemini-decision[:<model>]      Google Gemini Decisions API (gemini-decision-2
                                  by default, or gemini-decision-1); also
                                  spelled gemini:gemini-decision-2
+  opencode-go:gpt-6-luna-decision  OpenCode Go's GPT-6 Luna Decision through its
+                                 OpenAI Decisions-compatible endpoint
   structured:<provider spec>     JSON answers from any provider, e.g.
                                  structured:openrouter:google/gemini-2.5-flash
   jev[:<model>]                  TypeSafe Jev (optional)
@@ -36,6 +38,7 @@ DECIDERS: dict[str, str] = {
     "gemini-decision": "gemini_decisions",
     # gemini:gemini-decision-2, spelled like openai:gpt-6-luna (public #1564, VIKSIT-GARG).
     "gemini": "gemini_decisions",
+    "opencode-go": "opencode_go",
     "structured": "structured",
     "jev": "jev",
     "typesafe": "jev",

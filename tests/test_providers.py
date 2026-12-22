@@ -136,6 +136,37 @@ def test_ollama_uses_ollama_api_key_when_set(mock, monkeypatch):
     assert seen[2].headers["authorization"] == f"Bearer {override}"
 
 
+def test_opencode_go_stream_uses_a_stable_session(mock, monkeypatch):
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"role": "assistant", "reasoning_content": "hidden"}}]},
+                {"choices": [{"delta": {"content": "click 1 2\n"}}]},
+                {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
+            ]
+        )
+    )
+    cfg = cfg_with(monkeypatch, OPENCODE_API_KEY="oc-test")
+    p = get_provider("opencode-go:qwen3.8-flash", cfg)
+    assert p.name == "opencode-go:qwen3.8-flash"
+    assert collect(p) == ["click 1 2\n"]  # reasoning never reaches the command parser
+    assert str(seen[0].url) == "https://opencode.ai/inference/go/openai/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer oc-test"
+    session = seen[0].headers["x-opencode-session"]
+    assert session and session == p.session_id
+    body = json.loads(seen[0].content)
+    assert body["model"] == "qwen3.8-flash" and body["stream"] is True
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert "reasoning_effort" not in body
+    collect(p)
+    assert seen[1].headers["x-opencode-session"] == session, "one provider instance keeps one session"
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 2)
+
+    cfg.reasoning_effort = "none"
+    collect(get_provider("opencode-go:qwen3.8-flash", cfg))
+    assert json.loads(seen[2].content)["reasoning_effort"] == "none"
+
+
 def test_deepseek_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(

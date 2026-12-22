@@ -57,6 +57,7 @@ def test_measured_safe_providers_come_first_cheapest_per_task_first():
 def test_then_the_chatgpt_plan_other_keys_local_and_the_demo():
     assert first_model.pick(keys("anthropic"), lambda: True, never) == "chatgpt:default"
     assert first_model.pick(keys("anthropic"), lambda: False, never) == "anthropic:claude-haiku-5-5"
+    assert first_model.pick(keys("opencode-go"), lambda: False, never) == "opencode-go:qwen3.8-flash"
     assert first_model.pick(keys("deepseek"), lambda: False, never) == "deepseek:deepseek-flash"
     assert first_model.pick(keys(), lambda: False, lambda: ["llama3:8b", "qwen3-vl:4b-instruct"]) == (
         "ollama:qwen3-vl:4b-instruct"
@@ -114,6 +115,7 @@ def empty_config(tmp_path):
 def no_keys(monkeypatch):
     for name in (
         "OPENROUTER_API_KEY",
+        "OPENCODE_API_KEY",
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "OPENAI_API_KEY",

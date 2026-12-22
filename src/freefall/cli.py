@@ -24,6 +24,7 @@ DEFAULT_PING_MODELS = {
     "anthropic": "anthropic:claude-haiku-5-5",
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
+    "opencode-go": "opencode-go:qwen3.8-flash",
     "deepseek": "deepseek:deepseek-flash",
 }
 
@@ -382,6 +383,7 @@ KEY_ENV_FOR = {
     "anthropic": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
+    "opencode-go": "OPENCODE_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
 }
@@ -395,6 +397,7 @@ APP_PROVIDERS = {
     "openai": "openai",
     "anthropic": "anthropic",
     "gemini": "gemini",
+    "opencode go": "opencode-go",
     "deepseek": "deepseek",
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
@@ -795,6 +798,7 @@ def cmd_doctor(args) -> int:
         "anthropic",
         "gemini",
         "openrouter",
+        "opencode-go",
         "deepseek",
         "vercel",
         "openai-compatible",
@@ -1471,7 +1475,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:anthropic/claude-haiku-5.5")
     r.add_argument(
         "--decider",
-        help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | jev | nemotron",
+        help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | opencode-go:gpt-6-luna-decision | "
+        "structured:<provider> | jev | nemotron",
     )
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")

@@ -84,6 +84,17 @@ import Testing
             == ["OpenRouter", "Google", "OpenAI"])
         #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: false) == ["Anthropic"])
         #expect(Disclosure.recipients(provider: "DeepSeek", model: "deepseek-flash", liveProvider: nil, openAIKey: false) == ["DeepSeek"])
+        #expect(Disclosure.recipients(provider: "OpenCode Go", model: "qwen3.8-flash", liveProvider: nil, openAIKey: false)
+            == ["OpenCode (Alibaba Cloud model)"])
+        // Its decision model is routed through OpenCode too, to a different model maker.
+        #expect(Disclosure.recipients(provider: "OpenCode Go", model: "qwen3.8-flash", liveProvider: nil, openAIKey: false,
+                                      decider: "opencode-go:gpt-6-luna-decision")
+            == ["OpenCode (Alibaba Cloud model)", "OpenCode (OpenAI model)"])
+        // Planner and checker on the same routed model: one recipient, named once.
+        #expect(Disclosure.recipients(provider: "OpenCode Go", model: "deepseek-v4.1-flash", liveProvider: nil,
+                                      openAIKey: false, decider: "structured:opencode-go:deepseek-v4.1-flash")
+            == ["OpenCode (DeepSeek model)"])
+        #expect(Disclosure.recipient(spec: "opencode-go:gpt-6-luna") == "OpenCode (OpenAI model)")
         // Local and Demo models keep frames on the Mac.
         #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false).isEmpty)
         #expect(Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: true) == ["OpenAI"])
@@ -287,6 +298,7 @@ import Testing
         #expect(r(["ollama:qwen2.5vl:7b", "openai:gpt-6-luna", "openai:gpt-4o-mini-transcribe"]) == ["OpenAI"])
         #expect(r(["anthropic:claude-sonnet-5", "openai:gpt-6-luna"]) == ["Anthropic", "OpenAI"])
         #expect(r(["structured:openrouter:google/gemini-2.5-flash"]) == ["OpenRouter (Google model)"])
+        #expect(r(["opencode-go:gpt-6-luna-decision"]) == ["OpenCode (OpenAI model)"])
         #expect(r(["jev:openrouter:typesafe/jev-1.14"]) == ["OpenRouter"])
         #expect(r(["jev"]) == ["TypeSafe"])
         #expect(r(["groq:whisper-large-v3"]) == ["Groq"])
@@ -316,6 +328,8 @@ import Testing
                                     openAIKey: false, decider: "gemini-decision").contains("to Anthropic and Google"))
         #expect(Disclosure.deciderCompany("structured:gemini:gemini-3.1-flash-lite") == "Google")
         #expect(Disclosure.deciderCompany("gemini:gemini-decision-2") == "Google")
+        #expect(Disclosure.deciderCompany("opencode-go:gpt-6-luna-decision") == "OpenCode (OpenAI model)")
+        #expect(Disclosure.deciderCompany("structured:opencode-go:deepseek-v4.1-flash") == "OpenCode (DeepSeek model)")
         #expect(Disclosure.deciderCompany("jev") == "TypeSafe")
         #expect(Disclosure.deciderCompany("jev:openrouter:typesafe/jev-1.14") == "OpenRouter")
         // The default OpenAI Decisions checker is named by the OpenAI key, as before; offline ones by nobody.
