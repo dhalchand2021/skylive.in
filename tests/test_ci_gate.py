@@ -64,11 +64,49 @@ def test_a_clean_workflow_passes(gate, tmp_path):
         (("  contents: read", "  contents: write"), "top-level permissions must be read-only"),
         (("permissions:\n  contents: read\n", ""), "no top-level permissions"),
         (("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    continue-on-error: true\n"), "continue-on-error"),
+        (
+            ("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    permissions: write-all\n"),
+            "permissions: write-all is not allowed in a job",
+        ),
     ],
 )
 def test_each_policy_rule_is_enforced(gate, tmp_path, change, expected):
     problems = problems_of(gate, tmp_path, GOOD.replace(*change))
     assert any(expected in p for p in problems), problems
+
+
+def test_a_job_may_name_the_scopes_it_needs(gate, tmp_path):
+    """Code scanning and the release ask for the write scopes they need at job
+    level; the blanket write-all is what the policy refuses."""
+    text = GOOD.replace(
+        "    timeout-minutes: 5\n",
+        "    timeout-minutes: 5\n    permissions:\n      contents: write\n      id-token: write\n",
+    )
+    assert problems_of(gate, tmp_path, text) == []
+
+
+def test_a_run_block_may_quote_the_forbidden_spelling(gate, tmp_path):
+    """A script that prints an example is not a workflow setting. The check reads
+    the YAML, not the inside of a `run: |` block, so a workflow that explains the
+    policy in a message it prints still passes."""
+    text = GOOD.replace(
+        "      - run: echo ok\n",
+        "      - run: |\n"
+        "          cat <<'YAML' > example.yml\n"
+        "          permissions: write-all\n"
+        "          continue-on-error: true\n"
+        "          YAML\n",
+    )
+    assert problems_of(gate, tmp_path, text) == []
+
+
+def test_the_same_words_outside_a_script_are_still_refused(gate, tmp_path):
+    """The control above only passes because the words are inside the script."""
+    text = GOOD.replace(
+        "    timeout-minutes: 5\n",
+        "    timeout-minutes: 5\n    permissions: write-all\n",
+    )
+    assert "permissions: write-all is not allowed in a job" in " ".join(problems_of(gate, tmp_path, text))
 
 
 def test_local_actions_need_no_pin(gate, tmp_path):

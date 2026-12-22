@@ -12,7 +12,8 @@
     python3 scripts/ci/gate.py conflicts           no merge conflict markers in any tracked text file
     python3 scripts/ci/gate.py workflows           workflow policy: no pull_request_target, actions
                                                    pinned by commit, read-only token by default,
-                                                   a timeout on every job, no continue-on-error
+                                                   no job-level write-all, a timeout on every job,
+                                                   no continue-on-error
 
 Exit code 0 when the check passes, 1 with one line per problem otherwise.
 """
@@ -256,6 +257,16 @@ PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 TOP_KEY = re.compile(r"^([A-Za-z_][\w-]*):")
 JOB_KEY = re.compile(r"^  ([A-Za-z_][\w-]*)\s*:(?:\s*(?:#.*)?)$")
 READ_ONLY = re.compile(r"^permissions:\s*(\{\s*\}|read-all)?\s*$")
+# A job may ask for the scopes it needs (the release job takes contents: write);
+# `write-all` hands every scope to the job, which is the opposite of the
+# read-only token the policy starts from. The top-level spelling is caught by
+# READ_ONLY; this one only looks at a job's own block, which is every indented
+# `permissions:` line outside a script (see BLOCK_SCALAR).
+JOB_WRITE_ALL = re.compile(r"^\s+permissions:\s*write-all\s*(?:#.*)?$")
+# `run: |` and the other block scalars: their lines are script, not YAML, so a
+# policy check must not read them. A workflow may quote the forbidden spelling
+# in a message it prints.
+BLOCK_SCALAR = re.compile(r"^(\s*)(?:-\s+)?[\w-]+:\s*[|>][-+0-9]*\s*(?:#.*)?$")
 
 
 def workflow_problems(path: Path) -> list[str]:
@@ -265,13 +276,23 @@ def workflow_problems(path: Path) -> list[str]:
     top_perms: list[str] | None = None
     jobs: dict[str, list[str]] = {}
     section, job = None, None
+    block: int | None = None  # indent of a `run: |` block being read
     for i, line in enumerate(lines, start=1):
+        if block is not None:
+            if not line.strip() or len(line) - len(line.lstrip()) > block:
+                continue  # a line of the script, not a workflow setting
+            block = None
         if line.strip().startswith("#") or not line.strip():
             continue
+        scalar = BLOCK_SCALAR.match(line)
+        if scalar:
+            block = len(scalar.group(1))
         if "pull_request_target" in line:
             problems.append(f"{rel}:{i}: pull_request_target is not allowed")
         if re.match(r"^\s*continue-on-error:", line):
             problems.append(f"{rel}:{i}: continue-on-error is not allowed (skip the one test instead)")
+        if JOB_WRITE_ALL.match(line):
+            problems.append(f"{rel}:{i}: permissions: write-all is not allowed in a job (name the scopes it needs)")
         m = USES.match(line)
         if m and not m.group(1).startswith("./") and not PINNED.match(m.group(1)):
             problems.append(f"{rel}:{i}: action not pinned by full commit SHA: {m.group(1)}")
