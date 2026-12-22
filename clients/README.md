@@ -99,6 +99,15 @@ The AppImage script remaps build paths in the binary (`--remap-path-prefix`),
 drops pip's `direct_url.json`, and fails if the home or repo path appears in
 the client, the brain or its metadata.
 
+The client needs at least the newest glibc symbol version it references,
+which comes from the build machine (public #1899). `glibc-need.sh` finds that
+version; the build records it in `usr/share/freefall/min-glibc` and, when
+`FREEFALL_GLIBC_MAX` is set to the oldest glibc a release supports, fails if
+it is newer, so a newer build machine cannot raise it unnoticed. Before starting the client
+(every invocation except `brain`), AppRun compares it with the host's glibc
+and says which version is needed instead of the loader's
+`GLIBC_2.xx not found`.
+
 Hosted services (public #1250): the brain the AppImage or the Windows client
 starts by itself keeps the shell's keys but runs with `serve
 --only-named-hosted`, so the safety check and speech-to-text use a hosted

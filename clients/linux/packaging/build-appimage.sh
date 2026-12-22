@@ -63,6 +63,15 @@ install -m 0755 "$CARGO_TARGET_DIR/release/freefall-linux" "$APPDIR/usr/bin/free
 install -m 0755 "$ROOT/clients/linux/packaging/AppRun" "$APPDIR/AppRun"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.desktop" "$APPDIR/freefall.desktop"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.svg" "$APPDIR/freefall.svg"
+# The newest glibc symbol version the client asks for. AppRun compares it with
+# the host's glibc and says what is wrong instead of the loader's error
+# (public #1899). Releases set FREEFALL_GLIBC_MAX to the oldest glibc they
+# support, so a newer build machine cannot raise it unnoticed; a local build
+# for this computer leaves it unset.
+GLIBC_NEED=$("$ROOT/clients/linux/packaging/glibc-need.sh" "$APPDIR/usr/bin/freefall-linux" "${FREEFALL_GLIBC_MAX:-}")
+mkdir -p "$APPDIR/usr/share/freefall"
+echo "$GLIBC_NEED" >"$APPDIR/usr/share/freefall/min-glibc"
+echo "client needs glibc $GLIBC_NEED or newer${FREEFALL_GLIBC_MAX:+ (supported: $FREEFALL_GLIBC_MAX)}"
 if [ -n "$FEATURES" ]; then
   # AppRun checks for the host's libpipewire before it starts the client
   # and prints the install command when it is missing.
