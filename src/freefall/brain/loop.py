@@ -474,6 +474,8 @@ class Brain:
         self.private_hints: list[str] = []
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
+        self._inspect_source: Frame | None = None
+        self._retrying = False
         self.interrupted = asyncio.Event()
         # A terminal confirmation is open, and when the last one opened and
         # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
@@ -1653,6 +1655,7 @@ class Brain:
                 crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
             buf = BytesIO()
             crop.convert("RGB").save(buf, "JPEG", quality=80)
+            self._inspect_source = frame
             self.extra_images.append(
                 Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
             )
@@ -1725,6 +1728,10 @@ class Brain:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
+        # A replacement frame can have the same timestamp. Check the actual
+        # frame selected for this retry before numbering the zooms.
+        if self._retrying and frame is not self._inspect_source:
+            self.extra_images = []
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
@@ -1785,6 +1792,7 @@ class Brain:
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
+        self._inspect_source = None
         prompt = system_prompt(
             self.space,
             pointer=self.pointer is not None and not self.cfg.guide,
@@ -2414,8 +2422,10 @@ class Brain:
             self._model_failed = False
             self._turn_commands = 0
             # _turn hands these to the model and clears them; a turn planned
-            # again after a model blip gets them back.
+            # again after a model blip or unreadable reply can reuse them.
             feedback_before, images_before = list(self.feedback), list(self.extra_images)
+            source_before = self._inspect_source
+            self._retrying = reread or blip_retried
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -2445,6 +2455,8 @@ class Brain:
                     # this turn ran, so planning it once more is safe. Once
                     # per turn; a second failure ends the run below.
                     reread = True
+                    self.extra_images = images_before
+                    self._inspect_source = source_before
                     self.print(f"model reply unreadable ({error_text(exc, limit=200)}); planning this turn once more")
                     self._log("turn_retry", turn=turn, error=error_text(exc, limit=500))
                     self.feedback.append(
@@ -2472,6 +2484,7 @@ class Brain:
                     # extra pictures with it: the same turn gets them again.
                     self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
                     self.extra_images = images_before + self.extra_images
+                    self._inspect_source = source_before
                     turn -= 1  # the same turn again
                     continue
                 result.status, result.error = "error", error_text(exc)
