@@ -56,6 +56,32 @@ def test_lenient_forms():
     assert cmd("doubleclick 3 4").verb == "double"
 
 
+def test_options_copied_with_the_prompt_brackets():
+    """Small models copy `[left|right|middle] [xN]` as `[left]`. The client
+    gets `raw`, so the brackets must be gone there too."""
+    for line, raw in (
+        ("click 960 10  [left]", "click 960 10 left"),
+        ("click 960 10 [Right] [x2]", "click 960 10 Right x2"),
+        ("click 960 10 [left][x2]", "click 960 10 left x2"),
+        ("click(960, 10, [middle])", "click 960, 10, middle"),
+        ("hold mouse [left]", "hold mouse left"),
+        ("release mouse [right]", "release mouse right"),
+    ):
+        c, plain = cmd(line), cmd(raw)
+        assert (c.verb, c.args, c.raw) == (plain.verb, plain.args, raw)
+    # The rest of the reply still runs: a refused line would end the turn.
+    out = parse_all("click 500 10 [left]\npress return\n", width=1920, height=1080, space="norm1000")
+    assert [c.raw for c in out] == ["click 960 10 left", "press return"]
+
+
+def test_brackets_that_name_no_option_are_not_guessed():
+    for line in ("click 5 5 [left|right|middle]", "click 5 5 [xN]", "click 5 5 [x9]", "hold mouse [side]"):
+        assert isinstance(parse_line(line), Rejected), line
+    # Typed and spoken text keeps its brackets.
+    assert cmd('type "click 5 5 [left]"').args["text"] == "click 5 5 [left]"
+    assert cmd('say "[left]"').raw == 'say "[left]"'
+
+
 def test_prose_is_ignored():
     assert parse_line("I will open the browser now.") is None
     assert parse_line("Move the mouse to the search box") is None
