@@ -101,7 +101,9 @@ struct HistoryView: View {
                         state.ask(t.title, replay: true)  // never remembered: the title may be model text
                     }.buttonStyle(SecondaryButton())
                     Button("Copy log") {
-                        let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
+                        let log = t.steps.map {
+                            "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))\($0.error.map { "\t\($0)" } ?? "")"
+                        }.joined(separator: "\n")
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(log, forType: .string)
                     }.buttonStyle(SecondaryButton())
@@ -141,6 +143,11 @@ struct HistoryView: View {
         .accessibilityHidden(true)
     }
 
+    static func actionLabel(_ n: Int, _ s: Step) -> String {
+        let action = s.error.map { "\(s.text): \($0)" } ?? s.text
+        return "Action \(n), \(action), \(String(format: "%.1f", s.totalMs / 1000)) seconds: think \(Int(s.think ?? 0)) milliseconds, act \(Int(s.act ?? 0))"
+    }
+
     func actionRow(_ n: Int, _ s: Step, scale: Double) -> some View {
         let values = [s.see, s.send, s.think, s.act, s.app, s.check].map { $0 ?? 0 }
         let width: Double = 230
@@ -148,7 +155,9 @@ struct HistoryView: View {
             Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(1)
-                Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
+                Text(s.error.map { "\(s.text): \($0)" } ?? s.text)
+                    .font(T.caption).foregroundStyle(s.ok ? P.ink3 : P.cutaway).lineLimit(2)
+                    .help(s.error ?? "")
             }
             .frame(width: 170, alignment: .leading)
             Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.canopy : P.cutaway)
@@ -181,7 +190,7 @@ struct HistoryView: View {
         }
         .padding(.vertical, 9)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Action \(n), \(s.text), \(String(format: "%.1f", s.totalMs / 1000)) seconds: think \(Int(s.think ?? 0)) milliseconds, act \(Int(s.act ?? 0))")
+        .accessibilityLabel(Self.actionLabel(n, s))
     }
 }
 

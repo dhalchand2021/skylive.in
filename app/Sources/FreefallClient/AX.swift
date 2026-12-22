@@ -162,6 +162,31 @@ public struct AXNode: CustomStringConvertible {
         "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton",
         "AXLink", "AXDisclosureTriangle", "AXMenuBarItem", "AXTab",
     ]
+    /// Rows/cells are selected rather than pressed (outline views, sidebars).
+    public static let selectRoles: Set<String> = ["AXRow", "AXCell", "AXOutlineRow"]
+
+    /// Select a row/cell (or the nearest row/cell ancestor) through
+    /// Accessibility: `AXSelected` when the row accepts it, else the
+    /// enclosing table/outline's `AXSelectedRows`. Never posts input.
+    public func selectByAX() -> Bool {
+        var node: AXNode? = self
+        for _ in 0..<5 {
+            guard let n = node else { break }
+            if Self.selectRoles.contains(n.role) {
+                if n.isSettable(kAXSelectedAttribute), n.set(kAXSelectedAttribute, kCFBooleanTrue) { return true }
+                var container = n.parent
+                for _ in 0..<5 {
+                    guard let c = container else { break }
+                    if c.isSettable(kAXSelectedRowsAttribute),
+                       c.set(kAXSelectedRowsAttribute, [n.element] as CFArray) { return true }
+                    container = c.parent
+                }
+                return false
+            }
+            node = n.parent
+        }
+        return false
+    }
 
     public var isText: Bool { Self.textRoles.contains(role) }
     public var isPressable: Bool { Self.pressRoles.contains(role) || actions.contains(kAXPressAction) && role != "AXWindow" }

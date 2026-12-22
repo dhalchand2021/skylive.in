@@ -325,6 +325,7 @@ struct PopoverView: View {
             StepGlyph(status: s.status, time: time).background(Circle().fill(P.surfaceSunken))
             Text(s.text).font(s.status == .active || s.status == .waiting ? T.headline : T.body)
                 .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1)
+                .help(s.error ?? "")
             Spacer()
             if s.status == .waiting {
                 Text("in \(state.countdown) s").font(T.mono).foregroundStyle(P.hold)
@@ -334,7 +335,7 @@ struct PopoverView: View {
         }
         .frame(height: 24)
         .accessibilityElement(children: .combine)
-        .accessibilityValue("\(s.status.rawValue), \(String(format: "%.1f", s.totalMs / 1000)) seconds")
+        .accessibilityValue("\(s.status.rawValue), \(String(format: "%.1f", s.totalMs / 1000)) seconds\(s.error.map { ", \($0)" } ?? "")")
     }
 
     var recent: some View {
