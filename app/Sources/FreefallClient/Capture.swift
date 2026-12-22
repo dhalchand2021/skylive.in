@@ -18,6 +18,8 @@ public struct CapturedFrame: Sendable {
     /// `Mapping` works unchanged.
     public var display: DisplayGeometry
     public var changedRect: [Int]?
+    /// The changed cells behind `changedRect` (local only, never sent).
+    public var changeMask: ChangeMask?
     public var cropped = false
     /// Target-app capture: how many of the app's windows the frame shows.
     public var windows: Int?
@@ -74,6 +76,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var stream: SCStream?
     let queue = DispatchQueue(label: "freefall.capture")
     var gate = FrameGate()
+    /// The mask of the frame being emitted (set and cleared on the capture queue).
+    var pendingMask: ChangeMask?
     var seq: UInt32 = 0
     var lastSent: Double = -1
     let ci = CIContext(options: [.cacheIntermediates: false])
@@ -603,7 +607,11 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let changed = gate.feed(grid, width: w, height: h)
         if changed != nil || clock.now() - lastSent >= options.heartbeat {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
+            pendingMask = changed == nil ? nil : gate.lastMask.flatMap {
+                ChangeMask(cols: FrameGate.cols, rows: FrameGate.rows, width: w, height: h, cells: $0)
+            }
             emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured)
+            pendingMask = nil
         }
     }
 
@@ -703,8 +711,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let ts = clock.now()
         lastSent = ts
         framesSent += 1
-        onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows, captured: captured))
+        var frame = CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
+                                  cropped: area != fullDisplay, windows: windows, captured: captured)
+        frame.changeMask = pendingMask
+        onFrame(frame)
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {
