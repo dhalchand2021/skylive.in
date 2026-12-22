@@ -247,6 +247,15 @@ _WIN_START_WORD = (
     r"""(?:\s++(?:[-/](?:verb|wi\w*+|wo\w*+|cr\w*+|red\w*+|d)\s++(?:"[^"\r\n]*+"|'[^'\r\n]*+'|[^\s;&|()<>"'/-][^\s]*+)"""
     r"""|[-/][\w:]++|"[^"\r\n]*+"))*+\s++['"]?"""
 )
+# cmd.exe runs the command after `for ... do` and after `if ...`, so the
+# command word is not immediately after /c.
+_WIN_CMD_FLOW = (
+    r"(?:(?:for\b[^;&|\r\n]*?\bdo\b|if\b[^;&|\r\n]*?))\s*+"
+)
+# The same two keywords work typed straight at a cmd prompt, without `cmd /c`.
+_WIN_CMD_PROMPT_FLOW = (
+    r"(?:^|[;&|({'\"\r\n])\s*+" + _WIN_CMD_FLOW
+)
 _WIN_START = rf"(?:{_WIN_START_WORD})?"
 # Start-Process or start also counts after cmd's @ (echo off for the line),
 # an assignment ($p = Start-Process ...) and the cmd keywords do, call, else
@@ -284,7 +293,7 @@ _INVISIBLE_MARKS = (
 )
 _MARKS = re.compile(f"[{_INVISIBLE_MARKS}]")
 WINDOWS_DENY_TEXT = re.compile(
-    rf"""(?:(?:^|[;&|({{'\r\n"]|{_WIN_SHELL})(?:\s|[{_INVISIBLE_MARKS}])*+{_WIN_START}"""
+    rf"""(?:(?:^|[;&|({{'\r\n"]|{_WIN_CMD_PROMPT_FLOW}|(?:{_WIN_SHELL}){_WIN_CMD_FLOW}|{_WIN_SHELL})(?:\s|[{_INVISIBLE_MARKS}])*+{_WIN_START}"""
     rf"""|{_START_AFTER}{_WIN_START_WORD})"""
     r"""
         @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
