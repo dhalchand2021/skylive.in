@@ -290,6 +290,28 @@ final class FakeSink: PCMSink {
         tts.stop()
     }
 
+    @Test func cloudRepliesWithoutACompleteSampleFallBackOnceAndTheQueueContinues() async {
+        let sink = FakeSink()
+        let fallback = FakeSpeech()
+        let errors = Box<[String]>([])
+        let block = Data(repeating: 1, count: OpenAISpeech.chunkBytes)
+        let replies = Box<[[Data]]>([
+            [], [Data([1])], [block], [block, Data([1])], [Data([2]), Data([3])],
+        ])
+        let tts = OpenAISpeech(key: "k", sink: sink, fallback: fallback, fetch: { _ in
+            AsyncThrowingStream { stream in
+                for chunk in replies.value.removeFirst() { stream.yield(chunk) }
+                stream.finish()
+            }
+        })
+        tts.onError = { errors.value.append($0) }
+        for line in ["empty", "one byte", "full block", "odd tail", "split sample"] { tts.speak(line) }
+        await waitUntil { sink.chunks.count == 3 }
+        #expect(sink.chunks == [block, block, Data([2, 3])])
+        #expect(fallback.spoken == ["empty", "one byte"])
+        #expect(errors.value == ["cloud voice returned no audio", "cloud voice returned no audio"])
+    }
+
     @Test func cloudErrorsFallBackAndNeverShowTheKey() async {
         let fallback = FakeSpeech()
         let errors = Box<[String]>([])
