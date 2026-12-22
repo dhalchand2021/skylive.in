@@ -3,6 +3,7 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
+import re
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
@@ -19,6 +20,21 @@ OLLAMA_PORT = 11434
 # whichever this Ollama version reads takes effect.
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
 
+# Models whose temperature the server derives from reasoning_effort: sending
+# one is an error (Mistral 5 answers HTTP 400 code 3051, "temperature is
+# controlled by reasoning_effort for this model; omit it or use 1.0").
+_TEMPERATURE_FROM_EFFORT = re.compile(r"(?:^|/)mistral-5(?:$|[-.])", re.I)
+
+
+def _chunk_text(content: object) -> str:
+    """A streamed chunk's text: a plain string, or a list of parts (Mistral 5
+    and Large 4 send some deltas as [{"type": "text", "text": ...}])."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return ""
+
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
     out: list[dict] = [{"role": m.role, "content": m.content} for m in messages]
@@ -30,14 +46,16 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         if text:
             parts.append({"type": "text", "text": text})
         out[-1]["content"] = parts
-    return {
+    p = {
         "model": model,
         "messages": out,
         "stream": True,
         "max_tokens": max_tokens,
-        "temperature": 0.2,
         "stream_options": {"include_usage": True},
     }
+    if not _TEMPERATURE_FROM_EFFORT.search(model):
+        p["temperature"] = 0.2
+    return p
 
 
 class OpenAICompatibleProvider:
@@ -107,7 +125,7 @@ class OpenAICompatibleProvider:
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
             for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+                text = _chunk_text((choice.get("delta") or {}).get("content"))
                 if text:
                     self.timing.mark_token()
                     yield text

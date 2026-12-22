@@ -8,6 +8,7 @@ from freefall.config import Config, load_config, split_spec
 from freefall.decide import get_decider
 from freefall.providers import _http, get_provider
 from freefall.providers.base import Message, ProviderError
+from freefall.providers.openai_compatible import _chunk_text, build_payload
 from freefall.types import Frame
 
 FRAME = Frame(b"jpg", 4, 2, 0.0)
@@ -164,6 +165,50 @@ def test_deepseek_needs_its_key(mock, monkeypatch):
     with pytest.raises(ProviderError, match="DEEPSEEK_API_KEY"):
         collect(get_provider("deepseek:deepseek-flash", Config()))
     assert seen == []
+
+
+def test_mistral_stream(mock, monkeypatch):
+    seen = mock(
+        lambda r: sse(
+            [
+                # The 5 family answers after server-side reasoning, and some
+                # chunks carry content as a list of parts, not a string.
+                {"choices": [{"delta": {"role": "assistant", "content": [{"type": "text", "text": "open "}]}}]},
+                {"choices": [{"delta": {"content": "-a Safari"}}]},
+                {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 3}},
+            ]
+        )
+    )
+    p = get_provider("mistral:mistral-5-nano", cfg_with(monkeypatch, MISTRAL_API_KEY="m"))
+    assert p.name == "mistral:mistral-5-nano"
+    assert collect(p) == ["open ", "-a Safari"]  # a parts list reads like a string
+    assert str(seen[0].url) == "https://api.mistral.ai/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer m"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "mistral-5-nano" and body["stream"] is True
+    assert "temperature" not in body  # the 5 family takes it from reasoning_effort
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 3)
+
+
+def test_mistral_needs_its_key(mock, monkeypatch):
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="MISTRAL_API_KEY"):
+        collect(get_provider("mistral:mistral-5-nano", Config()))
+    assert seen == []
+
+
+def test_reasoning_effort_models_send_no_temperature():
+    for model in ("mistral-5-nano", "mistral-5-flash", "mistral-5-0-nano", "mistralai/mistral-5-flash"):
+        assert "temperature" not in build_payload(model, [], [], 600), model
+    for model in ("mistral-large-4", "ministral-8b-latest", "qwen3-vl:8b-instruct"):
+        assert build_payload(model, [], [], 600)["temperature"] == 0.2, model
+
+
+def test_chunk_text_reads_a_string_or_a_parts_list():
+    assert _chunk_text("open ") == "open "
+    assert _chunk_text([{"type": "text", "text": "open "}, {"type": "text", "text": "Safari"}]) == "open Safari"
+    assert _chunk_text(None) == "" and _chunk_text([{"type": "image_url", "image_url": {}}]) == ""
 
 
 def test_http_error_is_sanitized(mock, monkeypatch):

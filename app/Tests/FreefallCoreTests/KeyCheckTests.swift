@@ -92,6 +92,7 @@ import Testing
         #expect(!KeyCheck.brainAllows(baseURL: "https://a:b" + at + "gw.example"))
         #expect(!KeyCheck.brainAllows(baseURL: "https://"))
         #expect(KeyCheck.vendor(provider: "OpenRouter") == "openrouter")
+        #expect(KeyCheck.vendor(provider: "Mistral") == "mistral")
     }
 
     @Test func theBaseURLIsReadLikeTheBrainReadsIt() {
