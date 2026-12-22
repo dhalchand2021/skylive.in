@@ -33,8 +33,9 @@ pub const WINDOWS_DENY_TEXT_V1: &str = r#"(?:^|[;&|({'\r\n"]|(?:(?:\b(?:cmd|powe
         (?:
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
-               remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
+               remove-volume|stop-computer|restart-computer|stop-process|spps|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;"']|$)
+          | kill(?:\.exe)?(?=[^;&|\r\n]*\s(?:-\w+|\d+))
           | (?:invoke-expression|iex)\s*+\(
           | \[scriptblock\]::create\s*+\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
