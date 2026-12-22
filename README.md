@@ -440,6 +440,23 @@ The model adds its time to first token: 1.2 s median for Gemini 3.1 Flash Lite t
 
 Measured from the end of speech to feedback, the first action and the first answer: [BENCHMARKS.md](BENCHMARKS.md). The benchmark runs offline with no model or network (`make bench-speed`), and the page is rendered from the committed raw runs.
 
+### Paired episode analysis
+
+Prepare a separate JSONL file with one record per observed episode. This example compares two runs of one case. Use multiple independent task families to estimate uncertainty.
+
+```jsonl
+{"condition":"baseline","case":"edit-1","cluster":"editor","success":false,"unsafe":false,"elapsed_ms":820}
+{"condition":"candidate","case":"edit-1","cluster":"editor","success":true,"unsafe":false,"elapsed_ms":750}
+```
+
+```sh
+python scripts/episode_stats.py episodes.jsonl results/paired --pair candidate baseline --draws 2000 --seed 42
+```
+
+Repeat `--pair A B` for each comparison. The order sets the sign of `a_minus_b` in `paired_differences.csv`. Each row needs a nonempty `condition`, `case`, and `cluster`, boolean `success` and `unsafe`, and finite `elapsed_ms` between 0 and 2⁵³ − 1. A `(condition, case)` may occur only once, and a case must keep the same cluster across conditions. This script reads recorded episodes only; it does not run benchmarks or models.
+
+`summary.csv` includes every observed episode, including failures, in its success, safety, and mean elapsed time denominators. The latency mean is therefore **failure inclusive**. `paired_differences.csv` uses complete case pairs only, reports their number and cluster count, and gives descriptive 95% percentile intervals from seeded resampling of whole clusters. Cases remain weighted equally within each draw. `missing_pairs.csv` identifies every incomplete case for every requested comparison; missing observations are never treated as failures or imputed latency. The mutually exclusive `missing_only_a`, `missing_only_b`, and `missing_both` counts in the paired table refer to the union of observed cases across all conditions. An estimate and interval are empty when there are no complete pairs. Intervals are also empty with fewer than two paired clusters or two draws. These intervals do not adjust for multiple comparisons or justify a safety or release decision.
+
 ## Freefall compared
 
 <p align="center">
