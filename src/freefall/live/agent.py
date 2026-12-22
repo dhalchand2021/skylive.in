@@ -288,6 +288,7 @@ class LiveAgent:
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
         self.tasks: set[asyncio.Task] = set()
+        self._delegate: asyncio.Task | None = None
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
         # Answers to finished calls by id (the newest 64): a call the
@@ -323,6 +324,20 @@ class LiveAgent:
             asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
         ]
+        for task in self.loops:
+            task.add_done_callback(self._pump_done)
+
+    def _pump_done(self, task: asyncio.Task) -> None:
+        """A pump that dies on an error must end Live, not leave it half-running
+        (the session would stay "on" while nothing is heard or seen any more)."""
+        if task.cancelled() or self.closed:
+            return
+        exc = task.exception()
+        if exc is None:
+            return
+        self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+        if self.s.live is self:
+            asyncio.create_task(self.s.live_stop(disconnected=True))
 
     async def close(self) -> None:
         self.closed = True
@@ -331,6 +346,8 @@ class LiveAgent:
         others = [t for t in self.loops if t is not asyncio.current_task()]
         for t in others:
             t.cancel()
+        if self._delegate is not None:
+            await self.s.cancel_delegate(self._delegate)
         await asyncio.gather(*others, return_exceptions=True)
         await self.backend.close()
 
@@ -743,9 +760,14 @@ class LiveAgent:
         return {"ok": not failed, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
-        if self.last_act_t is not None:
-            # look at a frame taken after the last action
-            await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
+        if self.act_lock.locked() or self.last_act_t is not None:
+            # A backend can send act and check together. Wait for the action
+            # to finish without holding the action lock while the screen catches up.
+            def ready(f: Frame) -> bool:
+                return not self.act_lock.locked() and (self.last_act_t is None or f.t > self.last_act_t + 0.15)
+
+            if await self.s.ring.wait_for(ready, timeout=1.2) is None:
+                return {"ok": False, "error": "no fresh screen frame after the action"}
         frame = self.s.ring.newest()
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
@@ -772,7 +794,8 @@ class LiveAgent:
                 t = await s.start(text, user=False)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
-            watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
+            self._delegate = s.job
+            watcher = asyncio.create_task(self._watch_delegate(t["task_id"], s.job))
             self.tasks.add(watcher)
             watcher.add_done_callback(self.tasks.discard)
             return {
@@ -790,10 +813,9 @@ class LiveAgent:
             return {"ok": True}
         return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
 
-    async def _watch_delegate(self, task_id: int) -> None:
-        job = self.s.job
-        if job is not None:
-            await asyncio.gather(job, return_exceptions=True)
+    async def _watch_delegate(self, task_id: int, job: asyncio.Task) -> None:
+        # Only the session should cancel the job, not the watcher.
+        await asyncio.shield(asyncio.gather(job, return_exceptions=True))
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
         await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
