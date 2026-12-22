@@ -1388,16 +1388,26 @@ public final class ClientSession {
         }
     }
 
+    /// Dispatch sources kept for the life of the session. A C signal handler
+    /// must not call into Swift or post events.
+    private var signalSources: [DispatchSourceSignal] = []
+
     /// Release held keys and buttons if the process dies with them down.
     func installCrashRelease() {
         ClientSession.current = self
         atexit { ClientSession.current?.executor.releaseAll() }
+        guard signalSources.isEmpty else { return }
         for sig in [SIGINT, SIGTERM, SIGHUP] {
-            signal(sig) { s in
+            // GCD delivers the signal only after the default action is ignored.
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
                 ClientSession.current?.executor.releaseAll()
-                signal(s, SIG_DFL)
-                raise(s)
+                signal(sig, SIG_DFL)
+                raise(sig)
             }
+            source.resume()
+            signalSources.append(source)
         }
     }
 
