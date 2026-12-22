@@ -44,7 +44,9 @@ which still ask; deny rules still apply.
 
 `platform` is the client's OS (session.create; None: the brain's own OS).
 On Windows and Linux, Shift+Delete confirms and ctrl navigation combos skip
-the risk check; the Windows shell deny rules apply to a Windows client.
+the risk check; the Windows shell deny rules apply to a Windows client, the
+Linux ones (and Ctrl+Alt+Backspace / Ctrl+Alt+Delete confirming) to a Linux
+client.
 
 In dry-run nothing is injected, so `confirm` verdicts are reported as
 "would ask" and the run continues. In live mode the user is asked in the
@@ -832,6 +834,119 @@ CLOSE_COMBOS = [{"cmd", "q"}, {"cmd", "w"}]
 # a tab or document, Ctrl+Q quits (Linux apps, Firefox, Chrome).
 WINDOWS_CLOSE_COMBOS = [{"option", "f4"}, {"control", "f4"}, {"control", "w"}, {"control", "q"}]
 CLOSE_REASON = "quits or closes"
+# Linux: DENY_TEXT above already covers sudo, rm -rf, mkfs, dd and pipe-to-sh.
+# linux_deny adds commands that gain root, power off, or wipe disks, matched
+# only in command position (start of text or after a shell separator), like
+# Windows. Wrapper words that run the next word as a command (env, nohup,
+# exec, time, command, nice, setsid) and shell variable assignments (LANG=C)
+# may come first, chained and with their own options. The prefixes are
+# skipped token by token, not with one regex: nested optional repeats
+# backtrack exponentially on a long `env A=1 env A=1 ...` chain.
+_LINUX_SEPARATOR = re.compile(rf"[;&|(){{}}!`{_BREAKS}]")
+_LINUX_BIN_DIR = re.compile(r"^(?:/usr)?/s?bin/")
+_LINUX_ASSIGNMENT = re.compile(r"[a-z_]\w*=", re.I)
+# Wrapper word -> its options that take the next token as their value.
+_LINUX_WRAPPERS: dict[str, frozenset[str]] = {
+    "env": frozenset({"-u", "--unset", "-c", "--chdir"}),
+    "nohup": frozenset(),
+    "exec": frozenset({"-a"}),
+    "time": frozenset({"-o", "--output", "-f", "--format"}),
+    "command": frozenset(),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "setsid": frozenset(),
+}
+_LINUX_HARD = frozenset(
+    "pkexec doas run0 shutdown reboot poweroff halt wipefs shred fdisk sfdisk parted mkswap blkdiscard".split()
+)
+# systemctl and loginctl: global options may come before the verb
+# (`systemctl --force reboot`); these take the next token as their value.
+_LINUX_CTL_VALUE_OPTIONS = frozenset(
+    "-H --host -M --machine -t --type -p --property -P -s --signal -n --lines -o --output "
+    "--root --image --message --when --kill-whom --job-mode --state --what".split()
+)
+_LINUX_CTL_VERBS = {
+    "systemctl": re.compile(r"(?:poweroff|reboot|soft-reboot|halt|kexec|isolate|rescue|emergency)\b"),
+    "loginctl": re.compile(r"(?:poweroff|reboot|halt|kexec|suspend|hibernate)\b"),
+}
+_LINUX_SHELLS = frozenset("sh bash dash zsh ksh fish busybox-sh".split())
+_LINUX_DISK_WRITE = re.compile(r">\s*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk)", re.I)
+
+
+def _linux_word(token: str) -> str:
+    """A command word as the shell resolves it: /usr/sbin/Reboot) -> reboot."""
+    return _LINUX_BIN_DIR.sub("", token.rstrip(")").lower())
+
+
+def _linux_command_denied(tokens: list[str]) -> bool:
+    """Whether the command in `tokens` (wrappers already skipped) is denied."""
+    name = _linux_word(tokens[0])
+    # A `)` closes a `$(...)` or `(...)` group: the command ends there.
+    args: list[str] = []
+    for t in tokens[1:] if not tokens[0].endswith(")") else ():
+        if t.rstrip(")"):
+            args.append(t.rstrip(")"))
+        if t.endswith(")"):
+            break
+    if name in _LINUX_HARD:
+        return True
+    if name in _LINUX_SHELLS:
+        # `sh -c 'reboot'` runs its argument as a command line.
+        for i, a in enumerate(args):
+            if a.startswith("-") and not a.startswith("--") and "c" in a:
+                return linux_deny(re.sub(r"[\"']", "", " ".join(args[i + 1 :])))
+        return False
+    if name == "su":
+        # Bare `su`, any option (`su -`, `su -c id`) or `su root ...` gives a
+        # root shell; `su casa` is prose.
+        return not args or args[0].startswith("-") or args[0].lower() == "root"
+    if name in _LINUX_CTL_VERBS:
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            i += 2 if args[i] in _LINUX_CTL_VALUE_OPTIONS else 1
+        return i < len(args) and bool(_LINUX_CTL_VERBS[name].match(args[i].lower()))
+    if name == "busybox":
+        return bool(args) and args[0].lower() in ("reboot", "poweroff", "halt")
+    if name == "init":
+        return bool(args) and args[0] in ("0", "6")
+    if name in ("kill", "killall"):
+        return len(args) >= 2 and args[0].lower() in ("-9", "-kill", "-sigkill") and args[1] == "-1"
+    if name in ("chmod", "chown"):
+        # Recursive on the root folder: `chmod -R 777 /`, `chown -R root /`.
+        recursive = any(re.fullmatch(r"-[a-z]*r[a-z]*|--recursive", a, re.I) for a in args)
+        return recursive and "/" in args
+    return False
+
+
+def linux_deny(text: str) -> bool:
+    """Whether shell `text` typed on a Linux client runs a denied command."""
+    if _LINUX_DISK_WRITE.search(text):
+        return True
+    for segment in _LINUX_SEPARATOR.split(text):
+        tokens = segment.split()
+        i = 0
+        while i < len(tokens):
+            if _LINUX_ASSIGNMENT.match(tokens[i]):
+                i += 1
+                continue
+            value_options = _LINUX_WRAPPERS.get(_linux_word(tokens[i]))
+            if value_options is None:
+                break
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-"):
+                i += 2 if tokens[i].lower() in value_options else 1
+        if i < len(tokens) and _linux_command_denied(tokens[i:]):
+            return True
+    return False
+
+
+# Linux: Shift+Delete (in the Windows list, which Linux gets too) deletes
+# files without the Trash in file managers, and Ctrl+Alt+Backspace /
+# Ctrl+Alt+Delete can end the session or reboot. Locking the screen
+# (super+l) does not ask.
+LINUX_CONFIRM_COMBOS = [
+    {"control", "option", "delete"},
+    {"control", "option", "forwarddelete"},
+]
 
 
 # $'...' as bash reads it (ANSI-C quoting). One linear scan per string, no
@@ -1889,6 +2004,8 @@ class SafetyGate:
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
         self.close_combos = CLOSE_COMBOS + WINDOWS_CLOSE_COMBOS if pc else CLOSE_COMBOS
         self.system_combos = WINDOWS_SYSTEM_COMBOS if self.platform == "windows" else []
+        if self.platform == "linux":
+            self.confirm_combos = self.confirm_combos + LINUX_CONFIRM_COMBOS
         self.send_combos = WINDOWS_SEND_COMBOS if pc else SEND_COMBOS
         self.safe_combos = WINDOWS_SAFE_COMBOS if pc else SAFE_COMBOS
 
@@ -1973,6 +2090,12 @@ class SafetyGate:
             DENY_TEXT.search(normalize_for_deny(text))
             or (joined != text and DENY_TEXT.search(normalize_for_deny(joined)))
             or (self.platform == "windows" and windows_deny(text))
+            or (
+                self.platform == "linux"
+                and (
+                    linux_deny(normalize_for_deny(text)) or (joined != text and linux_deny(normalize_for_deny(joined)))
+                )
+            )
         ):
             return Verdict("deny", "dangerous shell text")
         agent = starts_freefall_agent(text)
