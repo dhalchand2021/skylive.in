@@ -60,6 +60,33 @@ echo "2/6 AppDir"
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin"
 install -m 0755 "$CARGO_TARGET_DIR/release/freefall-linux" "$APPDIR/usr/bin/freefall-linux"
+if [ -n "${FREEFALL_APPIMAGE_MAX_GLIBC:-}" ]; then
+  if ! BAD_GLIBC=$(
+    objdump -T "$APPDIR/usr/bin/freefall-linux" \
+      | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' \
+      | sed 's/^GLIBC_//' \
+      | sort -Vu \
+      | awk -v max="$FREEFALL_APPIMAGE_MAX_GLIBC" '
+          function cmp(a, b,   na, nb, pa, pb, i, n) {
+            na = split(a, pa, "."); nb = split(b, pb, ".");
+            n = na > nb ? na : nb;
+            for (i = 1; i <= n; i++) {
+              if ((pa[i] + 0) != (pb[i] + 0)) return (pa[i] + 0) - (pb[i] + 0);
+            }
+            return 0;
+          }
+          cmp($0, max) > 0 { print "GLIBC_" $0 }
+        '
+  ); then
+    echo "failed to inspect GLIBC symbols in freefall-linux" >&2
+    exit 1
+  fi
+  if [ -n "$BAD_GLIBC" ]; then
+    echo "freefall-linux requires newer GLIBC than $FREEFALL_APPIMAGE_MAX_GLIBC:" >&2
+    echo "$BAD_GLIBC" >&2
+    exit 1
+  fi
+fi
 install -m 0755 "$ROOT/clients/linux/packaging/AppRun" "$APPDIR/AppRun"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.desktop" "$APPDIR/freefall.desktop"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.svg" "$APPDIR/freefall.svg"

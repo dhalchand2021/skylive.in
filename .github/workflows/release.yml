@@ -166,7 +166,8 @@ jobs:
   appimage:
     name: appimage
     needs: version
-    runs-on: ubuntu-latest
+    # Build on Ubuntu 22.04 (GLIBC 2.35) so the AppImage runs on Ubuntu 22.04 LTS and newer (#1899).
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -192,6 +193,8 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
       - name: Build the AppImage
         if: steps.has.outputs.appimage == 'true'
+        env:
+          FREEFALL_APPIMAGE_MAX_GLIBC: "2.35"
         run: |
           clients/linux/packaging/build-appimage.sh
           mkdir -p out
