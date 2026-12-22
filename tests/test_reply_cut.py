@@ -89,17 +89,26 @@ def test_a_finished_reply_still_runs_its_unterminated_last_line():
                 {"candidates": [{"content": {"parts": []}, "finishReason": "{stop}"}]},
             ],
         ),
+        (
+            "gemini-computer-use:gemini-4-neon",
+            {"GEMINI_API_KEY": "g"},
+            [
+                {"candidates": [{"content": {"parts": [{"text": "click 1 2\nclick 6"}]}}]},
+                {"candidates": [{"content": {"parts": []}, "finishReason": "{stop}"}]},
+            ],
+        ),
     ],
 )
 @pytest.mark.parametrize("at_limit", [True, False])
 def test_adapters_say_when_the_reply_stopped_at_the_limit(mock, monkeypatch, spec, env, events, at_limit):
-    limit = {"anthropic": "max_tokens", "openrouter": "length", "gemini": "MAX_TOKENS"}[spec.split(":")[0]]
-    normal = {"anthropic": "end_turn", "openrouter": "stop", "gemini": "STOP"}[spec.split(":")[0]]
+    limit = {"anthropic": "max_tokens", "openrouter": "length", "gemini": "MAX_TOKENS", "gemini-computer-use": "MAX_TOKENS"}[spec.split(":")[0]]
+    normal = {"anthropic": "end_turn", "openrouter": "stop", "gemini": "STOP", "gemini-computer-use": "STOP"}[spec.split(":")[0]]
     stop = limit if at_limit else normal
     filled = [_fill(e, stop) for e in events]
     mock(lambda r: sse(filled))
     p = get_provider(spec, cfg_with(monkeypatch, **env))
-    assert "".join(collect(p)) == "click 1 2\nclick 6"
+    reply = "".join(collect(p))
+    assert "click 1 2" in reply and "click 6" in reply  # computer-use wraps text in a `say` line
     assert p.timing.truncated is at_limit
 
 
