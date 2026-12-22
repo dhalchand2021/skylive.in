@@ -87,18 +87,46 @@ public enum BrainLaunch {
         return upper.hasSuffix("_API_KEY") || keyAccounts.contains(upper)
     }
 
+    /// Words in a name that mark a secret of some other service, between
+    /// underscores: GITHUB_TOKEN, AWS_SESSION_TOKEN, CLIENT_SECRET,
+    /// DOCKER_PASSWORD, GOOGLE_APPLICATION_CREDENTIALS. A whole word, so
+    /// MAX_TOKENS stays.
+    static let inheritedSecretWords: Set<String> = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIALS"]
+
+    /// Name endings that mark one too: AWS_SECRET_ACCESS_KEY, SSH_PRIVATE_KEY,
+    /// MYSQL_PWD, PGPASSWORD. PWD and OLDPWD are folders and stay. `_KEY` and
+    /// the words above are the endings src/freefall/redact.py scrubs by name.
+    static let inheritedSecretSuffixes = ["_KEY", "_PWD", "PASSWORD"]
+
+    /// Names that stay though they read like a secret: the brain's own
+    /// settings (FREEFALL_MCP_TOKEN, FREEFALL_DEXTER_KEY). The owner token is
+    /// replaced in `childEnvironment`.
+    static let inheritedSecretKeptPrefixes = ["FREEFALL_"]
+
+    /// A secret of another service the app's own environment may carry, in any
+    /// case. The brain reads none of them, and every program it starts would
+    /// inherit them. A net by name: a secret under another name (a password
+    /// inside DATABASE_URL or a proxy URL) is not seen.
+    static func isInheritedSecretEnv(_ name: String) -> Bool {
+        let upper = name.uppercased()
+        if inheritedSecretKeptPrefixes.contains(where: { upper.hasPrefix($0) }) { return false }
+        if inheritedSecretSuffixes.contains(where: { upper.hasSuffix($0) }) { return true }
+        return upper.split(separator: "_").contains { inheritedSecretWords.contains(String($0)) }
+    }
+
     /// Environment for the brain the app starts: the app's own environment
     /// without inherited model API keys (public #1220: the app names only the
     /// companies whose key is saved in it, so only those keys may reach its
-    /// brain), plus the Keychain keys (child process only; never arguments,
-    /// files or the WebSocket), plus the key names (never values) so the brain
-    /// can say where its key came from, plus the exit-with-app switch: the
-    /// brain quits when the app closes its stdin, so a crashed app never
-    /// leaves a brain with stale keys behind. A brain started by hand keeps
-    /// its own environment; this is only the app's launch.
+    /// brain) and without other services' tokens and passwords
+    /// (`isInheritedSecretEnv`), plus the Keychain keys (child process only;
+    /// never arguments, files or the WebSocket), plus the key names (never
+    /// values) so the brain can say where its key came from, plus the
+    /// exit-with-app switch: the brain quits when the app closes its stdin, so
+    /// a crashed app never leaves a brain with stale keys behind. A brain
+    /// started by hand keeps its own environment; this is only the app's launch.
     public static func childEnvironment(base: [String: String], keys: [String: String],
                                         ownerToken: String? = nil) -> [String: String] {
-        var env = base.filter { !isInheritedAPIKeyEnv($0.key) }
+        var env = base.filter { !isInheritedAPIKeyEnv($0.key) && !isInheritedSecretEnv($0.key) }
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }

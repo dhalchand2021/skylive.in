@@ -44,6 +44,27 @@ import Testing
         #expect(BrainLaunch.keyAccounts.allSatisfy { BrainLaunch.isInheritedAPIKeyEnv($0) })
     }
 
+    @Test func childEnvironmentStripsOtherServicesSecrets() {
+        // Tokens and passwords of other services in the app's own environment never reach its brain.
+        let secrets = ["GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN", "HOMEBREW_GITHUB_API_TOKEN", "AWS_SECRET_ACCESS_KEY",
+                       "AWS_SESSION_TOKEN", "CLIENT_SECRET", "STRIPE_SECRET_KEY", "SSH_PRIVATE_KEY", "DOCKER_PASSWORD",
+                       "PGPASSWORD", "MYSQL_PWD", "FTP_PASSWD", "GOOGLE_APPLICATION_CREDENTIALS", "TOKEN", "PASSWORD",
+                       "github_token", "Vault_Token"]
+        // Not secrets by name, and the brain's own settings whatever their name.
+        let kept = ["PATH", "HOME", "PWD", "OLDPWD", "LANG", "TMPDIR", "SSH_AUTH_SOCK", "HTTPS_PROXY", "TERM_PROGRAM",
+                    "MAX_TOKENS", "KEYBOARD", "FREEFALL_DEXTER_KEY", "FREEFALL_MCP_TOKEN", "FREEFALL_KEYCHAIN_SERVICE",
+                    "FREEFALL_PORT"]
+        var base: [String: String] = [:]
+        for name in secrets + kept { base[name] = "v" }
+        let env = BrainLaunch.childEnvironment(base: base, keys: ["OPENROUTER_API_KEY": Self.fake])
+        #expect(secrets.filter { env[$0] != nil } == [])
+        #expect(kept.filter { env[$0] != "v" } == [])
+        #expect(secrets.allSatisfy { BrainLaunch.isInheritedSecretEnv($0) })
+        #expect(!kept.contains { BrainLaunch.isInheritedSecretEnv($0) })
+        // A key saved in the Keychain is handed over by the app itself.
+        #expect(env["OPENROUTER_API_KEY"] == Self.fake)
+    }
+
     @Test func ownerTokenIsFreshAndOnlyInTheChildEnvironment() {
         let a = BrainLaunch.newOwnerToken(), b = BrainLaunch.newOwnerToken()
         #expect(a.count == 64 && b.count == 64 && a != b)
