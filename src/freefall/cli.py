@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__, app_status
-from .config import Config, ConfigError, load_config, split_spec
+from .config import DEFAULT_BASE_URLS, Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -279,11 +279,22 @@ def _ping_specs(cfg: Config) -> list[str]:
 
     # Match adapters, not keys: Gemini Live shares a key with the text adapter.
     selected, _ = split_spec(cfg.provider)
-    return [
+    specs = [
         cfg.provider if VENDORS.get(selected) == VENDORS[vendor] else default
         for vendor, default in DEFAULT_PING_MODELS.items()
         if cfg.api_key(vendor)
     ]
+    # A configured keyless openai-compatible planner is pinged directly (public #2453):
+    # a server that is configured but never pinged contradicts the report below it.
+    # Remote gateways stay explicit (#864) — pinging them may charge the user.
+    if (
+        selected == "openai-compatible"
+        and (url := _configured_openai_compatible(cfg))
+        and _is_loopback(url)
+        and cfg.provider not in specs
+    ):
+        specs.append(cfg.provider)
+    return specs
 
 
 async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
@@ -337,6 +348,12 @@ def _local_server_status(r, url: str) -> str:
     return f"reachable at {url} ({len(data)} models)"
 
 
+def _configured_openai_compatible(cfg: Config) -> str:
+    """The configured openai-compatible base URL, empty when it is still the shipped default."""
+    configured = os.environ.get("FREEFALL_OPENAI_COMPATIBLE_BASE_URL") or cfg.base_urls.get("openai-compatible") or ""
+    return configured.rstrip("/") if configured.rstrip("/") != DEFAULT_BASE_URLS.get("openai-compatible") else ""
+
+
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     import httpx
 
@@ -346,7 +363,12 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
         httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
     ):
-        for vendor in ("ollama", "lmstudio", "vllm"):
+        # A configured openai-compatible server is local too (public #2453): without it
+        # a keyless planner reports "No model is reachable" while it works.
+        vendors = ["ollama", "lmstudio", "vllm"]
+        if _configured_openai_compatible(cfg):
+            vendors.append("openai-compatible")
+        for vendor in vendors:
             try:
                 url = cfg.base_url(vendor)
             except ValueError as exc:
