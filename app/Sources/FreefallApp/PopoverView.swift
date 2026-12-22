@@ -149,7 +149,7 @@ struct PopoverView: View {
             Spacer()
             HStack(spacing: 5) {
                 Circle().fill(statusText.1).frame(width: 6, height: 6)
-                Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
+                Text(uiText(statusText.0)).font(T.caption).foregroundStyle(P.ink2)
             }
             .accessibilityElement(children: .combine)
             Button(action: openSettings) {
@@ -236,7 +236,7 @@ struct PopoverView: View {
             Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
+                Text(state.live ? (state.liveDetail ?? uiText("Listening and watching")) : uiText("Talk while it watches and acts"))
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()
@@ -249,10 +249,13 @@ struct PopoverView: View {
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
             liveToggle.padding(.bottom, 3)
+            if !state.live, let hint = state.liveFailure {
+                Text(hint).font(T.caption).foregroundStyle(P.cutaway).fixedSize(horizontal: false, vertical: true)
+            }
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-            Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
+            Text(uiText(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
-                 : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
+                 : state.mode.note)).font(T.callout).foregroundStyle(P.ink2)
                 .animation(Theme.Motion.snappy, value: state.mode)
         }
     }

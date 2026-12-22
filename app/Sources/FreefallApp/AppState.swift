@@ -337,6 +337,7 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
+    @Published var liveFailure: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
         didSet {
@@ -619,7 +620,18 @@ final class AppState: ObservableObject {
     }
 
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        if simplifiedChinese {
+            let recipients = shownRecipients.joined(separator: "、")
+            if recipients.isEmpty {
+                return "运行期间，Freefall 仅在本机读取屏幕、语音和当前应用的文字。"
+                    + (companion.memoryEnabled ? "已开启记忆，最近的任务和偏好仅保存在本机 ~/.freefall 中。" : "")
+            }
+            let data = voiceStaysLocal ? "屏幕画面和当前应用的文字" : "屏幕画面、语音和当前应用的文字"
+            return "运行期间，Freefall 会将" + data + "发送给 " + recipients + "。"
+                + (voiceStaysLocal ? "语音只在本机处理。" : "")
+                + (companion.memoryEnabled ? "已开启记忆。最近的任务和偏好保存在本机 ~/.freefall 中，每次请求也会向模型发送简短摘要。" : "")
+        }
+        return Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -631,7 +643,20 @@ final class AppState: ObservableObject {
 
     /// The streaming indicator line, while connected.
     var sendingText: String {
-        Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
+        if simplifiedChinese {
+            let names = recipients(includeLive: live).joined(separator: "、")
+            let source: String
+            if captureMode == .app {
+                guard let app = sharedApp else { return "请在设置中选择要共享的应用" }
+                source = "仅共享 " + app
+            } else {
+                source = voiceStaysLocal ? "屏幕和应用文字" : "屏幕、语音和应用文字"
+            }
+            if names.isEmpty { return source + "，仅在本机处理" }
+            return source + (menuBarActivity.isActive ? "，正在发送给 " : "，提问时发送给 ") + names
+                + (voiceStaysLocal ? "，语音留在本机" : "")
+        }
+        return Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
                              active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
     }
 
@@ -1000,7 +1025,13 @@ final class AppState: ObservableObject {
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
-            if !l.on && self.live { self.endLive(notify: false) }
+            if !l.on && self.live {
+                self.endLive(notify: false)
+                // Keep a safe, actionable hint after the switch resets. Never display raw provider errors.
+                if let error = l.error {
+                    self.liveFailure = Self.liveFailureHint(error)
+                }
+            }
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
@@ -1300,6 +1331,7 @@ final class AppState: ObservableObject {
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
+        liveFailure = nil
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
@@ -1325,9 +1357,19 @@ final class AppState: ObservableObject {
             return
         }
         live = true
-        liveDetail = "Starting"
+        liveDetail = uiText("Starting")
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
+    }
+
+    static func liveFailureHint(_ error: String) -> String {
+        if error.contains("no Gemini API key") {
+            return uiText("Live needs a Gemini API key. Add it in Settings → Models.")
+        }
+        if error.range(of: "no OpenAI API key", options: .caseInsensitive) != nil {
+            return uiText("Live needs an OpenAI API key. Add it in Settings → Models.")
+        }
+        return uiText("Live stopped. Check your connection and model settings.")
     }
 
     func endLive(notify: Bool) {

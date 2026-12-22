@@ -249,6 +249,13 @@ Live mode is a preview. Results with real models are still being measured, and t
 
 ## The macOS app
 
+The bundled app follows the preferred macOS language. Simplified Chinese is
+available for the main controls, onboarding, privacy prompts and settings.
+Some diagnostics remain in English. Display language does not change model
+selection, speech recognition, command syntax or the language of model replies.
+If Live cannot start because a provider key is missing, the popover points to
+Settings → Models. A ChatGPT plan does not supply a Gemini Live key.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-app-popover-dark.png">

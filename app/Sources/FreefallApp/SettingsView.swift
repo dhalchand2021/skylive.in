@@ -23,6 +23,7 @@ struct SettingsView: View {
     @ObservedObject var state: AppState
     @ViewState var pane: Pane? = .general
     @StateObject var mic = MicrophonePermission()
+    @ViewState private var privacyGrants: InputReadiness.Permissions?
     @StateObject var appNotes = AppNotesModel()
     @ViewState var reportNote: String?
     @ViewState var noteApp = ""
@@ -34,7 +35,7 @@ struct SettingsView: View {
         NavigationSplitView {
             List(Pane.allCases, selection: $pane) { p in
                 Label {
-                    Text(p.rawValue).font(T.body)
+                    Text(uiText(p.rawValue)).font(T.body)
                 } icon: {
                     Image(systemName: p.icon.0).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
                         .frame(width: 20, height: 20)
@@ -58,9 +59,10 @@ struct SettingsView: View {
             .formStyle(.grouped)
             .toggleStyle(CanopySwitch())
             .safeAreaInset(edge: .top, spacing: 0) {
-                Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
+                Text(uiText((pane ?? .general).rawValue)).font(T.title).foregroundStyle(P.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.top, 14)
+                    .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 10)
+                    .background(Color(nsColor: .windowBackgroundColor))
             }
         }
         .tint(P.canopy)
@@ -144,7 +146,7 @@ struct SettingsView: View {
             LabeledContent("Stop") { Text("Esc twice, always on").foregroundStyle(P.ink2) }
             VStack(alignment: .leading, spacing: 4) {
                 Picker("Pointer tolerance", selection: $state.pointerTolerance) {
-                    ForEach(PointerTolerance.allCases, id: \.self) { Text($0.title).tag($0) }
+                    ForEach(PointerTolerance.allCases, id: \.self) { Text(uiText($0.title)).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
@@ -240,6 +242,12 @@ struct SettingsView: View {
 
     var safety: some View { Form { safetySection } }
 
+    private var notesDisclosure: String {
+        guard simplifiedChinese else { return Disclosure.appNotesLine(recipient: state.notesRecipient) }
+        guard let recipient = state.notesRecipient else { return "所选模型在本机运行，应用备注只保留在本机。" }
+        return "仅当 Freefall 在该应用中操作或该应用位于前台时，才会随请求将备注发送给 " + recipient + "。"
+    }
+
     var privacy: some View {
         Form {
             Section(header: FormHeader("What leaves your Mac")) {
@@ -254,16 +262,16 @@ struct SettingsView: View {
                     }
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
-                Text(state.captureMode == .screen
+                Text(uiText(state.captureMode == .screen
                      ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
-                     : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
+                     : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only."))
                     .font(T.callout).foregroundStyle(P.ink2)
                 if state.companion.memoryEnabled {
-                    Text(state.shownRecipients.isEmpty ? Disclosure.memoryLocal : Disclosure.memorySent)
+                    Text(uiText(state.shownRecipients.isEmpty ? Disclosure.memoryLocal : Disclosure.memorySent))
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
                 if appNotes.answer.enabled, !appNotes.answer.apps.isEmpty {
-                    Text(Disclosure.appNotesLine(recipient: state.notesRecipient))
+                    Text(notesDisclosure)
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
@@ -274,7 +282,7 @@ struct SettingsView: View {
             memorySection
             appNotesSection
             Section(header: FormHeader("Permissions")) {
-                let granted = state.currentPermissions()
+                let granted = privacyGrants ?? state.currentPermissions()
                 permissionRow("Screen Recording", granted.screenRecordingWorks) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
@@ -285,19 +293,32 @@ struct SettingsView: View {
                     Text(note).font(T.callout).foregroundStyle(P.ink2)
                 }
                 if let stale = InputReadiness.staleGrantNote(granted) {
-                    Text(stale).font(T.callout).foregroundStyle(P.ink2)
+                    Text(simplifiedChinese
+                         ? "系统开关已打开，但当前版本仍未获得权限？请在“系统设置 → 隐私与安全性”中移除未生效的 Freefall 条目，重新添加“应用程序”里的 Freefall，然后退出并重新打开。"
+                         : stale).font(T.callout).foregroundStyle(P.ink2)
                 }
                 permissionRow("Microphone", mic.status == .authorized,
                               button: mic.status == .notDetermined ? "Allow" : "Open") {
                     Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
                 }
                 .disabled(mic.requesting)
-                .onAppear { mic.refresh() }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    mic.refresh()
-                }
             }
         }
+        .onAppear { refreshPrivacy() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshPrivacy()
+        }
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+            refreshPrivacy()
+        }
+    }
+
+    private func refreshPrivacy() {
+        let latest = state.currentPermissions()
+        guard latest != privacyGrants else { return }
+        privacyGrants = latest
+        mic.refresh()
+        state.recordStatus(latest)
     }
 
     /// Running apps for the Private mode picker, keeping the saved one listed.
@@ -308,10 +329,11 @@ struct SettingsView: View {
     }
 
     func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {
-        LabeledContent(name) {
+        LabeledContent(uiText(name)) {
             HStack {
                 Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
-                Button(button, action: action)
+                    .accessibilityLabel(uiText(ok ? "Allowed" : "Not yet"))
+                Button(uiText(button), action: action)
             }
         }
     }
@@ -499,7 +521,7 @@ struct SettingsView: View {
         Section(header: FormHeader("Notes for one app")) {
             Text("Instructions the model follows in one app only, such as how to sign emails in your mail app. An app's notes are sent only with requests while that app is the one Freefall works in or the one in front, never for other apps. They never turn confirmations off.")
                 .font(T.callout).foregroundStyle(P.ink2)
-            Text(Disclosure.appNotesLine(recipient: state.notesRecipient)).font(T.callout).foregroundStyle(P.ink2)
+            Text(notesDisclosure).font(T.callout).foregroundStyle(P.ink2)
             if !appNotes.answer.enabled {
                 Text("Notes are off in the brain's config (app_notes = false), so none are sent.")
                     .font(T.callout).foregroundStyle(P.ink3)

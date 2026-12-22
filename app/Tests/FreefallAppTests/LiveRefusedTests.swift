@@ -52,6 +52,22 @@ import Testing
         #expect(!said.full.contains("turn off") && !said.full.contains("choose Cloud"))
     }
 
+    @Test(arguments: ["openai", "OpenAI"])
+    func missingOpenAIKeyUsesTheSettingsHint(_ vendor: String) {
+        let error = "ProviderError: no \(vendor) API key"
+        #expect(AppState.liveFailureHint(error) == uiText("Live needs an OpenAI API key. Add it in Settings → Models."))
+    }
+
+    @Test func missingGeminiKeyUsesTheSettingsHint() {
+        let error = "ProviderError: no Gemini API key (set GEMINI_API_KEY)"
+        #expect(AppState.liveFailureHint(error) == uiText("Live needs a Gemini API key. Add it in Settings → Models."))
+    }
+
+    @Test func anUnrecognizedLiveErrorKeepsProviderDetailsOutOfTheHint() {
+        let error = "ProviderError: connection closed for private-fixture"
+        #expect(AppState.liveFailureHint(error) == uiText("Live stopped. Check your connection and model settings."))
+    }
+
     @Test func onboardingSaysASpeechModelKeepsLiveOff() {
         let state = onboardingState()
         #expect(!OnboardingView(state: state, flow: .walked(to: .voice)).speechNote.contains("Live"))
