@@ -438,9 +438,22 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
     return applied
 
 
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
+
+
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        # " true " is how an env file writes a flag. Anything else used to
+        # count as false, so a space in FREEFALL_CONFIRMATIONS=true turned
+        # off the ask before a send, delete or payment.
+        word = raw.strip().lower()
+        if word in _TRUE:
+            return True
+        if word in _FALSE:
+            return False
+        name = env or "value"
+        raise ConfigError(f"{name} must be true or false, got {raw!r}")
     if isinstance(current, int):
         try:
             return int(raw)

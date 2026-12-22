@@ -77,6 +77,23 @@ def test_valid_numeric_env_overrides_load(monkeypatch, tmp_path):
     assert cfg.max_turns == 12
 
 
+def test_bool_env_accepts_a_spaced_true_and_rejects_garbage(monkeypatch, tmp_path):
+    """A space around true counted as false. FREEFALL_CONFIRMATIONS=' true '
+    then skipped the ask before a send, delete or payment."""
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_CONFIRMATIONS", " true ")
+    assert config.load_config().confirmations is True
+    for off in ("off", "0", "NO", " false "):
+        monkeypatch.setenv("FREEFALL_CONFIRMATIONS", off)
+        assert config.load_config().confirmations is False
+    monkeypatch.setenv("FREEFALL_DRY_RUN", " yes ")
+    assert config.load_config().dry_run is True
+    for bad in ("maybe", ""):
+        monkeypatch.setenv("FREEFALL_CONFIRMATIONS", bad)
+        with pytest.raises(config.ConfigError, match="FREEFALL_CONFIRMATIONS must be true or false"):
+            config.load_config()
+
+
 @pytest.mark.parametrize(
     ("env", "value"),
     [
