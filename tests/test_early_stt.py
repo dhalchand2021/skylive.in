@@ -87,6 +87,37 @@ def test_speaking_again_after_the_pause_discards_the_early_transcript():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("tail,expected", [(voiced(20), None), (quiet(20), "search for jev")])
+def test_release_checks_the_last_incomplete_window(tail, expected):
+    async def run():
+        early = EarlyTranscriber(CountingSTT(), RATE)
+        feed_all(early, voiced(600), quiet(300), tail)
+        assert early.stats.started == 1
+        assert await early.take() == expected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("recording", "expected"),
+    [
+        (voiced(600) + quiet(280) + b"\x5c\x00\xa4\xff" * 240, None),
+        (voiced(600) + quiet(270) + voiced(10) + quiet(20), "search for jev"),
+    ],
+)
+def test_completed_window_only_checks_audio_after_the_early_snapshot(recording, expected):
+    async def run():
+        stt = CountingSTT()
+        early = EarlyTranscriber(stt, RATE)
+        feed_all(early, recording[:-960])
+        await asyncio.sleep(0)  # let the early run receive its snapshot
+        assert stt.calls == [len(recording) - 960]
+        early.feed(recording[-960:], recording)
+        assert await early.take() == expected
+
+    asyncio.run(run())
+
+
 def test_a_soft_last_word_over_a_fan_drops_the_early_transcript():
     """The reviewer's probe on #280: a fan at -48 dBFS, the request at -30, a
     pause, then its end said softly at -40. -40 is under the voice threshold

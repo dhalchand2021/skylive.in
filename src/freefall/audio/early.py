@@ -97,6 +97,7 @@ class EarlyTranscriber:
     _valid: bool = False  # only quiet audio arrived after the snapshot
     _task: asyncio.Task | None = None
     _rest: bytes = b""  # an incomplete window carried to the next chunk
+    _snap_rest: int = 0  # bytes in that window already included in the current transcription
 
     @property
     def _window_bytes(self) -> int:
@@ -122,10 +123,16 @@ class EarlyTranscriber:
         step = self._window_bytes
         whole = len(data) - len(data) % step
         self._rest = data[whole:]
+        covered = self._snap_rest
+        if whole:
+            self._snap_rest = 0  # the window that overlapped the snapshot was processed
         for i in range(0, whole, step):
-            level = self._level(data[i : i + step])
+            # The first completed window can start with audio the early
+            # transcript already covers. Classify only the new samples.
+            window = data[max(i, covered) : i + step]
+            level = self._level(window)
             if level == "quiet" or (level == "sound" and not self._heard):
-                self._silent += step // 2
+                self._silent += len(window) // 2
                 continue
             if level == "voice":
                 self._heard = True
@@ -149,6 +156,7 @@ class EarlyTranscriber:
         except RuntimeError:
             return  # no event loop: the caller transcribes at the end as before
         self._snap_len = len(pcm)
+        self._snap_rest = len(self._rest)
         self._valid = True
         self.stats.started += 1
         self._task = loop.create_task(self.stt.transcribe(pcm, self.rate))
@@ -159,6 +167,10 @@ class EarlyTranscriber:
         None also when the early run failed: the caller then transcribes the
         whole recording, which reports any error the usual way."""
         task, valid = self._task, self._valid
+        tail = self._rest[self._snap_rest :]
+        if valid and tail and self._level(tail) != "quiet":
+            valid = False
+            self.stats.discarded += 1
         self._task, self._valid, self._snap_len = None, False, None
         if task is None:
             return None
