@@ -393,7 +393,7 @@ pub fn drive(
             if !gaps[i] {
                 sleep(ms);
             } else if let Err(e) = pause(ms, held) {
-                let release = release_records(held, screen, layout);
+                let release = let_go_records(held, screen, layout);
                 held.clear();
                 if !release.is_empty() {
                     send(&release);
@@ -426,7 +426,7 @@ pub fn drive(
         }
         if sent < batch.len() {
             let mut release = dangling;
-            release.extend(release_records(held, screen, layout));
+            release.extend(let_go_records(held, screen, layout));
             held.clear();
             if !release.is_empty() {
                 send(&release);
@@ -1363,6 +1363,63 @@ mod tests {
             .is_err()
         );
         assert_eq!(calls, 0);
+    }
+
+    /// A button the agent holds (a drag) goes up where it went down when a typed
+    /// line is stopped or Windows cuts a batch short, as for every other stop.
+    #[test]
+    fn a_stopped_line_lets_a_held_drag_go_where_it_began() {
+        let drag = || {
+            let mut held = Held::default();
+            for e in [
+                PlannedEvent::MouseMove { x: 10.0, y: 10.0 },
+                PlannedEvent::MouseDown { button: Button::Left },
+                PlannedEvent::MouseMove { x: 500.0, y: 500.0 },
+            ] {
+                held.apply(&e);
+            }
+            held
+        };
+        let back_then_up = |sent: &[Vec<Record>]| {
+            let release = sent.last().unwrap().clone();
+            assert!(
+                matches!(release.as_slice(), [Record::Mouse { flags: f, .. }, Record::Mouse { flags: 0x0004, .. }] if f & 0x0001 != 0),
+                "{release:?}"
+            );
+        };
+        let text = [PlannedEvent::Unicode { text: "ab".into() }];
+        // The typing watch stops the line.
+        let (mut held, mut sent) = (drag(), Vec::new());
+        let r = drive(
+            &text,
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |b| {
+                sent.push(b.to_vec());
+                b.len()
+            },
+            &mut |_| {},
+            &mut |_, _| Err("interrupted: user input while typing".into()),
+        );
+        assert!(r.is_err() && held.is_empty());
+        back_then_up(&sent);
+        // Windows takes none of the first batch.
+        let (mut held, mut sent, mut first) = (drag(), Vec::new(), true);
+        let r = drive(
+            &text,
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |b| {
+                sent.push(b.to_vec());
+                if std::mem::take(&mut first) { 0 } else { b.len() }
+            },
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+        );
+        assert!(r.is_err() && held.is_empty());
+        back_then_up(&sent);
     }
 
     #[test]
