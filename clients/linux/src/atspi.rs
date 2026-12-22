@@ -21,7 +21,8 @@ pub fn role(name: &str) -> (&'static str, bool) {
     match name {
         "password text" => ("field", true),
         "push button" | "toggle button" | "button" => ("button", false),
-        "text" | "entry" | "editbar" => ("field", false),
+        // GTK 4 multiline views (GtkTextView and GtkSourceView) report "text box".
+        "text" | "entry" | "editbar" | "text box" => ("field", false),
         "terminal" => ("terminal", false), // not a text field for the focus floor: Return runs a command
         "link" => ("link", false),
         "page tab" => ("tab", false),
@@ -426,6 +427,7 @@ pub mod tests {
         // in a terminal runs a command, so it gets its own role.
         assert_eq!(role("terminal"), ("terminal", false));
         assert_eq!(role("entry"), ("field", false));
+        assert_eq!(role("text box"), ("field", false));
     }
 
     #[test]
@@ -724,6 +726,33 @@ pub mod tests {
         fn start_time(&self, pid: u32) -> Option<u64> {
             self.0.get(&pid).copied()
         }
+    }
+
+    #[test]
+    fn gtk4_multiline_view_is_listed_as_a_field() {
+        let mut bus = FakeBus::fixture();
+        let editor = obj(":1.5", "/name");
+        let (info, _, text) = bus.nodes.get_mut(&editor).unwrap();
+        info.role_name = "text box".into();
+        info.name = "Editor".into();
+        info.extents = Some([110, 110, 200, 48]);
+        *text = Some("first line\nsecond line".into());
+
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7)]));
+        let (roots, listed) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (table, _) = element_table(&roots, target, [400, 300]);
+        let field = table.iter().find(|row| row.title.as_deref() == Some("Editor")).unwrap();
+
+        assert_eq!(field.role, "field");
+        assert_eq!(field.value.as_deref(), Some("first line\nsecond line"));
+        let rect = [field.x, field.y, field.w, field.h];
+        assert_eq!(
+            find(&listed, &field.role, field.title.as_ref(), field.label.as_ref(), rect)
+                .unwrap()
+                .obj,
+            editor
+        );
     }
 
     #[test]
