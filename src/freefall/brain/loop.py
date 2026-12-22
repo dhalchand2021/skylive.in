@@ -1850,7 +1850,9 @@ class Brain:
         # A rejected line stops the rest of its reply: the lines after it were
         # written on the assumption that it ran (`type #7 "..."` refused, then
         # `press return` submits what the field already held). They are
-        # skipped like lines after `done`; the turn goes on.
+        # skipped like lines after `done`; the turn goes on. A release still
+        # runs, as after a refusal (`refuses`): a `hold shift` before the
+        # rejected line is let go, not left down into the next turn.
         rejected = False
         skipped: list[str] = []
 
@@ -1864,7 +1866,7 @@ class Brain:
                     self.print(f"ignored after done: {p.raw}")
                     self._log("after_done", turn=turn, raw=p.raw)
                     continue
-                if rejected:
+                if rejected and not (isinstance(p, Command) and self._lets_go(p)):
                     self.print(f"skipped after a rejected line: {p.raw}")
                     self._log("after_rejected", turn=turn, raw=p.raw)
                     skipped.append(p.raw)
