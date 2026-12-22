@@ -1747,6 +1747,11 @@ class Brain:
             ):
                 t.feedback_t = request_t
         if self.extra_images:
+            if len(self.extra_images) > 1:
+                # A reply can inspect A, B, then A again. Keep each exact zoom
+                # at its last position: some adapters use the last image's size.
+                last = {(f.label, f.t, f.jpeg): i for i, f in enumerate(self.extra_images)}
+                self.extra_images = [self.extra_images[i] for i in sorted(last.values())]
             # The number of full screenshots is only known on this turn.
             zooms = ". ".join(
                 f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
