@@ -38,6 +38,7 @@ fn company(vendor: &str) -> Option<&'static str> {
         "deepseek" => "DeepSeek",
         "dashscope" | "qwen" | "qwen-omni" => "Alibaba Cloud",
         "vercel" => "Vercel",
+        "kilo" | "kilocode" | "kilo-code" | "kilo-gateway" => "Kilo Code",
         "groq" => "Groq",
         "jev" | "typesafe" => "TypeSafe",
         _ => return None,
@@ -292,6 +293,15 @@ mod tests {
         );
         assert_eq!(recipient("jev", &none).as_deref(), Some("TypeSafe"));
         assert_eq!(recipient("groq:whisper-large-v3", &none).as_deref(), Some("Groq"));
+        // Kilo Code routes like OpenRouter: its own routes, or the model's company.
+        assert_eq!(
+            recipient("kilo:kilo-auto/efficient", &none).as_deref(),
+            Some("Kilo Code")
+        );
+        assert_eq!(
+            recipient("kilo:anthropic/claude-sonnet-4.6", &none).as_deref(),
+            Some("Kilo Code (Anthropic model)")
+        );
         assert_eq!(recipient("whisper-local", &none), None);
         for local in ["parakeet:v3", "canary:180m-flash", "whisper:small", "off"] {
             assert_eq!(recipient(local, &none), None, "{local}");

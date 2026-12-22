@@ -77,6 +77,17 @@ import Testing
         #expect(local.contains("stay on this Mac"))
     }
 
+    @Test func aKiloRouteNamesKiloCodeAndTheModelsCompany() {
+        // Kilo Code is a router like OpenRouter: kilo-auto/* is its own route,
+        // a vendor-prefixed model id goes to that company through Kilo.
+        #expect(Disclosure.recipients(provider: "Kilo", model: "kilo-auto/efficient", liveProvider: nil, openAIKey: false)
+            == ["Kilo Code"])
+        #expect(Disclosure.recipients(provider: "Kilo", model: "anthropic/claude-sonnet-4.6", liveProvider: nil, openAIKey: false)
+            == ["Kilo Code (Anthropic model)"])
+        #expect(Disclosure.recipient(spec: "kilo:kilo-auto/efficient") == "Kilo Code")
+        #expect(Disclosure.recipient(spec: "kilocode:kilo-auto/free") == "Kilo Code")
+    }
+
     @Test func recipientsAreEveryCompanyThatGetsData() {
         // Planner, Live model and OpenAI (speech-to-text, safety check), once each.
         #expect(Disclosure.recipients(provider: "OpenAI", liveProvider: "openai-realtime:gpt-realtime", openAIKey: true) == ["OpenAI"])
