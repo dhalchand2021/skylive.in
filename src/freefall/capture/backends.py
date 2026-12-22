@@ -147,10 +147,26 @@ def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = No
             raise CaptureError("sck is macOS-only; use --capture-backend mss on Windows")
         if prefer == "auto":
             prefer = "mss"
+    elif sys.platform == "linux":
+        if exclude_bundle_ids:
+            raise CaptureError("--exclude-app requires macOS. Linux captures the entire selected display.")
+        if prefer in ("sck", "screencapturekit"):
+            raise CaptureError("sck is macOS-only; use --capture-backend mss on Linux")
+    else:
+        if exclude_bundle_ids and prefer == "mss":
+            raise CaptureError("--exclude-app requires macOS. mss grabs whole displays; rerun without --exclude-app")
+        if exclude_bundle_ids and prefer not in ("auto", "sck", "screencapturekit"):
+            raise CaptureError(f"unknown capture backend {prefer}")
     if prefer in ("auto", "sck", "screencapturekit"):
         try:
             return SCKBackend(exclude_bundle_ids)
         except Exception as exc:  # pyobjc missing or macOS < 14
+            if exclude_bundle_ids:
+                # The mss fallback would drop the exclusions: fail loudly instead.
+                raise CaptureError(
+                    "--exclude-app requires macOS and ScreenCaptureKit 14+. "
+                    f"mss grabs whole displays; rerun without --exclude-app (sck unavailable: {exc})"
+                ) from exc
             errors.append(f"sck: {exc}")
     if prefer in ("auto", "mss"):
         try:
