@@ -31,6 +31,7 @@ if "%CODE%"=="0" goto ready
 rem 3: another Freefall's brain answers and serves only the Freefall that
 rem started it. A second brain could not get the port: say so instead.
 if "%CODE%"=="3" goto other_freefall
+if "%CODE%"=="1073751882" goto policy_block
 if not "%CODE%"=="1" goto client_failed
 rem No brain answers: start one, but only when its files are there. A brain
 rem that already answers needs none of them.
@@ -53,6 +54,8 @@ start "Freefall brain" /min "%HERE%freefall-brain.cmd" --only-named-hosted
 for /l %%i in (1,1,60) do (
   timeout /t 1 /nobreak >nul
   "%CLIENT%" --fake >nul 2>&1 && goto ready
+  rem Read the live exit code inside this block without expanding the install path again.
+  if errorlevel 1073751882 if not errorlevel 1073751883 goto policy_block
 )
 echo The brain did not answer within a minute. Open the "Freefall brain"
 echo window on the taskbar to see why.
@@ -75,6 +78,15 @@ goto stop
 echo Freefall cannot start: the Windows client is missing:
 echo   "%CLIENT%"
 echo Reinstall Freefall to put it back.
+goto stop
+
+:policy_block
+echo The Windows client exited with code 1073751882:
+echo   "%CLIENT%"
+echo Windows App Control, including Smart App Control, may have blocked this file.
+echo In Event Viewer, check Applications and Services Logs, Microsoft, Windows,
+echo CodeIntegrity, Operational for event 3077 naming this file at launch time.
+echo If confirmed, use an approved signed build or contact your administrator.
 goto stop
 
 :client_failed
@@ -107,6 +119,10 @@ rem so the task stays one argument.
 setlocal EnableDelayedExpansion
 set "TASK=!TASK:"=!"
 "!CLIENT!" --text "!TASK!"
+if "!errorlevel!"=="1073751882" (
+  endlocal
+  goto policy_block
+)
 endlocal
 echo.
 goto ask

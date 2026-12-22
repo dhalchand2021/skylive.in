@@ -254,10 +254,15 @@ def test_the_launcher_stops_when_the_client_fails_and_never_says_ready(tmp_path)
     script = script.replace(token_call, "echo 0000000000000000000000000000000000000000000000000000000000000000")
     assert script.count('call "%CLIENT%" --fake') == 2 and "TASK-PROMPT" in script and 'start "' not in script
 
-    def run(codes, default=0, *, client=True, brain=True, python=True, env=None):
+    def run(codes, default=0, *, client=True, brain=True, python=True, env=None, task=False):
         here = tmp_path / f"case {len(list(tmp_path.iterdir()))}" / "Free fall (x86) & co"
         (here / "bin").mkdir(parents=True)
-        (here / "freefall.cmd").write_text(script, encoding="ascii")
+        launcher = script
+        if task:
+            launcher = launcher.replace("echo TASK-PROMPT& exit /b 0", 'set "TASK=preview"')
+            launcher = launcher.replace('"!CLIENT!" ', 'call "!CLIENT!" ')
+            launcher = launcher.replace("\ngoto ask", "\nexit /b 0")
+        (here / "freefall.cmd").write_text(launcher, encoding="ascii")
         if client:
             (here / "bin/freefall-windows.cmd").write_text(_FAKE_CLIENT, encoding="ascii")
         for i, code in enumerate(codes, 1):
@@ -295,6 +300,17 @@ def test_the_launcher_stops_when_the_client_fails_and_never_says_ready(tmp_path)
     client = "Free fall (x86) & co\\bin\\freefall-windows.cmd"
     stopped(run([], client=False), "client is missing", client)
     stopped(run([2]), "code 2:", client)
+    # #1826: Windows can block the executable before it can print an error.
+    blocked = 1073751882
+    stopped(run([blocked]), "1073751882", client, "Smart App Control", "CodeIntegrity", "3077")
+    for first, task in ((1, False), (0, True)):
+        code, out, probes, started = run([first, blocked], task=task)
+        assert code == 1 and probes == 2 and started == (first == 1), out
+        assert "Smart App Control" in out and "reinstall" not in out.lower(), out
+    for other in (blocked - 1, blocked + 1):
+        result = run([other])
+        stopped(result, f"code {other}:", client)
+        assert "Smart App Control" not in result[1]
     stopped(run([-1073741515]), "code -1073741515:", client)
     # Another Freefall's brain answers and serves only its own Freefall (exit 3):
     # say so at once instead of starting a brain that cannot get the port.
