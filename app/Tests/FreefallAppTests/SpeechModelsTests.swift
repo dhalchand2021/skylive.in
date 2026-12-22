@@ -60,6 +60,107 @@ import Testing
         #expect(m.state("whisper:small") == .failed("The downloaded file vocab.txt is not the expected one. Try again."))
     }
 
+    @Test func downloadFinishesWithoutOverwritingALaterVoiceChoice() async throws {
+        let state = onboardingState()
+        let m = try models("echo ready")
+        state.speechModel = "whisper:small"
+        state.downloadSpeechModel("parakeet:v3", using: m)
+        state.speechModel = ""  // the user picks Cloud before the tool finishes
+        await wait(m) { m.working == nil }
+        #expect(m.state("parakeet:v3") == .ready)
+        #expect(state.speechModel.isEmpty)
+    }
+
+    @Test func returningToTheOriginalChoiceStillOverridesTheDownload() async throws {
+        let state = onboardingState()
+        let m = try models("echo ready")
+        state.speechModel = "whisper:small"
+        state.downloadSpeechModel("parakeet:v3", using: m)
+        state.speechModel = ""
+        state.speechModel = "whisper:small"
+        await wait(m) { m.working == nil }
+        #expect(m.state("parakeet:v3") == .ready)
+        #expect(state.speechModel == "whisper:small")
+    }
+
+    @Test(arguments: [true, false])
+    func pendingDownloadRespectsWhetherLiveActuallyStarted(micCanStart: Bool) async throws {
+        let mic = FakeMic()
+        if !micCanStart { mic.startError = CocoaError(.userCancelled) }
+        let state = watchState(mic)
+        state.session = nil
+        state.status = .connecting
+        defer { state.endLive(notify: false) }
+        let installer = try models("echo ready")
+
+        state.downloadSpeechModel("parakeet:v3", using: installer)
+        state.setLive(true)
+        #expect(mic.starts == 1)
+        #expect(state.live == micCanStart)
+        let stopsBeforeReady = mic.stops
+        await wait(installer) { installer.working == nil }
+
+        #expect(installer.state("parakeet:v3") == .ready)
+        #expect(state.live == micCanStart)
+        #expect(state.speechModel == (micCanStart ? "" : "parakeet:v3"))
+        #expect(mic.stops == stopsBeforeReady)
+    }
+
+    @Test func unavailableSecondInstallerPreservesThePendingChoice() async throws {
+        let state = onboardingState()
+        let first = try models("echo ready")
+        let unavailable = SpeechModels()
+        unavailable.tool = { _ in throw CocoaError(.fileNoSuchFile) }
+
+        state.downloadSpeechModel("whisper:small", using: first)
+        state.downloadSpeechModel("parakeet:v3", using: unavailable)
+        await wait(first) { first.working == nil }
+
+        #expect(!unavailable.available)
+        #expect(first.state("whisper:small") == .ready)
+        #expect(state.speechModel == "whisper:small")
+    }
+
+    @Test func choosingALocalDownloadAfterLiveStartsStillSwitchesToLocal() async throws {
+        let mic = FakeMic()
+        let state = watchState(mic)
+        state.session = nil
+        state.status = .connecting
+        defer { state.endLive(notify: false) }
+        let installer = try models("echo ready")
+        state.setLive(true)
+        #expect(state.live)
+
+        state.downloadSpeechModel("parakeet:v3", using: installer)
+        await wait(installer) { installer.working == nil }
+
+        #expect(state.speechModel == "parakeet:v3")
+        #expect(!state.live)
+        #expect(mic.stops == 1)
+    }
+
+    @Test func onlyAnAcceptedNewDownloadCanReplaceAPendingChoice() async throws {
+        let state = onboardingState()
+        let script = """
+        if [ "$3" = whisper:small ]; then
+            while [ ! -f "$0.release" ]; do sleep 0.02; done
+        fi
+        echo ready
+        """
+        let settings = try models(script)
+        let onboarding = try models(script)
+        state.downloadSpeechModel("whisper:small", using: settings)
+        state.downloadSpeechModel("parakeet:v3", using: onboarding)
+        state.downloadSpeechModel("whisper:turbo", using: onboarding)  // busy
+        await wait(onboarding) { onboarding.working == nil }
+        #expect(onboarding.state("parakeet:v3") == .ready)
+        #expect(state.speechModel == "parakeet:v3")
+        try Data().write(to: dir.appendingPathComponent("tool.release"))
+        await wait(settings) { settings.working == nil }
+        #expect(settings.state("whisper:small") == .ready)
+        #expect(state.speechModel == "parakeet:v3")
+    }
+
     @Test func cancelStopsTheToolAndTheModelIsMissing() async throws {
         let m = try models(#"echo "progress 0.1"; exec sleep 30"#)
         var picked = false

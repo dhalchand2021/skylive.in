@@ -6,7 +6,7 @@ import Testing
 
 private struct MicFailure: Error {}
 
-private final class FakeMic: MicrophoneStreaming {
+final class FakeMic: MicrophoneStreaming {
     var onChunk: ((Data) -> Void)?
     var onLevel: ((Double) -> Void)?
     var deviceID: UInt32?
@@ -25,7 +25,7 @@ private final class FakeMic: MicrophoneStreaming {
 }
 
 @MainActor
-private func watchState(_ mic: FakeMic) -> AppState {
+func watchState(_ mic: FakeMic) -> AppState {
     KeychainStore.service = "ai.freefall.listening-watch-tests"
     let suite = "ai.freefall.app.listening-watch-tests"
     let store = UserDefaults(suiteName: suite)!
