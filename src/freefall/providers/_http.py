@@ -124,10 +124,23 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
     return redact_provider_text(text)[:limit]
 
 
+async def finish_reply(lines: AsyncIterator[str], seconds: float = 0.5) -> None:
+    """Read what is left of a streamed reply after its last event (the closing
+    chunk), so its connection goes back to the pool: httpx closes the
+    connection of a reply left unread. Gives up after `seconds`."""
+    try:
+        async with asyncio.timeout(seconds):
+            async for _ in lines:
+                pass
+    except TimeoutError:
+        pass
+
+
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
     saw_data = False
-    async for line in resp.aiter_lines():
+    lines = resp.aiter_lines()
+    async for line in lines:
         if not line:
             yield None
         elif line.startswith("data:"):
@@ -136,6 +149,7 @@ async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
                 continue
             saw_data = True
             if data == "[DONE]":
+                await finish_reply(lines)
                 break
             yield data
     if not saw_data:

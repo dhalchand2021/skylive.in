@@ -7,7 +7,7 @@ from dataclasses import asdict
 
 import httpx
 
-from ._http import _safe_error_text, client
+from ._http import _safe_error_text, client, finish_reply
 from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after
 
 
@@ -69,12 +69,14 @@ class OpenAIResponses:
                     retry_after=parse_retry_after(response.headers.get("retry-after")),
                 )
             saw_event = False
-            async for line in response.aiter_lines():
+            lines = response.aiter_lines()
+            async for line in lines:
                 if not line.startswith("data:"):
                     continue
                 data = line[5:].strip()
                 if data == "[DONE]":
                     self.timing.mark_done()
+                    await finish_reply(lines)
                     return
                 try:
                     event = json.loads(data)
@@ -90,6 +92,7 @@ class OpenAIResponses:
                     usage = event["response"].get("usage") or {}
                     self.timing.input_tokens = usage.get("input_tokens")
                     self.timing.output_tokens = usage.get("output_tokens")
+                    await finish_reply(lines)
                     return
                 elif kind in (
                     "error",

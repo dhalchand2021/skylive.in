@@ -2,6 +2,7 @@
 and which hosts a session warms (Session._warm_connections)."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -108,3 +109,87 @@ def test_session_warms_a_structured_deciders_provider_and_speech_host(monkeypatc
         stt="openai:gpt-4o-mini-transcribe",
     )
     assert got == ["https://api.openai.com/v1", URL]
+
+
+async def sse_server(end_reply=True):
+    """A local HTTP/1.1 server streaming chunked SSE replies; counts connections.
+    end_reply=False sends [DONE] but never the closing chunk."""
+    state = {"connections": 0}
+
+    async def handle(reader, writer):
+        state["connections"] += 1
+        try:
+            while True:
+                head = (await reader.readuntil(b"\r\n\r\n")).decode()
+                length = next(
+                    (int(h.split(":")[1]) for h in head.split("\r\n") if h.lower().startswith("content-length:")), 0
+                )
+                if length:
+                    await reader.readexactly(length)
+                if "/responses" in head.split("\r\n")[0]:
+                    events = [
+                        {"type": "response.output_text.delta", "delta": "ok"},
+                        {"type": "response.completed", "response": {}},
+                    ]
+                else:
+                    events = [{"choices": [{"delta": {"content": "ok"}}]}]
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n"
+                )
+                for part in [f"data: {json.dumps(e)}\n\n" for e in events] + ["data: [DONE]\n\n"]:
+                    b = part.encode()
+                    writer.write(f"{len(b):x}\r\n".encode() + b + b"\r\n")
+                await writer.drain()
+                if not end_reply:
+                    await asyncio.sleep(30)
+                writer.write(b"0\r\n\r\n")
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionResetError, asyncio.CancelledError):
+            pass
+
+    srv = await asyncio.start_server(handle, "127.0.0.1", 0)
+    return srv, f"http://127.0.0.1:{srv.sockets[0].getsockname()[1]}/v1", state
+
+
+@pytest.mark.parametrize("kind", ["chat", "responses"])
+def test_streamed_replies_reuse_one_connection(kind):
+    from freefall.providers.openai_compatible import OpenAICompatibleProvider
+    from freefall.providers.openai_responses import OpenAIResponses
+    from freefall.types import Message
+
+    async def go():
+        srv, base, state = await sse_server()
+        p = (
+            OpenAIResponses("m", api_key="k", base_url=base)
+            if kind == "responses"
+            else OpenAICompatibleProvider("m", "k", base)
+        )
+        try:
+            for _ in range(3):
+                assert "".join([t async for t in p.stream([Message(role="user", content="hi")])]) == "ok"
+        finally:
+            await _http.aclose_all()
+            srv.close()
+        return state["connections"]
+
+    # A reply left unread past its last event made httpx close the connection: three calls, three connections.
+    assert asyncio.run(go()) == 1
+
+
+def test_a_reply_that_never_ends_after_done_does_not_hold_the_call():
+    from freefall.providers.openai_compatible import OpenAICompatibleProvider
+    from freefall.types import Message
+
+    async def go():
+        srv, base, _ = await sse_server(end_reply=False)
+        p = OpenAICompatibleProvider("m", "k", base)
+        t = asyncio.get_running_loop().time()
+        try:
+            text = "".join([t async for t in p.stream([Message(role="user", content="hi")])])
+        finally:
+            await _http.aclose_all()
+            srv.close()
+        return text, asyncio.get_running_loop().time() - t
+
+    text, took = asyncio.run(go())
+    assert text == "ok" and took < 2
