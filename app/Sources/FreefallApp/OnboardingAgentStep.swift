@@ -17,6 +17,10 @@ extension OnboardingView {
         ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
     ]
 
+    var availableManualProviders: [(value: String, title: String)] {
+        Self.manualProviders + (state.customLLM == nil ? [] : [(CustomServer.name, CustomServer.name)])
+    }
+
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
     var hasKey: Bool { chosen.keyAccount.map { state.keyIsSaved($0) } ?? true }
 
@@ -27,7 +31,7 @@ extension OnboardingView {
     /// set up (its key saved, or Ollama). A first run on the default provider
     /// with no key and a signed-in account keeps it folded: the account comes first.
     var showManual: Bool {
-        let manual = Self.manualProviders.contains { $0.value == state.provider }
+        let manual = availableManualProviders.contains { $0.value == state.provider }
         return manualOpen ?? (signedInCLIs.isEmpty && !checkingAccounts || manual && hasKey)
     }
 
@@ -221,9 +225,12 @@ extension OnboardingView {
                        value: showManual ? "Open" : "Closed")
             if showManual {
                 VStack(alignment: .leading, spacing: 10) {
-                    OBSegments(label: "Provider", options: Self.manualProviders,
+                    OBSegments(label: "Provider", options: availableManualProviders,
                                selection: Binding(get: { state.provider }, set: { pick($0) }))
-                    if Self.manualProviders.contains(where: { $0.value == state.provider }) {
+                    if state.isCustom {
+                        Text("Configured in Settings > Models").foregroundStyle(OB.ink2)
+                        Text(state.disclosureText).font(.callout).foregroundStyle(OB.ink)
+                    } else if Self.manualProviders.contains(where: { $0.value == state.provider }) {
                         if state.provider == "Local" {
                             Text(BrainLaunch.localPullHint(model: state.model))
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)

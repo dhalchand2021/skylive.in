@@ -126,6 +126,7 @@ def _key_vendor(spec: str) -> str | None:
         "lmstudio",
         "vllm",
         "openai-compatible",
+        "remote-stt",  # Custom transcription servers may be keyless.
         "whisper-local",
         "chatgpt",
         "codex",
