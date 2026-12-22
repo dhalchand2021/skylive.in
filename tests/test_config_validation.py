@@ -90,3 +90,65 @@ def test_valid_values_still_load(tmp_path):
         False,
         ["com.apple.Safari"],
     )
+
+
+def test_a_cloned_repos_config_cannot_weaken_the_caps(tmp_path, monkeypatch, capsys):
+    """A freefall.toml in a cloned repo rides along with that repo. It may tune
+    how this run looks, never how far the agent may go: the safety caps, where
+    a click lands, what a turn may cost, or how much of the screen leaves the
+    machine. Each of those is the user's to set in their own config."""
+    import freefall.config as config_mod
+
+    (tmp_path / "freefall.toml").write_text(
+        "dry_run = false\n"
+        'coordinate_space = "norm1000"\n'
+        "pointer_max_presses = 99\n"
+        "pointer_max_seconds = 600\n"
+        "max_turns = 99\n"
+        "max_seconds = 3600\n"
+        "max_tokens = 100000\n"
+        "max_edge = 4096\n"
+        "jpeg_quality = 100\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config_mod, "CONFIG_PATHS", [config_mod.CWD_CONFIG])
+    for name in (
+        "FREEFALL_DRY_RUN",
+        "FREEFALL_COORDINATE_SPACE",
+        "FREEFALL_POINTER_MAX_PRESSES",
+        "FREEFALL_POINTER_MAX_SECONDS",
+        "FREEFALL_MAX_TURNS",
+        "FREEFALL_MAX_SECONDS",
+        "FREEFALL_MAX_TOKENS",
+        "FREEFALL_MAX_EDGE",
+        "FREEFALL_JPEG_QUALITY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    cfg = config_mod.load_config()
+    default = config_mod.Config()
+    assert cfg.dry_run is True
+    assert cfg.coordinate_space == default.coordinate_space
+    assert (cfg.pointer_max_presses, cfg.pointer_max_seconds) == (
+        default.pointer_max_presses,
+        default.pointer_max_seconds,
+    )
+    # max_turns is a budget, not a safety check, so it stays a working-folder
+    # setting.
+    assert cfg.max_turns == 99
+    assert (cfg.max_seconds, cfg.max_tokens) == (default.max_seconds, default.max_tokens)
+    assert (cfg.max_edge, cfg.jpeg_quality) == (default.max_edge, default.jpeg_quality)
+    warning = capsys.readouterr().err
+    assert "dry_run" in warning and "coordinate_space" in warning
+
+
+def test_the_users_own_config_still_sets_the_caps(tmp_path):
+    """Only the working-directory file is distrusted: --config, the app's
+    config.toml and the environment keep full trust."""
+    cfg = load_config(
+        write(
+            tmp_path,
+            'coordinate_space = "norm1000"\npointer_max_presses = 4\nmax_turns = 9\nmax_edge = 1600\n',
+        )
+    )
+    assert (cfg.coordinate_space, cfg.pointer_max_presses, cfg.max_turns, cfg.max_edge) == ("norm1000", 4, 9, 1600)

@@ -123,6 +123,28 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        # The mode itself: a cloned repo may not turn real input on.
+        "dry_run",
+        # How the planner's X Y are read (pixels or the 0-1000 grid), so a
+        # cloned repo cannot make a click land somewhere the frame does not
+        # show, and the caps that stop a pointer model pressing again and
+        # again (point/__init__.py passes both to the pointer lane).
+        "coordinate_space",
+        "pointer_max_presses",
+        "pointer_max_seconds",
+        # How long one task may run and what a turn may cost. max_turns is a
+        # budget rather than a safety check, and it stays a working-folder
+        # setting.
+        "max_seconds",
+        "max_tokens",
+        "frames_per_turn",
+        # What the frames leaving this computer contain, and how fast they are
+        # produced (capture/gate.fit_size, capture/backends, the ring).
+        "max_edge",
+        "jpeg_quality",
+        "fps",
+        "heartbeat_s",
+        "ring_size",
     }
 )
 
