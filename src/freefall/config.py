@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openai": ["OPENAI_API_KEY"],
+    "azure": ["AZURE_OPENAI_API_KEY"],
     "anthropic": ["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"],
     "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     "openrouter": ["OPENROUTER_API_KEY"],
@@ -149,6 +150,17 @@ def ws_proxy(url: str) -> bool | None:
     a local server never sends its key and frames through a proxy (as the
     httpx clients and dexter do); True (the system proxy) otherwise."""
     return None if _is_loopback(urlsplit(url).hostname) else True
+
+
+def azure_resource_url(url: str) -> str:
+    """Accept the same resource root or v1 base for Responses and speech."""
+    url = url.rstrip("/")
+    parts = urlsplit(url)
+    if parts.query or parts.fragment:
+        raise ValueError("Azure endpoint must not contain a query or fragment")
+    if parts.path and not parts.path.endswith("/openai/v1"):
+        raise ValueError("Azure endpoint must be a resource URL or end in /openai/v1")
+    return url.removesuffix("/openai/v1")
 
 
 def check_base_url(vendor: str, url: str) -> None:

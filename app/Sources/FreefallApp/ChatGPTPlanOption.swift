@@ -36,7 +36,7 @@ extension AppState {
     /// (the Demo model, or a provider with no key): the ChatGPT plan when the
     /// Codex CLI is signed in, else a provider whose key is saved, else Settings.
     var modelOffer: ModelChoice.Offer? {
-        ModelChoice.offer(provider: provider, chatgpt: chatgptSignIn, keySaved: keyIsSaved)
+        ModelChoice.offer(provider: provider, chatgpt: chatgptSignIn, keySaved: providerKeyIsSaved)
     }
 
     /// The offer's button. Returns false when there is nothing to switch to
@@ -49,7 +49,7 @@ extension AppState {
             setUseChatGPTPlan(true)
         } else {
             provider = name
-            model = ModelChoice.preselectedModel(provider: name)
+            model = modelForProvider(name)
             brainSettingsChanged()
         }
         if session == nil { connect() }
@@ -62,7 +62,7 @@ extension AppState {
         AppState.keyPresence.clear()
         if let name = ModelChoice.providerAfterSavingKey(current: provider, account: account) {
             provider = name
-            model = ModelChoice.preselectedModel(provider: name)
+            model = modelForProvider(name)
         }
         brainSettingsChanged()
     }

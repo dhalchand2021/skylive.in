@@ -5,11 +5,14 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from freefall.audio.stt import make_stt
+from freefall.config import Config
 from freefall.decide.base import Question
 from freefall.decide.jev import JevDecider
 from freefall.decide.nemotron import NemotronDecider
 from freefall.decide.openai_decisions import OpenAIDecisions
 from freefall.decide.structured import StructuredDecider
+from freefall.providers import get_provider
 from freefall.providers.base import Frame, Message, ProviderError, ToolSpec
 from freefall.providers.openai_realtime import OpenAIRealtime
 from freefall.providers.openai_responses import OpenAIResponses
@@ -226,6 +229,66 @@ class AdapterTests(IsolatedAsyncioTestCase):
             self.assertEqual(await anext(stream), "one")
             with self.assertRaises(RuntimeError):
                 await anext(stream)
+
+    async def test_azure_responses_uses_resource_key_and_deployment(self):
+        def handle(request):
+            self.assertEqual(str(request.url), "https://example.openai.azure.com/openai/v1/responses")
+            self.assertEqual(request.headers["api-key"], "azure-test")
+            self.assertNotIn("authorization", request.headers)
+            body = json.loads(request.content)
+            self.assertEqual(body["model"], "my-deployment")
+            self.assertEqual(body["input"][-1]["content"][-1]["type"], "input_image")
+            return httpx.Response(
+                200, text='data: {"type":"response.output_text.delta","delta":"OK"}\n\ndata: [DONE]\n\n'
+            )
+
+        with patch.dict(
+            "os.environ",
+            {
+                "AZURE_OPENAI_API_KEY": "azure-test",
+                "OPENAI_API_KEY": "other-test",
+                "FREEFALL_AZURE_BASE_URL": "https://example.openai.azure.com",
+            },
+            clear=True,
+        ):
+            provider = get_provider("azure:my-deployment", Config())
+            self.assertEqual(provider.name, "azure:my-deployment")
+            with mock_http(handle):
+                self.assertEqual([x async for x in provider.stream([Message("user", "Hello")], images=[FRAME])], ["OK"])
+
+    async def test_azure_speech_shares_resource_and_key(self):
+        root = "https://example.openai.azure.com"
+
+        def handle(request):
+            self.assertEqual(
+                str(request.url), root + "/openai/deployments/speech/audio/transcriptions?api-version=2024-10-21"
+            )
+            self.assertEqual(request.headers["api-key"], "azure-test")
+            self.assertNotIn("authorization", request.headers)
+            self.assertIn(b"audio.wav", request.content)
+            return httpx.Response(200, json={"text": "Hello"})
+
+        for suffix in ("", "/openai/v1/"):
+            env = {"AZURE_OPENAI_API_KEY": "azure-test", "FREEFALL_AZURE_BASE_URL": root + suffix}
+            with patch.dict("os.environ", env, clear=True), mock_http(handle) as client:
+                with patch("freefall.audio.stt.client", return_value=client):
+                    self.assertEqual(await make_stt("azure:speech", Config()).transcribe(b"00", 16000), "Hello")
+                    with self.assertRaises(ValueError):
+                        await make_stt("azure:../other", Config()).transcribe(b"00", 16000)
+
+    async def test_azure_never_uses_openai_as_fallback(self):
+        with (
+            patch.dict("os.environ", {"OPENAI_API_KEY": "other-test"}, clear=True),
+            patch("httpx.AsyncClient") as client,
+        ):
+            provider = get_provider("azure:deployment", Config())
+            with self.assertRaisesRegex(ProviderError, "AZURE_OPENAI_API_KEY"):
+                await anext(provider.stream([Message("user", "Hello")]))
+            with patch.dict("os.environ", {"AZURE_OPENAI_API_KEY": "azure-test"}):
+                provider = get_provider("azure:deployment", Config())
+                with self.assertRaisesRegex(ProviderError, "Azure endpoint"):
+                    await anext(provider.stream([Message("user", "Hello")]))
+            client.assert_not_called()
 
     async def test_realtime(self):
         async def audio():

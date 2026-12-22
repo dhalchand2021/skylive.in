@@ -15,6 +15,7 @@ __all__ = ["get_provider", "VENDORS", "Provider", "Message", "Frame", "ToolSpec"
 VENDORS: dict[str, str] = {
     "openai": "openai_responses",
     "openai-responses": "openai_responses",
+    "azure": "openai_responses",
     "openai-realtime": "openai_realtime",
     "realtime": "openai_realtime",
     "anthropic": "anthropic",
@@ -75,5 +76,5 @@ def get_provider(spec: str, config: Config | None = None) -> Provider:
         module = importlib.import_module(f"{__name__}.{mod_name}")
     except ModuleNotFoundError as exc:
         raise ConfigError(f"provider {vendor!r} is not available in this build ({exc.name})") from exc
-    extra = {"vendor": vendor} if mod_name == "openai_compatible" else {}
+    extra = {"vendor": vendor} if mod_name == "openai_compatible" or vendor == "azure" else {}
     return instantiate(module, "Provider", model, config, **extra)

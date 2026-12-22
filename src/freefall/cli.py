@@ -15,6 +15,7 @@ import time
 from contextlib import aclosing
 from pathlib import Path
 from typing import TextIO
+from uuid import UUID
 
 from . import __version__, app_status
 from .config import Config, ConfigError, load_config, split_spec
@@ -379,6 +380,7 @@ def _local_up(local: list[tuple[str, str]]) -> set[str]:
 
 KEY_ENV_FOR = {
     "openai": "OPENAI_API_KEY",
+    "azure": "AZURE_OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
@@ -393,6 +395,7 @@ APP_ID = "ai.freefall.app"
 APP_PROVIDERS = {
     "openrouter": "openrouter",
     "openai": "openai",
+    "azure": "azure",
     "anthropic": "anthropic",
     "gemini": "gemini",
     "deepseek": "deepseek",
@@ -432,6 +435,15 @@ def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
     account = KEY_ENV_FOR.get(APP_PROVIDERS.get(name.lower(), ""))
     if account is None:
         return name, None
+    if name.lower() == "azure":
+        selected = run(["/usr/bin/defaults", "read", APP_ID, "azureActiveProfile"])
+        if selected is not None and selected.returncode == 0:
+            try:
+                profile_id = str(UUID(selected.stdout.strip())).upper()
+            except ValueError:  # the migrated default profile retains the original account
+                pass
+            else:
+                account = f"FREEFALL_AZURE_{profile_id}_API_KEY"
     k = run(["/usr/bin/security", "find-generic-password", "-s", app_keychain_service(), "-a", account])
     return name, (None if k is None else k.returncode == 0)
 

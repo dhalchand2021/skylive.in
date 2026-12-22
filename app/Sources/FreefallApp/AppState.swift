@@ -151,8 +151,20 @@ final class AppState: ObservableObject {
             }
         }
     }
+    @Published private(set) var openAIBaseURL: String?
+    @Published private(set) var azureProfiles: [AzureProfile]
+    @Published private(set) var activeAzureProfileID: String
+    var activeAzureProfile: AzureProfile { azureProfiles.first { $0.id == activeAzureProfileID } ?? azureProfiles[0] }
+    var azureBaseURL: String? { activeAzureProfile.endpoint }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String {
+        willSet {
+            // Preserve the previous model before a picker replaces it, including
+            // the single model saved by older versions.
+            if newValue != provider, provider != "Azure", !model.isEmpty {
+                defaults.set(model, forKey: "model.\(provider)")
+            }
+        }
         didSet {
             defaults.set(provider, forKey: "provider")
             if !pickingFirstModel { providerPickedForMe = false }  // the user chose: never picked again
@@ -161,6 +173,7 @@ final class AppState: ObservableObject {
     @Published var model: String {
         didSet {
             defaults.set(model, forKey: "model")
+            if provider == "Azure" { updateAzureDeployment(model) }
             if !pickingFirstModel { providerPickedForMe = false }  // a typed model is kept at the next launch too
         }
     }
@@ -463,10 +476,16 @@ final class AppState: ObservableObject {
             companion = CompanionSettings.load(from: d)
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
+        openAIBaseURL = d.string(forKey: "openAIBaseURL")
+        let azure = AzureProfile.load(from: d)
+        azureProfiles = azure.profiles
+        activeAzureProfileID = azure.activeID
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         if let saved = d.string(forKey: "provider") {
             provider = saved
-            model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
+            model = saved == "Azure" ? (azure.profiles.first { $0.id == azure.activeID }?.deployment
+                                        ?? BrainLaunch.provider(named: saved).defaultModel)
+                : d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
         } else if Self.existingInstall(d) {
             // An install from before the first-model pick saved the provider
             // only when it changed: its implicit choice was OpenAI. Keep it
@@ -550,7 +569,19 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        var args = BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
+        if !firstLook, provider == "Azure", let deployment = activeAzureProfile.transcription,
+           !deployment.isEmpty, AzureProfile.validTranscription(deployment) {
+            if !args.contains("--stt") { args += ["--stt", "azure:" + deployment] }
+            // A shared Azure profile should not silently use a saved OpenAI key
+            // for the default Decisions API. Honor an explicit checker choice.
+            if Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText) == nil {
+                args += ["--decider", "structured:" + providerSpec]
+            }
+        }
+        return args
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -610,7 +641,122 @@ final class AppState: ObservableObject {
     /// its config file); nil for the company's own API. The onboarding key
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
-        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        if vendor == "openai", let openAIBaseURL { return openAIBaseURL }
+        if vendor == "azure", let azureBaseURL { return azureBaseURL }
+        let fallback = Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        if vendor == "azure", let fallback { return Self.normalizedAzureEndpoint(fallback) }
+        return fallback
+    }
+
+    // An empty override restores the environment/config file, then OpenAI's default.
+    static func validEndpoint(_ value: String) -> Bool {
+        if value.isEmpty { return true }
+        guard !value.contains(where: { $0.isWhitespace || $0 == "\\" }),
+              let url = URLComponents(string: value), url.query == nil, url.fragment == nil,
+              let host = url.host, !host.contains("%"), url.url != nil,
+              (1...65535).contains(url.port ?? 443) else { return false }
+        return KeyCheck.brainAllows(baseURL: value, allowCleartext:
+            ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1")
+    }
+
+    func setOpenAIBaseURL(_ value: String) {
+        guard Self.validEndpoint(value) else { return }
+        let override = value.isEmpty ? nil : value
+        guard override != openAIBaseURL else { return }
+        openAIBaseURL = override
+        defaults.set(override, forKey: "openAIBaseURL")
+        applyBrainSettings()
+    }
+
+    // Azure accepts either the resource URL or the v1 Responses API base URL.
+    static func normalizedAzureEndpoint(_ value: String) -> String? {
+        guard !value.isEmpty, validEndpoint(value), var url = URLComponents(string: value) else { return nil }
+        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if path.isEmpty { url.path = "/openai/v1" }
+        else if path == "openai/v1" || path.hasSuffix("/openai/v1") { url.path = "/" + path }
+        else { return nil }
+        return url.string
+    }
+
+    func setAzureBaseURL(_ value: String) {
+        let override = Self.normalizedAzureEndpoint(value)
+        guard value.isEmpty || override != nil, override != azureBaseURL else { return }
+        if let index = azureProfiles.firstIndex(where: { $0.id == activeAzureProfileID }) {
+            azureProfiles[index].endpoint = override
+            saveAzureProfiles()
+        }
+        applyBrainSettings()
+    }
+
+    func modelForProvider(_ name: String) -> String {
+        if name == "Azure" { return activeAzureProfile.deployment }
+        return defaults.string(forKey: "model.\(name)") ?? ModelChoice.preselectedModel(provider: name)
+    }
+
+    private func saveAzureProfiles() {
+        AzureProfile.save(azureProfiles, activeID: activeAzureProfileID, to: defaults)
+    }
+
+    private func updateAzureDeployment(_ deployment: String) {
+        guard let index = azureProfiles.firstIndex(where: { $0.id == activeAzureProfileID }),
+              azureProfiles[index].deployment != deployment else { return }
+        azureProfiles[index].deployment = deployment
+        saveAzureProfiles()
+    }
+
+    /// The logical provider key name only becomes a physical Keychain account at the app boundary.
+    func keychainAccount(for account: String) -> String {
+        account == AzureProfile.keyEnvironment ? activeAzureProfile.keyAccount : account
+    }
+
+    func providerKeyIsSaved(_ account: String) -> Bool { keyIsSaved(keychainAccount(for: account)) }
+
+    func selectAzureProfile(_ id: String) {
+        guard let profile = azureProfiles.first(where: { $0.id == id }),
+              id != activeAzureProfileID || provider != "Azure" else { return }
+        activeAzureProfileID = id
+        provider = "Azure"
+        model = profile.deployment
+        saveAzureProfiles()
+        applyBrainSettings()
+    }
+
+    /// Save credentials first, then persist metadata and activate the complete configuration.
+    @discardableResult
+    func saveAzureProfile(id: String?, name: String, endpoint: String, deployment: String, key: String,
+                          transcription: String = "", persistKey: (String, String) -> Bool = { KeychainStore.save($0, account: $1) }) -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let deployment = deployment.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let transcription = transcription.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard AzureProfile.validTranscription(transcription), !name.isEmpty, !deployment.isEmpty, let base = Self.normalizedAzureEndpoint(endpoint.trimmingCharacters(in: .whitespacesAndNewlines)),
+              !azureProfiles.contains(where: { $0.id != id && $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return false }
+        if let id, !azureProfiles.contains(where: { $0.id == id }) { return false }
+        let profile = AzureProfile(id: id ?? UUID().uuidString, name: name, endpoint: base, deployment: deployment,
+                                   transcription: transcription.isEmpty ? nil : transcription)
+        if !key.isEmpty, !persistKey(key, profile.keyAccount) { return false }
+        if let index = azureProfiles.firstIndex(where: { $0.id == profile.id }) { azureProfiles[index] = profile }
+        else { azureProfiles.append(profile) }
+        activeAzureProfileID = profile.id
+        provider = "Azure"
+        model = profile.deployment
+        saveAzureProfiles()
+        Self.keyPresence.clear()
+        applyBrainSettings()
+        return true
+    }
+
+    @discardableResult
+    func removeAzureProfile(_ id: String, removeKey: (String) -> Bool = { account in
+        !KeychainStore.has(account: account) || KeychainStore.delete(account: account)
+    }) -> Bool {
+        guard azureProfiles.count > 1, let profile = azureProfiles.first(where: { $0.id == id }),
+              removeKey(profile.keyAccount) else { return false }
+        azureProfiles.removeAll { $0.id == id }
+        Self.keyPresence.clear()
+        if activeAzureProfileID == id { selectAzureProfile(azureProfiles[0].id) }
+        else { saveAzureProfiles() }
+        return true
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
@@ -690,7 +836,7 @@ final class AppState: ObservableObject {
     var externalBrainNote: String {
         let account = BrainLaunch.provider(named: provider).keyAccount
         return BrainLaunch.externalBrainNote(brainURL: brainURL, provider: provider,
-                                             keySaved: account.map { KeychainStore.has(account: $0) } ?? false)
+                                             keySaved: account.map { KeychainStore.has(account: keychainAccount(for: $0)) } ?? false)
     }
 
     /// Checks this app's own permissions for a request, records what it found
@@ -715,7 +861,7 @@ final class AppState: ObservableObject {
     /// Writes the status file `freefall-client doctor` reads (no keys, no text).
     func recordStatus(_ permissions: InputReadiness.Permissions? = nil) {
         let account = BrainLaunch.provider(named: provider).keyAccount
-        let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
+        let key = account.map { providerKeyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
         recordReadiness(InputReadiness.Status(checkedAt: Date(), appPath: Bundle.main.bundlePath,
                                               permissions: permissions ?? currentPermissions(), provider: provider,
                                               modelKey: key, talkShortcutProblem: shortcutNote))
@@ -724,7 +870,11 @@ final class AppState: ObservableObject {
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
         let p = BrainLaunch.provider(named: provider)
-        guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
+        if provider == "Azure", autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil,
+           Self.normalizedAzureEndpoint(brainBaseURL(vendor: "azure") ?? "") == nil {
+            return "Azure needs an endpoint URL in Settings > Models."
+        }
+        guard let account = p.keyAccount, !KeychainStore.has(account: keychainAccount(for: account)) else { return nil }
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
@@ -812,8 +962,11 @@ final class AppState: ObservableObject {
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
         let accounts = self.brainAccounts
         let read = self.brainKeys
+        let azureAccount = self.activeAzureProfile.keyAccount
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          openAIBaseURL: self.firstLook ? nil : self.openAIBaseURL,
+                          azureBaseURL: self.firstLook ? nil : self.azureBaseURL,
+                          keys: { AzureProfile.brainKeys(accounts: accounts, keyAccount: azureAccount, read: read) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -827,6 +980,14 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        // For a running Azure configuration, close the old session immediately.
+        // ensure() serializes launches and compares the selected endpoint, model
+        // and keys, so rapid profile changes cannot reconnect an older selection.
+        if provider == "Azure", onboarded, !firstLook, autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil,
+           brainIsRunning() || session != nil || status == .connecting {
+            connect()
+            return
+        }
         // Before the consent (a brain left from the first look), never connect:
         // connect() would ask for the disclosure, and accepting it would start
         // a capturing session before the permissions page. Stop the brain; the
@@ -871,7 +1032,7 @@ final class AppState: ObservableObject {
             useDemoModel()
         } else {
             provider = name
-            model = ModelChoice.preselectedModel(provider: name)
+            model = modelForProvider(name)
         }
         applyBrainSettings()
     }

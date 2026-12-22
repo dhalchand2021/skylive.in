@@ -10,6 +10,7 @@ public enum Disclosure {
         switch vendor.lowercased() {
         case "openrouter": return "OpenRouter"
         case "openai", "openai-responses", "openai-realtime", "realtime": return "OpenAI"
+        case "azure": return "Microsoft Azure"
         case "openai-decisions", "decisions": return "OpenAI"  // the safety check's Decisions API
         case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
         case "anthropic", "claude": return "Anthropic"
@@ -119,6 +120,13 @@ public enum Disclosure {
         add(deciderCompany(decider))
         if openAIKey { add("OpenAI") }
         brainSpecs.forEach { add(recipient(spec: $0, baseURL: baseURL)) }
+        if (provider == "OpenAI" || openAIKey), let raw = baseURL("openai"),
+           let host = URL(string: raw)?.host, host.lowercased() != "api.openai.com" {
+            add("the OpenAI endpoint at \(host)")
+        }
+        if provider == "Azure", let raw = baseURL("azure"), let host = URL(string: raw)?.host {
+            add("the Azure endpoint at \(host)")
+        }
         return out
     }
 

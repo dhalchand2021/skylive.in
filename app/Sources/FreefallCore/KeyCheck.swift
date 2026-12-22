@@ -49,6 +49,7 @@ public enum KeyCheck {
         let bearer: (String) -> [String: String] = { ["Authorization": "Bearer \($0)"] }
         switch provider {
         case "OpenAI": return Route(vendor: "openai", base: "https://api.openai.com/v1", path: "/models", headers: bearer)
+        case "Azure": return Route(vendor: "azure", base: "", path: "/models", headers: { ["api-key": $0] })
         case "Anthropic":
             return Route(vendor: "anthropic", base: "https://api.anthropic.com/v1", path: "/models",
                          headers: { ["x-api-key": $0, "anthropic-version": "2023-06-01"] })
@@ -97,6 +98,7 @@ public enum KeyCheck {
         guard !k.isEmpty, let r = route(provider) else { return .none }
         let custom = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        if provider == "Azure" && custom.isEmpty { return .saveUnchecked }
         let isCustom = !custom.isEmpty && custom != r.base
         if isCustom && !brainAllows(baseURL: custom, allowCleartext: allowCleartext) { return .saveUnchecked }
         guard let url = URL(string: (isCustom ? custom : r.base) + r.path) else { return .saveUnchecked }

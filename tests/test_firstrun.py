@@ -408,3 +408,20 @@ def test_voice_that_stays_on_this_mac_is_never_moved_to_deepseek(monkeypatch):
     cfg = Config(provider="deepseek:deepseek-flash", decider="local")
     serve_notes(cfg)
     assert cfg.stt == "off"  # nor OpenAI without its key (public #1250)
+
+
+def test_doctor_checks_selected_azure_profile_key(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("FREEFALL_KEYCHAIN_SERVICE", "ai.freefall.test")
+    profile = "2313BD8A-FB3D-4EB7-A6D4-3DB42A3EC7E2"
+    calls = []
+
+    def run(argv):
+        calls.append(argv)
+        if argv[0].endswith("defaults"):
+            return SimpleNamespace(returncode=0, stdout=(profile if argv[-1] == "azureActiveProfile" else "Azure"))
+        return SimpleNamespace(returncode=0, stdout="")
+
+    assert app_selection(run) == ("Azure", True)
+    assert calls[-1][-1] == f"FREEFALL_AZURE_{profile}_API_KEY"

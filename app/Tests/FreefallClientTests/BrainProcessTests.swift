@@ -293,6 +293,22 @@ import Testing
         #expect(b.ownerToken(for: ours) == nil)  // the next brain gets a new one
     }
 
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func providerEndpointsArePassedSeparatelyFromKeys() {
+        let brain = repoBrain("endpoint")
+        defer { brain.stop() }
+        let endpoint = "http://127.0.0.1:8080/v1"
+        brain.baseEnvironment["FREEFALL_OPENAI_BASE_URL"] = "https://example.org/v1"
+        let azure = "https://resource.openai.azure.com/openai/v1"
+        brain.baseEnvironment["FREEFALL_AZURE_BASE_URL"] = "https://other.example/openai/v1"
+        #expect(brain.start(host: "127.0.0.1", port: freePort(), providerSpec: "azure:deployment",
+                            openAIBaseURL: endpoint, azureBaseURL: azure,
+                            keys: ["AZURE_OPENAI_API_KEY": Self.syntheticKey]) == .started)
+        #expect(brain.process?.environment?["FREEFALL_OPENAI_BASE_URL"] == endpoint)
+        #expect(brain.process?.environment?["FREEFALL_AZURE_BASE_URL"] == azure)
+        #expect(brain.process?.environment?["AZURE_OPENAI_API_KEY"] == Self.syntheticKey)
+        #expect(brain.process?.environment?["FREEFALL_APP_KEYS"] == "AZURE_OPENAI_API_KEY")
+    }
+
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func changedKeyRestartsOurBrain() throws {
         let b = repoBrain("restart")
         let port = freePort()

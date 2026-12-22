@@ -13,12 +13,12 @@ enum KeyCheckPhase: Equatable {
 /// checked before it is saved, or Ollama on this Mac), then the Demo model.
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
-        ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
+        ("OpenAI", "OpenAI"), ("Azure", "Azure"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
         ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
-    var hasKey: Bool { chosen.keyAccount.map { state.keyIsSaved($0) } ?? true }
+    var hasKey: Bool { chosen.keyAccount.map { state.providerKeyIsSaved($0) } ?? true }
 
     var checkingAccounts: Bool { state.agentAccounts.isEmpty || state.agentAccounts.values.contains(.checking) }
     var signedInCLIs: [AgentCLI] { AgentAccounts.signedIn(state.agentAccounts) }
@@ -37,7 +37,8 @@ extension OnboardingView {
         let model = provider == state.provider ? state.model : ModelChoice.preselectedModel(provider: provider)
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
-                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
+                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal,
+                                      baseURL: { state.brainBaseURL(vendor: $0) })
         return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
     }
 
@@ -45,6 +46,7 @@ extension OnboardingView {
         let before = state.provider
         state.chooseModel(name)  // restarts a running brain (Run onboarding again)
         if state.provider != before {
+            endpointDraft = nil
             keyDraft = KeychainDraft()
             keyCheck = .idle
         }
@@ -228,6 +230,7 @@ extension OnboardingView {
                             Text(BrainLaunch.localPullHint(model: state.model))
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else {
+                            if state.provider == "OpenAI" || state.provider == "Azure" { endpointRow }
                             keyRow
                         }
                         modelRow
@@ -241,7 +244,68 @@ extension OnboardingView {
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))
+                .onChange(of: state.activeAzureProfileID) { _, _ in
+                    endpointDraft = nil
+                    keyDraft = KeychainDraft()
+                    keyCheck = .idle
+                }
             }
+        }
+    }
+
+    var endpointOverride: String? { state.provider == "Azure" ? state.azureBaseURL : state.openAIBaseURL }
+
+    var endpointValue: String {
+        (endpointDraft ?? endpointOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var endpointValid: Bool {
+        if state.provider == "Azure" { return endpointValue.isEmpty || AppState.normalizedAzureEndpoint(endpointValue) != nil }
+        return AppState.validEndpoint(endpointValue)
+    }
+
+    var endpointPending: Bool {
+        (state.provider == "OpenAI" || state.provider == "Azure") && endpointValue != (endpointOverride ?? "")
+    }
+
+    func applyEndpoint() {
+        guard endpointPending, endpointValid, keyCheck != .checking else { return }
+        if state.provider == "Azure" { state.setAzureBaseURL(endpointValue) }
+        else { state.setOpenAIBaseURL(endpointValue) }
+        endpointDraft = nil
+        keyCheck = .idle
+    }
+
+    @ViewBuilder var endpointRow: some View {
+        let azure = state.provider == "Azure"
+        let defaultURL = azure ? "https://resource.openai.azure.com" : "https://api.openai.com/v1"
+        let fallback = Disclosure.baseURL(vendor: chosen.vendor, env: ProcessInfo.processInfo.environment,
+                                          configText: state.brainConfigText) ?? defaultURL
+        HStack {
+            Text("Endpoint URL").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+            Group {
+                if isStatic {
+                    OBFieldLook(text: endpointOverride ?? fallback, placeholder: endpointOverride == nil)
+                } else {
+                    TextField(fallback, text: Binding(get: { endpointDraft ?? endpointOverride ?? "" },
+                                                      set: { endpointDraft = $0 }))
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(applyEndpoint)
+                        .disabled(keyCheck == .checking)
+                }
+            }
+            .obControl("\(chosen.name) endpoint URL", hint: azure ? "Enter the Azure resource URL or /openai/v1 API base URL." : "Enter the API base URL including /v1. Clear and apply to restore the default.")
+            Button("Apply", action: applyEndpoint).buttonStyle(OBSecondaryButton())
+                .disabled(!endpointPending || !endpointValid || keyCheck == .checking)
+                .obControl("Apply endpoint", hint: "Use this address for \(chosen.name) requests, including any saved key.")
+        }
+        if !endpointValid {
+            Text(azure ? "Enter a resource URL or /openai/v1 URL, without credentials, query parameters or fragments." : "Use HTTPS or local HTTP, without credentials, query parameters or fragments.")
+                .font(.callout).foregroundStyle(OB.ink)
+        } else if endpointPending || endpointOverride != nil || fallback != defaultURL {
+            let host = URL(string: endpointValue.isEmpty ? fallback : endpointValue)?.host ?? "the configured server"
+            Text("\(chosen.name) requests and your key will go to \(host). Only use a server you trust.")
+                .font(.callout).foregroundStyle(OB.ink2)
         }
     }
 
@@ -265,11 +329,11 @@ extension OnboardingView {
                     .obControl("\(chosen.name) API key", hint: "Checked with \(chosen.name), then saved to the login Keychain, never to a file. Return does this.")
                     Button(keyCheck == .checking ? "Checking" : "Check and save", action: checkAndSaveKey)
                         .buttonStyle(OBSecondaryButton())
-                        .disabled(!keyDraft.canSave || keyCheck == .checking)
+                        .disabled(endpointPending || !keyDraft.canSave || keyCheck == .checking)
                         .obControl("Check and save key", hint: "Asks \(chosen.name) whether the key works (a free request, no screenshot), then saves it to the login Keychain")
                 }
             }
-            if case .done(let verdict) = keyCheck {
+            if case .done(let verdict) = keyCheck, !endpointPending {
                 HStack(spacing: 10) {
                     Label(verdict.message, systemImage: verdict.saves ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .font(.callout).foregroundStyle(verdict.saves ? OB.ok : OB.ink)
@@ -296,7 +360,7 @@ extension OnboardingView {
 
     var modelRow: some View {
         HStack(spacing: 10) {
-            Text("Model").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+            Text(state.provider == "Azure" ? "Deployment name" : "Model").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
             Group {
                 if isStatic {
                     OBFieldLook(text: state.model, mono: true).frame(width: 220)
@@ -306,7 +370,8 @@ extension OnboardingView {
                         .onSubmit { state.applyBrainSettings() }  // as in Settings: a running brain picks it up
                 }
             }
-            .obControl("Model name", hint: "The model id for \(chosen.name). The default is fine.")
+            .obControl(state.provider == "Azure" ? "Deployment name" : "Model name",
+                       hint: state.provider == "Azure" ? "The name of your Azure model deployment." : "The model id for \(chosen.name). The default is fine.")
         }
     }
 
@@ -314,8 +379,9 @@ extension OnboardingView {
     /// screenshot), then saves it. A refused key is not saved; with no answer
     /// the user may save it anyway.
     func checkAndSaveKey() {
-        guard chosen.keyAccount != nil, keyDraft.canSave, keyCheck != .checking else { return }
+        guard !endpointPending, chosen.keyAccount != nil, keyDraft.canSave, keyCheck != .checking else { return }
         let provider = chosen.name, key = keyDraft.value
+        let azureID = state.activeAzureProfileID
         keyCheck = .checking
         Task { @MainActor in
             // Where the brain will send this key: a custom base URL (a gateway) when one is set.
@@ -323,7 +389,7 @@ extension OnboardingView {
             let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
             let verdict = await KeyCheck.check(provider: provider, key: key, baseURL: base, allowCleartext: cleartext,
                                                send: Self.send)
-            guard state.provider == provider, keyDraft.value == key else { return }  // changed meanwhile
+            guard state.provider == provider, state.activeAzureProfileID == azureID, keyDraft.value == key else { return }  // changed meanwhile
             keyCheck = .done(verdict)
             if verdict.saves { saveKey() }
         }
@@ -331,7 +397,7 @@ extension OnboardingView {
 
     func saveKey() {
         guard let account = chosen.keyAccount else { return }
-        if keyDraft.save(using: { KeychainStore.save($0, account: account) }) {
+        if keyDraft.save(using: { KeychainStore.save($0, account: state.keychainAccount(for: account)) }) {
             state.keySaved(account: account)
         }
     }

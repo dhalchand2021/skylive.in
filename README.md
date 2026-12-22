@@ -275,7 +275,11 @@ To run the brain yourself (another port, a remote machine, your own keys from th
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
-**Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
+For a gateway that supports the OpenAI Responses API, go to **Configure manually > OpenAI** in onboarding. Enter the API base URL (for example, `https://gateway.example/v1`) and click **Apply**. Only choose a trusted server. Key checks and OpenAI requests from the brain Freefall starts will use this address, including any saved OpenAI key. Clear the field and click **Apply** to use the environment, config file or OpenAI default again.
+
+**Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. Click **Change** in **Settings > Voice > Listening** or **Settings > Shortcuts** to choose a function key or a combination with Control, Option or Command. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
+
+For Azure OpenAI, open **Settings > Models**, select **Azure** in the provider dropdown, and edit the loaded configuration directly or choose **Add configuration**. Give each configuration a name, an Azure deployment name, a resource URL such as `https://my-resource.openai.azure.com`, and its resource API key. Freefall adds `/openai/v1` if needed. Enter a **Transcription deployment** such as `gpt-4o-mini-transcribe` on that same resource to share the key for push-to-talk. With this field set, the app also uses the Azure planner for structured safety checks unless you configured another checker. Leave it blank to use the default speech provider. The app’s local speech setting takes priority. Otherwise, a transcription deployment set in the profile overrides the speech setting in the config file. The profile’s planner deployment also overrides the file because deployment names belong to a specific resource. Click **Save changes** or **Save and use**. Choose any saved configuration in the Settings dropdown or the command window to switch the running brain. Each configuration has its own Keychain entry. Azure is also available in **Configure manually** during onboarding. Use a deployment that supports the Responses API and image inputs. For a brain you start yourself, configure `FREEFALL_AZURE_BASE_URL` and `AZURE_OPENAI_API_KEY`, then use `--provider azure:<deployment-name> --stt azure:<transcription-deployment>`.
 
 If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/freefall/config.toml`:
 
@@ -385,6 +389,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 | Provider string | Uses |
 |---|---|
+| `azure:<deployment-name>` | Azure OpenAI Responses API v1, streamed |
 | `openai:<model>` | OpenAI Responses API, streamed |
 | `openai-realtime:<model>` | OpenAI Realtime over WebSocket |
 | `anthropic:<model>` | Anthropic Messages API, streamed |

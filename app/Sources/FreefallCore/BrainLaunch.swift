@@ -45,6 +45,8 @@ public enum BrainLaunch {
                  defaultModel: "anthropic/claude-haiku-5.5", keyHint: "One key for many models: openrouter.ai/keys"),
         Provider(name: "OpenAI", vendor: "openai", keyAccount: "OPENAI_API_KEY",
                  defaultModel: "gpt-6-luna", keyHint: "platform.openai.com/api-keys"),
+        Provider(name: "Azure", vendor: "azure", keyAccount: "AZURE_OPENAI_API_KEY",
+                 defaultModel: "gpt-4.1", keyHint: "Your Azure OpenAI resource's Keys and Endpoint page"),
         Provider(name: "Anthropic", vendor: "anthropic", keyAccount: "ANTHROPIC_API_KEY",
                  defaultModel: "claude-haiku-5-5", keyHint: "console.anthropic.com/settings/keys"),
         Provider(name: "Gemini", vendor: "gemini", keyAccount: "GEMINI_API_KEY",
@@ -411,7 +413,10 @@ public enum BrainLaunch {
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
                                exists: (String) -> Bool) throws -> Command {
-        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--app-provider", providerSpec]
+        // An Azure deployment belongs to the selected resource. A configured
+        // deployment from another profile cannot be used on this host.
+        let flag = providerSpec.hasPrefix("azure:") ? "--provider" : "--app-provider"
+        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), flag, providerSpec]
             + extraArguments
         return try pythonCommand(serve, install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
                                  exists: exists)

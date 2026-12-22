@@ -57,19 +57,37 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .toggleStyle(CanopySwitch())
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.top, 14)
-            }
+            .navigationTitle("Settings")
         }
         .tint(P.canopy)
         .frame(width: 700, height: 520)
     }
 
+    // The first section's header scrolls with the form without adding a card.
+    #if DEBUG
+    var headingFrame: ((Pane, CGRect) -> Void)?
+    #endif
+    private var paneHeading: some View {
+        Text((pane ?? .general).rawValue)
+            .font(T.title).foregroundStyle(P.ink)
+            .accessibilityAddTraits(.isHeader)
+            #if DEBUG
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
+                headingFrame?(pane ?? .general, frame)
+            }
+            #endif
+    }
+
+    @ViewBuilder private func firstHeader(_ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            paneHeading
+            if label != (pane ?? .general).rawValue { FormHeader(label) }
+        }
+    }
+
     var general: some View {
         Form {
-            Section(header: FormHeader("Behaviour")) {
+            Section(header: firstHeader("Behaviour")) {
                 LabeledContent("Input mode") {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
                 }
@@ -112,6 +130,7 @@ struct SettingsView: View {
             startupSection
             safetySection
             brainSection
+            providerSection
             Section(header: FormHeader("Setup")) {
                 LabeledContent("Onboarding") {
                     Button("Run onboarding again") { state.runOnboarding() }
@@ -122,7 +141,7 @@ struct SettingsView: View {
     }
 
     var safetySection: some View {
-        Section(header: FormHeader("Safety")) {
+        Section {
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Ask before sending, deleting, paying or entering a password")
@@ -149,6 +168,9 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
                 Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
             }
+        } header: {
+            if pane == .safety { firstHeader("Safety") }
+            else { FormHeader("Safety") }
         }
     }
 
@@ -171,19 +193,30 @@ struct SettingsView: View {
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
-            LabeledContent("Provider and model") {
-                HStack {
-                    Picker("", selection: Binding(get: { state.provider }, set: { name in
-                        state.provider = name
-                        state.model = ModelChoice.preselectedModel(provider: name)
-                        state.brainSettingsChanged()
-                    })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+        }
+    }
+
+    @ViewBuilder private var providerSection: some View {
+        Section(header: firstHeader("Provider")) {
+            Picker("Provider", selection: Binding(get: { state.provider }, set: { name in
+                state.chooseModel(name)
+            })) {
+                ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+            }
+            if state.provider == "Azure" {
+                azureProfilesSection
+            } else {
+                if state.provider == "OpenAI" {
+                    OpenAIEndpointField(state: state).id(state.openAIBaseURL)
+                }
+                TextField("Model", text: $state.model).font(T.mono)
+                    .onSubmit { state.brainSettingsChanged() }
+                if let account = BrainLaunch.provider(named: state.provider).keyAccount {
+                    ProviderKeyField(state: state, account: account).id(account)
                 }
             }
+        }
+        Section {
             ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
         }
@@ -204,36 +237,63 @@ struct SettingsView: View {
         }
     }
 
-    @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyAccount = "OPENAI_API_KEY"
+    @ViewState private var addingAzureProfile = false
+    @ViewState private var azureRemoval: AzureProfile?
+    @ViewState private var azureRemovalFailed = false
+
+    private var azureProfilesSection: some View {
+        Group {
+            Picker("Configuration", selection: Binding(get: { state.activeAzureProfileID }, set: { id in
+                azureRemovalFailed = false
+                state.selectAzureProfile(id)
+            })) {
+                ForEach(state.azureProfiles) { profile in Text(profile.name).tag(profile.id) }
+            }
+            AzureProfileEditor(state: state, profile: state.activeAzureProfile)
+                .id(state.activeAzureProfile)
+            HStack {
+                Button("Add configuration") { addingAzureProfile = true }
+                Spacer()
+                Button("Remove", role: .destructive) { azureRemoval = state.activeAzureProfile }
+                    .disabled(state.azureProfiles.count <= 1)
+            }
+            if azureRemovalFailed { Text("Could not remove this configuration’s key from Keychain.").foregroundStyle(.red) }
+        }
+        .sheet(isPresented: $addingAzureProfile) {
+            AzureProfileEditor(state: state, profile: nil)
+        }
+        .confirmationDialog("Remove Azure configuration?", isPresented: Binding(
+            get: { azureRemoval != nil }, set: { if !$0 { azureRemoval = nil } }), titleVisibility: .visible,
+                            presenting: azureRemoval) { profile in
+            Button("Remove \(profile.name) and its key", role: .destructive) {
+                azureRemovalFailed = !state.removeAzureProfile(profile.id)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { profile in
+            Text("This deletes the \(profile.name) configuration and its API key from Freefall.")
+        }
+    }
 
     var models: some View {
         Form {
+            providerSection
             brainSection
-            Section(header: FormHeader("API keys")) {
+            Section(header: FormHeader("Manage API keys")) {
                 Picker("Key", selection: $keyAccount) {
-                    ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
+                    ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono).tag($0) }
                 }
-                .onChange(of: keyAccount) { _, _ in
-                    keyDraft = KeychainDraft()
+                .onChange(of: state.provider, initial: true) { _, name in
+                    keyAccount = BrainLaunch.provider(named: name).keyAccount ?? "OPENAI_API_KEY"
                 }
-                if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
-                    LabeledContent("Saved in Keychain") {
-                        Button("Replace") { keyDraft.beginReplacement() }
-                    }
+                if keyAccount == AzureProfile.keyEnvironment {
+                    Text("Key for \(state.activeAzureProfile.name)").font(T.callout).foregroundStyle(P.ink2)
+                }
+                if keyAccount == BrainLaunch.provider(named: state.provider).keyAccount {
+                    Text("Edit this key in the provider settings above.").font(T.callout).foregroundStyle(P.ink2)
                 } else {
-                    HStack {
-                        SecureField("Paste the key", text: $keyDraft.value)
-                        Button("Save") {
-                            if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
-                                state.keySaved(account: keyAccount)
-                            }
-                        }.disabled(!keyDraft.canSave)
-                    }
+                    ProviderKeyField(state: state, account: keyAccount).id(state.keychainAccount(for: keyAccount))
                 }
-                if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
-                    .font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }
@@ -242,7 +302,7 @@ struct SettingsView: View {
 
     var privacy: some View {
         Form {
-            Section(header: FormHeader("What leaves your Mac")) {
+            Section(header: firstHeader("What leaves your Mac")) {
                 Picker("Share", selection: $state.captureMode) {
                     Text("Whole screen").tag(CaptureMode.screen)
                     Text("Private mode: one app").tag(CaptureMode.app)
@@ -316,15 +376,29 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder var talkShortcut: some View {
+        LabeledContent("Push to talk (hold)") {
+            ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
+                             clearable: false) { s in
+                if let s { state.companion.talk = s }
+            }
+        }
+        if let note = state.shortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
+        if state.companion.talk != .defaultTalk {
+            Button("Restore ⌃Space") { state.companion.restoreTalk() }
+                .buttonStyle(LinkButton())
+                .disabled(!state.companion.canRestoreTalk)
+            if !state.companion.canRestoreTalk {
+                Text("Change the Open or Stop shortcut in Shortcuts before restoring ⌃Space.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+        }
+    }
+
     var shortcuts: some View {
         Form {
-            Section(header: FormHeader("Keys")) {
-                LabeledContent("Push to talk (hold)") {
-                    ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
-                                     clearable: false) { s in
-                        if let s { state.companion.talk = s }
-                    }
-                }
+            Section(header: firstHeader("Keys")) {
+                talkShortcut
                 LabeledContent("Open the command box") {
                     ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop],
                                      clearable: true) { s in
@@ -340,12 +414,8 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Confirm / cancel") { HStack { Keycap(text: "Return"); Keycap(text: "Esc") } }
-                if let note = state.shortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
                 Text("Esc twice always stops everything and cannot be changed. Shortcuts macOS already uses (Spotlight, screenshots, app switching and others) are refused.")
                     .font(T.callout).foregroundStyle(P.ink2)
-                if state.companion.talk != .defaultTalk {
-                    Button("Restore ⌃Space") { state.companion.talk = .defaultTalk }.buttonStyle(LinkButton())
-                }
             }
         }
     }
@@ -354,7 +424,12 @@ struct SettingsView: View {
 
     var voice: some View {
         Form {
-            Section(header: FormHeader("Voice")) {
+            Section(header: firstHeader("Listening")) {
+                talkShortcut
+                Text("Click Change, then press a function key or a combination with Control, Option or Command. Hold the shortcut to talk and release to send.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("Microphone")) {
                 Picker("Microphone", selection: Binding(get: { state.companion.microphoneUID ?? "" },
                                                         set: { state.companion.microphoneUID = $0.isEmpty ? nil : $0 })) {
                     Text("System default").tag("")
@@ -364,7 +439,7 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
+                Text("The microphone stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Speech to text")) {
@@ -551,7 +626,7 @@ struct SettingsView: View {
 
     var about: some View {
         Form {
-            Section {
+            Section(header: paneHeading) {
                 HStack(spacing: 12) {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
@@ -568,5 +643,59 @@ struct SettingsView: View {
                 Text(DiagnosticReport.contents).font(T.callout).foregroundStyle(P.ink2)
             }
         }
+    }
+}
+
+private struct ProviderKeyField: View {
+    @ObservedObject var state: AppState
+    let account: String
+    @ViewState private var draft = KeychainDraft()
+    @ViewState private var saved: Bool?
+
+    var body: some View {
+        if saved == nil {
+            LabeledContent("API key", value: "Checking Keychain…")
+                .task {
+                    // A pending macOS password prompt can block even metadata queries.
+                    let physical = state.keychainAccount(for: account)
+                    let present = await Task.detached { KeychainStore.has(account: physical) }.value
+                    if !Task.isCancelled { saved = present }
+                }
+        } else if saved == true && !draft.replacing {
+            LabeledContent("API key") {
+                Text("Saved in Keychain").foregroundStyle(P.ink2)
+                Button("Replace") { draft.beginReplacement() }
+            }
+        } else {
+            HStack {
+                SecureField("API key", text: $draft.value, prompt: Text("Paste the key"))
+                if draft.replacing { Button("Cancel") { draft = KeychainDraft() } }
+                Button("Save") {
+                    if draft.save(using: { KeychainStore.save($0, account: state.keychainAccount(for: account)) }) {
+                        saved = true
+                        state.keySaved(account: account)
+                    }
+                }.disabled(!draft.canSave)
+            }
+        }
+        if draft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
+    }
+}
+
+private struct OpenAIEndpointField: View {
+    @ObservedObject var state: AppState
+    @ViewState private var draft: String?
+
+    var body: some View {
+        let saved = state.openAIBaseURL ?? ""
+        let value = (draft ?? saved).trimmingCharacters(in: .whitespacesAndNewlines)
+        HStack {
+            TextField("Endpoint URL", text: Binding(get: { draft ?? saved }, set: { draft = $0 }),
+                      prompt: Text(state.brainBaseURL(vendor: "openai") ?? "https://api.openai.com/v1"))
+            if value != saved {
+                Button("Apply") { state.setOpenAIBaseURL(value) }.disabled(!AppState.validEndpoint(value))
+            }
+        }
+        if !AppState.validEndpoint(value) { Text("Enter a valid HTTPS base URL.").foregroundStyle(.red) }
     }
 }

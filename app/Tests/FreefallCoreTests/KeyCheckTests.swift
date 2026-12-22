@@ -9,7 +9,11 @@ import Testing
 @Suite struct KeyCheckTests {
     @Test func everyKeyProviderHasAFreeCheckWithTheKeyInAHeader() throws {
         for p in BrainLaunch.providers where p.keyAccount != nil {
-            let r = try #require(KeyCheck.request(provider: p.name, key: " sk-test \n"), "\(p.name) has no check")
+            let baseURL = p.vendor == "azure" ? "https://resource.openai.azure.com/openai/v1" : nil
+            guard case .send(let r, _) = KeyCheck.plan(provider: p.name, key: " sk-test \n", baseURL: baseURL) else {
+                Issue.record("\(p.name) has no check")
+                continue
+            }
             #expect(r.httpMethod == "GET")
             #expect(r.url?.scheme == "https")
             #expect(r.httpBody == nil)  // no prompt, no screenshot

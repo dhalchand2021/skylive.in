@@ -36,6 +36,12 @@ struct PopoverView: View {
             if let offer = state.modelOffer {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
+            if state.provider == "Azure", state.azureProfiles.count > 1 {
+                Picker("Azure configuration", selection: Binding(get: { state.activeAzureProfileID }, set: { state.selectAzureProfile($0) })) {
+                    ForEach(state.azureProfiles) { profile in Text(profile.name).tag(profile.id) }
+                }
+                .padding(.horizontal, 14).padding(.bottom, 8)
+            }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
             if let note = state.talkMovedNote ?? state.shortcutNote {

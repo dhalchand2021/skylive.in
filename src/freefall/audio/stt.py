@@ -1,6 +1,7 @@
 """Pluggable speech-to-text. Specs:
 
   openai:<model>          OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
+  azure:<deployment>      Azure OpenAI transcription on the configured Azure resource
   groq:<model>            any OpenAI-compatible transcription endpoint via base_urls
   gemini:<model>          Google Gemini generateContent with inline WAV audio
   whisper-local[:<model>] a Whisper server on this Mac (whisper.cpp or faster-whisper),
@@ -30,7 +31,7 @@ from typing import Protocol
 
 import httpx
 
-from ..config import Config, split_spec
+from ..config import Config, azure_resource_url, split_spec
 from ..providers._http import _safe_error_text, client
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
 
@@ -147,9 +148,17 @@ class OpenAITranscription:
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
+        url = f"{self.base_url}/audio/transcriptions"
+        headers = {"authorization": f"Bearer {self._key}"} if self._key else {}
+        if self.vendor == "azure":
+            root = azure_resource_url(self.base_url)
+            if not root or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", self.model):
+                raise ValueError("Azure speech needs a resource URL and a valid transcription deployment name")
+            url = f"{root}/openai/deployments/{self.model}/audio/transcriptions?api-version=2024-10-21"
+            headers = {"api-key": self._key}
         resp = await client(self.base_url).post(
-            f"{self.base_url}/audio/transcriptions",
-            headers={"authorization": f"Bearer {self._key}"} if self._key else {},
+            url,
+            headers=headers,
             data=data,
             files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
             timeout=httpx.Timeout(30.0),
@@ -425,7 +434,7 @@ def make_stt(spec: str, config: Config) -> STT:
         return OffSTT()
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
-    if vendor in {"openai", "groq", "openai-compatible"}:
+    if vendor in {"openai", "azure", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
     if vendor == "deepseek":
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))

@@ -86,8 +86,11 @@ public enum ModelChoice {
         return names.first { n in visionHints.contains { n.lowercased().contains($0) } }
     }
 
-    /// Providers with a key, in the Settings order.
-    static var keyedProviders: [BrainLaunch.Provider] { BrainLaunch.providers.filter { $0.keyAccount != nil } }
+    /// Providers with a key that can be picked from their default model.
+    /// Azure needs a resource and deployment chosen by the user.
+    static var keyedProviders: [BrainLaunch.Provider] {
+        BrainLaunch.providers.filter { $0.keyAccount != nil && $0.vendor != "azure" }
+    }
 
     /// The model a new user starts on (same rule as first_model.pick):
     /// 1. Providers with a key whose benchmark best overall passed every
