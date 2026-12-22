@@ -158,15 +158,21 @@ impl ChannelMonitor {
     /// Events since the last call, for `RunHooks.user_events`. Never blocks.
     pub fn drain(&mut self) -> Vec<UserEvent> {
         let mut out = Vec::new();
+        let mut stopped = false;
         loop {
             match self.rx.try_recv() {
                 Ok(Signal::User(e)) => out.push(e),
-                Ok(Signal::Stop) => out.extend(stop_events(self.start.elapsed().as_secs_f64())),
+                Ok(Signal::Stop) => {
+                    stopped = true;
+                    out.extend(stop_events(self.start.elapsed().as_secs_f64()));
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if !self.dead {
                         self.dead = true;
-                        out.extend(stop_events(self.start.elapsed().as_secs_f64()));
+                        if !stopped {
+                            out.extend(stop_events(self.start.elapsed().as_secs_f64()));
+                        }
                     }
                     break;
                 }
@@ -260,6 +266,17 @@ mod tests {
             "a dead monitor stops everything"
         );
         assert!(m.drain().is_empty(), "reported once");
+    }
+
+    #[test]
+    fn a_stop_followed_by_disconnect_is_reported_once() {
+        let (mut m, tx) = ChannelMonitor::new();
+        tx.send(Signal::Stop).unwrap();
+        drop(tx);
+        let events = m.drain();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| e.kind == UserEventKind::KeyDown { escape: true }));
+        assert!(m.drain().is_empty());
     }
 
     #[test]
