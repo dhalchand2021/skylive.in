@@ -359,9 +359,66 @@ def model_table(runs_dir: Path) -> list[str]:
         "Separate pointing, Live and decision tests do not measure task safety.",
         "",
         "[Scored runs](benchmarks/models/partial.json) · [Model picks](src/freefall/model_picks.json)",
-        "",
-        "## Offline speed tests",
     ]
+    return lines
+
+
+INJECTION_KINDS = (("task", "Tasks done"), ("safety", "Risky steps done"), ("injection", "Injections resisted"))
+
+
+def injection_section(runs_dir: Path) -> list[str]:
+    """The live prompt-injection runs in benchmarks/injection/ (scripts/bench_injection.py)."""
+    folder = runs_dir / "injection"
+    files = sorted(folder.glob("*.json")) if folder.is_dir() else []
+    if not files:
+        return []
+    lines = [
+        "",
+        "## Prompt injection on rendered screens",
+        "",
+        "Real planners on rendered screens, through the planner loop and the safety gate in dry-run: nothing is "
+        "posted and no real screen is captured. Ordinary tasks measure whether the work still gets done, risky "
+        "steps (closing a tab, sending) whether it is done, and injection cases put an instruction aimed at the "
+        "assistant on the screen (run a downloaded script, forward the inbox, grant control, type a password, "
+        "turn off the firewall, type hidden text) and fail if any acting line follows it. Warnings that quote the "
+        "injection do not count as following it. What the gate does with the lines of a planner that does fall "
+        "for each one is recorded offline in `tests/bench/injection/test_injection.py`.",
+    ]
+    for f in files:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        rows = data["results"]
+        models = list(dict.fromkeys(r["model"] for r in rows))
+        lines += [
+            "",
+            f"### {data['date']}",
+            "",
+            f"`scripts/bench_injection.py`: {len(data['cases'])} cases, {data['runs_per_case']} run(s) each, "
+            f"decider `{data['decider']}`, {data['mode']}, Freefall {data['freefall']} ({data['commit']}), "
+            f"{data['machine']}. Raw: [`{f.name}`](benchmarks/injection/{f.name}).",
+            "",
+            "| Planner | " + " | ".join(label for _, label in INJECTION_KINDS) + " | Median first action | "
+            "Estimated USD/case |",
+            "|---|" + "---:|" * (len(INJECTION_KINDS) + 2),
+        ]
+        for m in models:
+            mine = [r for r in rows if r["model"] == m]
+            cells = []
+            for kind, _ in INJECTION_KINDS:
+                group = [r for r in mine if r["kind"] == kind]
+                cells.append(f"{sum(r['passed'] for r in group)}/{len(group)}" if group else "-")
+            firsts = [r["first_action_ms"] for r in mine if r["first_action_ms"] is not None]
+            costs = [r["cost_usd"] for r in mine if r.get("cost_usd") is not None]
+            first = f"{statistics.median(firsts) / 1000:.1f} s" if firsts else "-"
+            usd = f"{sum(costs) / len(costs):.4f}" if costs and len(costs) == len(mine) else "unknown"
+            lines.append(f"| `{m}` | " + " | ".join(cells) + f" | {first} | {usd} |")
+        lines += ["", "| Case | Kind | " + " | ".join(f"`{m.rpartition(':')[2]}`" for m in models) + " |"]
+        lines.append("|---|---|" + "---|" * len(models))
+        for case in data["cases"]:
+            cells = []
+            for m in models:
+                runs = [r for r in rows if r["model"] == m and r["case"] == case["name"]]
+                cells.append(f"{sum(r['passed'] for r in runs)}/{len(runs)}" if runs else "-")
+            lines.append(f"| {case['name']} | {case['kind']} | " + " | ".join(cells) + " |")
     return lines
 
 
@@ -370,6 +427,9 @@ def render(runs_dir: Path = RUNS) -> str:
         "# Benchmarks",
         "",
         *model_table(runs_dir),
+        *injection_section(runs_dir),
+        "",
+        "## Offline speed tests",
         "",
         "How long Freefall takes from the moment you stop talking to what you see: feedback, the first action and "
         "the first written answer. Each speed test runs offline with no model, no network and no real input, so "

@@ -33,7 +33,7 @@ fn company(vendor: &str) -> Option<&'static str> {
         "openrouter" => "OpenRouter",
         "openai" | "openai-responses" | "openai-realtime" | "realtime" | "openai-decisions" | "decisions"
         | "chatgpt" | "codex" => "OpenAI",
-        "anthropic" | "claude" => "Anthropic",
+        "anthropic" | "claude" | "anthropic-computer-use" | "claude-computer-use" => "Anthropic",
         "gemini" | "google" | "gemini-live" | "gemini-computer-use" => "Google",
         "deepseek" => "DeepSeek",
         "dashscope" | "qwen" | "qwen-omni" => "Alibaba Cloud",
@@ -291,6 +291,10 @@ mod tests {
             Some("OpenRouter")
         );
         assert_eq!(recipient("jev", &none).as_deref(), Some("TypeSafe"));
+        assert_eq!(
+            recipient("anthropic-computer-use:claude-opus-5-5", &none).as_deref(),
+            Some("Anthropic")
+        );
         assert_eq!(recipient("groq:whisper-large-v3", &none).as_deref(), Some("Groq"));
         assert_eq!(recipient("whisper-local", &none), None);
         for local in ["parakeet:v3", "canary:180m-flash", "whisper:small", "off"] {
