@@ -129,8 +129,17 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
     if v == "type":
         text = a["text"]
         evs = []
-        for i in range(0, len(text), TYPE_CHUNK):
-            evs.append(OSEvent("unicode", text=text[i : i + TYPE_CHUNK], flags=f))
+        start = units = 0
+        for i, char in enumerate(text):
+            width = 2 if ord(char) > 0xFFFF else 1
+            # Reserve both units before a CRLF. Windows folds it into one Return per event.
+            needed = 2 if text.startswith("\r\n", i) else width
+            if units + needed > TYPE_CHUNK:
+                evs.append(OSEvent("unicode", text=text[start:i], flags=f))
+                start, units = i, 0
+            units += width
+        if start < len(text):
+            evs.append(OSEvent("unicode", text=text[start:], flags=f))
         return evs
 
     if v == "press":
