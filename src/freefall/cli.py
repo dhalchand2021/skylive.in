@@ -1406,7 +1406,13 @@ def cmd_models(args) -> int:
     try:
         cat = catalog.load(args.catalog_vendor, cfg, refresh=args.refresh)
     except (catalog.CatalogError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        # The same contract as a config error: a command that asked for --json
+        # answers with one object on stdout, so a script that reads stdout is
+        # not left with an empty stream when the catalog is unreachable.
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc)}))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
         return 1
     models = cat.filtered(vision=args.vision, tools=args.tools)
     if args.json:
@@ -1939,7 +1945,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args) or 0)
     except ConfigError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        # A command that offers --json answers in JSON here too: a script that
+        # asked for one object on stdout gets one, on failure as on success.
+        # Only the Boolean flag counts: `bench live --json PATH` names an output
+        # file, so its errors stay on stderr like every other command's.
+        if getattr(args, "json", False) is True:
+            print(json.dumps({"ok": False, "error": str(exc)}))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
         return 2
 
 
