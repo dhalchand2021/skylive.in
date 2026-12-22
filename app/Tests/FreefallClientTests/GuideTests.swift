@@ -303,4 +303,76 @@ final class FakeSink: PCMSink {
         #expect(errors.value.first?.contains("HTTP 401") == true)
         #expect(!errors.value.joined().contains("sk-secret"))
     }
+
+    @Test func customSpeechReadsKeyFileAndPostsConfiguredModel() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-tts-key-\(UUID().uuidString)")
+        try "custom-key-123\n".write(to: tmp, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let settings = SpeechSettings(
+            enabled: true,
+            engine: .custom,
+            voice: "voice-a",
+            rate: 0.5,
+            customEndpoint: "https://tts.example.com/v1/audio/speech",
+            customModel: "custom-tts-1",
+            customKeyFile: tmp.path
+        )
+        let engine = try #require(Speech.make(settings, openAIKey: { nil }) as? OpenAISpeech)
+        #expect(engine.name == "custom")
+        let req = engine.request(for: "Hello.")
+        #expect(req.url?.absoluteString == "https://tts.example.com/v1/audio/speech")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer custom-key-123")
+        let body = try JSONSerialization.jsonObject(with: try #require(req.httpBody)) as? [String: Any]
+        #expect(body?["model"] as? String == "custom-tts-1")
+        #expect(body?["voice"] as? String == "voice-a")
+        #expect(body?["response_format"] as? String == "pcm")
+        #expect(body?["input"] as? String == "Hello.")
+    }
+
+    @Test func customSpeechSupportsKeychainKeyAndKeylessLoopback() throws {
+        let withKeychain = SpeechSettings(
+            enabled: true,
+            engine: .custom,
+            voice: "speaker-1",
+            customEndpoint: "https://tts.example.com/v1/audio/speech",
+            customModel: "my-tts"
+        )
+        let keyed = try #require(Speech.make(withKeychain, openAIKey: { nil }, customKey: { "kc-secret" }) as? OpenAISpeech)
+        #expect(keyed.request(for: "Hi").value(forHTTPHeaderField: "Authorization") == "Bearer kc-secret")
+
+        let keyless = SpeechSettings(
+            enabled: true,
+            engine: .custom,
+            voice: "speaker-2",
+            customEndpoint: "http://127.0.0.1:8883/v1/audio/speech",
+            customModel: "my-tts"
+        )
+        let local = try #require(Speech.make(keyless, openAIKey: { nil }) as? OpenAISpeech)
+        #expect(local.request(for: "Hi").value(forHTTPHeaderField: "Authorization") == nil)
+    }
+
+    @Test func customSpeechEnforcesURLSecurityAndFallsBackOnInvalidConfig() {
+        #expect(Speech.validatedCustomEndpoint("http://127.0.0.1:8883/v1/audio/speech") != nil)
+        #expect(Speech.validatedCustomEndpoint("http://[::1]:8883/v1/audio/speech") != nil)
+        #expect(Speech.validatedCustomEndpoint("https://tts.example.com/v1/audio/speech") != nil)
+        #expect(Speech.validatedCustomEndpoint("http://tts.example.com/v1/audio/speech") == nil)
+        #expect(Speech.validatedCustomEndpoint("http://user:pass@127.0.0.1:8883/v1/audio/speech") == nil)
+        #expect(Speech.validatedCustomEndpoint("ftp://127.0.0.1/audio") == nil)
+
+        let badRemoteHTTP = SpeechSettings(enabled: true, engine: .custom, customEndpoint: "http://tts.example.com/v1/audio/speech", customModel: "m")
+        #expect(Speech.make(badRemoteHTTP, openAIKey: { nil }) is SystemSpeech)
+
+        let missingModel = SpeechSettings(enabled: true, engine: .custom, customEndpoint: "http://127.0.0.1:8883/v1/audio/speech")
+        #expect(Speech.make(missingModel, openAIKey: { nil }) is SystemSpeech)
+
+        let missingKeyFile = SpeechSettings(
+            enabled: true,
+            engine: .custom,
+            customEndpoint: "http://127.0.0.1:8883/v1/audio/speech",
+            customModel: "m",
+            customKeyFile: "/nonexistent/freefall-missing-key"
+        )
+        #expect(Speech.make(missingKeyFile, openAIKey: { nil }) is SystemSpeech)
+    }
 }

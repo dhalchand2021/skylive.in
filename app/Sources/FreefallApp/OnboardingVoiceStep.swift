@@ -32,8 +32,9 @@ extension OnboardingView {
                      isOn: $state.voiceOn, hint: "Turns spoken replies on or off. Answers stay written on screen either way.")
             if state.voiceOn {
                 HStack(spacing: 12) {
-                    OBSegments(label: "Reply voice", options: [(SpeechSettings.Engine.system, "On this Mac"), (.openai, "OpenAI")],
+                    OBSegments(label: "Reply voice", options: Self.replyVoiceOptions(for: state.voiceEngine),
                                selection: Binding(get: { state.voiceEngine }, set: { e in
+                                   guard e != state.voiceEngine else { return }
                                    state.voiceEngine = e
                                    state.voiceName = ""
                                }))
@@ -49,8 +50,25 @@ extension OnboardingView {
         .onAppear { if !isStatic { speech.refresh() } }
     }
 
+    static func replyVoiceOptions(for engine: SpeechSettings.Engine) -> [(value: SpeechSettings.Engine, title: String)] {
+        var options: [(value: SpeechSettings.Engine, title: String)] = [
+            (.system, "On this Mac"),
+            (.openai, "OpenAI"),
+        ]
+        if engine == .custom {
+            options.append((.custom, "Custom"))
+        }
+        return options
+    }
+
     var voiceNote: String {
         if state.voiceEngine == .system { return "Spoken on this Mac. Nothing leaves it." }
+        if state.voiceEngine == .custom {
+            if let host = Speech.validatedCustomEndpoint(state.voiceEndpoint)?.host {
+                return "Each reply's text goes to \(host)."
+            }
+            return "Configure the custom endpoint in Settings > Voice. Until then it speaks on this Mac."
+        }
         return state.keyIsSaved("OPENAI_API_KEY")
             ? "Each reply's text goes to OpenAI." : "Needs an OpenAI key. Until then it speaks on this Mac."
     }

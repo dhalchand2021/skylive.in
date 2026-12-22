@@ -19,38 +19,103 @@ public protocol SpeechEngine: AnyObject {
 /// What the user picked in Settings > Voice.
 public struct SpeechSettings: Equatable, Sendable {
     public enum Engine: String, CaseIterable, Sendable {
-        case system  // on-device, default
-        case openai  // cloud, optional
+        case system
+        case openai
+        case custom
     }
 
-    /// Spoken replies are opt-in: off unless the user turned them on.
     public var enabled = false
     public var engine: Engine = .system
-    /// On-device: an AVSpeechSynthesisVoice identifier (nil = the system
-    /// voice for the user's language). Cloud: an OpenAI voice name.
     public var voice: String?
-    /// 0...1, 0.5 is normal speed.
     public var rate: Double = 0.5
+    public var customEndpoint: String?
+    public var customModel: String?
+    public var customKeyFile: String?
 
-    public init(enabled: Bool = false, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5) {
+    public init(
+        enabled: Bool = false,
+        engine: Engine = .system,
+        voice: String? = nil,
+        rate: Double = 0.5,
+        customEndpoint: String? = nil,
+        customModel: String? = nil,
+        customKeyFile: String? = nil
+    ) {
         self.enabled = enabled
         self.engine = engine
         self.voice = voice
         self.rate = rate
+        self.customEndpoint = customEndpoint
+        self.customModel = customModel
+        self.customKeyFile = customKeyFile
     }
 
     public static let cloudVoices = ["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"]
 }
 
 public enum Speech {
-    /// The engine for these settings, or nil when voice is off. The cloud
-    /// voice needs an OpenAI key; without one the on-device voice speaks.
-    public static func make(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
+    public static func isLoopbackHost(_ host: String) -> Bool {
+        let h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+        if h == "localhost" || h == "::1" || h == "0:0:0:0:0:0:0:1" { return true }
+        let parts = h.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[0] == "127" else { return false }
+        return parts.allSatisfy { p in
+            !p.isEmpty && p.allSatisfy(\.isASCII) && p.allSatisfy(\.isNumber) && (Int(p).map { (0...255).contains($0) } ?? false)
+        }
+    }
+
+    public static func validatedCustomEndpoint(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let c = URLComponents(string: trimmed),
+              let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              c.user == nil, c.password == nil, c.fragment == nil,
+              let host = c.host, !host.isEmpty,
+              c.port.map({ (1...65535).contains($0) }) ?? true,
+              scheme == "https" || isLoopbackHost(host),
+              let url = c.url else {
+            return nil
+        }
+        return url
+    }
+
+    public static func make(_ s: SpeechSettings, openAIKey: () -> String?,
+                            customKey: () -> String? = { nil }) -> SpeechEngine? {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
         if s.engine == .openai, let key = openAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
             let voice = s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? "alloy"
             return OpenAISpeech(key: key, voice: voice, rate: s.rate, fallback: local)
+        }
+        if s.engine == .custom {
+            let rawModel = s.customModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let url = validatedCustomEndpoint(s.customEndpoint ?? ""), !rawModel.isEmpty else {
+                return local
+            }
+            var resolvedKey: String? = nil
+            let rawKeyFile = s.customKeyFile?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !rawKeyFile.isEmpty {
+                let expanded = (rawKeyFile as NSString).expandingTildeInPath
+                guard let content = try? String(contentsOfFile: expanded, encoding: .utf8) else {
+                    return local
+                }
+                let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return local }
+                resolvedKey = trimmed
+            } else if let stored = customKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !stored.isEmpty {
+                resolvedKey = stored
+            }
+            let rawVoice = s.voice?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let voice = rawVoice.isEmpty ? "default" : rawVoice
+            return OpenAISpeech(
+                key: resolvedKey,
+                voice: voice,
+                rate: s.rate,
+                endpoint: url,
+                model: rawModel,
+                name: "custom",
+                fallback: local
+            )
         }
         return local
     }
@@ -106,23 +171,32 @@ public protocol PCMSink: AnyObject {
 
 extension VoicePlayer: PCMSink {}
 
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 public final class OpenAISpeech: SpeechEngine {
-    public let name = "openai"
+    public let name: String
     public static let endpoint = URL(string: "https://api.openai.com/v1/audio/speech")!
     public static let model = "gpt-4o-mini-tts"
-    /// 100 ms of PCM16 at 24 kHz: the first chunk played, and each after it.
     static let chunkBytes = 4_800
+    private static let noRedirectSession = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
 
-    /// Bytes of the response body as they arrive; throws on a non-2xx status.
     public typealias Fetch = (URLRequest) -> AsyncThrowingStream<Data, Error>
 
-    let key: String
+    let key: String?
     let voice: String
     let speed: Double
+    let endpoint: URL
+    let model: String
     let sink: PCMSink
     let fetch: Fetch
     let fallback: SpeechEngine?
-    /// Plain-words errors (never the key), for the client log.
     public var onError: ((String) -> Void)?
 
     private let lock = NSLock()
@@ -130,24 +204,37 @@ public final class OpenAISpeech: SpeechEngine {
     private var worker: Task<Void, Never>?
     private var generation = 0
 
-    public init(key: String, voice: String = "alloy", rate: Double = 0.5, sink: PCMSink = VoicePlayer(),
-                fallback: SpeechEngine? = nil, fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
+    public init(
+        key: String?,
+        voice: String = "alloy",
+        rate: Double = 0.5,
+        endpoint: URL = OpenAISpeech.endpoint,
+        model: String = OpenAISpeech.model,
+        name: String = "openai",
+        sink: PCMSink = VoicePlayer(),
+        fallback: SpeechEngine? = nil,
+        fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch
+    ) {
         self.key = key
         self.voice = voice
-        // 0.5 -> 1x; 0 -> 0.5x; 1 -> 2x (the API takes 0.25...4).
         self.speed = pow(2, (min(1, max(0, rate)) - 0.5) * 2)
+        self.endpoint = endpoint
+        self.model = model
+        self.name = name
         self.sink = sink
         self.fallback = fallback
         self.fetch = fetch
     }
 
     public func request(for text: String) -> URLRequest {
-        var r = URLRequest(url: Self.endpoint)
+        var r = URLRequest(url: endpoint)
         r.httpMethod = "POST"
         r.timeoutInterval = 20
-        r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        if let key, !key.isEmpty {
+            r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["model": Self.model, "input": text, "voice": voice, "response_format": "pcm",
+        let body: [String: Any] = ["model": model, "input": text, "voice": voice, "response_format": "pcm",
                                    "speed": (speed * 100).rounded() / 100]
         r.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
         return r
@@ -230,7 +317,7 @@ public final class OpenAISpeech: SpeechEngine {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    let (bytes, response) = try await OpenAISpeech.noRedirectSession.bytes(for: request)
                     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                         throw FetchError.status(http.statusCode)
                     }

@@ -223,4 +223,37 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
+
+    @Test func customLocalSTTEndpointAndModelStayLoopbackAndSafe() {
+        #expect(BrainLaunch.Voice.validatedLoopbackURL("http://127.0.0.1:8881/v1/") == "http://127.0.0.1:8881/v1")
+        #expect(BrainLaunch.Voice.validatedLoopbackURL("http://[::1]:8881/v1") == "http://[::1]:8881/v1")
+        #expect(BrainLaunch.Voice.validatedLoopbackURL("http://localhost:8881/v1") == nil)
+        #expect(BrainLaunch.Voice.validatedLoopbackURL("https://stt.example.com/v1") == nil)
+        #expect(BrainLaunch.Voice.validatedLoopbackURL("http://u:p@127.0.0.1:8881/v1") == nil)
+
+        #expect(BrainLaunch.Voice.validatedLocalModel("parakeet-v3") == "parakeet-v3")
+        #expect(BrainLaunch.Voice.validatedLocalModel("--bad-flag") == nil)
+        #expect(BrainLaunch.Voice.validatedLocalModel("a b") == nil)
+
+        let voice = BrainLaunch.Voice(local: true, language: "en", localURL: "http://127.0.0.1:8881/v1/", localModel: "parakeet-v3")
+        #expect(voice.serveArguments == ["--stt", "whisper-local:parakeet-v3", "--stt-language", "en"])
+        #expect(voice.environmentOverrides == [BrainLaunch.Voice.localURLEnv: "http://127.0.0.1:8881/v1"])
+
+        let withOnDevice = BrainLaunch.Voice(local: true, model: LocalSpeechModel.all[0].id, localURL: "http://127.0.0.1:8881/v1")
+        #expect(withOnDevice.environmentOverrides.isEmpty)
+
+        let env = BrainLaunch.childEnvironment(
+            base: [:],
+            keys: [:],
+            extraEnvironment: [
+                BrainLaunch.Voice.localURLEnv: "http://127.0.0.1:8881/v1",
+                "OPENAI_API_KEY": "smuggled",
+                BrainLaunch.ownerTokenEnv: "smuggled-token",
+            ],
+            ownerToken: "real-token"
+        )
+        #expect(env[BrainLaunch.Voice.localURLEnv] == "http://127.0.0.1:8881/v1")
+        #expect(env["OPENAI_API_KEY"] == nil)
+        #expect(env[BrainLaunch.ownerTokenEnv] == "real-token")
+    }
 }

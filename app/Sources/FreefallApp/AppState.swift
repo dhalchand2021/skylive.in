@@ -244,9 +244,9 @@ final class AppState: ObservableObject {
     var brainHealth: (Bool) -> Void = { _ in }
     /// The popover's "Download…" on the update note (set by the app delegate).
     var openUpdate: () -> Void = {}
-    /// "Voice stays on this Mac": speech-to-text on a local Whisper server (README: Voice that stays on your Mac).
     @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal") } }
-    /// Spoken language, ISO 639-1 ("" = detect).
+    @Published var voiceLocalURL: String { didSet { defaults.set(voiceLocalURL, forKey: "voiceLocalURL") } }
+    @Published var voiceLocalModel: String { didSet { defaults.set(voiceLocalModel, forKey: "voiceLocalModel") } }
     @Published var voiceLanguage: String { didSet { defaults.set(voiceLanguage, forKey: "voiceLanguage") } }
     /// How much pointer motion counts as "you took control" in Drive and Dry-run.
     @Published var pointerTolerance: PointerTolerance {
@@ -256,29 +256,37 @@ final class AppState: ObservableObject {
         }
     }
 
-    // Spoken replies (Settings > Voice). Applied to the next session.
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
+    @Published var voiceEndpoint: String { didSet { defaults.set(voiceEndpoint, forKey: "voiceEndpoint"); speechChanged() } }
+    @Published var voiceModel: String { didSet { defaults.set(voiceModel, forKey: "voiceModel"); speechChanged() } }
+    @Published var voiceKeyFile: String { didSet { defaults.set(voiceKeyFile, forKey: "voiceKeyFile"); speechChanged() } }
 
-    /// The Live model's voice plays only with Speak replies on (opt-in, off by
-    /// default) and never in a quiet session.
     var liveVoice: Bool { voiceOn && !quietSessions }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        SpeechSettings(
+            enabled: voiceOn,
+            engine: voiceEngine,
+            voice: voiceName.isEmpty ? nil : voiceName,
+            rate: voiceRate,
+            customEndpoint: voiceEndpoint.isEmpty ? nil : voiceEndpoint,
+            customModel: voiceModel.isEmpty ? nil : voiceModel,
+            customKeyFile: voiceKeyFile.isEmpty ? nil : voiceKeyFile
+        )
     }
 
-    /// The running session keeps its engine; swap it for the new settings.
     func speechChanged() {
         session?.speakLive = liveVoice
-        session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        session?.setSpeech(
+            speechSettings,
+            key: { KeychainStore.read(account: "OPENAI_API_KEY") },
+            customKey: { KeychainStore.read(account: BrainLaunch.customTTSKeyAccount) }
+        )
     }
 
-    /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
-    /// the picked voice. No microphone, no brain. The cloud voice sends only
-    /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
     static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
     var testVoice: SpeechEngine?
 
@@ -286,7 +294,11 @@ final class AppState: ObservableObject {
         testVoice?.stop()
         var s = speechSettings
         s.enabled = true
-        testVoice = Speech.make(s, openAIKey: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        testVoice = Speech.make(
+            s,
+            openAIKey: { KeychainStore.read(account: "OPENAI_API_KEY") },
+            customKey: { KeychainStore.read(account: BrainLaunch.customTTSKeyAccount) }
+        )
         testVoice?.speak(text)
     }
 
@@ -511,12 +523,16 @@ final class AppState: ObservableObject {
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
+        voiceLocalURL = d.string(forKey: "voiceLocalURL") ?? ""
+        voiceLocalModel = d.string(forKey: "voiceLocalModel") ?? ""
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
-        // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
-        voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
+        voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
+        voiceEndpoint = d.string(forKey: "voiceEndpoint") ?? ""
+        voiceModel = d.string(forKey: "voiceModel") ?? ""
+        voiceKeyFile = d.string(forKey: "voiceKeyFile") ?? ""
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
@@ -550,7 +566,12 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainVoice: BrainLaunch.Voice {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel,
+                          localURL: voiceLocalURL, localModel: voiceLocalModel)
+    }
+    var brainArguments: [String] { brainVoice.serveArguments }
+    var brainExtraEnvironment: [String: String] { brainVoice.environmentOverrides }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -813,6 +834,7 @@ final class AppState: ObservableObject {
         let accounts = self.brainAccounts
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
+                          extraEnvironment: self.brainExtraEnvironment,
                           keys: { read(accounts) }, done: done)
     }
 
@@ -925,8 +947,8 @@ final class AppState: ObservableObject {
         overlay.drawing.setVisibleToModel(drawingsVisible)
         cfg.speakLive = liveVoice
         cfg.speech = speechSettings
-        // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
+        cfg.customSpeechKey = { KeychainStore.read(account: BrainLaunch.customTTSKeyAccount) }
         // Push to talk's last path: Apple's speech, on this Mac only.
         cfg.onDeviceSpeech = AppleOnDeviceSpeech()
         cfg.speechLocale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
@@ -1115,8 +1137,9 @@ final class AppState: ObservableObject {
         cfg.inputTap = false
         cfg.flyToTargets = drawOnScreen && base.flyToTargets
         cfg.speakLive = false
-        cfg.speech = nil  // silent: no spoken `say`, no Keychain read for a cloud voice
+        cfg.speech = nil
         cfg.speechKey = { nil }
+        cfg.customSpeechKey = { nil }
         cfg.onDeviceSpeech = nil
         return cfg
     }

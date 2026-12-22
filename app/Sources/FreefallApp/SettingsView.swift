@@ -206,6 +206,7 @@ struct SettingsView: View {
 
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyAccount = "OPENAI_API_KEY"
+    @ViewState var customTTSKeyDraft = KeychainDraft()
 
     var models: some View {
         Form {
@@ -371,13 +372,31 @@ struct SettingsView: View {
                 Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Voice stays on this Mac")
-                        Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
+                        Text("Your speech is turned into text by an OpenAI-compatible transcription server on this Mac (default \(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model.")
                             .font(T.callout).foregroundStyle(P.ink2)
                         if let m = LocalSpeechModel.named(state.speechModel) {
-                            // The model wins over this switch, so off here does not mean Live can start.
                             Text("\(m.name) is picked below, in Speech recognition. Live mode stays off while it is, even with this switch off.")
                                 .font(T.callout).foregroundStyle(P.ink2)
                         }
+                    }
+                }
+                if state.voiceLocal {
+                    TextField("Server URL", text: $state.voiceLocalURL, prompt: Text(BrainLaunch.Voice.localURL))
+                        .onSubmit { state.brainSettingsChanged() }
+                    if !state.voiceLocalURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                        BrainLaunch.Voice.validatedLoopbackURL(state.voiceLocalURL) == nil {
+                        Text("Use a loopback address such as http://127.0.0.1:8881/v1 so audio stays on this Mac.")
+                            .font(T.callout).foregroundStyle(.red)
+                    }
+                    TextField("Model (optional)", text: $state.voiceLocalModel, prompt: Text("whisper-1"))
+                        .onSubmit { state.brainSettingsChanged() }
+                    if !state.voiceLocalModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                        BrainLaunch.Voice.validatedLocalModel(state.voiceLocalModel) == nil {
+                        Text("Model name may contain letters, numbers, and . _ : / @ - only.")
+                            .font(T.callout).foregroundStyle(.red)
+                    }
+                    LabeledContent("Apply") {
+                        Button("Restart brain with local server") { state.brainSettingsChanged() }
                     }
                 }
                 Picker("Language", selection: Binding(get: { state.voiceLanguage }, set: { code in
@@ -401,18 +420,57 @@ struct SettingsView: View {
                 Picker("Voice engine", selection: $state.voiceEngine) {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
+                    Text("Custom (OpenAI-compatible)").tag(SpeechSettings.Engine.custom)
                 }
                 .disabled(!state.voiceOn)
                 .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
-                Picker("Voice", selection: $state.voiceName) {
-                    Text("Default").tag("")
-                    if state.voiceEngine == .system {
-                        ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
-                    } else {
-                        ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
+                if state.voiceEngine == .custom {
+                    TextField("Endpoint", text: $state.voiceEndpoint, prompt: Text("http://127.0.0.1:8883/v1/audio/speech"))
+                        .disabled(!state.voiceOn)
+                    if !state.voiceEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                        Speech.validatedCustomEndpoint(state.voiceEndpoint) == nil {
+                        Text("Use http:// on loopback (127.0.0.1 / localhost / ::1) or https:// for remote hosts.")
+                            .font(T.callout).foregroundStyle(.red)
                     }
+                    TextField("Model", text: $state.voiceModel, prompt: Text("tts-1"))
+                        .disabled(!state.voiceOn)
+                    TextField("Voice", text: $state.voiceName, prompt: Text("default"))
+                        .disabled(!state.voiceOn)
+                    if KeychainStore.has(account: BrainLaunch.customTTSKeyAccount) && !customTTSKeyDraft.replacing {
+                        LabeledContent("API key") {
+                            HStack(spacing: 8) {
+                                Text("Saved in Keychain").foregroundStyle(P.ink2)
+                                Button("Replace") { customTTSKeyDraft.beginReplacement() }
+                            }
+                        }
+                        .disabled(!state.voiceOn)
+                    } else {
+                        HStack {
+                            SecureField("API key (optional, stored in Keychain)", text: $customTTSKeyDraft.value)
+                            Button("Save") {
+                                if customTTSKeyDraft.save(using: { KeychainStore.save($0, account: BrainLaunch.customTTSKeyAccount) }) {
+                                    state.speechChanged()
+                                }
+                            }.disabled(!customTTSKeyDraft.canSave)
+                        }
+                        .disabled(!state.voiceOn)
+                    }
+                    if customTTSKeyDraft.saveFailed {
+                        Text("Could not save to Keychain. Try again.").foregroundStyle(.red)
+                    }
+                    TextField("Key file (optional)", text: $state.voiceKeyFile, prompt: Text("~/.config/tts/api-key"))
+                        .disabled(!state.voiceOn)
+                } else {
+                    Picker("Voice", selection: $state.voiceName) {
+                        Text("Default").tag("")
+                        if state.voiceEngine == .system {
+                            ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
+                        } else {
+                            ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
+                        }
+                    }
+                    .disabled(!state.voiceOn)
                 }
-                .disabled(!state.voiceOn)
                 HStack {
                     Text("Rate").accessibilityHidden(true)
                     Spacer()
@@ -429,9 +487,13 @@ struct SettingsView: View {
                 .disabled(!state.voiceOn)
                 Text(state.voiceEngine == .system
                      ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
-                     : (KeychainStore.has(account: "OPENAI_API_KEY")
-                        ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
-                        : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
+                     : state.voiceEngine == .custom
+                        ? (Speech.validatedCustomEndpoint(state.voiceEndpoint).flatMap(\.host).map { host in
+                            "Freefall sends each reply's text to \(host). The service returns 24 kHz PCM audio, which plays as it arrives. The talk keys or Esc stop it at once."
+                        } ?? "Enter an endpoint and model above. Until then replies are spoken on this Mac.")
+                        : (KeychainStore.has(account: "OPENAI_API_KEY")
+                           ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
+                           : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }

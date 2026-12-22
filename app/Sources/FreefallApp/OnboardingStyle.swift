@@ -94,7 +94,7 @@ extension NSColor {
 /// render each screen and check that every control has a label and a hint.
 @MainActor
 enum OBAccessibilityLog {
-    struct Entry: Equatable { let label: String; let hint: String?; let control: Bool }
+    struct Entry: Equatable { let label: String; let hint: String?; let control: Bool; var value: String? = nil }
     static var recording = false
     static var entries: [Entry] = []
 }
@@ -103,7 +103,7 @@ extension View {
     /// A control: label and hint for VoiceOver (and the onboarding accessibility test).
     @MainActor
     func obControl(_ label: String, hint: String, value: String? = nil) -> some View {
-        if OBAccessibilityLog.recording { OBAccessibilityLog.entries.append(.init(label: label, hint: hint, control: true)) }
+        if OBAccessibilityLog.recording { OBAccessibilityLog.entries.append(.init(label: label, hint: hint, control: true, value: value)) }
         return accessibilityLabel(label).accessibilityHint(hint).accessibilityValue(value ?? "")
     }
 

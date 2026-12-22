@@ -61,6 +61,7 @@ public enum BrainLaunch {
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
+    public static let customTTSKeyAccount = "CUSTOM_TTS_API_KEY"
 
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the
@@ -97,9 +98,13 @@ public enum BrainLaunch {
     /// leaves a brain with stale keys behind. A brain started by hand keeps
     /// its own environment; this is only the app's launch.
     public static func childEnvironment(base: [String: String], keys: [String: String],
+                                        extraEnvironment: [String: String] = [:],
                                         ownerToken: String? = nil) -> [String: String] {
         var env = base.filter { !isInheritedAPIKeyEnv($0.key) }
-        env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
+        env.removeValue(forKey: ownerTokenEnv)
+        for (k, v) in extraEnvironment where !v.isEmpty && !isInheritedAPIKeyEnv(k) && k != ownerTokenEnv {
+            env[k] = v
+        }
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
         if let ownerToken { env[ownerTokenEnv] = ownerToken }
@@ -360,38 +365,83 @@ public enum BrainLaunch {
     public struct Voice: Equatable, Sendable {
         public var local: Bool
         public var language: String
-        /// A speech model the brain runs on this Mac (LocalSpeechModel id),
-        /// "" = none. When set it is the speech-to-text, whatever `local` says.
         public var model: String
-        public init(local: Bool = false, language: String = "", model: String = "") {
+        public var localURL: String
+        public var localModel: String
+        public init(local: Bool = false, language: String = "", model: String = "",
+                    localURL: String = "", localModel: String = "") {
             self.local = local
             self.language = language
             self.model = model
+            self.localURL = localURL
+            self.localModel = localModel
         }
 
         public static let localSTT = "whisper-local"
         public static let localURL = "http://127.0.0.1:8178/v1"
+        public static let localURLEnv = "FREEFALL_WHISPER_LOCAL_BASE_URL"
 
-        /// Shown in Settings > Voice; English names, codes as Whisper takes them.
         public static let languages: [(code: String, name: String)] = [
             ("", "Detect automatically"), ("en", "English"), ("es", "Spanish"), ("fr", "French"),
             ("de", "German"), ("pt", "Portuguese (Brazil)"), ("ar", "Arabic"), ("hi", "Hindi"),
             ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"), ("ru", "Russian"),
         ]
 
-        /// Extra `serve` arguments. Only known codes pass, so a stored value
-        /// can never inject another flag.
+        public static func isLoopbackIP(_ host: String) -> Bool {
+            let h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+            if h == "::1" || h == "0:0:0:0:0:0:0:1" { return true }
+            let parts = h.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count == 4, parts[0] == "127" else { return false }
+            return parts.allSatisfy { p in
+                !p.isEmpty && p.allSatisfy(\.isASCII) && p.allSatisfy(\.isNumber) && (Int(p).map { (0...255).contains($0) } ?? false)
+            }
+        }
+
+        public static func validatedLoopbackURL(_ raw: String) -> String? {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  let c = URLComponents(string: trimmed),
+                  let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  c.user == nil, c.password == nil, c.fragment == nil,
+                  let host = c.host, isLoopbackIP(host),
+                  c.port.map({ (1...65535).contains($0) }) ?? true,
+                  let rendered = c.url?.absoluteString else {
+                return nil
+            }
+            var out = rendered
+            while out.hasSuffix("/") { out.removeLast() }
+            return out
+        }
+
+        public static func validatedLocalModel(_ raw: String) -> String? {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("-") else { return nil }
+            let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:/@-")
+            guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+            return trimmed
+        }
+
         public var serveArguments: [String] {
             var out: [String] = []
             if let m = LocalSpeechModel.named(model) {
-                out += ["--stt", m.id]  // a speech model the brain runs itself
+                out += ["--stt", m.id]
             } else if local {
-                out += ["--stt", Self.localSTT]
+                if let customModel = Self.validatedLocalModel(localModel) {
+                    out += ["--stt", "\(Self.localSTT):\(customModel)"]
+                } else {
+                    out += ["--stt", Self.localSTT]
+                }
             }
             if Self.languages.contains(where: { $0.code == language && !$0.code.isEmpty }) {
                 out += ["--stt-language", language]
             }
             return out
+        }
+
+        public var environmentOverrides: [String: String] {
+            guard LocalSpeechModel.named(model) == nil, local,
+                  let url = Self.validatedLoopbackURL(localURL) else { return [:] }
+            return [Self.localURLEnv: url]
         }
 
         /// Whether the disclosure may say "your voice stays on this Mac" and

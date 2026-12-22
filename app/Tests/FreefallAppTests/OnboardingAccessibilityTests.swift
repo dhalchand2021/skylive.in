@@ -144,3 +144,26 @@ let expectedLabels: [OnboardingStep: [String]] = [
     #expect(labels.contains("Add Anthropic key"))
     #expect(!labels.contains { $0.hasPrefix("Use Claude") })
 }
+
+@MainActor
+@Test func returningCustomVoiceSelectionIsShownWithoutChangingIt() async {
+    let defaultState = onboardingState()
+    defaultState.voiceOn = true
+    let defaultEntries = await spoken(.voice, defaultState)
+    #expect(!defaultEntries.contains { $0.label == "Reply voice: Custom" })
+
+    let customState = onboardingState()
+    customState.voiceOn = true
+    customState.voiceEngine = .custom
+    customState.voiceEndpoint = "https://tts.example.com/v1/audio/speech"
+    customState.voiceModel = "custom-tts"
+    customState.voiceName = "voice-a"
+    let customEntries = await spoken(.voice, customState)
+    let customSegment = customEntries.first { $0.label == "Reply voice: Custom" }
+    #expect(customSegment != nil)
+    #expect(customSegment?.value == "Selected")
+    #expect(customState.voiceEngine == .custom)
+    #expect(customState.voiceEndpoint == "https://tts.example.com/v1/audio/speech")
+    #expect(customState.voiceModel == "custom-tts")
+    #expect(customState.voiceName == "voice-a")
+}
