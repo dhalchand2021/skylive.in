@@ -326,6 +326,27 @@ fn full_screen_capture_sends_the_primary_display() {
     assert!(f.width as f64 <= bounds[2] && f.width <= 1920 && f.height > 0);
 }
 
+/// Each test runs on a thread of its own, and windows-rs keeps the WinRT
+/// factories it has used for the whole process. The COM apartment must
+/// outlive the thread that first called win::init: when it did not, the
+/// second thread to make a capture backend crashed the whole test process
+/// with an access violation.
+#[test]
+fn the_capture_backend_can_be_made_again_after_its_first_thread_exits() {
+    if !enabled() {
+        return;
+    }
+    for _ in 0..2 {
+        std::thread::spawn(|| {
+            win::init().unwrap();
+            win::capture::WinCapture::new(None).map(drop)
+        })
+        .join()
+        .expect("the thread ended")
+        .expect("a capture backend");
+    }
+}
+
 #[test]
 fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     if !enabled() {

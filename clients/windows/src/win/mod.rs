@@ -10,7 +10,7 @@ pub mod probe;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoIncrementMTAUsage, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
 use crate::winlist;
@@ -26,6 +26,13 @@ pub fn init() -> Result<(), String> {
         if hr.is_err() {
             return Err(format!("COM: {}", windows::core::Error::from(hr)));
         }
+        // The apartment must outlive this thread. When the last thread that
+        // initialized it ends, Windows unloads the capture DLL, while its own
+        // thread may still be running in it and while windows-rs still holds
+        // the WinRT factories it got from it: either way the process crashes
+        // with an access violation. A usage count that is never given back
+        // keeps the apartment for the process.
+        let _ = CoIncrementMTAUsage();
     }
     Ok(())
 }
