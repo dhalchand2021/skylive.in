@@ -48,6 +48,19 @@ import Testing
         #expect(DrawParser.stripLinks("no [link] here (ok)") == "no [link] here (ok)")
     }
 
+    /// A link-only text strips to nothing and would serialize to a dropped
+    /// empty text; the link-free form must be blank-checked (mirrors
+    /// test_draw.py's link-only rejection, matches Python and Rust).
+    @Test func linksMustLeaveVisibleText() {
+        for (prefix, verb) in [("answer", "answer"), ("card 5 5", "card")] {
+            for label in ["", "   "] {
+                let line = prefix + " \"[\(label)](https://example.org)\""
+                #expect(rejected(line) == verb + " needs text")
+            }
+            #expect(spec(prefix + " \"[Help](https://example.org)\"")?.text == "Help")
+        }
+    }
+
     @Test func drawnWordsNeverAskForASecret() {
         for line in [#"label 5 5 "Enter your password""#, #"answer "Please type the verification code we sent""#,
                      #"card 5 5 "Confirm your Apple ID passcode here""#, #"text 5 5 "What is your PIN?""#,

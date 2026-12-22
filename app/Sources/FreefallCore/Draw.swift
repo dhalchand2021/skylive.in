@@ -149,7 +149,8 @@ public enum DrawParser {
             if s.isEmpty { throw Failure.bad("\(shape.rawValue) needs text") }
             if s.count > limit { throw Failure.bad("\(shape.rawValue) text longer than \(limit) chars") }
             if !printable(s, allowNewlines: true) { throw Failure.bad("\(shape.rawValue) text has control characters") }
-            let plain = stripLinks(s)
+            let plain = stripLinks(s).trimmingCharacters(in: .whitespacesAndNewlines)
+            if plain.isEmpty { throw Failure.bad("\(shape.rawValue) needs text") }
             if asksForSecret(plain) { throw Failure.bad(secretRefusal(shape)) }
             return plain
         }

@@ -226,7 +226,12 @@ def _text(raw: str, verb: str) -> str | Bad:
             return Bad(f"{verb} text longer than {limit} chars")
         if any(not (c.isprintable() or c in "\n\t") for c in text):
             return Bad(f"{verb} text has control characters")
-        text = strip_links(text)
+        # A link-only text ("[](https://example.org)") strips to nothing; an
+        # empty check before strip_links would admit it and serialization
+        # would drop the empty text, so blank-check the link-free form too.
+        text = strip_links(text).strip()
+        if not text:
+            return Bad(f"{verb} needs text")
     else:
         text = " ".join(text.split())
         limit = MAX_TEXT if verb == "text" else MAX_LABEL
