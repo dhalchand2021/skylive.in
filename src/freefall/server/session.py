@@ -55,6 +55,7 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
+
 MAX_MEMORY_CHARS = 2000
 
 
@@ -1698,8 +1699,40 @@ class Session:
             await self.label("Paused")
             await self.publish_tasks()
 
+    async def mcp_pool(self):
+        """External MCP servers from config (None when none are set). Built once."""
+        if not self.cfg.mcp_servers:
+            return None
+        if getattr(self, "_mcp_pool", None) is None:
+            from ..mcp_client import McpClientPool, load_servers
+
+            try:
+                self._mcp_pool = McpClientPool(load_servers(self.cfg.mcp_servers))
+            except ValueError as exc:
+                log(f"mcp_servers ignored: {exc}")
+                self.cfg.mcp_servers = []
+                return None
+        return self._mcp_pool
+
+    async def confirm_external(self, tool_name, args, risk):
+        """Ask the user (confirm.request) before an external tool call with side effects."""
+        key = uuid.uuid4().hex
+        shown = ", ".join(f"{k}={str(v)[:40]}" for k, v in list(args.items())[:3])
+        approved = await self.request(
+            key,
+            "confirm.request",
+            60,
+            confirm_id=key,
+            cmd_id=self.cmd_id,
+            summary=f"Run external tool {tool_name}({shown})"[:300],
+            countdown_s=60,
+        )
+        return approved is True
+
     async def close(self):
         async with AsyncExitStack() as cleanup:
+            if getattr(self, "_mcp_pool", None) is not None:
+                cleanup.push_async_callback(self._mcp_pool.close)
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
             cleanup.callback(self.tasks.close)

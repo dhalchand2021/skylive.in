@@ -123,6 +123,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        # Programs the brain would start: never from a cloned repo's config.
+        "mcp_servers",
     }
 )
 
@@ -294,6 +296,10 @@ class Config:
     # client can turn them off per session (session.create `app_notes: false`).
     app_notes: bool = True
 
+    # External MCP servers whose tools Live mode may use ([[mcp_servers]] tables;
+    # see freefall.mcp_client). Every call is risk-checked and confirmed.
+    mcp_servers: list = field(default_factory=list)
+
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
 
@@ -433,6 +439,10 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
                 cfg.base_urls.update(value)
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
+        elif key == "mcp_servers":
+            if not isinstance(value, list) or not all(isinstance(v, dict) for v in value):
+                raise ValueError("config 'mcp_servers' must be a list of tables ([[mcp_servers]])")
+            cfg.mcp_servers = list(value)
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
     return applied
