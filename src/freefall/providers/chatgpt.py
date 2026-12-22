@@ -40,7 +40,10 @@ import atexit
 import json
 import os
 import re
+import signal
 import subprocess
+import tempfile
+import time
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -311,21 +314,86 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     return out
 
 
+# What one Codex status command may print. `features list` and `mcp list --json`
+# answer in kilobytes; a CLI that prints more than this is broken or looping,
+# and its output is refused rather than held.
+MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+
+
 def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | None:
     """Run a Codex CLI command: trimmed environment, home folder as the working
-    folder (no project config from wherever the brain was started)."""
+    folder (no project config from wherever the brain was started).
+
+    What it prints is treated as bytes from another program, not as trusted
+    text: it is decoded as UTF-8 with replacement (a CLI that writes a Windows
+    code page byte used to raise UnicodeDecodeError out of the caller) and
+    capped at MAX_OUTPUT_BYTES, counted over stdout and stderr together (a CLI
+    that prints without end used to be held whole in memory). None when it
+    could not run, printed more than the cap, or ran past `timeout`.
+
+    Whichever of those happens, the CLI is stopped before this returns, and it
+    is stopped again if checking what it printed fails (a temp file that cannot
+    be measured): no path leaves a child of ours running. The reap that follows
+    the kill waits one second, so a CLI that outlasts it is left un-reaped (see
+    `_stop`)."""
     try:
-        return subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            stdin=subprocess.DEVNULL,
-            env=child_env(argv[0]),
-            cwd=str(Path.home()),
-        )
-    except (OSError, subprocess.SubprocessError):
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            p = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                env=child_env(argv[0]),
+                cwd=str(Path.home()),
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + timeout
+            try:
+                while p.poll() is None:
+                    if _printed(out, err) > MAX_OUTPUT_BYTES or time.monotonic() > deadline:
+                        _stop(p)
+                        return None
+                    time.sleep(0.02)
+                over = _printed(out, err) > MAX_OUTPUT_BYTES
+            except BaseException:
+                _stop(p)
+                raise
+            if over:
+                return None
+            out.seek(0)
+            err.seek(0)
+            text = out.read(MAX_OUTPUT_BYTES + 1).decode("utf-8", "replace")
+            errors = err.read(MAX_OUTPUT_BYTES + 1).decode("utf-8", "replace")
+    except OSError:
         return None
+    return subprocess.CompletedProcess(argv, p.returncode, text, errors)
+
+
+def _printed(*files: Any) -> int:
+    return sum(os.fstat(f.fileno()).st_size for f in files)
+
+
+def _stop(p: subprocess.Popen) -> None:
+    """Stop the CLI, and reap it so it is not left a zombie.
+
+    POSIX: the CLI is started in a session of its own, so it leads a process
+    group; the whole group is sent SIGKILL, which reaches the children it
+    started. Windows: `os.killpg` does not exist, so only the CLI itself is
+    killed, and a grandchild it left running is not reached here. Either way
+    the wait below collects the CLI itself, with a one-second bound: a CLI that
+    has not exited by then (a kill that did not land, a process stuck in the
+    kernel) is left un-reaped rather than holding the caller."""
+    try:
+        if hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
+            os.killpg(p.pid, signal.SIGKILL)
+        else:
+            p.kill()
+    except OSError:
+        p.kill()
+    try:
+        p.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def login_status(codex: str, run: Callable[..., Any] = _run) -> str:
