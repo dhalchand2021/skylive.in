@@ -40,8 +40,8 @@ def _session() -> Session:
 def test_text_commands_keep_at_refs_and_emails_verbatim():
     async def run():
         s = _session()
-        await s.live_start()
         try:
+            await s.live_start()
             a = s.live
             found = await a.tool_find("Search button")
             assert found["ref"] == "t1"
@@ -58,7 +58,7 @@ def test_text_commands_keep_at_refs_and_emails_verbatim():
                 assert err is None, (line, err)
                 assert resolved == line
         finally:
-            await s.live_stop()
+            await s.close()
 
     asyncio.run(run())
 
@@ -66,8 +66,8 @@ def test_text_commands_keep_at_refs_and_emails_verbatim():
 def test_drag_resolves_both_target_refs():
     async def run():
         s = _session()
-        await s.live_start()
         try:
+            await s.live_start()
             a = s.live
             # Two inline @"..." descriptions in one drag line.
             resolved, err = await a._resolve_line('drag @"search field" @"Search button"')
@@ -79,7 +79,7 @@ def test_drag_resolves_both_target_refs():
             assert err_refs is None, err_refs
             assert resolved_refs == "drag 1036 568 1200 568"
         finally:
-            await s.live_stop()
+            await s.close()
 
     asyncio.run(run())
 
@@ -88,8 +88,8 @@ def test_point_resolves_target_refs():
     # point shows a place (Guide); its @tN and @"..." expand like a click's.
     async def run():
         s = _session()
-        await s.live_start()
         try:
+            await s.live_start()
             a = s.live
             found = await a.tool_find("Search button")
             resolved, err = await a._resolve_line(f"point @{found['ref']}")
@@ -106,7 +106,7 @@ def test_point_resolves_target_refs():
             assert err is None, err
             assert resolved == 'point "see @t1"'
         finally:
-            await s.live_stop()
+            await s.close()
 
     asyncio.run(run())
 
@@ -114,8 +114,8 @@ def test_point_resolves_target_refs():
 def test_drag_rejects_ungrounded_destination_coordinates():
     async def run():
         s = _session()
-        await s.live_start()
         try:
+            await s.live_start()
             a = s.live
             found = await a.tool_find("Search button")
             for bad in (f"drag @{found['ref']} 100 100", "drag 1200 568 100 100"):
@@ -123,6 +123,6 @@ def test_drag_rejects_ungrounded_destination_coordinates():
                 assert resolved is None, bad
                 assert err is not None and "raw coordinates" in err, (bad, err)
         finally:
-            await s.live_stop()
+            await s.close()
 
     asyncio.run(run())
