@@ -5,7 +5,8 @@ Acting before the utterance ends: while speech is ongoing we transcribe the
 audio so far every `partial_every_s`. As soon as a partial is judged
 addressed to the agent with p >= `act_threshold`, `on_intent(partial)` fires
 and the brain can start. The final transcript is delivered later through
-`on_final` so the brain can correct course.
+`on_final` so the brain can correct course. With Chinese explicitly selected,
+we wait for the final transcript because a pause can precede a negation.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from typing import AsyncIterator, Awaitable, Callable
 from ..decide import base as dq
 from ..decide.base import Decider
 from .early import EarlyTranscriber
-from .stt import STT
+from .stt import STT, normalize_language
 from .utterance import clean_transcript
 from .vad import EnergyVAD
 
@@ -32,6 +33,19 @@ INTENT_COMPLETE = dq.Question(
         "assistant could start acting now without waiting for the rest?"
     ),
 )
+
+
+def _wait_for_final(stt_language: str) -> bool:
+    return normalize_language(stt_language) == "zh"
+
+
+def make_voice_vad(rate: int, stt_language: str = "") -> EnergyVAD:
+    """Use the continuous voice endpoint for the configured spoken language."""
+    if _wait_for_final(stt_language):
+        # Mandarin pauses before a negation can exceed 500 ms (up to 560 ms
+        # in the replay for #1017). Leave one more 40 ms packet of room.
+        return EnergyVAD(rate=rate, hangover_ms=600)
+    return EnergyVAD(rate=rate)
 
 
 @dataclass
@@ -87,6 +101,12 @@ class VoicePipeline:
     had_final_decision_failure: bool = field(default=False, init=False)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
+    stt_language: str = ""
+
+    @property
+    def final_only(self) -> bool:
+        """Whether the intent callback only receives final transcripts."""
+        return _wait_for_final(self.stt_language)
 
     async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
@@ -116,6 +136,7 @@ class VoicePipeline:
     async def run(self, chunks: AsyncIterator[tuple[bytes, int]]) -> list[VoiceEvent]:
         start = time.monotonic()
         vad: EnergyVAD | None = None
+        wait_for_final = self.final_only
         last_partial = 0.0
         self.had_final_decision_failure = False
         self._fired = False
@@ -159,13 +180,15 @@ class VoicePipeline:
                     await asyncio.gather(pending, return_exceptions=True)
                 pending = None
             current, early = early, None
+            if wait_for_final and current is not None:
+                current.flush()
             await self._final(pcm, rate, start, current)
             self._fired = False
 
         try:
             async for pcm, rate in chunks:
                 if vad is None:
-                    vad = EnergyVAD(rate=rate)
+                    vad = make_voice_vad(rate, self.stt_language)
                 # Copy the utterance so far only when we can submit it.
                 partial_due = (
                     accept_partials
@@ -180,7 +203,10 @@ class VoicePipeline:
                             # fan heard before the request is not taken for voice.
                             early = EarlyTranscriber(self.stt, rate, noise_db=vad.noise_db)
                         fed = True  # this chunk is the VAD's pre-roll, not the pause
-                        accept_partials = True
+                        # Extending the pause alone would still let a partial
+                        # start a task before the speaker finishes. Early STT
+                        # can still run because only the final uses its result.
+                        accept_partials = not wait_for_final
                         last_partial = time.monotonic()
                         self._fired = False
                     elif ev.kind == "speech":

@@ -1154,7 +1154,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
     def on_intent(text: str) -> None:
         out(f"voice intent: {text!r}")
-        brain.task_from_partial = True
+        # A later request must not replace a final-only task as a correction.
+        brain.task_from_partial = not pipe.final_only
         if not first.done():
             first.set_result(text)
 
@@ -1166,6 +1167,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         stt,
         decider,
         partial_every_s=cfg.partial_every_s,
+        stt_language=getattr(cfg, "stt_language", ""),
         on_intent=on_intent,
         on_final=on_final,
         early=early_enabled(cfg),

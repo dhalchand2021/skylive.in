@@ -143,6 +143,13 @@ class EarlyTranscriber:
         ):
             self._start(audio() if callable(audio) else bytes(audio))
 
+    def flush(self) -> None:
+        """Check for resumed speech in the last, incomplete window before take()."""
+        if self._valid and self._rest and self._level(self._rest) != "quiet":
+            self._valid = False
+            self.stats.discarded += 1
+        self._rest = b""
+
     def _start(self, pcm: bytes) -> None:
         try:
             loop = asyncio.get_running_loop()
