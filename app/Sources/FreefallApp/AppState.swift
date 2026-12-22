@@ -550,6 +550,33 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
+
+    /// Cloud speech can be off by choice or because its service has no key.
+    @Published private(set) var brainReportsSpeechOff: Bool? {
+        didSet {
+            if useChatGPTPlan, (oldValue == true) != (brainReportsSpeechOff == true) { recordStatus() }
+        }
+    }
+
+    var cloudTranscriptionHint: String? {
+        guard useChatGPTPlan, !voiceKeptLocal, !voiceStaysLocal, !firstLook else { return nil }
+        if status == .connected, let off = brainReportsSpeechOff {
+            guard off else { return nil }
+            if !brainIsRunning() {
+                return "Cloud speech is off in the connected brain. Check its speech settings or type your request."
+            }
+            if keyIsSaved("OPENAI_API_KEY") {
+                return "Cloud speech is off for this connection. You can choose a speech model on this Mac."
+            }
+            return "Cloud speech is off. Default transcription needs an OpenAI API key separate from your ChatGPT plan. You can also choose a model on this Mac."
+        }
+        guard autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else { return nil }
+        // The startup worker may still be waiting on the Keychain.
+        if status == .connecting, session == nil { return "Checking cloud transcription settings…" }
+        guard !keyIsSaved("OPENAI_API_KEY") else { return nil }
+        return "Default cloud transcription needs an OpenAI API key separate from your ChatGPT plan. You can also choose a model on this Mac."
+    }
+
     var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
 
     /// What the connected brain says about its speech-to-text
@@ -716,9 +743,11 @@ final class AppState: ObservableObject {
     func recordStatus(_ permissions: InputReadiness.Permissions? = nil) {
         let account = BrainLaunch.provider(named: provider).keyAccount
         let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
-        recordReadiness(InputReadiness.Status(checkedAt: Date(), appPath: Bundle.main.bundlePath,
-                                              permissions: permissions ?? currentPermissions(), provider: provider,
-                                              modelKey: key, talkShortcutProblem: shortcutNote))
+        var snapshot = InputReadiness.Status(checkedAt: Date(), appPath: Bundle.main.bundlePath,
+                                             permissions: permissions ?? currentPermissions(), provider: provider,
+                                             modelKey: key, talkShortcutProblem: shortcutNote)
+        if useChatGPTPlan, !voiceKeptLocal, brainReportsSpeechOff == true { snapshot.problems.append("cloud-speech-off") }
+        recordReadiness(snapshot)
     }
 
     /// Plain-words check before a real run: does the picked provider have a key?
@@ -744,6 +773,7 @@ final class AppState: ObservableObject {
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
+        brainReportsSpeechOff = nil
         brainReportsSpecs = []
         brainReportsDecider = nil
         // Nothing is captured or sent before the user accepted the disclosure.
@@ -969,6 +999,7 @@ final class AppState: ObservableObject {
                 self.showDisclosure()
                 return
             }
+            self.brainReportsSpeechOff = self.firstLook ? nil : created.stt.map { $0 == "off" }
             self.rememberedTaskIDs.removeAll()
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
             let queued = self.pendingText

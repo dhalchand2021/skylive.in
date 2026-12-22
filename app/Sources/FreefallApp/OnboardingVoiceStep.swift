@@ -156,13 +156,17 @@ extension OnboardingView {
                 .frame(width: 22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                Text("No download. Your voice goes with your request, to the companies you agreed to.")
+                Text(state.cloudTranscriptionHint ?? "No download. Your voice goes with your request, to the companies you agreed to.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             if on {
-                OBStatusTag(on: true, onText: "In use").obLabel("Cloud speech to text: in use")
+                if state.cloudTranscriptionHint != nil {
+                    OBStatusTag(on: false, offText: "Selected").obLabel("Cloud speech to text: selected")
+                } else {
+                    OBStatusTag(on: true, onText: "In use").obLabel("Cloud speech to text: in use")
+                }
             } else {
                 Button("Use") { state.speechModel = "" }
                     .buttonStyle(OBSecondaryButton())
