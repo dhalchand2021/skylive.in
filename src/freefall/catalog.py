@@ -140,9 +140,22 @@ def catalog_url(vendor: str, cfg: Config) -> str:
     return f"{cfg.base_url(vendor)}/models"
 
 
+def _declared_length(headers: httpx.Headers) -> int | None:
+    raw = headers.get("content-length")
+    if raw is None:
+        return None
+    try:
+        n = int(raw.strip())
+    except ValueError:
+        return None
+    return n if n >= 0 else None
+
+
 def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
     """GET the public model list. Only user-agent and accept headers are sent:
     no key, no cookie (a fresh client with no cookie jar shared with anything)."""
+    host = httpx.URL(url).host
+    too_big = f"catalog from {host} is larger than {MAX_BYTES // 2**20} MB"
     # trust_env=False: no ~/.netrc credentials and no proxy auth from the environment.
     with httpx.Client(
         timeout=TIMEOUT,
@@ -151,15 +164,21 @@ def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
         trust_env=False,
         headers={"user-agent": USER_AGENT, "accept": "application/json"},
     ) as c:
-        resp = c.get(url)
-        if resp.status_code >= 400:
-            raise CatalogError(f"HTTP {resp.status_code} from {httpx.URL(url).host}")
-        if len(resp.content) > MAX_BYTES:
-            raise CatalogError(f"catalog from {httpx.URL(url).host} is larger than {MAX_BYTES // 2**20} MB")
+        with c.stream("GET", url) as resp:
+            if resp.status_code >= 400:
+                raise CatalogError(f"HTTP {resp.status_code} from {host}")
+            declared = _declared_length(resp.headers)
+            if declared is not None and declared > MAX_BYTES:
+                raise CatalogError(too_big)
+            buf = bytearray()
+            for chunk in resp.iter_bytes():
+                if len(buf) + len(chunk) > MAX_BYTES:
+                    raise CatalogError(too_big)
+                buf.extend(chunk)
         try:
-            return resp.json()
+            return json.loads(buf)
         except ValueError:
-            raise CatalogError(f"catalog from {httpx.URL(url).host} is not JSON") from None
+            raise CatalogError(f"catalog from {host} is not JSON") from None
 
 
 def cache_path(cfg: Config, vendor: str) -> Path:
