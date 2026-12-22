@@ -235,7 +235,14 @@ def test_risk_question_marks_element_text_as_untrusted():
 # ----------------------------------------------------------------- server
 @asynccontextmanager
 async def client(
-    mode="background", target="FixtureApp", decider="local", script=None, monkeypatch=None, modes=None, platform=None
+    mode="background",
+    target="FixtureApp",
+    decider="local",
+    script=None,
+    monkeypatch=None,
+    modes=None,
+    platform=None,
+    capture=None,
 ):
     """`platform`: the client's OS in session.create; None leaves it out (the brain's own OS)."""
     hub = Hub(Config(provider="fake", decider=decider, stt="fake:search"))
@@ -246,6 +253,8 @@ async def client(
                 create["target_app"] = target
             if platform:
                 create["platform"] = platform
+            if capture:
+                create["capture"] = capture
             await send(ws, "session.create", **create)
             await until(ws, "session.created")
             await ws.send(frame())
@@ -379,13 +388,27 @@ def test_denied_element_text_never_reaches_the_client():
 
 
 def test_tables_only_from_a_target_app_client():
+    # A client that captures nothing ("app" with no target app)
+    # still cannot send a table.
     async def run():
-        async with client(target=None) as (ws, s):
+        async with client(target=None, capture="app") as (ws, s):
             await send(ws, "ax.elements", **payload(FIELD))
             err = await until(ws, "error")
             assert s.elements.latest is None and err
             with pytest.raises(ValueError):
                 await s.call("act", lines=["press #1"])  # no table: rejected, nothing sent
+
+    asyncio.run(run())
+
+
+def test_whole_screen_client_sends_the_frontmost_apps_table():
+    # Whole screen (no target app): the table of the app it works in is accepted.
+    async def run():
+        async with client(target=None) as (ws, s):
+            assert s.capture_mode == "screen" and s.uses_elements
+            await send(ws, "ax.elements", **payload(FIELD))
+            await asyncio.sleep(0.05)
+            assert s.elements.latest is not None
 
     asyncio.run(run())
 
@@ -505,3 +528,38 @@ def test_duplicate_numbers_reject_even_when_the_first_is_offscreen():
     with pytest.raises(ValueError):
         table(onscreen, offscreen_first)
     assert sorted(table(onscreen).elements) == [1]
+
+
+def test_whole_screen_table_names_its_app_and_says_when_it_is_behind():
+    """The model is told whose elements it sees, and not to reopen an app behind others."""
+    from freefall.brain.prompt import build_context
+    from freefall.elements import parse_table
+    from freefall.types import Frame
+
+    t = parse_table(
+        {
+            "table": "t1",
+            "frame_seq": 1,
+            "frame": [100, 100],
+            "app": "Calculator",
+            "elements": [{"n": 1, "role": "button", "title": "7", "x": 10, "y": 10, "w": 10, "h": 10}],
+        }
+    )
+    assert t.app == "Calculator"
+    frame = Frame(seq=1, t=0.0, width=100, height=100, jpeg=b"")
+    common = dict(
+        task="t",
+        frame=frame,
+        turn=1,
+        max_turns=5,
+        held="none",
+        confirmed=[],
+        feedback=[],
+        elements=t.lines(),
+        elements_app=t.app,
+    )
+    behind = build_context(**common, frontmost="Code")
+    assert 'Elements of "Calculator"' in behind and 'Do not open "Calculator" again' in behind
+    front = build_context(**common, frontmost="Calculator")
+    assert 'Elements of "Calculator"' in front and "Do not open" not in front
+    assert parse_table({"table": "t2", "frame_seq": 1, "frame": [10, 10], "elements": []}).app == ""

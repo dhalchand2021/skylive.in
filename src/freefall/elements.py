@@ -93,6 +93,7 @@ class ElementTable:
     elements: dict[int, dict]
     truncated: bool = False
     t: float = field(default_factory=time.monotonic)
+    app: str = ""  # whole screen only: the app the client read the table from
 
     def get(self, n: int) -> dict | None:
         return self.elements.get(n)
@@ -184,7 +185,8 @@ def parse_table(data: dict) -> ElementTable:
         if len(out) >= MAX_ELEMENTS:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    app = _clean_text(data.get("app")) or ""
+    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped, app=app[:80])
 
 
 class ElementStore:

@@ -367,6 +367,7 @@ impl<T: Transport> Client<T> {
                     elements: None,
                     truncated: None,
                     unchanged: Some(true),
+                    app: None,
                 },
             );
         }
@@ -386,6 +387,7 @@ impl<T: Transport> Client<T> {
                 elements: Some(elements),
                 truncated: truncated.then_some(true),
                 unchanged: None,
+                app: None,
             },
         )
     }

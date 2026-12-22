@@ -188,6 +188,7 @@ fn client_payloads_fit_the_spec() {
             elements: Some(els.clone()),
             truncated: Some(true),
             unchanged: None,
+            app: Some("Calculator".into()),
         },
     );
     keys_fit(
