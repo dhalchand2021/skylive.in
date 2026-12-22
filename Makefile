@@ -86,7 +86,7 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux
+.PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux e2e-linux-wayland appimage-linux
 
 # The Windows backends type-check from any OS: `rustup target add
 # x86_64-pc-windows-msvc` for the pinned toolchain first (no linker needed).
@@ -156,6 +156,13 @@ check-linux:
 # Linux only: Xvfb, at-spi2-core and the GTK fixture (clients/linux/scripts/e2e.sh).
 e2e-linux: venv
 	FREEFALL_PYTHON=$(abspath $(PY)) clients/linux/scripts/e2e.sh
+
+# Linux: headless Sway, PipeWire and the wlr ScreenCast portal. Needs sway,
+# swaybg, pipewire, wireplumber, dbus, xdg-desktop-portal(-wlr), and to build
+# the client pkg-config, libpipewire-0.3-dev and clang; the script names any
+# that is missing before it starts (full list in its header).
+e2e-linux-wayland: venv
+	FREEFALL_PYTHON=$(abspath $(PY)) clients/linux/scripts/e2e-wayland.sh
 
 # Linux x86_64 only: builds .scratch/appimage/Freefall-x86_64.AppImage. Never publishes.
 appimage-linux:
