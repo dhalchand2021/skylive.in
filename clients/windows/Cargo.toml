@@ -20,6 +20,11 @@ path = "src/bin/fixture.rs"
 [dependencies]
 freefall-client-core.workspace = true
 
+[dev-dependencies]
+# Scripting the wire protocol for the in-memory brain in tests/e2e_windows.rs:
+# already pinned in the workspace and the lockfile (used by core and protocol).
+serde_json.workspace = true
+
 # Microsoft's own projection of the Windows API, pinned exactly (Cargo.lock
 # holds every transitive crate with its checksum). Only the features used.
 # Checked: 0.62.2, published 2025-10-06 by Microsoft (microsoft/windows-rs),

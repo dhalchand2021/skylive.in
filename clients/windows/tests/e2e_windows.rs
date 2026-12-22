@@ -19,13 +19,15 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, AxAction, Capture, Frame};
+use freefall_client_core::backend::{Accessibility, AxAction, Backends, Capture, Frame};
 use freefall_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{AxElement, BrainEvent, DisplayInfo, Mode};
 use freefall_client_core::safety::{Decision, InputArbiter};
-use freefall_client_core::transport::WsTransport;
+use freefall_client_core::transport::{Incoming, MemTransport, Transport, WsTransport, mem_pair};
 use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, win};
+use serde_json::{Value, json};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
 const SECRET: &str = "fixture-secret-7f3a";
 
@@ -425,4 +427,362 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
             .contains("off_target_window")
     );
     assert!(b.input.held().is_empty(), "nothing went down");
+}
+
+// ---------------------------------------------------------------------------
+// Drive safety gates on the real desktop.
+//
+// The TODO(drive) list in `clients/core/src/runner.rs` names what must hold
+// before a real `--mode drive` run: held keys let go on Esc twice, takeover,
+// a cut-short SendInput and exit; takeover firing while a batch runs; drive
+// points and keys refused outside the target in Private mode. The fake and
+// pure tests cover those paths on any OS; the tests below run the same paths
+// end to end with a real `Client`, the real low-level hooks (`Monitor`) and
+// the real `WinInput` on the runner's desktop. The brain end is scripted in
+// memory, so no Python brain or API key is involved and the test picks the
+// moment user input arrives.
+// ---------------------------------------------------------------------------
+
+const WIRE_T: Duration = Duration::from_millis(500);
+
+/// A scripted brain on the other end of an in-memory transport.
+struct WireBrain(MemTransport);
+
+impl WireBrain {
+    fn say(&mut self, kind: &str, data: Value) {
+        let env = json!({"type": kind, "id": "evt_b", "session": "s_1", "ts": 1.0, "data": data});
+        self.0.send_text(env.to_string()).unwrap();
+    }
+
+    fn next(&mut self, timeout: Duration) -> Option<(String, Value)> {
+        match self.0.recv(timeout).expect("brain recv") {
+            None => None,
+            Some(Incoming::Closed) => panic!("the client closed the session"),
+            Some(Incoming::Binary(_)) => Some(("media".into(), Value::Null)),
+            Some(Incoming::Text(t)) => {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                Some((v["type"].as_str().unwrap_or_default().to_string(), v["data"].clone()))
+            }
+        }
+    }
+
+    /// The next text message of `kind`, skipping media frames and anything else.
+    fn until(&mut self, kind: &str, timeout: Duration) -> Value {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the client never sent {kind}");
+            if let Some((k, d)) = self.next(left)
+                && k == kind
+            {
+                return d;
+            }
+        }
+    }
+
+    fn drain(&mut self) {
+        while self.next(Duration::from_millis(40)).is_some() {}
+    }
+}
+
+fn drive_cmds(cmds: &[(&str, &str)]) -> Value {
+    let cmds: Vec<Value> = cmds
+        .iter()
+        .map(|(id, line)| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive"}))
+        .collect();
+    json!({ "cmds": cmds })
+}
+
+/// A Drive session with `drive_consent` on real backends and a scripted brain
+/// in memory. The caller captures once (seq 1) before sending commands.
+fn drive_wire_session(backends: Backends, scope: CaptureScope) -> (Client<MemTransport>, WireBrain) {
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = WireBrain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.scope = scope;
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(5)).unwrap();
+    let _ = brain.until("session.create", WIRE_T);
+    (c, brain)
+}
+
+/// Installs the real low-level hooks on a running session, discarding anything
+/// that happened before the test deliberately injects user input.
+fn attach_user_monitor(c: &mut Client<MemTransport>) {
+    let monitor = win::monitor::Monitor::start().unwrap();
+    let _ = monitor.drain();
+    c.set_user_monitor(Box::new(move || monitor.drain()));
+}
+
+/// One keyboard record without the agent's tag: this is what the user's own
+/// press looks like to the low-level hook.
+fn send_user_key(vk: u16, up: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+    };
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    // SAFETY: one initialized keyboard record.
+    let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+    assert_eq!(sent, 1, "SendInput accepted {sent} of 1");
+}
+
+fn key_is_down(vk: i32) -> bool {
+    // SAFETY: reads key state only.
+    unsafe { (GetAsyncKeyState(vk) as i16) < 0 }
+}
+
+/// The user holds Shift: Drive refuses before posting anything.
+#[test]
+fn drive_modifier_guard_refuses_while_a_user_holds_a_modifier() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let mut b = win::backends(None, false).unwrap();
+    send_user_key(0xA0, false); // left shift, untagged
+    struct ReleaseOnDrop;
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            send_user_key(0xA0, true);
+        }
+    }
+    let release = ReleaseOnDrop;
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(key_is_down(0xA0), "the user's left shift is down");
+    let cursor = || {
+        let mut p = windows::Win32::Foundation::POINT::default();
+        // SAFETY: plain query.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.unwrap();
+        (p.x, p.y)
+    };
+    let before = cursor();
+    let err = b
+        .input
+        .post(
+            &[freefall_client_core::plan::PlannedEvent::MouseMove { x: 50.0, y: 50.0 }],
+            Mode::Drive,
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        err.contains("release Shift, Ctrl, Alt and Win before Freefall types"),
+        "{err}"
+    );
+    assert_eq!(cursor(), before, "the pointer did not move: nothing was sent");
+    drop(release);
+    std::thread::sleep(Duration::from_millis(60));
+    assert!(!key_is_down(0xA0), "the test let go of shift");
+}
+
+/// Esc twice through the real hooks lets go of the key the agent holds; the
+/// rest of the batch never runs.
+#[test]
+fn drive_esc_twice_releases_a_held_key_on_the_desktop() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let backends = win::backends(None, false).unwrap();
+    let (mut c, mut brain) = drive_wire_session(backends, CaptureScope::FullScreen { display: 1 });
+    assert!(c.capture_once().unwrap(), "first frame: {:?}", c.log);
+    brain.drain();
+    brain.say(
+        "computer.commands",
+        drive_cmds(&[("c1", "hold shift"), ("c2", "wait 5000"), ("c3", "press a")]),
+    );
+    c.pump(WIRE_T).unwrap();
+    let results = brain.until("computer.command.results", WIRE_T)["results"].clone();
+    assert_eq!(results[0]["ok"], json!(true), "{results:?}");
+    assert!(key_is_down(0xA0), "the agent holds left shift");
+
+    // The hooks start now, so only input from here on counts; then the user
+    // presses Esc twice, untagged, through the real low-level hooks.
+    attach_user_monitor(&mut c);
+    std::thread::sleep(Duration::from_millis(40));
+    send_user_key(0x1B, false);
+    std::thread::sleep(Duration::from_millis(50));
+    send_user_key(0x1B, true);
+    std::thread::sleep(Duration::from_millis(20));
+    send_user_key(0x1B, false);
+    std::thread::sleep(Duration::from_millis(50));
+    send_user_key(0x1B, true);
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(c.poll_user().unwrap(), Decision::KillAll);
+    assert!(c.stopped());
+    assert!(!key_is_down(0xA0), "left shift is up again after Esc twice");
+
+    let nack = brain.until("computer.input.nack", WIRE_T);
+    assert_eq!(nack["scope"], json!("user-input"), "{nack}");
+    assert_eq!(nack["released"], json!(["shift"]), "{nack}");
+    assert_eq!(nack["cmd_ids"], json!(["c2", "c3"]), "{nack}");
+    let c3 = c.results.iter().find(|r| r.cmd_id == "c3").unwrap();
+    assert_eq!(c3.error.as_deref(), Some("bad_command: interrupted by the user"));
+}
+
+/// User takeover while the agent holds a mouse button: the button comes up,
+/// the rest of the batch is skipped and the session goes on.
+#[test]
+fn drive_takeover_lets_go_of_a_held_mouse_button_on_the_desktop() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    win::init().unwrap();
+    let backends = win::backends(None, false).unwrap();
+    let (mut c, mut brain) = drive_wire_session(backends, CaptureScope::FullScreen { display: 1 });
+    assert!(c.capture_once().unwrap(), "first frame: {:?}", c.log);
+    brain.drain();
+    // The button goes down where the pointer is: park it on empty desktop first.
+    // SAFETY: plain cursor move; put back before the test ends.
+    unsafe { SetCursorPos(5, 5) }.unwrap();
+    std::thread::sleep(Duration::from_millis(40));
+    brain.say(
+        "computer.commands",
+        drive_cmds(&[("c1", "hold mouse"), ("c2", "wait 5000"), ("c3", "press b")]),
+    );
+    c.pump(WIRE_T).unwrap();
+    let results = brain.until("computer.command.results", WIRE_T)["results"].clone();
+    assert_eq!(results[0]["ok"], json!(true), "{results:?}");
+    assert!(key_is_down(0x01), "the agent holds the left mouse button");
+
+    // Any user key press takes over; F24 has no side effect on the desktop.
+    attach_user_monitor(&mut c);
+    std::thread::sleep(Duration::from_millis(40));
+    send_user_key(0x87, false);
+    std::thread::sleep(Duration::from_millis(30));
+    send_user_key(0x87, true);
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(c.poll_user().unwrap(), Decision::Interrupt);
+    assert!(!key_is_down(0x01), "the left mouse button is up again");
+    assert!(!c.stopped(), "takeover does not stop the session");
+
+    let nack = brain.until("computer.input.nack", WIRE_T);
+    assert_eq!(nack["scope"], json!("user-input"), "{nack}");
+    assert_eq!(nack["released"], json!(["mouse_left"]), "{nack}");
+    let c3 = c.results.iter().find(|r| r.cmd_id == "c3").unwrap();
+    assert_eq!(c3.error.as_deref(), Some("bad_command: interrupted by the user"));
+    // SAFETY: plain cursor move.
+    let _ = unsafe { SetCursorPos(600, 400) };
+}
+
+/// A client dropped while the agent holds a key leaves no key down.
+#[test]
+fn drive_drop_releases_a_held_key_on_the_desktop() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let backends = win::backends(None, false).unwrap();
+    let (mut c, mut brain) = drive_wire_session(backends, CaptureScope::FullScreen { display: 1 });
+    assert!(c.capture_once().unwrap(), "first frame: {:?}", c.log);
+    brain.drain();
+    brain.say("computer.commands", drive_cmds(&[("c1", "hold control")]));
+    c.pump(WIRE_T).unwrap();
+    let results = brain.until("computer.command.results", WIRE_T)["results"].clone();
+    assert_eq!(results[0]["ok"], json!(true), "{results:?}");
+    assert!(key_is_down(0xA2), "the agent holds left ctrl");
+    drop(c);
+    assert!(!key_is_down(0xA2), "left ctrl is up again after the client is dropped");
+}
+
+/// Private-mode Drive: once the bound target is gone, a drive point is
+/// refused before anything is sent and keys need the target in front.
+#[test]
+fn drive_private_mode_refuses_off_target_points_and_keys() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, SW_HIDE, SW_SHOW,
+        SetForegroundWindow, ShowWindow,
+    };
+    use windows::core::w;
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    assert_eq!(target.pid, fx.pid);
+    let backends = win::backends(Some(target), false).unwrap();
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture".into(),
+    };
+    let (mut c, mut brain) = drive_wire_session(backends, scope);
+    assert!(c.capture_once().unwrap(), "first private frame: {:?}", c.log);
+    brain.drain();
+    // The frame is bound to the fixture; now hide it, so the captured point is
+    // no longer on the target and the target is no longer in front.
+    let hwnd = unsafe { FindWindowW(None, w!("Freefall Fixture")) }.expect("the fixture window");
+    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+    std::thread::sleep(Duration::from_millis(120));
+    let foreground_pid = || {
+        let mut pid = 0u32;
+        // SAFETY: plain queries; a null foreground window leaves pid 0.
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+        pid
+    };
+    if foreground_pid() == target.pid {
+        // A hidden window may stay the reported foreground window: hand the
+        // foreground to the shell. Sending Alt releases the foreground lock
+        // for this process, as an Alt+Tab by the user would.
+        send_user_key(0x12, false);
+        let _ = unsafe { SetForegroundWindow(GetShellWindow()) };
+        send_user_key(0x12, true);
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    assert_ne!(foreground_pid(), target.pid, "the hidden fixture is no longer in front");
+    let cursor = || {
+        let mut p = POINT::default();
+        // SAFETY: plain query.
+        unsafe { GetCursorPos(&mut p) }.unwrap();
+        (p.x, p.y)
+    };
+    let before = cursor();
+    brain.say(
+        "computer.commands",
+        drive_cmds(&[("c1", "click 5 5"), ("c2", "press a")]),
+    );
+    c.pump(WIRE_T).unwrap();
+    let results = brain.until("computer.command.results", WIRE_T)["results"]
+        .as_array()
+        .cloned()
+        .unwrap();
+    let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert_eq!(results[0]["ok"], json!(false), "{results:?}");
+    assert!(
+        results[0]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("off_target_window")),
+        "an off-target point is refused before posting: {results:?}"
+    );
+    assert_eq!(results[1]["ok"], json!(false), "{results:?}");
+    assert!(
+        results[1]["error"].as_str().is_some_and(|e| e.contains("not in front")),
+        "keys need the target in front: {results:?}"
+    );
+    assert_eq!(cursor(), before, "the pointer did not move");
+    assert!(!key_is_down(0x01), "no mouse button went down");
 }
