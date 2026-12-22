@@ -446,7 +446,13 @@ def test_the_same_click_that_keeps_changing_the_screen_is_not_stuck():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("finish the setup wizard"))
     assert result.status == "max_turns" and result.turns == 5 and _clicks(backend) == 5
-    assert not any("exactly the same actions" in c["messages"][1].content for c in provider.calls)
+    contents = [c["messages"][1].content for c in provider.calls]
+    assert "Check whether the requested state is already reached" in contents[2]
+    assert "You proposed the same actions again while the screen changed" in contents[2]
+    assert "You repeated exactly the same actions" not in contents[2]
+    # Changing frames get animation guidance, without triggering the still-screen
+    # repeat guard that would eventually skip a legitimate Next click.
+    assert not any("The same actions again will be skipped" in content for content in contents)
 
 
 def test_the_same_click_stops_once_the_screen_stops_changing():
@@ -469,7 +475,10 @@ def test_the_same_click_stops_once_the_screen_stops_changing():
     # Clicks 1-2 turn pages, click 3 changes nothing (warned), the 4th copy is skipped.
     assert result.status == "stuck" and result.turns == 4 and _clicks(backend) == 3
     assert "exactly the same actions as last turn: click 900 700" in provider.calls[3]["messages"][1].content
-    assert not any("exactly the same actions" in c["messages"][1].content for c in provider.calls[:3])
+    assert "Check whether the requested state is already reached" in provider.calls[2]["messages"][1].content
+    assert not any(
+        "The same actions again will be skipped" in c["messages"][1].content for c in provider.calls[:3]
+    )
 
 
 def test_scrolling_that_changes_nothing_is_stuck():

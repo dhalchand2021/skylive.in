@@ -2043,11 +2043,24 @@ class Brain:
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
-        if acts == self._prev_actions and not moved:
+        same_actions = acts == self._prev_actions
+        if same_actions and not moved:
             self._repeat_streak += 1
         else:
             self._repeat_streak = 0
         self._prev_actions = list(acts)
+        if same_actions and moved:
+            # A video, animation or ticker can keep changing the captured
+            # screen even when repeating the same click is not task progress.
+            # Warn the planner to check the requested state before it toggles
+            # a control (for example Play/Pause) again. Keep the repeat guard
+            # itself conditional on a still screen so legitimate multi-step
+            # actions at the same coordinates are not blocked.
+            self.feedback.append(
+                "You proposed the same actions again while the screen changed. The actions may not have run, "
+                "or the change may be animation rather than task progress. Check whether the requested state "
+                "is already reached before repeating anything, especially a toggle such as Play/Pause."
+            )
         if len(self._repeat_blocked) == len(acts):
             result.status = "stuck"
             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
