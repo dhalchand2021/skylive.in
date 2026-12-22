@@ -140,21 +140,31 @@ class AppNotes:
             raise AppNotesError(f"cannot read {self.path}: unsupported app-notes version")
         # The file can be edited by hand: keep only what the caps allow.
         out: dict[str, list[str]] = {}
+        stored_names: dict[str, str] = {}
         for name, lines in apps.items():
-            if len(out) >= MAX_APPS or not isinstance(lines, list):
+            if not isinstance(lines, list):
                 continue
             try:
                 name = _check_app(name)
             except AppNotesError:
                 continue
-            kept = []
+            key = app_key(name)
+            stored = stored_names.get(key)
+            if stored is None and len(out) >= MAX_APPS:
+                continue
+            kept = out.get(stored or name, [])
             for line in lines:
+                if len(kept) >= MAX_LINES:
+                    break
                 try:
-                    kept.append(_check_line(line))
+                    line = _check_line(line)
                 except AppNotesError:
                     continue
+                if line not in kept:
+                    kept.append(line)
             if kept:
-                out[name] = kept[:MAX_LINES]
+                stored_names[key] = stored or name
+                out[stored or name] = kept
         return out
 
     def all(self) -> dict[str, list[str]]:

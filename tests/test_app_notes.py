@@ -110,6 +110,20 @@ def test_a_hand_edited_file_is_trimmed_to_the_caps(store):
     assert notes["App 0"] == ["a", "d", "e", "f", "g"]
 
 
+def test_hand_edited_aliases_use_one_app_slot_and_remove_together(store):
+    store.path.parent.mkdir(parents=True)
+    apps = {"Mail": ["First", "Shared"]}
+    apps.update({f"App {i}": ["Other"] for i in range(MAX_APPS - 1)})
+    apps["mail.app"] = ["Shared", "Second", "Third", "Fourth", "Over the cap"]
+    store.path.write_text(json.dumps({"version": 1, "apps": apps}), encoding="utf-8")
+
+    assert len(store.all()) == MAX_APPS
+    assert store.for_app("MAIL.exe") == ("Mail", ["First", "Shared", "Second", "Third", "Fourth"])
+    assert store.remove("mail.app") == "Mail"
+    assert store.for_app("Mail") is None
+    assert len(store.all()) == MAX_APPS - 1
+
+
 def test_a_broken_file_means_no_notes_and_is_never_overwritten(store):
     store.path.parent.mkdir(parents=True)
     store.path.write_text("{not json", encoding="utf-8")
