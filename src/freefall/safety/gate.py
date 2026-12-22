@@ -1370,6 +1370,17 @@ def join_continuations(text: str) -> str:
     return _CONTINUATION.sub("", re.sub(r"\\\r\n", "", text))
 
 
+_BRACE_GROUP = re.compile(r"\{([^{}\r\n,]+(?:,[^{}\r\n,]+)+)\}")
+_BRACE_ITEM = re.compile(r"[\w./=-]+")
+
+
+def _brace_group(m: re.Match) -> str:
+    parts = m.group(1).split(",")
+    if all(_BRACE_ITEM.fullmatch(part) for part in parts):
+        return " ".join(parts)
+    return m.group(0)
+
+
 def normalize_for_deny(text: str) -> str:
     """Undo shell obfuscation for the deny check only; the typed text is unchanged."""
     out = re.sub(r"\$\{IFS\}|\$IFS", " ", text)
@@ -1404,6 +1415,8 @@ def normalize_for_deny(text: str) -> str:
     )
     done = []
     for r in readings:
+        # Bash brace expansion: {rm,-rf} becomes the two words rm -rf.
+        r = _BRACE_GROUP.sub(_brace_group, r)
         r = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", r)
         # The shell drops a backslash before a letter, digit, - . or /: s\udo
         # runs sudo and rm \-rf / runs rm -rf /. Not before _: sudo\_ is the

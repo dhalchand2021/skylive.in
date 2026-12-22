@@ -505,6 +505,7 @@ struct Normalizer {
     caret_line: Regex,
     backtick_line: Regex,
     escape_line: Regex,
+    brace: Regex,
 }
 
 fn normalizer() -> &'static Normalizer {
@@ -516,6 +517,7 @@ fn normalizer() -> &'static Normalizer {
         ))
         .unwrap(),
         ansi_c_v1_escape: Regex::new(r"\\x([0-9a-fA-F]{1,2})|\\([0-7]{1,3})").unwrap(),
+        brace: Regex::new(r"\{([^{}\r\n,]+(?:,[^{}\r\n,]+)+)\}").unwrap(),
         ifs: Regex::new(r"\$\{IFS\}|\$IFS").unwrap(),
         continuation: Regex::new(r"\\\r?\n").unwrap(),
         // Python: _ANSI_C_KEEP.fullmatch(ch) with [\w./-].
@@ -1240,6 +1242,20 @@ pub fn normalize_for_deny(text: &str) -> String {
     }
     let mut done: Vec<String> = vec![];
     for r in readings {
+        // Bash brace expansion: {rm,-rf} becomes the two words rm -rf.
+        let r = n.brace.replace_all(&r, |c: &Captures| {
+            let inner = &c[1];
+            if inner.split(',').all(|part| {
+                !part.is_empty()
+                    && part
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '.' | '/' | '-' | '='))
+            }) {
+                inner.replace(',', " ")
+            } else {
+                c[0].to_string()
+            }
+        });
         let r = n.quoted.replace_all(&r, |c: &Captures| {
             c.get(1).or_else(|| c.get(2)).map_or("", |m| m.as_str()).to_string()
         });
