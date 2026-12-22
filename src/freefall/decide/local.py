@@ -204,9 +204,20 @@ def risky(text: str) -> bool:
     boundary never found the word in an accessibility id such as
     `send_button`, the only name an unlabelled icon button has."""
     n = normalize(text).replace("_", " ")
+    seen: set[str] = set()
     for t in (n, strip_marks(_MARKED_SAFE.sub(" ", n))):
-        if _match(t) or _match(t.translate(_LOOKALIKES)):
-            return True
+        # For plain ASCII and most other text both readings are the same
+        # string and the lookalike table changes nothing. Matching them again
+        # cannot change the answer; it only repeats the same regex scans.
+        if t not in seen:
+            seen.add(t)
+            if _match(t):
+                return True
+        translated = t.translate(_LOOKALIKES)
+        if translated not in seen:
+            seen.add(translated)
+            if _match(translated):
+                return True
     return False
 
 
