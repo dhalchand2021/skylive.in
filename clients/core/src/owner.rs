@@ -77,7 +77,11 @@ pub enum Listener {
 /// Probe `addr`: the connect within `timeout`, then the handshake and the
 /// close within `timeout` more, however much the program there sends.
 pub fn listener(addr: SocketAddr, timeout: Duration) -> Listener {
-    let Ok(stream) = TcpStream::connect_timeout(&addr, timeout) else {
+    probe_connection(addr, timeout, TcpStream::connect_timeout(&addr, timeout))
+}
+
+fn probe_connection(addr: SocketAddr, timeout: Duration, connection: std::io::Result<TcpStream>) -> Listener {
+    let Ok(stream) = connection else {
         return Listener::Nothing;
     };
     let deadline = Instant::now() + timeout;
@@ -340,13 +344,21 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_tells_a_freefall_brain_from_another_program_and_an_empty_port() {
+    fn a_refused_connection_means_no_listener() {
+        // A port released before the probe can already have a new listener.
+        let refused = std::io::ErrorKind::ConnectionRefused.into();
+        assert_eq!(
+            probe_connection(addr(8765), Duration::from_secs(2), Err(refused)),
+            Listener::Nothing
+        );
+    }
+
+    #[test]
+    fn the_probe_tells_a_freefall_brain_from_another_program() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
         let wait = Duration::from_secs(2);
-        let empty = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        assert_eq!(listener(empty, wait), Listener::Nothing);
 
         // A program that answers HTTP but is no WebSocket brain.
         let other = TcpListener::bind("127.0.0.1:0").unwrap();
