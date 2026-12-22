@@ -84,9 +84,10 @@ def keep_local(cfg: Config) -> list[str]:
     the default safety checker (an OpenAI model) and the default speech-to-text
     (OpenAI) are not used just because a key for them is in the environment.
     The safety check falls back to the offline 'local' checker, and push to
-    talk is off until a speech model on this computer is picked. A job the user
-    named (config file, FREEFALL_* variable or flag, `cfg.named`) keeps
-    what they named. Changes `cfg`; returns what it changed, in plain words.
+    talk uses a speech model downloaded on this computer, or is off until one
+    is picked (#2321). A job the user named (config file, FREEFALL_* variable
+    or flag, `cfg.named`) keeps what they named. Changes `cfg`; returns what
+    it changed, in plain words.
     """
     if not is_local("provider", cfg.provider, cfg):
         return []
@@ -97,10 +98,11 @@ def keep_local(cfg: Config) -> list[str]:
 
 def keep_unnamed_local(cfg: Config, why: str, voice_hint: str = "--stt parakeet:v3") -> list[str]:
     """The safety check and speech-to-text the user did not name stay on this
-    computer: the offline 'local' checker, and push to talk off. Used by
-    keep_local, and by `serve --only-named-hosted` (the Windows client's
-    bundled brain, which inherits the shell's keys: a key in the environment
-    alone never sends anything to that company). `why` starts each note.
+    computer: the offline 'local' checker, and for push to talk a speech
+    model downloaded here, else off (#2321). Used by keep_local, and by
+    `serve --only-named-hosted` (the Windows client's bundled brain, which
+    inherits the shell's keys: a key in the environment alone never sends
+    anything to that company). `why` starts each note.
     Changes `cfg`; returns what it changed, in plain words.
     """
     notes = []
@@ -111,12 +113,24 @@ def keep_unnamed_local(cfg: Config, why: str, voice_hint: str = "--stt parakeet:
         )
         cfg.decider = "local"
     if "stt" not in cfg.named and not stt_is_local(cfg.stt, cfg):
-        notes.append(
-            f"{why}, so push to talk does not send your voice to "
-            f"{cfg.stt}: pick a speech model on this computer ({voice_hint}), "
-            "or set stt to choose a hosted one"
-        )
-        cfg.stt = "off"
+        from ..audio import local_speech
+
+        if spec := local_speech.downloaded():
+            # The same pick as push to talk's fallback (server/session.py),
+            # made at start-up so the model is preloaded, transcribes early and
+            # is reported. Live is refused while it is in use (#1237).
+            notes.append(
+                f"{why}, so push to talk uses {spec} on this computer instead of {cfg.stt}. "
+                "Live mode is off while it does: set stt to off to keep Live, or set stt to choose a hosted one"
+            )
+            cfg.stt = spec
+        else:
+            notes.append(
+                f"{why}, so push to talk does not send your voice to "
+                f"{cfg.stt}: pick a speech model on this computer ({voice_hint}), "
+                "or set stt to choose a hosted one"
+            )
+            cfg.stt = "off"
     return notes
 
 
