@@ -39,12 +39,17 @@ pub mod proc;
 pub mod target;
 pub mod windows;
 
+pub mod audio;
+pub mod live;
+
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
 #[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pw;
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+pub mod pw_audio;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
@@ -146,6 +151,123 @@ pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), S
     Ok((rest, width))
 }
 
+/// Flags only the Linux client takes, taken out of the arguments before the
+/// shared parser reads the rest.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LinuxFlags {
+    /// Keep one Live session open: microphone and screen in, the Live agent acts.
+    pub live: bool,
+    /// Live model for `--live` (the brain's configured one when unset).
+    pub live_provider: Option<String>,
+    /// `--seconds` was given (Live runs until stopped, so it is refused there).
+    pub seconds_given: bool,
+}
+
+pub const LINUX_USAGE: &str = "Linux only: --live [--live-provider SPEC] keeps a hands-free Live session open until \
+     Ctrl-C (background mode needs --private)";
+
+/// Take the Linux-only flags out of `args` (a value of another flag, such as
+/// `--text --live`, stays a value).
+pub fn split_linux_flags(args: &[String]) -> Result<(LinuxFlags, Vec<String>), String> {
+    const TAKES_VALUE: [&str; 5] = ["--brain", "--text", "--mode", "--private", "--seconds"];
+    let mut flags = LinuxFlags::default();
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--live" => flags.live = true,
+            "--live-provider" => {
+                let value = it.next().ok_or("--live-provider needs a value")?;
+                if value.trim().is_empty() || value.starts_with("--") {
+                    return Err("--live-provider needs a provider such as gemini-live:gemini-live-1".into());
+                }
+                flags.live_provider = Some(value.clone());
+            }
+            flag => {
+                if flag == "--seconds" {
+                    flags.seconds_given = true;
+                }
+                rest.push(arg.clone());
+                if TAKES_VALUE.contains(&flag)
+                    && let Some(value) = it.next()
+                {
+                    rest.push(value.clone());
+                }
+            }
+        }
+    }
+    Ok((flags, rest))
+}
+
+/// Refuse Live flag combinations that make no sense, before anything is
+/// captured. Drive mode is refused earlier by the shared parser.
+pub fn validate_live(a: &Args, flags: &LinuxFlags) -> Result<(), String> {
+    if !flags.live {
+        return match flags.live_provider {
+            Some(_) => Err("--live-provider needs --live".into()),
+            None => Ok(()),
+        };
+    }
+    if a.text.is_some() {
+        return Err("--live and --text are different kinds of session; use one".into());
+    }
+    if flags.seconds_given {
+        return Err("--live runs until you stop it (Ctrl-C); --seconds does not apply".into());
+    }
+    if a.mode == Mode::Background && a.private.is_none() {
+        return Err("--live in background mode acts in one app only: add --private APP".into());
+    }
+    Ok(())
+}
+
+/// The provider spec sent in `live.start`. `fake-live` is shorthand for the
+/// brain's offline scripted provider.
+pub fn live_provider_spec(flags: &LinuxFlags) -> Option<String> {
+    flags.live_provider.as_ref().map(|p| match p.as_str() {
+        "fake-live" => "fake:fixture".to_string(),
+        other => other.to_string(),
+    })
+}
+
+/// What a real Live session shares, shown before anything is captured.
+pub fn live_disclosure(a: &Args, provider: Option<&str>) -> String {
+    let screen = match &a.private {
+        Some(name) => format!("only the windows of {name} (Private mode)"),
+        None => "your full screen (display 1)".into(),
+    };
+    let model = match provider {
+        Some(p) => format!("the Live model {p}"),
+        None => "the Live model the brain is configured with".into(),
+    };
+    format!(
+        "Live mode keeps the microphone open and shares {screen} with the brain at {} \
+         until you stop it. The brain may forward your voice and the screen to {model}, \
+         and screenshots to its configured grounding and decision models. On Wayland the \
+         window or screen you pick in the portal is what is shared. \
+         What you say is shown here as transcript lines. Actions run in {} mode. \
+         Stop with Ctrl-C or the stop shortcut (on Wayland: the one you confirm).",
+        a.brain,
+        a.mode.as_str()
+    )
+}
+
+/// Ask on the terminal. Anything but an explicit yes, no terminal, or end of
+/// input is a no, because a microphone must never open without one.
+pub fn confirm_live(
+    interactive: bool,
+    read_line: impl FnOnce() -> Option<String>,
+    mut write: impl FnMut(&str),
+) -> Result<(), String> {
+    if !interactive {
+        return Err("Live mode asks for your yes on a terminal, and none is attached".into());
+    }
+    write("Start Live mode? [y/N] ");
+    match read_line().map(|l| l.trim().to_ascii_lowercase()) {
+        Some(answer) if answer == "y" || answer == "yes" => Ok(()),
+        _ => Err("Live mode not started".into()),
+    }
+}
+
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     let real = real_backends(a.mode, a.private.as_deref())?;
@@ -167,6 +289,85 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
     Box::new(move || monitor.drain())
 }
 
+type MicStart = Box<dyn FnOnce() -> Result<Box<dyn audio::AudioSource>, String>>;
+
+/// Backends, hooks and microphone for a `--live --fake` run: nothing real is touched.
+fn fake_live_parts(a: &Args) -> (Backends, RunHooks, MicStart) {
+    let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
+    let mic: MicStart = Box::new(|| Ok(Box::new(audio::SyntheticMic::utterances(300, 400, 2))));
+    (backends, RunHooks::fake(), mic)
+}
+
+/// Real backends for Live: asks first, on the terminal, before anything is captured.
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+fn real_live_parts(a: &Args, provider: Option<&str>) -> Result<(Backends, RunHooks, MicStart), String> {
+    use std::io::{IsTerminal, Write};
+    // Refuse a brain that is not on this machine before anything is asked or opened.
+    freefall_client_core::transport::loopback_addr(&a.brain)?;
+    eprintln!("{}", live_disclosure(a, provider));
+    confirm_live(
+        // Both: the disclosure and the question go to stderr, the answer comes from stdin.
+        std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+        || {
+            let mut line = String::new();
+            match std::io::stdin().read_line(&mut line) {
+                Ok(0) | Err(_) => None,
+                Ok(_) => Some(line),
+            }
+        },
+        |prompt| {
+            eprint!("{prompt}");
+            let _ = std::io::stderr().flush();
+        },
+    )?;
+    let real = real_backends(a.mode, a.private.as_deref())?;
+    let monitor = require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
+    // The typed yes above is this run's consent; the shared screen gate is not used.
+    let hooks = RunHooks {
+        target: real.target.unwrap_or(FAKE_TARGET),
+        user_events: user_monitor(monitor),
+        consent: None,
+        owner_token: None,
+    };
+    let mic: MicStart = Box::new(|| Ok(Box::new(pw_audio::PipeWireMic::start()?)));
+    Ok((real.backends, hooks, mic))
+}
+
+#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
+fn real_live_parts(_a: &Args, _provider: Option<&str>) -> Result<(Backends, RunHooks, MicStart), String> {
+    Err("Live mode needs PipeWire support. Rebuild with --features pipewire.".into())
+}
+
+/// `--live`: one persistent Live session until a stop.
+pub fn run_live_session(a: &Args, flags: &LinuxFlags, mut output: impl FnMut(String)) -> Result<(), String> {
+    validate_live(a, flags)?;
+    let (backends, mut hooks, mic) = if a.fake {
+        fake_live_parts(a)
+    } else {
+        real_live_parts(a, live_provider_spec(flags).as_deref())?
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let inner = std::mem::replace(&mut hooks.user_events, Box::new(Vec::new));
+        hooks.user_events = monitor::with_stop_flag(inner, monitor::install_ctrl_c());
+    }
+    let mut c = runner::connect_client(CLIENT_NAME, a, backends, &mut hooks, true)?;
+    let created = c.start(std::time::Duration::from_secs(5))?;
+    output(format!("session {} with {}", created.session, created.brain));
+    let result = live::run_live(
+        &mut c,
+        live_provider_spec(flags),
+        mic,
+        live::LiveTimings::default(),
+        &mut output,
+    );
+    let released = c.release_input();
+    if !released.is_empty() {
+        output(format!("released: {}", released.join(", ")));
+    }
+    result
+}
+
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
@@ -181,17 +382,31 @@ pub fn main() -> i32 {
     if let Some(width) = max_width {
         pixels::set_frame_width(width);
     }
+    let (flags, args) = match split_linux_flags(&args) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            eprintln!("{e}\n{LINUX_USAGE}");
+            return 2;
+        }
+    };
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
             if e.starts_with("usage:") || e.contains("\nusage:") {
-                eprintln!("{MAX_WIDTH_USAGE}");
+                eprintln!("{MAX_WIDTH_USAGE}\n{LINUX_USAGE}");
             }
             return 2;
         }
     };
     let print = |line: String| println!("{line}");
+    if let Err(e) = validate_live(&a, &flags) {
+        eprintln!("{e}");
+        return 2;
+    }
+    if flags.live {
+        return runner::exit_code(run_live_session(&a, &flags, print));
+    }
     // A run without --text only checks the connection: it builds no screen
     // backend at all (on Wayland that would open the screen-share dialog and
     // a PipeWire stream), so the fake ones stand in and no frame is sent.
@@ -482,5 +697,105 @@ mod tests {
             }
             assert!(!c.stopped());
         }
+    }
+    fn argv(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn live_args(a: &[&str]) -> Result<(Args, LinuxFlags), String> {
+        let (flags, rest) = split_linux_flags(&argv(a))?;
+        let args = runner::parse_args(&rest)?;
+        validate_live(&args, &flags)?;
+        Ok((args, flags))
+    }
+
+    #[test]
+    fn parses_live_flags_and_keeps_flag_like_values() {
+        let (flags, rest) =
+            split_linux_flags(&argv(&["--live", "--live-provider", "gemini-live:x", "--fake"])).unwrap();
+        assert!(flags.live && !flags.seconds_given);
+        assert_eq!(flags.live_provider.as_deref(), Some("gemini-live:x"));
+        assert_eq!(rest, argv(&["--fake"]));
+        // A value that looks like a flag stays a value of its own flag.
+        let (flags, rest) = split_linux_flags(&argv(&["--text", "--live"])).unwrap();
+        assert!(!flags.live);
+        assert_eq!(rest, argv(&["--text", "--live"]));
+        assert!(split_linux_flags(&argv(&["--live-provider"])).is_err());
+        assert!(split_linux_flags(&argv(&["--live-provider", "--fake"])).is_err());
+        let (flags, _) = split_linux_flags(&argv(&["--seconds", "5"])).unwrap();
+        assert!(flags.seconds_given);
+    }
+
+    #[test]
+    fn live_refuses_flag_combinations_that_make_no_sense() {
+        assert!(live_args(&["--live", "--fake"]).is_ok());
+        assert!(live_args(&["--live", "--mode", "guide"]).is_ok());
+        assert!(live_args(&["--live", "--mode", "background", "--private", "gedit"]).is_ok());
+        assert!(live_args(&["--live", "--text", "hi"]).unwrap_err().contains("--text"));
+        assert!(
+            live_args(&["--live", "--seconds", "5"])
+                .unwrap_err()
+                .contains("--seconds")
+        );
+        assert!(
+            live_args(&["--live", "--mode", "background"])
+                .unwrap_err()
+                .contains("--private")
+        );
+        assert!(live_args(&["--live", "--mode", "drive"]).unwrap_err().contains("drive"));
+        assert!(
+            live_args(&["--live-provider", "x"])
+                .unwrap_err()
+                .contains("needs --live")
+        );
+        // Without --live nothing changes.
+        assert!(live_args(&["--text", "hi", "--fake"]).is_ok());
+    }
+
+    #[test]
+    fn fake_live_is_the_scripted_offline_provider() {
+        let flags = |p: Option<&str>| LinuxFlags {
+            live: true,
+            live_provider: p.map(str::to_string),
+            ..LinuxFlags::default()
+        };
+        assert_eq!(
+            live_provider_spec(&flags(Some("fake-live"))).as_deref(),
+            Some("fake:fixture")
+        );
+        assert_eq!(
+            live_provider_spec(&flags(Some("gemini-live:m"))).as_deref(),
+            Some("gemini-live:m")
+        );
+        assert_eq!(live_provider_spec(&flags(None)), None);
+    }
+
+    #[test]
+    fn live_needs_an_explicit_yes_on_a_terminal() {
+        let ask = |interactive: bool, answer: Option<&str>| {
+            let mut shown = String::new();
+            let r = confirm_live(interactive, || answer.map(str::to_string), |p| shown.push_str(p));
+            (r, shown)
+        };
+        assert!(ask(true, Some("y\n")).0.is_ok());
+        assert!(ask(true, Some(" YES ")).0.is_ok());
+        for no in [Some("n"), Some(""), Some("yess"), Some("sure"), None] {
+            assert!(ask(true, no).0.is_err(), "{no:?}");
+        }
+        let (r, shown) = ask(false, Some("y"));
+        assert!(r.unwrap_err().contains("terminal"), "no terminal means no");
+        assert!(shown.is_empty(), "nothing is asked when it cannot be answered");
+        let a = runner::parse_args(&argv(&["--private", "gedit"])).unwrap();
+        let text = live_disclosure(&a, Some("gemini-live:m"));
+        assert!(text.contains("microphone") && text.contains("gedit") && text.contains("Ctrl-C"));
+        assert!(text.contains("gemini-live:m") && text.contains("transcript"));
+    }
+
+    #[cfg(not(all(target_os = "linux", feature = "pipewire")))]
+    #[test]
+    fn a_real_live_run_without_pipewire_fails_before_any_capture() {
+        let (a, flags) = live_args(&["--live"]).unwrap();
+        let err = run_live_session(&a, &flags, |_| {}).unwrap_err();
+        assert!(err.contains("PipeWire"), "{err}");
     }
 }

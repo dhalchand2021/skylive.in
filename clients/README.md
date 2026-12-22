@@ -41,6 +41,7 @@ headless binaries refuse it).
 ```
 freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
                [--max-width N]
+freefall-linux --live [--live-provider SPEC] [--mode dry-run|background|guide] [--private NAME]
 ```
 
 Screenshots are scaled down by a whole factor to at most 1920 px wide.
@@ -59,6 +60,59 @@ names this flag.
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
 | Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
+
+### Live mode (`--live`)
+
+`--live` keeps one session open instead of running a single `--text` task. The
+client streams microphone audio (PCM16, 24 kHz, mono, 20 ms chunks) and a
+screen frame about once a second to the brain, and the brain's Live agent
+hears, watches and acts through the same safety gate and the same mode rules
+as a typed task. Spoken replies are not supported: `live.start` always sends
+`speak: false`, and the brain's voice audio is ignored.
+
+- **Consent.** A real Live run prints what is shared (screen scope, the open
+  microphone, the brain, the possible forwarding to the Live model) and needs
+  a typed `y` on a terminal. Without a terminal it refuses. The microphone
+  opens only after the brain has acknowledged Live, never before.
+- **Microphone.** The desktop's default PipeWire input, converted by PipeWire to
+  16-bit 24 kHz mono. A different negotiated format is refused. No usable input
+  within 5 seconds is an error; the session does not fall back to screen only.
+  Needs the `pipewire` feature (the same as Wayland capture).
+- **Modes.** Dry-run and guide post nothing. Background needs `--private APP`.
+  Drive stays refused. `--live` cannot be combined with `--text`, `--seconds` or
+  `--forget-grants`.
+- **Provider.** `--live-provider SPEC` is passed to the brain (for example
+  `gemini-live:gemini-live-1`); without it the brain's configured Live model is
+  used. The model's API key is read by the brain from its environment, never by
+  this client. `--live-provider fake-live` is shorthand for the offline scripted
+  provider `fake:fixture`.
+- **Output.** `live.state`, `live.activity` and final `live.transcript` lines,
+  plus the command results and `say:` lines of the agent. Text from the brain is
+  stripped of control characters. Audio, screen contents and provider error
+  bodies are never printed.
+- **Stop.** Ctrl-C, the stop shortcut or Esc twice end the session the same way:
+  the microphone stops first, then `live.stop` goes to the brain. Ctrl-C reaches
+  the session through the same path as the stop shortcut.
+
+```
+freefall-linux --live --mode guide
+freefall-linux --live --mode background --private gedit
+freefall-linux --live --fake --live-provider fake-live --brain ws://127.0.0.1:PORT/v1/session
+```
+
+`--fake` replaces only this client's screen, input and microphone. `fake-live`
+replaces only the brain's Live model. A normally configured brain can still call
+its configured grounder and decider, so for a fully offline run start the brain
+with `python clients/scripts/fake_brain.py --live-provider fake:fixture --data-dir .scratch/fake-brain-live`
+(it prints the port) and pass its URL with `--brain`.
+
+Only final transcripts print, so a user turn appears when the model ends it.
+Tests use that script and a synthetic microphone (`tests/live_e2e.rs`). The real
+microphone path and GNOME's behavior have to be checked on a desktop.
+
+If the screen share ends (the target app closes, or the Wayland share stops),
+Live ends too; it never keeps listening while the screen has stopped. A brain
+error is reported without its text, because provider errors can hold secrets.
 
 Background mode needs a working stop monitor: without one (no XInput2, or a
 stop shortcut the compositor did not bind) only dry-run and guide run.

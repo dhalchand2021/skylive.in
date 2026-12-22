@@ -12,10 +12,12 @@
 //!
 //! The OS side runs on its own thread and sends here through a channel.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Instant;
 
 use freefall_client_core::safety::{EVENT_TAG, UserEvent, UserEventKind};
+use freefall_client_core::session::UserMonitor;
 
 /// XInput2 raw event types (XI2.h).
 pub const XI_RAW_KEY_PRESS: u16 = 13;
@@ -116,6 +118,41 @@ pub fn stop_events(t: f64) -> [UserEvent; 2] {
     [esc, esc]
 }
 
+/// Set by the SIGINT handler (Ctrl-C).
+#[cfg(target_os = "linux")]
+static CTRL_C: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+extern "C" fn on_sigint(_signal: libc::c_int) {
+    // Only an atomic store: nothing else is safe in a signal handler.
+    CTRL_C.store(true, Ordering::SeqCst);
+}
+
+/// Make Ctrl-C set a flag instead of killing the process, so a Live session
+/// can stop the microphone and tell the brain before it exits. Returns the flag.
+#[cfg(target_os = "linux")]
+pub fn install_ctrl_c() -> &'static AtomicBool {
+    CTRL_C.store(false, Ordering::SeqCst);
+    // SAFETY: `on_sigint` only does an atomic store, which is async-signal-safe.
+    unsafe {
+        libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t);
+    }
+    &CTRL_C
+}
+
+/// Wrap a user monitor so a set `flag` also reaches the session as a stop
+/// (the same Esc-twice path as the stop shortcut). The flag is cleared when read.
+pub fn with_stop_flag(mut inner: UserMonitor, flag: &'static AtomicBool) -> UserMonitor {
+    let started = Instant::now();
+    Box::new(move || {
+        let mut events = inner();
+        if flag.swap(false, Ordering::SeqCst) {
+            events.extend(stop_events(started.elapsed().as_secs_f64()));
+        }
+        events
+    })
+}
+
 /// The session's end of the monitor thread. A thread that dies (lost X
 /// connection, portal closed) is reported as a stop: the user would
 /// otherwise have no way to stop the agent.
@@ -199,6 +236,17 @@ mod tests {
             "{e}"
         );
     }
+
+    #[test]
+    fn a_set_stop_flag_reaches_the_session_as_esc_twice_once() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let mut poll = with_stop_flag(Box::new(Vec::new), &FLAG);
+        assert!(poll().is_empty());
+        FLAG.store(true, Ordering::SeqCst);
+        assert_eq!(poll().len(), 2);
+        assert!(poll().is_empty(), "the flag is cleared when read");
+    }
+
     use freefall_client_core::safety::{Decision, InputArbiter};
 
     #[test]

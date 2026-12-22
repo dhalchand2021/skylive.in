@@ -36,6 +36,8 @@ pub struct ClientConfig {
     /// the owner proof and fails unless the brain proves the same token, so
     /// nothing is captured for a program that only holds the port.
     pub owner_token: Option<String>,
+    /// Advertise the `live` capability (a Live session was requested).
+    pub live: bool,
 }
 
 impl ClientConfig {
@@ -48,6 +50,7 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
+            live: false,
         }
     }
 }
@@ -140,6 +143,10 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    /// The brain acknowledged `live.state {on: true}` and has not turned it off.
+    live_on: bool,
+    live_requested: bool,
+    audio_seq: u32,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -174,6 +181,9 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            live_on: false,
+            live_requested: false,
+            audio_seq: 0,
             monitor: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -214,6 +224,9 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        if self.cfg.live {
+            capabilities.push(CAPABILITY_LIVE.to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -287,6 +300,82 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Ask the brain to start a Live session. Replies stay silent: spoken
+    /// output is not supported by this client.
+    pub fn start_live(&mut self, provider: Option<String>) -> Result<(), String> {
+        if !self.cfg.live {
+            return Err("this client was not set up for Live".into());
+        }
+        if self.stopped || self.live_requested {
+            return Err("Live cannot start now".into());
+        }
+        self.send(ev::LIVE_START, &LiveStart { provider, speak: false })?;
+        self.live_requested = true;
+        Ok(())
+    }
+
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        self.live_on = false;
+        self.live_requested = false;
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// True from `live.start` until `stop_live`: Live was asked for here.
+    pub fn live_requested(&self) -> bool {
+        self.live_requested
+    }
+
+    /// Receive one message while Live is shutting down. Only the Live state is
+    /// applied; commands, queries and confirmations are not run or answered.
+    pub fn pump_shutdown(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        let text = match self.t.recv(timeout)? {
+            None | Some(Incoming::Binary(_)) => return Ok(None),
+            Some(Incoming::Closed) => return Err("brain closed the session".into()),
+            Some(Incoming::Text(t)) => t,
+        };
+        let event = BrainEvent::parse(&text)?;
+        if let BrainEvent::LiveState(l) = &event
+            && !l.on
+        {
+            self.live_on = false;
+            self.live_requested = false;
+        }
+        Ok(Some(event))
+    }
+
+    /// True between the brain's `live.state {on: true}` and its next off.
+    pub fn live_on(&self) -> bool {
+        self.live_on
+    }
+
+    /// Send one chunk of PCM16 24 kHz mono microphone audio. Never sends
+    /// `input.audio.end`: in Live the brain feeds this audio straight to the
+    /// Live model, and before Live is on it would land in the push-to-talk buffer.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if !self.live_on || !self.live_requested || self.stopped {
+            return Err("Live is not on".into());
+        }
+        if pcm.is_empty() || pcm.len() % 2 != 0 {
+            return Err("audio must be whole 16-bit samples".into());
+        }
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        self.t.send_binary(frame)
+    }
+
+    /// Keep the local notes of a long Live session bounded.
+    pub fn trim_notes(&mut self, keep: usize) {
+        fn cut<X>(v: &mut Vec<X>, keep: usize) {
+            if v.len() > keep {
+                v.drain(..v.len() - keep);
+            }
+        }
+        cut(&mut self.log, keep);
+        cut(&mut self.said, keep);
+        cut(&mut self.labels, keep);
+        cut(&mut self.results, keep);
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -460,7 +549,16 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::LiveState(l) => {
+                self.live_on = l.on && self.live_requested && !self.stopped;
+                if !l.on {
+                    self.live_requested = false; // the brain has ended it: nothing left to stop
+                }
+            }
+            BrainEvent::TaskUpdated(_)
+            | BrainEvent::LiveTranscript(_)
+            | BrainEvent::LiveActivity(_)
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
     }

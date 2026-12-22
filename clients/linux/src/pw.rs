@@ -215,6 +215,7 @@ impl PipeWireFrames {
         let (stop, stop_rx) = pw::channel::channel::<()>();
         let (ready_tx, ready_rx) = mpsc::channel();
         let shared = latest.clone();
+        let ended = latest.clone();
         std::thread::Builder::new()
             .name("freefall-pipewire".into())
             .spawn(move || {
@@ -269,6 +270,7 @@ impl PipeWireFrames {
                 };
                 let first_frame = ready_tx.clone();
                 let failed = ready_tx.clone();
+                let (quit_on_end, clear_on_end) = (mainloop.clone(), ended.clone());
                 let listener = stream
                     .add_local_listener_with_user_data(Negotiated {
                         format: None,
@@ -278,8 +280,19 @@ impl PipeWireFrames {
                     .state_changed(move |_, _, _, new| {
                         // Format negotiation failing ("no more input formats",
                         // public #1495) ends here; no frame would ever come.
-                        if let pw::stream::StreamState::Error(e) = new {
-                            let _ = failed.send(Err(stream_failed(&e)));
+                        if let pw::stream::StreamState::Error(e) = &new {
+                            let _ = failed.send(Err(stream_failed(e)));
+                        }
+                        // The share ended (the user stopped it, or the source went away):
+                        // drop the last frame so it is never sent again as if it were current.
+                        if matches!(
+                            new,
+                            pw::stream::StreamState::Error(_) | pw::stream::StreamState::Unconnected
+                        ) {
+                            if let Ok(mut l) = clear_on_end.lock() {
+                                *l = None;
+                            }
+                            quit_on_end.quit();
                         }
                     })
                     .param_changed(|_, n, id, param| {
@@ -361,6 +374,9 @@ impl PipeWireFrames {
                     return fail(&ready_tx, e);
                 }
                 mainloop.run();
+                if let Ok(mut l) = ended.lock() {
+                    *l = None;
+                }
             })
             .map_err(|e| format!("pipewire thread: {e}"))?;
         // Construct before waiting so Drop also stops the loop on timeout.

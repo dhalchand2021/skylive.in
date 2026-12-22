@@ -18,7 +18,11 @@ from freefall.server import Hub, take_owner_token
 
 
 async def main(args) -> None:
-    cfg = Config(provider=args.provider, decider="fake", stt="fake:search", data_dir=args.data_dir)
+    extra = {}
+    if args.live_provider:
+        # Offline Live: the scripted live model, no grounder (the default names a real model).
+        extra = dict(live_provider=args.live_provider, grounder="", live_silence_ms=300)
+    cfg = Config(provider=args.provider, decider="fake", stt="fake:search", data_dir=args.data_dir, **extra)
     # FREEFALL_OWNER_TOKEN, as `serve` reads it: tests of the owner proof set it.
     hub = Hub(cfg, owner_token=take_owner_token())
     async with serve(hub.websocket, "127.0.0.1", 0, max_size=8 << 20, origins=[None]) as server:
@@ -30,5 +34,6 @@ async def main(args) -> None:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--provider", default="fake:demo")
+    ap.add_argument("--live-provider", default="", help="for example fake:fixture (offline scripted Live model)")
     ap.add_argument("--data-dir", required=True)
     asyncio.run(main(ap.parse_args()))

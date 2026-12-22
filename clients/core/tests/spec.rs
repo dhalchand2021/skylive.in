@@ -275,3 +275,48 @@ fn dialog_elements_match_the_shared_fixture() {
     let want: Value = serde_json::from_str(&std::fs::read_to_string(&dir).unwrap()).unwrap();
     assert_eq!(got, want, "regenerate {} from this test's output", dir.display());
 }
+
+#[test]
+fn live_payloads_fit_the_spec() {
+    let s = spec();
+    keys_fit(
+        &s,
+        "LiveStart",
+        &LiveStart {
+            provider: Some("fake:fixture".into()),
+            speak: false,
+        },
+    );
+    keys_fit(
+        &s,
+        "LiveStart",
+        &LiveStart {
+            provider: None,
+            speak: false,
+        },
+    );
+    // Every Live event example in the spec parses, and so does each with only its required keys.
+    for (def, kind) in [
+        ("LiveState", "live.state"),
+        ("LiveTranscript", "live.transcript"),
+        ("LiveActivity", "live.activity"),
+    ] {
+        let schema = &s["$defs"][def];
+        let example = schema["examples"][0].as_object().unwrap().clone();
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| r.as_str().unwrap())
+            .collect();
+        let minimal: serde_json::Map<String, Value> = example
+            .iter()
+            .filter(|(k, _)| required.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for data in [example, minimal] {
+            let text = json!({"type": kind, "id": "e", "ts": 1.0, "data": data}).to_string();
+            BrainEvent::parse(&text).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        }
+    }
+}

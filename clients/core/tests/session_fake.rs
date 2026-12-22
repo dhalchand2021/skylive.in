@@ -1042,3 +1042,142 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+fn live_client(live: bool) -> (Client<MemTransport>, Brain, FakeHandles) {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, handles) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.live = live;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    let caps = create["capabilities"].as_array().unwrap().clone();
+    assert_eq!(caps.contains(&json!("live")), live, "live capability is opt-in");
+    (c, brain, handles)
+}
+
+#[test]
+fn live_start_is_silent_and_names_a_provider_only_when_given() {
+    let (mut c, mut brain, _) = live_client(true);
+    c.start_live(None).unwrap();
+    assert_eq!(brain.expect("live.start"), json!({"speak": false}));
+    assert!(c.start_live(None).is_err(), "a second start without a stop is refused");
+    c.stop_live().unwrap();
+    brain.expect("live.stop");
+    c.start_live(Some("fake:fixture".into())).unwrap();
+    assert_eq!(
+        brain.expect("live.start"),
+        json!({"provider": "fake:fixture", "speak": false})
+    );
+    let (mut plain, _, _) = live_client(false);
+    assert!(
+        plain.start_live(None).is_err(),
+        "a client not set up for Live cannot start it"
+    );
+}
+
+#[test]
+fn audio_is_kind_two_with_its_own_sequence_and_only_while_live_is_on() {
+    let (mut c, mut brain, _) = live_client(true);
+    let pcm = vec![1u8, 0, 2, 0];
+    assert!(c.send_audio(&pcm).is_err(), "no audio before live.state on");
+    c.start_live(None).unwrap();
+    brain.expect("live.start");
+    assert!(
+        c.send_audio(&pcm).is_err(),
+        "no audio before the brain acknowledges Live"
+    );
+    brain.say("live.state", json!({"on": true, "audio_rate": 24000}));
+    c.pump(T).unwrap();
+    assert!(c.live_on());
+    assert!(
+        c.send_audio(&[]).is_err() && c.send_audio(&[1, 2, 3]).is_err(),
+        "whole samples only"
+    );
+    c.send_audio(&pcm).unwrap();
+    c.send_audio(&pcm).unwrap();
+    let mut seqs = Vec::new();
+    for _ in 0..2 {
+        match brain.0.recv(T).unwrap().unwrap() {
+            Incoming::Binary(b) => {
+                let (kind, _, seq, payload) = media::decode(&b).unwrap();
+                assert_eq!((kind, payload), (media::MediaKind::AudioIn, &pcm[..]));
+                seqs.push(seq);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(seqs, vec![1, 2]);
+    // Screen frames keep their own sequence.
+    assert!(c.capture_once().unwrap());
+    assert_eq!(brain.expect("media")["seq"], json!(1));
+    c.stop_live().unwrap();
+    assert!(!c.live_on());
+    assert!(c.send_audio(&pcm).is_err(), "no audio after stop");
+    // input.audio.end is never sent in Live: only frames, meta and live.stop went out.
+    let mut kinds = Vec::new();
+    while let Some(m) = brain.0.recv(Duration::from_millis(20)).unwrap() {
+        if let Incoming::Text(t) = m {
+            kinds.push(
+                serde_json::from_str::<Value>(&t).unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+    }
+    assert!(kinds.contains(&"live.stop".to_string()));
+    assert!(!kinds.contains(&"input.audio.end".to_string()), "{kinds:?}");
+}
+
+#[test]
+fn live_events_decode_with_optional_fields() {
+    let parse = |kind: &str, data: Value| {
+        BrainEvent::parse(&json!({"type": kind, "id": "e", "ts": 1.0, "data": data}).to_string()).unwrap()
+    };
+    assert!(matches!(
+        parse("live.state", json!({"on": false})),
+        BrainEvent::LiveState(LiveState {
+            on: false,
+            error: None,
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse("live.transcript", json!({"role": "user", "text": "hi", "final": true})),
+        BrainEvent::LiveTranscript(LiveTranscript {
+            is_final: Some(true),
+            ..
+        })
+    ));
+    assert!(matches!(
+        parse("live.transcript", json!({"role": "agent", "text": "hi"})),
+        BrainEvent::LiveTranscript(LiveTranscript { is_final: None, .. })
+    ));
+    assert!(matches!(
+        parse("live.activity", json!({"who": "user", "active": true})),
+        BrainEvent::LiveActivity(_)
+    ));
+}
+
+#[test]
+fn live_commands_still_obey_the_mode_gate_and_confirms_are_denied() {
+    let (mut c, mut brain, h) = live_client(true);
+    c.capture_once().unwrap();
+    while brain.0.recv(Duration::from_millis(20)).unwrap().is_some() {}
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "drive"}]),
+    );
+    assert!(r[0]["error"].as_str().unwrap().starts_with("bad_command: mode drive"));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(false));
+    assert!(h.posted.borrow().is_empty());
+}
