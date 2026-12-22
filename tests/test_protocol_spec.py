@@ -430,3 +430,62 @@ def test_swift_codable_fields_agree_with_the_spec():
         if schema["x-direction"] == C2B:
             always = {f for f, (_, opt) in fields.items() if not opt}
             assert required <= always, f"{swift_name} may omit required {sorted(required - always)}"
+
+
+def test_every_error_code_the_brain_answers_is_documented():
+    """The spec's error lists against the codes the brain actually answers.
+
+    A recovery hint exists only for a refusal the client returns, and the
+    instant-command path answers a fixed set of codes. A code in either that
+    the spec does not name is invisible to a client author and to anyone
+    reading the protocol: nine were missing from `x-client-errors` (the macOS
+    client returns all of them) and three brain-produced codes had no list at
+    all.
+    """
+    from freefall.server.dispatch import RECOVERY_HINTS
+
+    client = SPEC.get("x-client-errors", [])
+    brain = SPEC.get("x-brain-errors", [])
+    assert len(client) == len(set(client)), "duplicate entry in x-client-errors"
+    assert len(brain) == len(set(brain)), "duplicate entry in x-brain-errors"
+    # A code can be sent by both sides: mode_unavailable comes from the brain
+    # when the session does not offer the mode and from the client when its
+    # own mode check refuses the line. What matters is that each side's codes
+    # are listed, which the two scans below check.
+    for code in (*client, *brain):
+        assert re.fullmatch(r"[a-z][a-z_]*", code), f"not a code: {code!r}"
+    documented = set(client) | set(brain)
+    assert set(RECOVERY_HINTS) <= documented, (
+        f"recovery hints not documented: {sorted(set(RECOVERY_HINTS) - documented)}"
+    )
+    answered = set(Session.INSTANT_ERRORS)
+    assert answered <= documented, f"instant-command errors not documented: {sorted(answered - documented)}"
+
+
+def test_every_error_code_the_macos_client_returns_is_documented():
+    """The client list against the codes the shipped Swift client returns.
+
+    Each refusal is an `ExecOutcome(ok: false, error: "code")` or a
+    `fail("code")` in the client sources, so the scan reads the codes the
+    client can actually send rather than a list kept by hand: open_failed and
+    open_timeout came back from the app's own open path and mode_unavailable
+    from its mode check, and none of the three were in the spec.
+    """
+    documented = set(SPEC.get("x-client-errors", []))
+    sources = sorted((ROOT / "app/Sources/FreefallClient").rglob("*.swift"))
+    assert sources, "the Swift client sources are not where the scan expects them"
+    returned = {}
+    for path in sources:
+        text = path.read_text(encoding="utf-8")
+        # `error:` on an ExecOutcome, `fail(` in the executor, and the open
+        # path's `return "open_failed"`/`return "open_timeout"`: a bare return
+        # without an underscore there is a route name (`none`, `cgevent`), not
+        # an error code.
+        for match in re.finditer(
+            r'error:\s*"([a-z][a-z_]*)"|\bfail\("([a-z][a-z_]*)"\)|\breturn "([a-z]+_[a-z_]*)"', text
+        ):
+            code = match.group(1) or match.group(2) or match.group(3)
+            returned.setdefault(code, set()).add(path.name)
+    assert returned, "no error codes found in the Swift client: the scan is wrong"
+    missing = sorted(set(returned) - documented)
+    assert not missing, f"client codes not documented: {missing}"
