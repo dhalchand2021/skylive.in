@@ -89,6 +89,25 @@ enum TaskBook {
         return tasks.firstIndex { $0.state == "active" && ($0.run?.hasPrefix(prefix) ?? false) }
     }
 
+    /// Marks unfinished records outside `session` (or every unfinished record when
+    /// `session` is nil) as stopped so an interrupted earlier session never stays
+    /// under Now or keeps ticking in History.
+    @discardableResult
+    static func settleStale(keepingSession session: String?, in tasks: inout [TaskRecord], now: Date? = nil) -> Bool {
+        let prefix = session.map { run(session: $0, task: "") }
+        var changed = false
+        for i in tasks.indices where tasks[i].state == "active" || tasks[i].state == "queued" {
+            if let prefix, tasks[i].run?.hasPrefix(prefix) ?? false { continue }
+            tasks[i].state = "stopped"
+            if tasks[i].ended == nil {
+                let stepSeconds = (tasks[i].steps.map(\.totalMs).max() ?? 0) / 1000
+                tasks[i].ended = now ?? tasks[i].started.addingTimeInterval(stepSeconds)
+            }
+            changed = true
+        }
+        return changed
+    }
+
     /// Records a finished command as a step of the active task, matching
     /// command ids within that record only.
     static func record(_ step: Step, session: String?, in tasks: inout [TaskRecord]) {
@@ -439,16 +458,20 @@ final class AppState: ObservableObject {
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
     var brainSession: String?
+    /// Where task history persists (`HistoryStore.url` for the real app; nil for throwaway test suites unless given).
+    let historyURL: URL?
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
-         mic: any MicrophoneStreaming = MicStreamer()) {
+         mic: any MicrophoneStreaming = MicStreamer(), historyURL: URL? = nil) {
         self.defaults = store
         self.memory = memory
         self.loginItem = loginItem
         self.microphones = microphones
         self.mic = mic
+        let resolvedHistoryURL = historyURL ?? (store === UserDefaults.standard ? HistoryStore.url : nil)
+        self.historyURL = resolvedHistoryURL
         let d = store
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
@@ -518,7 +541,7 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
-        tasks = HistoryStore.load()
+        tasks = resolvedHistoryURL.map { HistoryStore.load(from: $0) } ?? []
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
@@ -728,8 +751,19 @@ final class AppState: ObservableObject {
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
-    var current: TaskRecord? { tasks.first { $0.state == "active" } }
-    var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
+    private var currentTaskIndex: Int? {
+        guard status == .connected else { return nil }
+        if let brainSession {
+            return TaskBook.activeIndex(session: brainSession, in: tasks)
+        }
+        return tasks.firstIndex { $0.state == "active" && $0.run == nil }
+    }
+
+    var current: TaskRecord? { currentTaskIndex.map { tasks[$0] } }
+    var recent: [TaskRecord] {
+        let active = currentTaskIndex
+        return Array(tasks.enumerated().lazy.filter { $0.offset != active }.map(\.element).prefix(3))
+    }
 
     // MARK: - Session
 
@@ -947,6 +981,9 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.status = .connected
             self.brainSession = created.session
+            if TaskBook.settleStale(keepingSession: created.session, in: &self.tasks, now: Date()) {
+                self.saveHistory()
+            }
             self.brainReportsVoiceLocal = created.voice_local
             self.brainReportsDecider = created.decider
             // An older brain reports its planner and checker but not `stt`:
@@ -993,6 +1030,9 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
+            if TaskBook.settleStale(keepingSession: nil, in: &self.tasks, now: Date()) {
+                self.saveHistory()
+            }
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
@@ -1175,6 +1215,10 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        let activeSession = status == .connected ? brainSession : nil
+        if TaskBook.settleStale(keepingSession: activeSession, in: &tasks, now: Date()) {
+            saveHistory()
+        }
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
     }
@@ -1492,6 +1536,11 @@ final class AppState: ObservableObject {
 
     // MARK: - Task bookkeeping
 
+    private func saveHistory() {
+        guard let historyURL else { return }
+        HistoryStore.save(tasks, session: brainSession, to: historyURL)
+    }
+
     func taskUpdated(_ t: TaskUpdated) {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         // Task ids restart with each brain session; this set is cleared on connect.
@@ -1499,7 +1548,7 @@ final class AppState: ObservableObject {
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory()
         demoProgress(t)
     }
 
@@ -1517,7 +1566,7 @@ final class AppState: ObservableObject {
         tasks[i].steps[j].act = c.disp
         tasks[i].steps[j].app = c.app
         tasks[i].steps[j].check = c.fb
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory()
     }
 }
 
@@ -1557,13 +1606,17 @@ enum HistoryStore {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("history.json")
     }
-    static func load() -> [TaskRecord] {
-        guard enabled, let d = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
+    static func load(from fileURL: URL = url) -> [TaskRecord] {
+        guard enabled, let d = try? Data(contentsOf: fileURL),
+              var loaded = try? JSONDecoder().decode([TaskRecord].self, from: d) else { return [] }
+        if TaskBook.settleStale(keepingSession: nil, in: &loaded) {
+            save(loaded, session: nil, to: fileURL)
+        }
+        return loaded
     }
-    static func save(_ t: [TaskRecord], session: String?) {
+    static func save(_ t: [TaskRecord], session: String?, to fileURL: URL = url) {
         guard enabled else { return }
-        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) { try? d.write(to: url, options: .atomic) }
+        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) { try? d.write(to: fileURL, options: .atomic) }
     }
 }
 
