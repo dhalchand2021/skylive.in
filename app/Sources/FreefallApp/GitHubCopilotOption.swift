@@ -8,6 +8,8 @@ import SwiftUI
 enum GitHubCopilot {
     static let providerName = "GitHub Copilot"
     static let installURL = URL(string: "https://github.com/github/copilot-cli#installation")!
+    /// One line under the name, as the other signed-in agents have.
+    static let cardLine = "Your Copilot plan through the Copilot CLI. No API key."
     static let explainer = "Uses your Copilot CLI sign-in on this Mac. To change accounts, run copilot login, then click Check again."
     static let privacy = "The CLI lists models without sending a prompt or screenshot. When you run a task, your request and screenshots go to GitHub Copilot."
 

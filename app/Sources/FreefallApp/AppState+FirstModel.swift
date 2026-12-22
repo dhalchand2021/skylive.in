@@ -99,6 +99,8 @@ struct ModelPicksNote: View {
     var lines: [String] {
         let p = BrainLaunch.provider(named: provider)
         guard !p.scripted, provider != "Local" || picks.providers["ollama"] != nil else { return [] }
+        // No default to fall back on: the user picks from the account's models.
+        if p.defaultModel.isEmpty && picks.providers[p.vendor] == nil { return [] }
         return picks.lines(vendor: p.vendor, providerName: p.name, model: model ?? p.defaultModel)
     }
 

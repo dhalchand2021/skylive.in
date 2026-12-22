@@ -243,16 +243,27 @@ private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out"
         #expect(!page.primaryEnabled && s.model == "first")
     }
 
-    @Test func onboardingOffersCopilotWithoutAKeyAndKeepsItsSetupErrorVisible() async {
+    @Test func onboardingListsCopilotWithTheSignedInAgentsAndKeepsItsSetupErrorVisible() async {
         let defaults = store()
         defer { defaults.removePersistentDomain(forName: suite) }
         let s = state(defaults)
-        s.copilot = GitHubCopilot.decode(exitCode: 0, output: catalogOutput)
+        // Missing, like any agent CLI that is not on this Mac: not shown.
+        s.copilot = .init(signIn: .missing)
         var labels = await spoken(.agent, s).map(\.label)
+        #expect(!labels.contains { $0.contains("Copilot") })
+        // On this Mac but signed out: one line on how to sign in, as for Codex.
+        s.copilot = .init(signIn: .signedOut)
+        labels = await spoken(.agent, s).map(\.label)
+        #expect(labels.contains(OnboardingView.copilotSignedOutLine))
+        #expect(!labels.contains("Use GitHub Copilot"))
+        // Signed in: a row with the other signed-in agents, no key asked for.
+        s.copilot = GitHubCopilot.decode(exitCode: 0, output: catalogOutput)
+        labels = await spoken(.agent, s).map(\.label)
         #expect(labels.contains("Use GitHub Copilot"))
-        #expect(labels.contains("Check GitHub Copilot again"))
         #expect(!labels.contains("OpenAI API key"))
+        #expect(!labels.contains(where: { $0.contains("No signed-in agent found") }))
 
+        // Chosen, then signed out: the row, the picker and the help stay.
         s.chooseModel(GitHubCopilot.providerName)
         s.copilot = .init(signIn: .signedOut)
         labels = await spoken(.agent, s).map(\.label)
@@ -261,5 +272,9 @@ private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out"
         #expect(labels.contains { $0.contains("copilot login") })
         #expect(!labels.contains { $0.hasSuffix("API key") })
         #expect(s.provider == GitHubCopilot.providerName)
+        // Chosen and missing: how to install it.
+        s.copilot = .init(signIn: .missing)
+        labels = await spoken(.agent, s).map(\.label)
+        #expect(labels.contains("Install Copilot CLI"))
     }
 }

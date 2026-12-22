@@ -179,7 +179,7 @@ struct SettingsView: View {
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
+                    }.labelsHidden().frame(width: state.provider == GitHubCopilot.providerName ? 150 : 110)
                     if state.provider == GitHubCopilot.providerName {
                         CopilotModelPicker(state: state)
                     } else {

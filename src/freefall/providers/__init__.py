@@ -62,7 +62,10 @@ def spec_problem(spec: str) -> str | None:
     if VENDORS.get(vendor) is None:
         return f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}"
     if not model and vendor not in ("fake", "chatgpt", "codex"):  # chatgpt: = Codex's default model
-        return f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>"
+        hint = (
+            "; list yours with freefall models --provider github-copilot --vision" if vendor == "github-copilot" else ""
+        )
+        return f"provider spec {spec!r} needs a model, e.g. {vendor}:<model>{hint}"
     return None
 
 
