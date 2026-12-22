@@ -79,6 +79,16 @@ import Testing
         return fd
     }
 
+    @Test func waitUntilQuietReturnsOnceThePortCloses() {
+        let port = freePort()
+        let fd = foreignListener(port: port)
+        let started = Date()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) { close(fd) }
+        BrainProcess.waitUntilQuiet(host: "127.0.0.1", port: port, timeout: 2)
+        #expect(Date().timeIntervalSince(started) < 1.5)
+        #expect(!BrainProcess.listening(host: "127.0.0.1", port: port))
+    }
+
     @Test func notInstalledSaysWhatToRun() {
         let b = BrainProcess()
         b.install = BrainLaunch.Install(python: "/nonexistent/python", root: "/nonexistent")

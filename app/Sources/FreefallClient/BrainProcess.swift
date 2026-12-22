@@ -139,6 +139,15 @@ public final class BrainProcess {
         return r == 0
     }
 
+    /// After we kill our own brain, the port can still accept for a moment.
+    /// Wait that out before deciding some other program owns it.
+    static func waitUntilQuiet(host: String, port: Int, timeout: TimeInterval = 1) {
+        let until = Date().addingTimeInterval(timeout)
+        while listening(host: host, port: port), Date() < until {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
+
     /// Make sure a brain answers at `brainURL`. Starts one with `providerSpec`
     /// when the URL is local and nothing listens; restarts our own child when
     /// the spec or a key changed. `keys` (the Keychain read) is called only for
@@ -152,10 +161,17 @@ public final class BrainProcess {
         }
         queue.async { [self] in
             var current: [String: String]?
+            var stoppedOurs = false
             if running {
                 let k = keys()
                 current = k
-                if spec != providerSpec || args != arguments || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+                if spec != providerSpec || args != arguments || keysPrint != BrainLaunch.fingerprint(k) {
+                    stopNow()
+                    stoppedOurs = true
+                }
+            }
+            if stoppedOurs {
+                Self.waitUntilQuiet(host: ep.host, port: ep.port)
             }
             // The brain URL changed (another port) while our brain runs, maybe
             // on the port it moved to: it is not the brain for this URL, and a
