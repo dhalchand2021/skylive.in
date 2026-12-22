@@ -95,6 +95,16 @@ What has run where:
 - Wayland Private mode: the portal does not say which process owns the
   window the user picked, so the binding is the user's pick in the dialog.
 
+To test frame delivery without a desktop, run
+`python3 clients/linux/scripts/pipewire_e2e.py` on Linux. It builds the test
+offline and connects the client to a moving GStreamer pattern on a private
+PipeWire server. It checks that one capture keeps the same frame across
+reads, the next capture sees changes, and a closed source or server leaves
+no stale frame. It skips the portal picker and never opens a camera or
+desktop stream. It needs the PipeWire build dependencies, cached Cargo
+dependencies, `pipewire`, `pw-link`, `pw-dump`, and `gst-launch-1.0` with
+`videotestsrc` and `pipewiresink`.
+
 The AppImage script remaps build paths in the binary (`--remap-path-prefix`),
 drops pip's `direct_url.json`, and fails if the home or repo path appears in
 the client, the brain or its metadata.
