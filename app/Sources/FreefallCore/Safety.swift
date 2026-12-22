@@ -225,6 +225,14 @@ public struct FrameHistory: Sendable {
 
     public var latest: Entry? { entries.last }
 
+    /// A newly compared click expires quickly. Even a newer, unclassified
+    /// change invalidates it. An identical heartbeat is harmless.
+    public func acceptsRecheck(seq: UInt32?, now: Double) -> Bool {
+        guard let seq, let i = entries.lastIndex(where: { $0.seq == seq }),
+              (0...0.75).contains(now - entries[i].ts) else { return false }
+        return entries.dropFirst(i + 1).allSatisfy { $0.changedRect?.isEmpty == true }
+    }
+
     /// True when the command written against `seq` should be dropped. `point`
     /// is the command's target in frame pixels; when given, only changes that
     /// touch a small box around it count.

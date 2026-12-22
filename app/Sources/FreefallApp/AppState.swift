@@ -257,6 +257,9 @@ final class AppState: ObservableObject {
     }
 
     // Spoken replies (Settings > Voice). Applied to the next session.
+    @Published var k2Personality: Bool {
+        didSet { defaults.set(k2Personality, forKey: "k2Personality") }
+    }
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
@@ -272,6 +275,8 @@ final class AppState: ObservableObject {
 
     /// The running session keeps its engine; swap it for the new settings.
     func speechChanged() {
+        testVoice?.stop()
+        testVoiceNote = nil
         session?.speakLive = liveVoice
         session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
     }
@@ -280,6 +285,7 @@ final class AppState: ObservableObject {
     /// the picked voice. No microphone, no brain. The cloud voice sends only
     /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
     static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
+    @Published var testVoiceNote: String?
     var testVoice: SpeechEngine?
 
     func playTestReply(_ text: String = AppState.testReplyText) {
@@ -287,6 +293,8 @@ final class AppState: ObservableObject {
         var s = speechSettings
         s.enabled = true
         testVoice = Speech.make(s, openAIKey: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        testVoiceNote = nil
+        (testVoice as? VoiceboxSpeech)?.onError = { [weak self] in self?.testVoiceNote = $0 }
         testVoice?.speak(text)
     }
 
@@ -513,6 +521,7 @@ final class AppState: ObservableObject {
         voiceLocal = d.bool(forKey: "voiceLocal")
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
+        k2Personality = d.bool(forKey: "k2Personality")
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
@@ -924,6 +933,7 @@ final class AppState: ObservableObject {
         cfg.drawingsVisible = drawingsVisible
         overlay.drawing.setVisibleToModel(drawingsVisible)
         cfg.speakLive = liveVoice
+        cfg.k2Personality = k2Personality && !quietSessions && !firstLook
         cfg.speech = speechSettings
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }

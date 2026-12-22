@@ -20,6 +20,7 @@ public protocol SpeechEngine: AnyObject {
 public struct SpeechSettings: Equatable, Sendable {
     public enum Engine: String, CaseIterable, Sendable {
         case system  // on-device, default
+        case voicebox  // local Voicebox profile
         case openai  // cloud, optional
     }
 
@@ -48,6 +49,9 @@ public enum Speech {
     public static func make(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
+        if s.engine == .voicebox {
+            return VoiceboxSpeech(profileID: s.voice, rate: s.rate, fallback: local)
+        }
         if s.engine == .openai, let key = openAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
             let voice = s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? "alloy"
             return OpenAISpeech(key: key, voice: voice, rate: s.rate, fallback: local)

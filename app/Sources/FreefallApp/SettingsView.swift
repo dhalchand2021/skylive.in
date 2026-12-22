@@ -390,6 +390,11 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             SpeechRecognitionSection(state: state)
+            Section(header: FormHeader("Reply style")) {
+                Toggle("K2 personality", isOn: $state.k2Personality)
+                Text("Adds dry humour and fuller explanations to written and spoken replies. Takes effect on the next connection. Your voice selection stays the same.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             Section(header: FormHeader("Spoken replies")) {
                 Toggle(isOn: $state.voiceOn) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -400,19 +405,24 @@ struct SettingsView: View {
                 }
                 Picker("Voice engine", selection: $state.voiceEngine) {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
+                    Text("Voicebox (local)").tag(SpeechSettings.Engine.voicebox)
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
                 }
                 .disabled(!state.voiceOn)
                 .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
-                Picker("Voice", selection: $state.voiceName) {
-                    Text("Default").tag("")
-                    if state.voiceEngine == .system {
-                        ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
-                    } else {
-                        ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
+                if state.voiceEngine == .voicebox {
+                    if state.voiceOn { VoiceboxPicker(state: state) }
+                } else {
+                    Picker("Voice", selection: $state.voiceName) {
+                        Text("Default").tag("")
+                        if state.voiceEngine == .system {
+                            ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
+                        } else {
+                            ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
+                        }
                     }
+                    .disabled(!state.voiceOn)
                 }
-                .disabled(!state.voiceOn)
                 HStack {
                     Text("Rate").accessibilityHidden(true)
                     Spacer()
@@ -426,8 +436,8 @@ struct SettingsView: View {
                     Button("Play a test reply") { state.playTestReply() }
                         .accessibilityHint("Speaks one sample line in the chosen voice. No microphone needed.")
                 }
-                .disabled(!state.voiceOn)
-                Text(state.voiceEngine == .system
+                .disabled(!state.voiceOn || (state.voiceEngine == .voicebox && state.voiceName.isEmpty))
+                Text(state.voiceEngine == .voicebox ? VoiceboxPicker.note : state.voiceEngine == .system
                      ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
                      : (KeychainStore.has(account: "OPENAI_API_KEY")
                         ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."

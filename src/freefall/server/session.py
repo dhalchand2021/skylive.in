@@ -35,7 +35,7 @@ from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, redact
-from ..safety.acting import AgentActing, LockUnavailable
+from ..safety.acting import AgentActing, LockUnavailable, acting
 from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
@@ -43,7 +43,7 @@ from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
-from . import routines
+from . import desktop_folder, routines
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -1029,6 +1029,7 @@ class Session:
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
+                k2_personality=planning and "replies.k2" in self.capabilities,
             ),
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
@@ -1109,6 +1110,21 @@ class Session:
                 not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
             ):
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
+        if (
+            routine is None
+            and user
+            and key is None
+            and provider is None
+            and mode is None
+            and self.can_make_desktop_folder()
+        ):
+            name = desktop_folder.match(text)
+            if name is not None:
+                t = self.tasks.add(text, activate=True)
+                self.user_tasks.add(t.id)
+                self.current = t.id
+                self.job = asyncio.create_task(self.make_desktop_folder(t, name))
+                return self.describe(t)
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
@@ -1309,6 +1325,54 @@ class Session:
         self.tasks.note(message, t.id)
         log(f"task {t.id} failed: {message}")
         await self.emit("error", code="task", message=message)
+
+    def can_make_desktop_folder(self):
+        return (
+            self.owner
+            and not self.local
+            and self.mode == "drive"
+            and self.consent
+            and "desktop.folder" in self.capabilities
+            and self.capture_mode == "screen"
+            and not self.target_app
+            and self.frame_guard is None
+            and self.live is None
+            and sys.platform == "darwin"
+        )
+
+    async def make_desktop_folder(self, t, name):
+        try:
+            await self.publish_tasks()
+            if self.fresh_after is not None:
+                await self.fresh(allow_held=True)
+            if (
+                self.stopping
+                or self.current != t.id
+                or not self.can_make_desktop_folder()
+                or self.frame_hold() is not None
+                or self.fresh_after is not None
+            ):
+                raise instant.InstantError("Folder creation paused. Check Drive mode and try again.")
+            with acting():
+                leaf = desktop_folder.create(name)
+            message = f"I created “{leaf}” on your Desktop and verified it."
+            if "replies.k2" in self.capabilities:
+                message += " A small but measurable victory for organisation."
+            self.tasks.note(message, t.id)
+            await self.emit("say", text=message)
+        except (instant.InstantError, AgentActing) as exc:
+            self.stopped.add(t.id)
+            self.tasks.note(str(exc), t.id)
+            await self.emit("error", code="instant", message=str(exc))
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except Exception as exc:
+            await self.task_crashed(t, exc)
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {

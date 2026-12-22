@@ -542,6 +542,7 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var target: Target?
     public var mode: String?
     public var image: Picture?
+    public var rechecked: Bool?
     /// Newest frame seq the model had seen when it wrote this line.
     public var frame_seq: UInt32?
     public var element: ElementRef?

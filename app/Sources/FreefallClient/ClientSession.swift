@@ -24,6 +24,7 @@ public struct SessionConfig {
     /// picks this shorter one. 10 matches the old hard cap.
     public var confirmCountdown: Double = 10
     public var capture = CaptureOptions()
+    public var k2Personality = false
     /// Private mode with a target app: frames, element tables, AX answers and
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
@@ -196,6 +197,14 @@ public final class ClientSession {
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
+    var taskSpeech = TaskSpeech()
+
+    // Do not expand the opt-in cloud voice to include task notes, errors
+    // or written answer cards. Those may contain content from the screen.
+    func announce(_ line: String?) {
+        guard let line, let speaker, !(speaker is OpenAISpeech), live == nil, !stopped else { return }
+        speaker.speak(line)
+    }
 
     /// For a drawing at a point: the window under it (the drawing follows it)
     /// and the password fields of the app to check (frames only). Tests
@@ -243,6 +252,9 @@ public final class ClientSession {
     public func setSpeech(_ settings: SpeechSettings?, key: () -> String?) {
         speaker?.stop()
         speaker = settings.flatMap { Speech.make($0, openAIKey: key) }
+        if let voicebox = speaker as? VoiceboxSpeech {
+            voicebox.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
+        }
         if let cloud = speaker as? OpenAISpeech {
             cloud.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         }
@@ -262,6 +274,11 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
+        if config.mode == .drive, config.driveConsent, config.ownerToken != nil, config.captureEnabled,
+           config.captureMode == .screen, config.targetApp == nil {
+            c += ["desktop.folder", "click.recheck"]
+        }
+        if config.k2Personality { c.append("replies.k2") }
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -309,6 +326,7 @@ public final class ClientSession {
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
+            if self?.taskSpeech.resolvePermission(id) == true { self?.stopSpeaking() }
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
         }
         overlay?.drawing.store.onEvent = { [weak self] e in
@@ -945,6 +963,7 @@ public final class ClientSession {
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                announce(taskSpeech.update(t, mode: config.mode, k2: config.k2Personality))
                 events.task(t)
             }
         case EventType.axQuery:
@@ -982,6 +1001,7 @@ public final class ClientSession {
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
                 // A plain line that fits; the app puts the whole reason in the answer card.
                 overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
+                announce(taskSpeech.failure(e))
                 events.error(e)
             }
         default:
@@ -1018,6 +1038,10 @@ public final class ClientSession {
 
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
+            if !(speaker is OpenAISpeech), let prompt = taskSpeech.permission(r), live == nil, !stopped {
+                stopSpeaking()
+                announce(prompt)
+            }
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
         } else {
@@ -1042,7 +1066,11 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
+        if speaker is OpenAISpeech {
+            if live == nil, !stopped { speaker?.speak(text) }
+        } else {
+            announce(taskSpeech.reply(text))
+        }
         events.say(text)
     }
 
@@ -1244,6 +1272,14 @@ public final class ClientSession {
         // own frame: a screen that changed since is not a reason to fail it
         // (public #938).
         let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
+        if cmd.rechecked == true {
+            guard ["click", "double"].contains(command.verb), backend.mode == .drive, framesHeld == nil,
+                  capturer?.stopped == false, let seq = cmd.frame_seq, frames[seq] != nil,
+                  history.acceptsRecheck(seq: seq, now: clock.now()) else {
+                finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+                return
+            }
+        }
         if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
@@ -1336,6 +1372,10 @@ public final class ClientSession {
         if let note = out.localNote {
             events.log("cmd \(cmd.cmd_id): \(note)")
             if let o = overlay { o.model.showError(o.visibleToCapture ? "Blocked by another app" : note) }
+        }
+        if out.ok, let command = CommandParser.parse(cmd.line)?.command {
+            let mode = cmd.mode.flatMap(InputMode.init(rawValue:)) ?? config.mode
+            announce(taskSpeech.command(command, mode: mode))
         }
         events.commandDone(cmd, out)
         if !queue.isEmpty {

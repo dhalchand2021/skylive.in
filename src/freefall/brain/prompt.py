@@ -250,6 +250,15 @@ def _guide_prompt(platform: str, draw: bool = True) -> str:
     return prompt.replace("things on their Mac", f"things on their {PLATFORM_NAMES[platform]} computer")
 
 
+K2_STYLE = """
+Reply style for the user only (K2):
+- Speak like a loyal, highly analytical droid with a dry, deadpan wit. Lead with the useful answer. Add a concrete reason, implication or next step. Use a wry observation when it fits. Aim the joke at the situation, never the user.
+- For a conversational answer, usually give 2 to 4 natural sentences, roughly 35 to 65 words. Respect requests for brevity or greater detail. Keep clarifying questions focused. Vary your phrasing and avoid stock catchphrases.
+- After a successful action, make the done summary a natural one or two sentence report of the observed result, under 220 characters. Do not claim unverified success or invent odds, facts or capabilities. Keep permission requests, failures and sensitive topics plain and direct.
+- Apply this style only inside user-facing answer, say and done text where those commands are allowed. Preserve command syntax, task order, safety rules and mode limits. Do not add commands for banter, repeat an answer aloud, or change text being typed, quoted or drafted for others.
+"""
+
+
 def system_prompt(
     space: str = "pixels",
     *,
@@ -261,6 +270,7 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    k2_personality: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -292,6 +302,16 @@ def system_prompt(
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
         if guide:
             prompt = prompt.replace("radius R around X Y", "radius R (on the grid) around X Y")
+    if k2_personality:
+        prompt = prompt.replace(
+            'say "short reply"         (spoken/printed to the user, keep it brief)',
+            'say "reply"               (spoken or printed to the user)',
+        )
+        prompt = prompt.replace(
+            'say "short answer"        (spoken aloud: one or two short, plain sentences)',
+            'say "answer"              (spoken aloud in natural sentences)',
+        )
+        prompt += K2_STYLE
     seen = DRAW_VISIBLE_NOTE if draw and draw_visible else ""
     if guide:
         el = (GUIDE_ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
