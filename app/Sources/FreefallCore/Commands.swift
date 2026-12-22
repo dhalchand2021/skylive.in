@@ -165,10 +165,18 @@ public enum CommandParser {
     ].merging(DrawParser.aliases) { a, _ in a }
     static let stringVerbs: Set<String> = ["type", "say", "done", "note", "open"]
 
+    // A combining mark can share a Character with the opening quote or an
+    // escape letter. The command syntax, like the brain's, uses scalars.
+    static func isQuoted(_ text: String) -> Bool {
+        let scalars = text.unicodeScalars
+        guard let first = scalars.first, first == "\"" || first == "'" else { return false }
+        return scalars.dropFirst().last == first
+    }
+
     static func unquote(_ text: String) -> String {
         let s = text.trimmingCharacters(in: .whitespaces)
-        guard s.count >= 2, let f = s.first, f == s.last, f == "\"" || f == "'" else { return s }
-        let inner = Array(s.dropFirst().dropLast())
+        guard isQuoted(s) else { return s }
+        let inner = Array(s.unicodeScalars.dropFirst().dropLast())
         var out = ""
         var i = 0
         while i < inner.count {
@@ -178,13 +186,13 @@ public enum CommandParser {
                 switch n {
                 case "n": out.append("\n")
                 case "t": out.append("\t")
-                case "\"", "'", "\\": out.append(n)
-                default: out.append("\\"); out.append(n)
+                case "\"", "'", "\\": out.unicodeScalars.append(n)
+                default: out.append("\\"); out.unicodeScalars.append(n)
                 }
                 i += 2
                 continue
             }
-            out.append(ch)
+            out.unicodeScalars.append(ch)
             i += 1
         }
         return out
@@ -285,7 +293,7 @@ public enum CommandParser {
 
         if stringVerbs.contains(verb) {
             var r = rest
-            let quoted = r.count >= 2 && (r.first == "\"" || r.first == "'") && r.last == r.first
+            let quoted = isQuoted(r)
             if !quoted, verbWord.first?.isUppercase == true { return nil }
             if r.hasPrefix(":") { r = String(r.dropFirst()).trimmingCharacters(in: .whitespaces) }
             let text = unquote(r)
@@ -397,7 +405,7 @@ extension CommandParser {
         var tail = raw.trimmingCharacters(in: .whitespaces)
         if tail.hasPrefix(":") { tail = String(tail.dropFirst()).trimmingCharacters(in: .whitespaces) }
         if tail.isEmpty { return "" }
-        guard tail.count >= 2, let f = tail.first, f == "\"" || f == "'", tail.last == f else { return nil }
+        guard isQuoted(tail) else { return nil }
         let text = unquote(tail).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         guard text.count <= maxLabelChars, !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
         else { return nil }
@@ -427,8 +435,7 @@ extension CommandParser {
             return tail.isEmpty ? ok(.focusElement(n: n)) : bad("focus #N takes no options")
         default:
             if tail.hasPrefix(":") { tail = String(tail.dropFirst()).trimmingCharacters(in: .whitespaces) }
-            let quoted = tail.count >= 2 && (tail.first == "\"" || tail.first == "'") && tail.last == tail.first
-            guard quoted else { return bad("type #N needs quoted text: type #N \"text\"") }
+            guard isQuoted(tail) else { return bad("type #N needs quoted text: type #N \"text\"") }
             let text = unquote(tail)
             if text.isEmpty { return bad("type needs text") }
             if text.count > maxTypeChars { return bad("type text longer than \(maxTypeChars) chars") }

@@ -28,6 +28,19 @@ import Testing
         #expect(cmd(##"type "#1 hi""##) == .type(text: "#1 hi"))  // plain typing is unchanged
     }
 
+    @Test func numberedTypingKeepsALeadingCombiningMark() {
+        let text = "\u{0301}a"
+        for delimiter in ["\"", "'"] {
+            guard case .typeElement(let n, let value)? = cmd("type #7 " + delimiter + text + delimiter) else {
+                Issue.record("Expected field 7 with \(delimiter) delimiters")
+                continue
+            }
+            #expect(n == 7)
+            #expect(Array(value.utf16) == [0x0301, 0x0061])
+        }
+        #expect(rejected("type #7 " + text) != nil)
+    }
+
     @Test func elementCommandsPlanNoOSEvents() throws {
         var held = HeldState()
         for c in [Command.pressElement(n: 1), .typeElement(n: 1, text: "x"), .focusElement(n: 1)] {

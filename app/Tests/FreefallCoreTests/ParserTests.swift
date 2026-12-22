@@ -8,6 +8,32 @@ import Testing
         return nil
     }
 
+    @Test func quotedTextKeepsMarksNextToDelimitersAndEscapes() throws {
+        for mark in ["\u{0301}", "\u{FE0F}", "\u{200D}"] {
+            for delimiter in ["\"", "'"] {
+                let text = mark + "a"
+                let parsed = try #require(cmd("type " + delimiter + text + delimiter))
+                #expect(parsed == .type(text: text))
+                #expect(cmd("Type " + delimiter + text + delimiter) == parsed)
+            }
+            #expect(cmd("type \"x\\n\(mark)y\"") == .type(text: "x\n\(mark)y"))
+            #expect(cmd("type \"x\\\"\(mark)y\"") == .type(text: "x\"\(mark)y"))
+        }
+    }
+
+    @Test func pointLabelsKeepLeadingMarks() {
+        for mark in ["\u{0301}", "\u{FE0F}"] {
+            for delimiter in ["\"", "'"] {
+                let label = mark + "a"
+                let quoted = delimiter + label + delimiter
+                #expect(cmd("point 1 2 " + quoted) == .pointAt(x: 1, y: 2, label: label))
+                #expect(cmd("point #7 " + quoted) == .pointElement(n: 7, label: label))
+            }
+        }
+        #expect(rejected("point #7 unquoted") != nil)
+        #expect(rejected("point 1 2 \"mismatch'") != nil)
+    }
+
     @Test func numericBounds() {
         #expect(rejected("wait " + String(repeating: "9", count: 500)) != nil)
         #expect(rejected("scroll 0 0 0 2147483648") != nil)
