@@ -109,6 +109,12 @@ BACKGROUND_OPENED = (
     "may still show another app in front: that is expected. Keys and typing now go to it. Do not open it "
     "again to bring it forward; carry on with the task, or write done if opening it was the task."
 )
+# Told instead when the client brought the opened app to the front anyway
+# (whole screen, the app's "Bring apps Freefall opens to the front" setting).
+RAISED_OPENED = (
+    "{line} ran and the app came to the front, so the screenshot shows it. Keys and typing now go to it. "
+    "Do not open it again; carry on with the task, or write done if opening it was the task."
+)
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -1511,8 +1517,10 @@ class Brain:
                 # Background never brings an app forward, so the next
                 # screenshot still shows the old app in front. Without this a
                 # model opened the app again and again ("switch to safari"
-                # repeated for 23 s, public benchmark).
-                self.feedback.append(BACKGROUND_OPENED.format(line=cmd.as_written))
+                # repeated for 23 s, public benchmark). A client that raised
+                # it anyway says so (observed.raised), and the note says that.
+                note = RAISED_OPENED if res.raised else BACKGROUND_OPENED
+                self.feedback.append(note.format(line=cmd.as_written))
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)

@@ -41,6 +41,9 @@ class ExecResult:
     opened_app: str | None = None
     # What an `open` opened, as the client reports it: app | folder | url | draft.
     opened_kind: str | None = None
+    # The client brought the opened app to the front (observed.raised: the
+    # app's "Bring apps Freefall opens to the front" setting, whole screen).
+    raised: bool = False
 
 
 class Executor:

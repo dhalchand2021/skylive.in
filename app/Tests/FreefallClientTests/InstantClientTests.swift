@@ -11,6 +11,7 @@ import Testing
 
     func executor(_ mode: InputMode, target: String? = nil, opens: Opens) -> Executor {
         let e = Executor(mode: mode, targetApp: target)
+        e.bringForward = { _ in false }  // never raise a real app in tests
         e.resolveOpen = { name in
             switch name.lowercased() {
             case "safari": return .app(path: "/Applications/Safari.app")
@@ -104,6 +105,62 @@ import Testing
             }
         }
         #expect(opens.calls.isEmpty)
+    }
+
+    @Test func raiseOpenedAppsBringsTheAppForwardOnTheWholeScreenOnly() {
+        let opens = Opens()
+        var raised: [pid_t] = []
+        // Off (default): Background opens behind, nothing is raised.
+        let off = executor(.background, opens: opens)
+        off.runningPID = { _ in 4242 }
+        off.bringForward = { raised.append($0); return true }
+        let behind = off.execute(.open(target: "Safari"), mapping: nil)
+        #expect(behind.ok && behind.observed["raised"] == nil)
+        #expect(opens.calls.last?.1 == false && raised.isEmpty)
+        // On, whole screen: activated and raised, and the brain is told so.
+        let on = executor(.background, opens: opens)
+        on.raiseOpenedApps = true
+        on.runningPID = { _ in 4242 }
+        on.bringForward = { raised.append($0); return true }
+        let front = on.execute(.open(target: "Safari"), mapping: nil)
+        #expect(front.ok && front.observed["raised"] == "true" && front.observed["open"] == "app")
+        #expect(opens.calls.last?.1 == true && raised == [4242])
+        // On, but it did not reach the front (no Accessibility): not reported as raised.
+        let stuck = executor(.background, opens: opens)
+        stuck.raiseOpenedApps = true
+        stuck.runningPID = { _ in 4242 }
+        stuck.bringForward = { raised.append($0); return false }
+        let notFront = stuck.execute(.open(target: "Safari"), mapping: nil)
+        #expect(notFront.ok && notFront.observed["raised"] == nil && raised == [4242, 4242])
+        // On, but Private mode (a target app): unchanged, never raised.
+        let bound = executor(.background, target: "Safari", opens: opens)
+        bound.raiseOpenedApps = true
+        bound.runningPID = { _ in 4242 }
+        bound.bringForward = { raised.append($0); return true }
+        #expect(bound.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(opens.calls.last?.1 == false && raised == [4242, 4242])
+        // Dry-run never opens or raises.
+        let dry = executor(.dryRun, opens: opens)
+        dry.raiseOpenedApps = true
+        dry.bringForward = { raised.append($0); return true }
+        let count = opens.calls.count
+        #expect(dry.execute(.open(target: "Safari"), mapping: nil).ok && opens.calls.count == count && raised == [4242, 4242])
+    }
+
+    @Test func raiseOpenedAppsWaitsForAnAppStillLaunching() {
+        // NSWorkspace lists a just-launched app late: raise it once it appears,
+        // and send its keys to it (no launch left pending).
+        let opens = Opens()
+        let e = executor(.background, opens: opens)
+        e.raiseOpenedApps = true
+        e.launchWait = 1
+        var asked = 0
+        e.runningPID = { _ in asked += 1; return asked > 2 ? 4343 : nil }
+        var raised: [pid_t] = []
+        e.bringForward = { raised.append($0); return true }
+        let r = e.execute(.open(target: "Safari"), mapping: nil)
+        #expect(r.ok && r.observed["raised"] == "true" && raised == [4343])
+        #expect(e.launchingPath == nil)
     }
 
     @Test func openFollowsTheMode() {

@@ -129,3 +129,13 @@ def test_background_open_says_the_app_stays_behind_and_keys_go_to_it(monkeypatch
 def test_no_note_when_the_open_does_not_leave_an_app_behind(monkeypatch, mode, observed):
     told = asyncio.run(run(mode, observed, monkeypatch))
     assert not any(NOTE in t for t in told)
+
+
+def test_an_app_the_client_raised_is_said_to_be_in_front(monkeypatch):
+    # Whole screen with "Bring apps Freefall opens to the front" on: the client
+    # raised the app, so the model is not told it stayed behind.
+    told = asyncio.run(run("background", {"via": "workspace", "open": "app", "raised": "true"}, monkeypatch))
+    assert len(told) >= 2
+    assert 'open "Safari" ran and the app came to the front' in told[1]
+    assert "stays behind the window in front, so the screenshot" not in told[1]
+    assert NOTE in told[1] and "Do not open it again" in told[1]
