@@ -81,6 +81,34 @@ def test_two_blips_in_a_row_stop_with_a_next_step():
     assert "after one retry" in result.error and "HTTP 429" in result.error
 
 
+def test_an_unreadable_500_does_not_get_a_second_blip_retry():
+    # Public #1789: a parse failure that came back as HTTP 500 used the
+    # unreadable-reply retry, then qualified for the blip retry too — the
+    # same turn was planned three times. One retry per turn, any flavour.
+    msg = "HTTP 500 from localhost: XML syntax error on line 3: unexpected EOF"
+    result, provider, backend, waits = run(
+        ProviderError(msg, status=500),
+        ProviderError(msg, status=500),
+        "click 100 200\n",
+        max_turns=1,
+    )
+    assert len(provider.calls) == 2, "one retry across both flavours, never a third call"
+    assert [turn_of(c) for c in provider.calls] == ["Turn 1 of 1", "Turn 1 of 1"]
+    assert _clicks(backend) == 0 and waits == []
+    assert result.status == "error"
+
+
+def test_a_blip_then_an_unreadable_reply_also_stops_after_one_retry():
+    result, provider, backend, waits = run(
+        ProviderError("HTTP 503 from api.example.com: overloaded", status=503),
+        ProviderError("HTTP 500 from localhost: XML syntax error on line 3: unexpected EOF", status=500),
+        "click 100 200\n",
+        max_turns=1,
+    )
+    assert len(provider.calls) == 2 and waits == [1.0]
+    assert _clicks(backend) == 0 and result.status == "error"
+
+
 @pytest.mark.parametrize(
     "exc",
     [
