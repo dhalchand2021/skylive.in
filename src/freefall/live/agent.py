@@ -250,6 +250,19 @@ def act_failed(status: str) -> bool:
     return outcome.startswith(_ACT_FAIL)
 
 
+# How long Live's close waits for its pumps to finish a send and stop. A
+# backend whose send ignores the cancellation is left behind: holding the
+# session's stop is worse (session.py waits the same brief time for Live tools).
+PUMP_CLOSE_WAIT_S = 2.0
+
+
+def _consume_result(task: asyncio.Task) -> None:
+    """Retrieve a pump's result: its failure is already in metrics.errors, and
+    an unretrieved task exception is noise in brain.log."""
+    if not task.cancelled():
+        task.exception()
+
+
 class LiveAgent:
     def __init__(
         self,
@@ -331,8 +344,39 @@ class LiveAgent:
         others = [t for t in self.loops if t is not asyncio.current_task()]
         for t in others:
             t.cancel()
-        await asyncio.gather(*others, return_exceptions=True)
-        await self.backend.close()
+            t.add_done_callback(_consume_result)
+        if others:
+            # Bounded: a send that never comes back must not hold the stop.
+            await asyncio.wait(others, timeout=PUMP_CLOSE_WAIT_S)
+        # The provider's own close gets the same bounded wait as the pumps, and
+        # for the same reason: it runs as its own task, and the stop waits on it
+        # for PUMP_CLOSE_WAIT_S rather than waiting for its cancellation to
+        # finish. `wait_for` would not bound a cleanup that swallows the
+        # cancellation (a socket retrying, a library that will not let go): it
+        # waits for that cancellation to complete, which is the hang itself.
+        closing = asyncio.create_task(self.backend.close())
+        try:
+            done, _ = await asyncio.wait({closing}, timeout=PUMP_CLOSE_WAIT_S)
+        except asyncio.CancelledError:
+            # The stop's caller was cancelled while the provider was closing:
+            # the close is not abandoned with its outcome unread.
+            closing.add_done_callback(self._note_close_failure)
+            raise
+        if closing in done:
+            closing.result()  # a provider close that failed still surfaces here
+        else:
+            closing.cancel()
+            closing.add_done_callback(_consume_result)
+            self.metrics.errors.append(f"close: the provider did not close in {PUMP_CLOSE_WAIT_S:g} s")
+
+    def _note_close_failure(self, task: asyncio.Task) -> None:
+        """A provider close left running by a cancelled stop: its failure is
+        still this run's, so it goes where the other close failures go."""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            self.metrics.errors.append(f"close: the provider close failed ({exc!r})")
 
     def cancel_tools(self) -> list[asyncio.Task]:
         """Cancel the running tool calls and return them, so a caller can wait
@@ -354,7 +398,7 @@ class LiveAgent:
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
-        while True:
+        while not self.closed:
             pcm = await self.audio_q.get()
             if pcm is None:
                 return
@@ -385,7 +429,7 @@ class LiveAgent:
         crops of small changes for backends that bill each image separately."""
         ring = self.s.ring
         last_seq, last_sent, prev = 0, -1e9, None
-        while True:
+        while not self.closed:
             f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
             if f is None:
                 f = ring.newest()
@@ -442,8 +486,8 @@ class LiveAgent:
                 raise
             except Exception as exc:
                 self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
-            if ev.kind == "closed":
-                if self.s.live is self:
+            if ev.kind == "closed" or self.closed:
+                if self.s.live is self and not self.closed:
                     await self.s.live_stop(disconnected=True)
                 return
 
