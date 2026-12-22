@@ -90,7 +90,12 @@ done
 echo "5/6 no build machine paths in what we ship"
 SITE=$(echo "$APPDIR"/python/lib/python3*/site-packages)
 OURS=("$APPDIR/usr" "$APPDIR/AppRun" "$APPDIR/freefall.desktop" "$SITE/freefall" "$SITE"/freefall-*.dist-info)
-LEAKS=$(grep -rlF --binary-files=text -e "$HOME" -e "$ROOT" "${OURS[@]}" || true)
+# Match $HOME with a trailing slash: a plain substring also matches
+# unrelated paths that merely end in the home name (HOME=/root matches the
+# AT-SPI object path /org/a11y/atspi/accessible/root compiled into the
+# client, #2114), and a leaked home path always has more after it. $ROOT
+# stays bare so a standalone checkout path is still caught.
+LEAKS=$(grep -rlF --binary-files=text -e "${HOME%/}/" -e "$ROOT" "${OURS[@]}" || true)
 if [ -n "$LEAKS" ]; then
   echo "build machine paths found in:" >&2
   echo "$LEAKS" >&2
