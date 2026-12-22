@@ -10,6 +10,7 @@ runs the same list on the Rust engine.
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -32,10 +33,28 @@ CHECKS = {
 FLOOR_MS = 0.5
 # Linear growth doubles the time when the input doubles; quadratic is 4x.
 MAX_RATIO = 3.0
-# Python 3.11 to 3.13 on an M-series Mac: the slowest unit takes about 2.5 ms.
-CAP_MS = 10.0
 # A search this slow at a small size is exponential: fail before larger ones.
 ABORT_MS = 200.0
+# The cap is relative to a known-linear reference search measured in the same
+# child on this host. The pattern is anchored and uses disjoint literals with
+# possessive quantifiers, so it cannot backtrack. One search is tiny, so it
+# runs REFERENCE_REPEATS times to take about as long as the slowest real check
+# at the cap on the reference machine. The old absolute cap gave that check 4x
+# headroom there; multiplying the measured reference keeps the same margin on
+# slower hosts.
+REFERENCE = re.compile(r"^(?:(?:code|text|safe|read)[ ]++)++$", re.I)
+REFERENCE_UNIT = "safe "
+REFERENCE_TEXT = REFERENCE_UNIT * (DATA["cap"] // len(REFERENCE_UNIT))
+REFERENCE_REPEATS = 600
+CAP_MULTIPLIER = 4.0
+
+
+def _reference_search(text: str):
+    """Run the known-linear reference regex repeatedly for a stable timing."""
+    match = None
+    for _ in range(REFERENCE_REPEATS):
+        match = REFERENCE.search(text)
+    return match
 
 
 def _ms(check, text: str, runs: int = 5) -> float:
@@ -50,6 +69,17 @@ def _ms(check, text: str, runs: int = 5) -> float:
 # Best-of runs for each try: a pair or a cap time fails only when every try
 # fails (other work on the machine makes single timings noisy).
 TRIES = (5, 15, 31)
+
+
+def _cap_ms(reference_ms: float) -> float:
+    """The cap in ms for this host, as a multiple of its measured reference."""
+    return CAP_MULTIPLIER * reference_ms
+
+
+def _calibrated_cap(measure) -> tuple[float, float]:
+    """Measure the reference regex on this host and return (reference, cap) ms."""
+    reference_ms = measure(_reference_search, REFERENCE_TEXT, TRIES[-1])
+    return reference_ms, _cap_ms(reference_ms)
 
 
 def _grows(check, small: str, big: str):
@@ -82,6 +112,8 @@ STALL_S = 120.0
 
 
 def _sweep(say) -> None:
+    reference_ms, cap_ms = _calibrated_cap(_ms)
+    say(f"calibration reference {reference_ms:.2f} ms cap {cap_ms:.2f} ms")
     say("ready")
     for prefix in DATA["prefixes"]:
         for unit in DATA["units"]:
@@ -104,8 +136,8 @@ def _sweep(say) -> None:
                     grown = _grows(check, small, big)
                     if grown:
                         say(f"slow {label}: {what} {grown[0]:.2f} -> {grown[1]:.2f} ms")
-                if all(_ms(check, cap_text, runs) > CAP_MS for runs in TRIES):
-                    say(f"slow {label}: over {CAP_MS} ms at the cap")
+                if all(_ms(check, cap_text, runs) > cap_ms for runs in TRIES):
+                    say(f"slow {label}: over {cap_ms:.1f} ms at the cap")
                 took = time.perf_counter() - start
                 if took > CASE_S:
                     say(f"slow {label}: the case took {took:.1f} s")
@@ -158,6 +190,32 @@ def test_every_deny_pattern_stays_linear_on_adversarial_repeats():
     output = "\n".join(other[-30:])
     assert finished or slow, f"the sweep stopped at {current} (exit {child.returncode}):\n{output}"
     assert not slow, "\n".join(slow)
+
+
+def test_cap_scales_with_the_measured_reference_time():
+    assert _cap_ms(1.0) == CAP_MULTIPLIER
+    assert _cap_ms(4.0) == 4 * _cap_ms(1.0)
+    assert _cap_ms(2.0) > _cap_ms(1.0)
+
+
+def test_calibration_measures_the_reference_in_this_host():
+    calls = []
+
+    def measure(check, text, runs):
+        calls.append((check, text, runs))
+        return 2.5
+
+    assert _calibrated_cap(measure) == (2.5, CAP_MULTIPLIER * 2.5)
+    assert calls == [(_reference_search, REFERENCE_TEXT, TRIES[-1])]
+
+
+def test_reference_regex_matches_only_the_whole_reference_text():
+    assert len(REFERENCE_TEXT) == DATA["cap"]
+    assert REFERENCE_TEXT.isascii()
+    match = _reference_search(REFERENCE_TEXT)
+    assert match is not None and match.group(0) == REFERENCE_TEXT
+    assert REFERENCE.search(REFERENCE_TEXT + "!") is None
+    assert REFERENCE.search("!" + REFERENCE_TEXT) is None
 
 
 if __name__ == "__main__":
