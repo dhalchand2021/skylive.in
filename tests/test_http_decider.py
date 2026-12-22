@@ -12,10 +12,11 @@ import httpx
 import pytest
 
 import freefall.decide.http_decider as http_decider
-from freefall.config import Config
+from freefall.config import Config, ConfigError, load_config
 from freefall.decide import base as dq
 from freefall.decide import get_decider
 from freefall.decide.base import MalformedDecision
+from freefall.safety import egress
 from freefall.types import Frame
 from brain_host import as_brain_host
 
@@ -116,6 +117,36 @@ def test_http_decider_refuses_the_url_before_any_connection(url):
     with pytest.raises(ValueError) as exc:
         get_decider(f"http:{url}", Config())
     assert not url or url not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://8.8.8.8:8787/decide",
+        "https://decider.example.com/decide",
+        "http://192.168.1.20:9000/decide",
+        "ftp://127.0.0.1/x",
+        "http://user:pw@127.0.0.1:8787/decide",
+        "",
+    ],
+)
+def test_load_config_refuses_a_non_loopback_http_decider(tmp_path, monkeypatch, url):
+    monkeypatch.delenv("FREEFALL_DECIDER", raising=False)
+    path = tmp_path / "config.toml"
+    path.write_text(f'decider = "http:{url}"\n', encoding="utf-8")
+    with pytest.raises(ConfigError) as exc:
+        load_config(path)
+    assert not url or url not in str(exc.value)
+
+
+def test_load_config_accepts_a_loopback_http_decider(tmp_path, monkeypatch):
+    monkeypatch.delenv("FREEFALL_DECIDER", raising=False)
+    path = tmp_path / "config.toml"
+    path.write_text(f'decider = "http:{URL}"\n', encoding="utf-8")
+    cfg = load_config(path)
+    assert cfg.decider == f"http:{URL}"
+    assert egress.is_local("decider", cfg.decider, cfg)
+    assert not egress.is_local("decider", "http:http://8.8.8.8:8787/decide", cfg)
 
 
 @pytest.mark.parametrize(

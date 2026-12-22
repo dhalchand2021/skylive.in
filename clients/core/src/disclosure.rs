@@ -108,6 +108,16 @@ pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Optio
     if vendor == "structured" {
         return recipient(rest, base_url); // structured:<provider spec>
     }
+    if vendor == "http" {
+        if rest.is_empty() {
+            return Some(vendor);
+        }
+        return if is_loopback(host(rest)) {
+            None
+        } else {
+            Some(format!("the HTTP server at {}", host(rest)))
+        };
+    }
     if (vendor == "jev" || vendor == "typesafe") && rest.to_ascii_lowercase().starts_with("openrouter:") {
         return Some("OpenRouter".into());
     }
@@ -305,6 +315,11 @@ mod tests {
         let lo = |_: &str| Some("http://127.0.0.1:11434".to_string());
         let v6 = |_: &str| Some("http://[::1]:8000/v1".to_string());
         assert_eq!(recipient("nemotron", &none), None);
+        assert_eq!(recipient("http:http://127.0.0.1:8787/decide", &none), None);
+        assert_eq!(
+            recipient("http:http://gpu-box.lan:8787/decide", &none).as_deref(),
+            Some("the HTTP server at gpu-box.lan")
+        );
         assert_eq!(recipient("ollama:qwen2.5vl:7b", &lo), None);
         assert_eq!(recipient("vllm:x", &v6), None);
         assert_eq!(
