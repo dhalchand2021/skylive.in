@@ -59,3 +59,76 @@ def test_single_line_events_without_blank_separators(monkeypatch):
 def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
     body = 'data: not-json\ndata: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
     assert collect(monkeypatch, body) == ["ok"]
+
+
+def test_event_that_never_ends_is_refused_instead_of_buffered(monkeypatch):
+    """A server that opens one event and never closes it must not grow memory
+    without limit: the stream is refused once that event passes the cap."""
+
+    async def body():
+        yield b'data: {"choices": [\n'
+        for _ in range(1200):  # about 4.9 MB in one unterminated event
+            yield b"data: " + b"x" * 4096 + b"\n"
+
+    async def stream():
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, content=body()))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(_http, "client", lambda base_url: client)
+            provider = OpenAICompatibleProvider("test", None, "https://example.invalid")
+            with pytest.raises(ProviderError, match="one streamed event"):
+                [s async for s in provider.stream([Message("user", "hello")])]
+
+    asyncio.run(stream())
+
+
+def test_large_event_that_does_end_still_arrives(monkeypatch):
+    """The cap is on one unterminated event, not on the size of a real answer."""
+    text = "x" * (512 * 1024)
+    body = 'data: {"choices": [{"delta": {"content": "' + text + '"}}]}\n\n'
+    assert collect(monkeypatch, body) == [text]
+
+
+def _event_at(cap: int, extra: int = 0) -> tuple[str, str]:
+    """A two-line event whose buffered size is `cap + extra` UTF-8 bytes: each
+    line plus the newline that ended it. The padding sits inside the JSON
+    string, because `_sse_data` strips a line's outer whitespace."""
+    head = '{"choices": [{"delta":'
+    prefix, suffix = '{"content": "', 'hi"}}]}'
+    pad = cap + extra - (len(head) + 1) - (len(prefix) + len(suffix) + 1)
+    assert pad >= 0, "the cap is too small for this event"
+    tail = prefix + "x" * pad + suffix
+    return f"data: {head}\ndata: {tail}\n\n", "x" * pad + "hi"
+
+
+AFTER = 'data: {"choices": [{"delta": {"content": "after"}}]}\n\n'
+
+
+def test_an_event_exactly_at_the_cap_is_kept_and_the_stream_goes_on(monkeypatch):
+    monkeypatch.setattr(_http, "MAX_EVENT_BYTES", 64)
+    body, content = _event_at(64)
+    assert collect(monkeypatch, body + AFTER) == [content, "after"]
+
+
+def test_an_event_one_byte_over_the_cap_is_refused(monkeypatch):
+    monkeypatch.setattr(_http, "MAX_EVENT_BYTES", 64)
+    body, _ = _event_at(64, extra=1)
+    with pytest.raises(ProviderError, match="one streamed event"):
+        collect(monkeypatch, body + AFTER)
+
+
+def test_the_first_line_of_an_event_counts_toward_the_cap(monkeypatch):
+    """A single line can be the whole event: a first fragment over the cap is
+    refused there and then, not when a second line happens to arrive."""
+    monkeypatch.setattr(_http, "MAX_EVENT_BYTES", 64)
+    body = 'data: {"a": ' + "1" * 200 + "\n"
+    with pytest.raises(ProviderError, match="one streamed event"):
+        collect(monkeypatch, body)
+
+
+def test_the_cap_counts_utf8_bytes_not_characters(monkeypatch):
+    """16 four-byte characters are 64 bytes on their own, over a 64-byte cap
+    even though the line is only 16 characters long."""
+    monkeypatch.setattr(_http, "MAX_EVENT_BYTES", 64)
+    body = 'data: {"a": "' + "\U0001f600" * 16 + '", ' + "\n"
+    with pytest.raises(ProviderError, match="one streamed event"):
+        collect(monkeypatch, body)

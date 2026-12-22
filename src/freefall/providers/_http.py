@@ -31,6 +31,17 @@ def timeout_for(url: str) -> httpx.Timeout:
 
 
 USER_AGENT = "freefall/0.1"
+# One SSE event is buffered until the blank line that ends it. A server that
+# opens an event and never ends it would otherwise grow this process's memory
+# for as long as it keeps sending, so one event past this size is refused. The
+# size is UTF-8 bytes, counted from the event's first line: one character can be
+# four bytes, and the cap bounds memory rather than characters.
+#
+# A single line that never ends is not covered here. The reader yields whole
+# lines, so a line with no newline is still inside the HTTP library's own buffer
+# when this cap is checked; that buffer, not this one, is what a server holding
+# one endless line grows. A model answer, even a long one, is far below the cap.
+MAX_EVENT_BYTES = 4 * 1024 * 1024
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),
@@ -151,14 +162,33 @@ async def sse_json(
                 retry_after=parse_retry_after(resp.headers.get("retry-after")),
             )
         pending: list[str] = []
+        pending_bytes = 0
+
+        def buffer(fragment: str) -> None:
+            """Hold one more line of an event that has not ended yet.
+
+            The count is UTF-8 bytes, not characters: one character can be four
+            bytes, and the cap exists to bound what this process holds, so the
+            first fragment counts too (a single line can be the whole event).
+            """
+            nonlocal pending_bytes
+            pending.append(fragment)
+            pending_bytes += len(fragment.encode("utf-8", "surrogatepass")) + 1  # + its newline
+            if pending_bytes > MAX_EVENT_BYTES:
+                raise ProviderError(
+                    f"{httpx.URL(url).host}: one streamed event passed "
+                    f"{MAX_EVENT_BYTES // 2**20} MB without ending, so the stream was refused"
+                )
+
         async for data in _sse_data(resp):
             if data is None:
                 if not pending:
                     continue
                 raw = "\n".join(pending)
                 pending.clear()
+                pending_bytes = 0
             elif pending:
-                pending.append(data)
+                buffer(data)
                 continue
             else:
                 # Some compatible servers omit separators between complete objects.
@@ -168,7 +198,7 @@ async def sse_json(
             except json.JSONDecodeError as exc:
                 # Only an incomplete first line can continue after a newline.
                 if data is not None and exc.pos == len(raw):
-                    pending.append(data)
+                    buffer(data)
                 continue
             if isinstance(event, dict):
                 yield event
