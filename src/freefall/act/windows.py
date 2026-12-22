@@ -194,6 +194,14 @@ class WindowsBackend:
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
         self._user32.SendInput.restype = wintypes.UINT
+        self._user32.GetForegroundWindow.argtypes = []
+        self._user32.GetForegroundWindow.restype = wintypes.HWND
+        self._user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        self._user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        self._user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+        self._user32.GetKeyboardLayout.restype = wintypes.HKL
+        self._user32.VkKeyScanExW.argtypes = [wintypes.WCHAR, wintypes.HKL]
+        self._user32.VkKeyScanExW.restype = ctypes.c_short
 
     def _dispatch(self, inputs: list[INPUT]) -> None:
         if not inputs:
@@ -227,6 +235,53 @@ class WindowsBackend:
         if vk in EXTENDED_VKS:
             flags |= KEYEVENTF_EXTENDEDKEY
         return [_key_input(vk=vk, scan=scan, flags=flags)]
+
+    def _foreground_hkl(self):
+        get_fg = getattr(self._user32, "GetForegroundWindow", None)
+        get_tid = getattr(self._user32, "GetWindowThreadProcessId", None)
+        get_hkl = getattr(self._user32, "GetKeyboardLayout", None)
+        if not (get_fg and get_tid and get_hkl):
+            return None
+        hwnd = get_fg()
+        tid = get_tid(hwnd, None) if hwnd else 0
+        return get_hkl(tid)
+
+    def _char_inputs(self, ch: str, hkl) -> list[INPUT]:
+        """Prefer real virtual-key events via VkKeyScanExW over KEYEVENTF_UNICODE.
+        Windows 11 Notepad coalesces queued VK_PACKET (KEYEVENTF_UNICODE) events
+        into the latest character when its UI thread stalls briefly; real VK
+        events with Shift/AltGr do not suffer from VK_PACKET overwriting.
+        Falls back to UTF-16 KEYEVENTF_UNICODE for non-BMP characters (emojis),
+        unmapped/dead-key characters, or when no keyboard layout is available."""
+        vk_scan = getattr(self._user32, "VkKeyScanExW", None)
+        if hkl is not None and vk_scan is not None and len(ch) == 1 and ord(ch) <= 0xFFFF:
+            vk_res = int(vk_scan(ch, hkl))
+            if vk_res != -1:
+                vk = vk_res & 0xFF
+                shift_state = (vk_res >> 8) & 0xFF
+                # Only use direct VK path for plain / Shift / Ctrl+Alt (AltGr) combos.
+                if shift_state in (0, 1, 6):
+                    inputs: list[INPUT] = []
+                    if shift_state & 1:
+                        inputs.extend(self._vk_inputs(VK_NAMES["shift"], up=False))
+                    if shift_state == 6:
+                        inputs.extend(self._vk_inputs(VK_NAMES["control"], up=False))
+                        inputs.extend(self._vk_inputs(VK_NAMES["option"], up=False))
+                    inputs.extend(self._vk_inputs(vk, up=False))
+                    inputs.extend(self._vk_inputs(vk, up=True))
+                    if shift_state == 6:
+                        inputs.extend(self._vk_inputs(VK_NAMES["option"], up=True))
+                        inputs.extend(self._vk_inputs(VK_NAMES["control"], up=True))
+                    if shift_state & 1:
+                        inputs.extend(self._vk_inputs(VK_NAMES["shift"], up=True))
+                    return inputs
+        inputs = []
+        units = ch.encode("utf-16-le")
+        for i in range(0, len(units), 2):
+            code_unit = units[i] | (units[i + 1] << 8)
+            inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
+            inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+        return inputs
 
     def post(self, e: OSEvent) -> None:
         if e.kind == "sleep":
@@ -263,27 +318,16 @@ class WindowsBackend:
             self._dispatch(self._vk_inputs(vk, up=e.kind == "key_up"))
             return
         if e.kind == "unicode":
-            # Line breaks and tabs go as VK_RETURN / VK_TAB: most Windows controls
-            # ignore a KEYEVENTF_UNICODE LF or TAB. Everything else is UTF-16 units.
-            # One character per SendInput call, TYPE_GAP_S apart (public #1260, as
-            # the Windows client since public #939): one burst of KEYEVENTF_UNICODE
-            # records dropped and repeated characters in Windows 11 Notepad while
-            # SendInput accepted every record. A surrogate pair stays in one call.
             text = (e.text or "").replace("\r\n", "\n")
+            hkl = self._foreground_hkl()
             for n, ch in enumerate(text):
                 if n:
                     time.sleep(TYPE_GAP_S)
-                inputs = []
                 vk = VK_NAMES["return"] if ch in ("\n", "\r") else VK_NAMES["tab"] if ch == "\t" else None
                 if vk is not None:
-                    inputs.extend(self._vk_inputs(vk, up=False))
-                    inputs.extend(self._vk_inputs(vk, up=True))
+                    inputs = self._vk_inputs(vk, up=False) + self._vk_inputs(vk, up=True)
                 else:
-                    units = ch.encode("utf-16-le")
-                    for i in range(0, len(units), 2):
-                        code_unit = units[i] | (units[i + 1] << 8)
-                        inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
-                        inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+                    inputs = self._char_inputs(ch, hkl)
                 self._dispatch(inputs)
             if text:
                 time.sleep(0.004)
