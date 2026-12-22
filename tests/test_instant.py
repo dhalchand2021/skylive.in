@@ -69,6 +69,17 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
         ("double \u00a0 click", "click", dict(count=2)),
         ("right\u2003click", "click", dict(button="right")),
         ("type hello world", "type", dict(text="hello world")),
+        ("Type hello world.", "type", dict(text="hello world")),
+        ("type Thank you!", "type", dict(text="Thank you!")),
+        ("type wait...", "type", dict(text="wait...")),
+        ("type wait ... ", "type", dict(text="wait ...")),
+        ("type git add .", "type", dict(text="git add .")),
+        ("type cd ..", "type", dict(text="cd ..")),
+        ("type wait... please", "type", dict(text="wait...")),
+        ("type current affairs", "type", dict(text="current affairs")),
+        ("type today's date is wrong", "type", dict(text="today's date is wrong")),
+        ('type "Thank you".', "type", dict(text="Thank you")),
+        ('type "today\'s date"', "type", dict(text="today's date")),
         ('type "see you at 5, ok"', "type", dict(text="see you at 5, ok")),
         ("type\thello", "type", dict(text="hello")),
         ("type\u00a0hello", "type", dict(text="hello")),
@@ -78,6 +89,29 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
+        ("open up Chrome", "open", dict(text="Chrome")),
+        ("Can you open up Google Chrome", "open", dict(text="Google Chrome")),
+        ("please open up the Downloads folder.", "open", dict(text="Downloads")),
+        ("open  up\u00a0Safari, please", "open", dict(text="Safari")),
+        ("Open up Amazon.com.", "open", dict(text="https://Amazon.com")),
+        ('open up "https://example.com/a?b=1"', "open", dict(text="https://example.com/a?b=1")),
+        # Names that begin with "up" stay whole.
+        ("open Upwork", "open", dict(text="Upwork")),
+        ("open Up Next", "open", dict(text="Up Next")),
+        ("open up-next", "open", dict(text="up-next")),
+        ("open it up.txt", "open", dict(text="it up.txt")),
+        ("open it Up.app", "open", dict(text="it Up.app")),
+        ("open it up/Example", "open", dict(text="it up/Example")),
+        ("open it up-next, please", "open", dict(text="it up-next")),
+        # The question mark belongs to "can you", not to the command.
+        ("Can you scroll down?", "scroll", dict(dy=360)),
+        ("Please can you scroll down 5 lines ?", "scroll", dict(dy=600)),
+        ("Could you please undo that?", "press", dict(keys=("cmd", "z"))),
+        ("Hey Freefall, can you zoom in, please?", "press", dict(keys=("cmd", "="))),
+        ("open example.com/a?", "open", dict(text="https://example.com/a?")),
+        ('Can you type "ready?"', "type", dict(text="ready?")),
+        ("Can you press enter?", "press", dict(keys=("return",))),
+        ("Can you press ctrl+/?", "press", dict(keys=("control", "/"))),
     ],
 )
 def test_grammar_matches(text, kind, extra):
@@ -94,6 +128,11 @@ def test_grammar_matches(text, kind, extra):
         "open settings and turn on dark mode",
         "open the file in Preview",
         "type a reply to Anna",
+        "type today's date",
+        "type todays date",
+        "Type today’s date.",
+        "please type tomorrow's day",
+        "type current time",
         "type thanks, see you then",
         "press the blue button",
         "scroll down and click buy",
@@ -105,6 +144,29 @@ def test_grammar_matches(text, kind, extra):
         "   ",
         "type",
         "open",
+        "open up",
+        "open up.",
+        "open it up",
+        "Open it up, please.",
+        "open it up!",
+        "open this up",
+        "open up a new tab",
+        "open up Settings and turn on dark mode",
+        "Scroll down?",
+        "Please open Chrome?",
+        "Can you type are you there?",
+        "Can you press ctrl+?",
+        "Can you press Command+?",
+        "Can you press ctrl++?",
+        "Could you press shift ?",
+        "Can you scroll down to the prices?",
+        "Can you open Settings and turn on dark mode?",
+        "Can you open it up?",
+        "Can you open bookmarks?",
+        "Could you open the Photos folder?",
+        "Can you open up Chrome?",
+        "Can you?",
+        "Can you open?",
     ],
 )
 def test_everything_else_goes_to_the_model(text):
@@ -131,7 +193,12 @@ def test_padded_requests_match_or_fall_through_promptly():
         assert instant.match(f"press ctrl{gap}t") == instant.Intent("press", keys=("control", "t"))
         assert instant.match(f"open Downloads{gap}folder") == instant.Intent("open", text="Downloads")
         assert instant.match(f"open Notes{gap}and type hello") is None
+        assert instant.match(f"open up{gap}Notes") == instant.Intent("open", text="Notes")
+        assert instant.match(f"open{gap}it up") is None
+        assert instant.match(f"open it up{gap}.") is None
         assert instant.match(f"scroll down,{gap}please continue") is None
+        assert instant.match(f"can you scroll down{gap}?") == instant.Intent("scroll", dy=360)
+        assert instant.match("can you " * 250 + "scroll sideways?") is None
         elapsed.append(time.perf_counter() - start)
     assert min(elapsed) < 0.05, elapsed
 
@@ -586,6 +653,7 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
         ("Open Notes.", 'open "Notes"', "open_not_found", "no app or folder"),
         ("Open Amazon.com.", 'open "https://Amazon.com"', "open_not_found", "no app or folder"),
         ("open YouTube", 'open "YouTube"', "off_target_app", "only acts in its target app"),
+        ("open up Spotify", 'open "Spotify"', "open_not_found", "no app or folder"),
     ],
 )
 def test_open_refusals_stay_instant_and_never_call_planner(

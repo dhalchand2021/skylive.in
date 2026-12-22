@@ -1,6 +1,6 @@
 """Instant commands: a small English grammar matched before any model call.
 
-    open <app or folder>       -> open "<name>"
+    open [up] <app or folder>  -> open "<name>"
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     scroll down a [full] page | page down | scroll up 2 pages | half a page
                                -> scroll X Y 0 DY   (a page is 85% of the frame height)
@@ -52,8 +52,20 @@ _TASKY = re.compile(
     r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
+# "type today's date" asks for the date, as "type the date" does.
+_ASKS_WHEN = re.compile(r"^(?:(?:today|tomorrow|yesterday)'?s|current) (?:date|day|time)$", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
 _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
+# "Can you scroll down?" ends in the question mark of the polite form, which
+# speech services write. "type" keeps it: it may belong to the text. "open"
+# keeps it too: "Can you open bookmarks?" often means something on the screen,
+# which the model finds and an app name does not. "press ctrl+?" and "press
+# shift ?" keep it as the key it is.
+_CAN_YOU = re.compile(r"\b(?:can|could) you\s", re.I)
+# "open up Chrome" is "open Chrome", and "open it up" is "open it" when nothing
+# follows: "open it up.txt" is a file. A capital Up may begin a name ("open Up
+# Next"), so it stays.
+_OPEN_UP = re.compile(r"^(open)\s+(?:(it)\s+up(?=[\s.!?]*$)|(?-i:up)(?=\s))", re.I)
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
@@ -208,9 +220,15 @@ def match(
         return None
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.
-    request = _POLITE.sub("", text.strip())
+    request = text.strip()
+    if polite := _POLITE.match(request):
+        asked = _CAN_YOU.search(polite[0])
+        request = request[polite.end() :]
+        if asked and not re.match(r"(?:type|open)\b|press\b.*[\s+]\?$", request, re.I):
+            request = request.removesuffix("?").rstrip()
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
+    request = _OPEN_UP.sub(r"\1 \2", request)
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)
@@ -269,8 +287,12 @@ def match(
             # Unquoted: literal text only when it does not read like a task
             # ("type a reply to Anna" goes to the model; quote it to type it).
             body = rest
-            if _ARTICLE.match(body) or _TASKY.search(body):
+            if _ARTICLE.match(body) or _TASKY.search(body) or _ASKS_WHEN.match(body):
                 return None
+            # Its last marks are part of the text ("Thank you!"), but for the
+            # one full stop a speech service puts right after a sentence.
+            tail = request[len(request.rstrip(" .!")) :].rstrip()
+            body += "" if tail == "." else tail
         if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
             return None
         return Intent("type", text=body)
