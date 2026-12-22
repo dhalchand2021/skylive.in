@@ -269,11 +269,20 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// 150 (`truncated` when more). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
-    type Found<'a> = Vec<(u8, &'a AxNode, Option<String>)>;
-    let mut found: Found = Vec::new();
+    use std::rc::Rc;
+
+    // Share the dialog until we know which rows survive the cutoff.
+    type Candidate<'a> = (u8, &'a AxNode, Option<Rc<String>>, usize);
+    let mut found = Vec::new();
     /// `dialog`: the text of the innermost dialog `n` sits in. A dialog with
     /// no text keeps the one around it: the field is never dropped.
-    fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], dialog: Option<&str>, out: &mut Found<'a>) {
+    fn walk<'a>(
+        n: &'a AxNode,
+        binding: TargetBinding,
+        frame: [u32; 2],
+        dialog: Option<&Rc<String>>,
+        out: &mut Vec<Candidate<'a>>,
+    ) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
@@ -287,10 +296,14 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             None
         };
         if let (Some(g), true) = (group, inside) {
-            out.push((g, n, dialog.map(str::to_string)));
+            out.push((g, n, dialog.cloned(), out.len()));
         }
-        let own = n.dialog.then(|| dialog_text(n, binding)).filter(|t| !t.is_empty());
-        let inner = own.as_deref().or(dialog);
+        let own = n
+            .dialog
+            .then(|| dialog_text(n, binding))
+            .filter(|t| !t.is_empty())
+            .map(Rc::new);
+        let inner = own.as_ref().or(dialog);
         for c in &n.children {
             walk(c, binding, frame, inner, out);
         }
@@ -298,13 +311,19 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
     for r in roots {
         walk(r, binding, frame, None, &mut found);
     }
-    found.sort_by_key(|(g, n, _)| (*g, n.rect[1], n.rect[0]));
+    // Partition only when needed. The visit index preserves the stable order
+    // of coincident controls, including ties across the cutoff.
+    let key = |(g, n, _, visit): &Candidate<'_>| (*g, n.rect[1], n.rect[0], *visit);
     let truncated = found.len() > MAX_ELEMENTS;
+    if truncated && !found.is_sorted_by_key(key) {
+        found.select_nth_unstable_by_key(MAX_ELEMENTS, key);
+    }
+    found.truncate(MAX_ELEMENTS);
+    found.sort_unstable_by_key(key);
     let table = found
         .into_iter()
-        .take(MAX_ELEMENTS)
         .enumerate()
-        .map(|(i, (_, n, dialog))| AxElement {
+        .map(|(i, (_, n, dialog, _))| AxElement {
             n: Some(i as u32 + 1),
             role: n.role.clone(),
             title: n.title.clone(),
@@ -313,7 +332,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             id: n.id.clone(),
             value: n.value.clone(),
             enabled: (!n.enabled).then_some(false),
-            dialog,
+            dialog: dialog.as_deref().cloned(),
             x: n.rect[0],
             y: n.rect[1],
             w: n.rect[2],
@@ -487,6 +506,40 @@ mod tests {
         let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
         let (table, truncated) = element_table(&many, APP, [400, 300]);
         assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
+    }
+
+    #[test]
+    fn capped_table_matches_stable_reading_order_even_when_controls_overlap() {
+        let mut dialog = node("group", "Choose a file", APP, [0, 0, 400, 300]);
+        dialog.dialog = true;
+        // Include later controls that outrank earlier ones and many ties at
+        // the cutoff. Identical coordinates must keep traversal order.
+        for i in 0..600 {
+            let role = if i % 3 == 0 { "image" } else { "button" };
+            let mut child = node(role, &i.to_string(), APP, [i % 5, i % 7, 10, 10]);
+            child.enabled = i % 4 != 0;
+            dialog.children.push(child);
+        }
+        for count in [MAX_ELEMENTS - 1, MAX_ELEMENTS, MAX_ELEMENTS + 1, 600] {
+            let mut root = dialog.clone();
+            root.children.truncate(count);
+            let (table, truncated) = element_table(std::slice::from_ref(&root), APP, [400, 300]);
+            assert_eq!(truncated, count > MAX_ELEMENTS);
+            assert_eq!(table.len(), count.min(MAX_ELEMENTS));
+            root.children.sort_by_key(|n| {
+                (
+                    n.role == "image",
+                    n.role == "button" && !n.enabled,
+                    n.rect[1],
+                    n.rect[0],
+                )
+            });
+            for (i, (row, expected)) in table.iter().zip(root.children).enumerate() {
+                assert_eq!(row.n, Some(i as u32 + 1));
+                assert_eq!(row.title, expected.title);
+                assert_eq!(row.dialog.as_deref(), Some("Choose a file"));
+            }
+        }
     }
 
     #[test]
