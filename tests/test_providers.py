@@ -459,6 +459,84 @@ def test_gemini_thinking_defaults_and_400_retry(mock, monkeypatch):
     assert len(seen) == 2 and p.thinking is None
 
 
+def test_gemini_helium_thinking_and_temperature():
+    from freefall.providers.gemini import build_payload, default_thinking
+
+    assert default_thinking("gemini-helium") == {"thinkingLevel": "low"}
+    assert (
+        "temperature"
+        not in build_payload(MSGS, (), 50, {"thinkingLevel": "low"}, model="gemini-helium")["generationConfig"]
+    )
+    assert (
+        "temperature"
+        not in build_payload(MSGS, (), 50, {"thinkingLevel": "low"}, model="gemini-3.8-flash")["generationConfig"]
+    )
+    assert (
+        build_payload(MSGS, (), 50, {"thinkingLevel": "minimal"}, model="gemini-3.5-flash-lite")["generationConfig"][
+            "temperature"
+        ]
+        == 0.2
+    )
+
+
+def test_gemini_empty_stream_retries_once_and_accumulates_usage(mock, monkeypatch):
+    replies = iter(
+        [
+            sse(
+                [
+                    {
+                        "candidates": [{"content": {"parts": [{"text": "", "thought": True}]}, "finishReason": "STOP"}],
+                        "usageMetadata": {
+                            "promptTokenCount": 100,
+                            "candidatesTokenCount": 0,
+                            "thoughtsTokenCount": 400,
+                        },
+                    }
+                ]
+            ),
+            sse(
+                [
+                    {"candidates": [{"content": {"parts": [{"text": "press return\n"}]}, "finishReason": "STOP"}]},
+                    {"usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 5, "thoughtsTokenCount": 50}},
+                ]
+            ),
+        ]
+    )
+    seen = mock(lambda _: next(replies))
+    p = get_provider("gemini:gemini-4-hydrogen", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    p.thinking = {"thinkingLevel": "medium"}
+    assert collect(p) == ["press return\n"]
+    assert len(seen) == 2
+    first, second = (json.loads(req.content)["generationConfig"] for req in seen)
+    assert "temperature" not in first
+    assert first["thinkingConfig"] == {"thinkingLevel": "medium"}
+    assert second["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert p.thinking == {"thinkingLevel": "medium"}
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (200, 5)
+
+
+def test_gemini_block_reason_and_double_empty_raise(mock, monkeypatch):
+    cfg = cfg_with(monkeypatch, GEMINI_API_KEY="g")
+    seen = mock(lambda _: sse([{"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}, "candidates": []}]))
+    with pytest.raises(ProviderError, match="PROHIBITED_CONTENT"):
+        collect(get_provider("gemini:gemini-4-hydrogen", cfg))
+    assert len(seen) == 1
+
+    mock(
+        lambda _: sse(
+            [
+                {
+                    "candidates": [{"content": {"parts": []}, "finishReason": "RECITATION"}],
+                    "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 0, "thoughtsTokenCount": 120},
+                }
+            ]
+        )
+    )
+    with pytest.raises(ProviderError, match=r"finishReason=RECITATION.*thoughts=120"):
+        collect(get_provider("gemini:gemini-4-hydrogen", cfg))
+    assert len(seen) == 3
+
+
 def test_anthropic_rejects_stream_without_message_stop(mock, monkeypatch):
     mock(
         lambda r: sse(

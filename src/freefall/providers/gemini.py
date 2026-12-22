@@ -10,6 +10,34 @@ from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 
+_GENERATION_4_NAMES = ("helium", "hydrogen", "neon", "argon", "carbon")
+_HARD_BLOCK_REASONS = frozenset({"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"})
+_HIGHER_THINKING = frozenset({"medium", "high", "xhigh"})
+
+
+def _model_version(model: str) -> tuple[int, int]:
+    m = re.search(r"gemini-(\d+)(?:\.(\d+))?", model)
+    if m:
+        return int(m.group(1)), int(m.group(2)) if m.group(2) is not None else 0
+    low = model.lower()
+    if any(name in low for name in _GENERATION_4_NAMES):
+        return 4, 0
+    return 2, 0
+
+
+def _supports_temperature(model: str) -> bool:
+    major, minor = _model_version(model)
+    return not (major >= 4 or (major == 3 and minor >= 6))
+
+
+def _accumulate_usage(dst: StreamTiming, prev: StreamTiming) -> None:
+    for field in ("input_tokens", "output_tokens"):
+        a = getattr(prev, field, None)
+        b = getattr(dst, field, None)
+        if a is not None or b is not None:
+            setattr(dst, field, (a or 0) + (b or 0))
+
+
 def default_thinking(model: str) -> dict | None:
     """Lowest-latency thinking setting for a control loop.
 
@@ -18,9 +46,7 @@ def default_thinking(model: str) -> dict | None:
     reject `minimal` and support `low` as their lowest level. Gemini 2/3 Pro
     models keep defaults.
     """
-    m = re.search(r"gemini-(\d+)(?:\.(\d+))?", model)
-    major = int(m.group(1)) if m else 2
-    minor = int(m.group(2)) if m and m.group(2) is not None else 0
+    major, minor = _model_version(model)
     if major >= 4:
         if any(tag in model for tag in ("live", "image", "tts", "embedding", "decision")):
             return None
@@ -53,7 +79,14 @@ def output_budget(max_tokens: int, thinking: dict | None) -> int:
     return max(max_tokens, min(max_tokens + THINKING_HEADROOM, MAX_OUTPUT_CAP))
 
 
-def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: int, thinking: dict | None) -> dict:
+def build_payload(
+    messages: list[Message],
+    images: Sequence[Frame],
+    max_tokens: int,
+    thinking: dict | None,
+    *,
+    model: str = "",
+) -> dict:
     system = "\n\n".join(m.content for m in messages if m.role == "system")
     contents: list[dict] = []
     for m in messages:
@@ -66,7 +99,9 @@ def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: 
             contents.append({"role": "user", "parts": []})
         parts = [{"inline_data": {"mime_type": f.mime, "data": f.b64()}} for f in images]
         contents[-1]["parts"] = parts + contents[-1]["parts"]
-    gen: dict = {"maxOutputTokens": output_budget(max_tokens, thinking), "temperature": 0.2}
+    gen: dict = {"maxOutputTokens": output_budget(max_tokens, thinking)}
+    if not model or _supports_temperature(model):
+        gen["temperature"] = 0.2
     if thinking:
         gen["thinkingConfig"] = dict(thinking)
     payload: dict = {"contents": contents, "generationConfig": gen}
@@ -113,10 +148,15 @@ class GeminiProvider:
         url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
         headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
         self.timing = StreamTiming()
-        payload = build_payload(messages, images, max_tokens, self.thinking)
+        payload = build_payload(messages, images, max_tokens, self.thinking, model=self.model)
         retried = False
+        empty_retried = False
+        prior_timing: StreamTiming | None = None
         while True:
             yielded = False
+            finish_reasons: list[str] = []
+            block_reason: str | None = None
+            thought_tokens = 0
             try:
                 async for ev in sse_json(
                     url,
@@ -131,6 +171,9 @@ class GeminiProvider:
                         status = err.get("status", "unknown")
                         detail = redact_provider_text(str(err.get("message") or ""))[:200]
                         raise ProviderError(f"Gemini error: {status}" + (f": {detail}" if detail else ""))
+                    pf = ev.get("promptFeedback")
+                    if isinstance(pf, dict) and pf.get("blockReason"):
+                        block_reason = str(pf["blockReason"])
                     for cand in ev.get("candidates", []):
                         for part in cand.get("content", {}).get("parts", []):
                             text = part.get("text")
@@ -141,18 +184,47 @@ class GeminiProvider:
                                 if not yielded:
                                     yielded = not retried or not text.isspace()
                                 yield text
-                        if cand.get("finishReason") == "MAX_TOKENS":
-                            self.timing.truncated = True
+                        fr = cand.get("finishReason")
+                        if isinstance(fr, str) and fr:
+                            finish_reasons.append(fr)
+                            if fr == "MAX_TOKENS":
+                                self.timing.truncated = True
                     usage = ev.get("usageMetadata")
                     if usage:
                         self.timing.input_tokens = usage.get("promptTokenCount")
                         self.timing.output_tokens = usage.get("candidatesTokenCount")
+                        if isinstance(usage.get("thoughtsTokenCount"), int):
+                            thought_tokens = usage["thoughtsTokenCount"]
             except ProviderError as exc:
                 if not yielded and _drop_thinking_for_retry(payload, exc):
                     retried = True
                     self.timing = StreamTiming()
                     continue
+                if prior_timing is not None:
+                    _accumulate_usage(self.timing, prior_timing)
                 raise
+            if not yielded and not retried:
+                reason = finish_reasons[-1] if finish_reasons else "NONE"
+                cands = self.timing.output_tokens or 0
+                hard_block = bool(block_reason) or reason in _HARD_BLOCK_REASONS
+                if not empty_retried and not hard_block:
+                    empty_retried = True
+                    tc = payload.get("generationConfig", {}).get("thinkingConfig")
+                    if isinstance(tc, dict) and tc.get("thinkingLevel") in _HIGHER_THINKING:
+                        tc["thinkingLevel"] = "low"
+                    prior_timing = self.timing
+                    self.timing = StreamTiming()
+                    continue
+                if prior_timing is not None:
+                    _accumulate_usage(self.timing, prior_timing)
+                self.timing.mark_done()
+                if block_reason:
+                    raise ProviderError(f"Gemini blocked the request ({block_reason})")
+                raise ProviderError(
+                    f"Gemini returned no text (finishReason={reason}, thoughts={thought_tokens}, candidates={cands})"
+                )
+            if prior_timing is not None:
+                _accumulate_usage(self.timing, prior_timing)
             if retried and yielded:
                 self.thinking = None
             self.timing.mark_done()
