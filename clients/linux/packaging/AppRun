@@ -112,6 +112,9 @@ until listening; do
 done
 # Wait in the shell so it can run a signal trap without waiting for a foreground client.
 # Save stdin before the shell gives the asynchronous command /dev/null.
+if ! ( : 3<&0 ) 2>/dev/null; then
+  exec </dev/null  # A launcher may have closed stdin entirely.
+fi
 {
   "$CLIENT" "$@" <&3 3<&- &
   CLIENT_PID=$!
