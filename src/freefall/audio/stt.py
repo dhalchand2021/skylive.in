@@ -56,6 +56,17 @@ LANGUAGES = {
     "pl": "Polish",
     "tr": "Turkish",
     "uk": "Ukrainian",
+    # Indian languages. Whisper (OpenAI, Groq, whisper-local) and Gemini take
+    # these; on-device Parakeet and Canary do not.
+    "bn": "Bengali",
+    "gu": "Gujarati",
+    "kn": "Kannada",
+    "ml": "Malayalam",
+    "mr": "Marathi",
+    "pa": "Punjabi",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "ur": "Urdu",
 }
 _CODE = re.compile(r"^[a-z]{2,3}$")
 

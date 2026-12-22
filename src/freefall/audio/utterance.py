@@ -43,9 +43,28 @@ def clean_transcript(text: str) -> str:
     return " ".join(words.split())
 
 
+# Malayalam chillus in the older spelling (consonant, virama, zero width
+# joiner) become the one code point Unicode 5.1 added for each, so a stop word
+# matches however the speech-to-text wrote it.
+_CHILLUS = {
+    chr(c) + "\u0d4d\u200d": chr(ch)
+    for c, ch in (
+        (0x0D23, 0x0D7A),
+        (0x0D28, 0x0D7B),
+        (0x0D30, 0x0D7C),
+        (0x0D32, 0x0D7D),
+        (0x0D33, 0x0D7E),
+        (0x0D15, 0x0D7F),
+    )
+}
+
+
 def _norm(text: str) -> str:
     """Lower case, no punctuation except ' and -, no combining marks (Arabic
-    short vowels, decomposed accents), single spaces."""
+    short vowels, decomposed accents), one spelling of Malayalam chillus,
+    single spaces."""
+    for old, chillu in _CHILLUS.items():
+        text = text.replace(old, chillu)
     s = unicodedata.normalize("NFD", text.replace("’", "'").lower())
     s = "".join(
         " " if unicodedata.category(ch)[0] == "P" and ch not in "'-" else ch
@@ -125,6 +144,26 @@ _STOP_WORDS = {
     "остановись",
     "хватит",
     "отмена",
+    # Marathi, Bengali, Gujarati, Punjabi, Tamil, Telugu, Kannada, Malayalam, Urdu
+    "थांब",
+    "थांबा",
+    "थांबव",
+    "থামো",
+    "থামুন",
+    "રોકો",
+    "બંધ કરો",
+    "ਰੁਕੋ",
+    "ਬੰਦ ਕਰੋ",
+    "நிறுத்து",
+    "நிறுத்துங்கள்",
+    "ఆపు",
+    "ఆపండి",
+    "ನಿಲ್ಲಿಸು",
+    "ನಿಲ್ಲಿಸಿ",
+    "നിർത്തൂ",
+    "നിർത്തുക",
+    "رکو",
+    "بند کرو",
 }
 _STOP_WORDS = {_norm(w) for w in _STOP_WORDS}
 _POLITE = r"hey|ok|okay|please|freefall|s'il te plait|por favor|bitte|من فضلك"

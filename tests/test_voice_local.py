@@ -190,6 +190,7 @@ def test_language_codes_normalize_and_reject_junk():
     assert normalize_language("ES") == "es" and normalize_language("pt-BR") == "pt"
     assert normalize_language("pt_BR") == "pt" and normalize_language("zh-Hans") == "zh"
     assert language_name("es") == "Spanish" and language_name("hi") == "Hindi"
+    assert language_name("mr-IN") == "Marathi" and language_name("ta") == "Tamil" and language_name("ur") == "Urdu"
     for bad in ("--provider", "español", "e", "es es", "12"):
         with pytest.raises(ValueError):
             normalize_language(bad)
@@ -203,6 +204,7 @@ def test_planner_prompt_names_the_language_and_keeps_commands_english():
     es = system_prompt(language="es")
     assert "the user speaks Spanish" in es and "Command words stay in English" in es
     assert system_prompt(language="ja").count("Japanese") >= 2
+    assert "the user speaks Marathi" in system_prompt(language="mr")
 
 
 # ------------------------------------------------------- loopback guarantee
@@ -414,6 +416,8 @@ def test_gemini_transcription_names_the_language_in_its_prompt():
     es = make_stt("gemini:gemini-3.5-flash-lite", Config(stt_language="es"))
     assert isinstance(es, GeminiTranscription) and es.prompt.startswith("The speaker uses Spanish.")
     assert make_stt("gemini:x", Config()).prompt == GeminiTranscription._PROMPT
+    mr = make_stt("gemini:gemini-3.5-flash-lite", Config(stt_language="mr"))
+    assert mr.prompt.startswith("The speaker uses Marathi.")
 
 
 # ------------------------------------------------------------------ doctor

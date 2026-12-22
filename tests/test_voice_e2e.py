@@ -103,6 +103,16 @@ def test_noise_tags_are_not_a_request():
         "멈춰",
         "Стоп!",
         "रुको",
+        "थांबा",
+        "थांब.",
+        "থামো",
+        "બંધ કરો",
+        "ਰੁਕੋ",
+        "நிறுத்து",
+        "ఆపండి",
+        "ನಿಲ್ಲಿಸಿ",
+        "നിർത്തൂ",
+        "رکو",
     ],
 )
 def test_stop_words(text):
@@ -122,10 +132,22 @@ def test_stop_words(text):
         "[BLANK_AUDIO]",
         "",
         "Open the notes fixture",
+        "थांबा आणि नोट्स उघडा",
+        "ఆపు టైమర్",
     ],
 )
 def test_not_stop_words(text):
     assert not is_stop(text)
+
+
+def test_malayalam_stop_words_match_both_chillu_spellings():
+    """നിർത്തൂ with the atomic chillu (U+0D7C) or the older ര + virama +
+    zero width joiner: both stop, and a longer request still does not."""
+    for modern in ("നിർത്തൂ", "നിർത്തുക"):
+        legacy = modern.replace("\u0d7c", "\u0d30\u0d4d\u200d")
+        assert legacy != modern and "\u0d7c" not in legacy
+        assert is_stop(modern) and is_stop(legacy) and is_stop(legacy + ".")
+        assert not is_stop(legacy + " പാട്ട്")  # "stop the song": a task
 
 
 # -------------------------------------------------------- through the wire
