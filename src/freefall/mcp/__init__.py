@@ -199,6 +199,15 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         return await bridge.call("stop")
 
     @m.tool()
+    async def freefall_confirm(id: str, approve: bool) -> dict:
+        """Approve (approve=true) or decline (approve=false) the step Freefall is waiting on,
+        by the `confirmation.id` that freefall_task_status, freefall_tasks or freefall_observe
+        shows. Use it only to relay the user's own answer (for example from their phone), never
+        to answer for them. Off unless the user set mcp_confirm in their Freefall config; it
+        cannot turn confirmations off. No answer within the countdown still means no."""
+        return await bridge.call("confirm", id=id, approve=approve)
+
+    @m.tool()
     async def freefall_set_mode(mode: Mode) -> dict:
         """Select a supported input mode while idle. Only the app can grant drive consent."""
         return await bridge.call("set_mode", mode=mode)

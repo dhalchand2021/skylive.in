@@ -25,6 +25,7 @@ BAD_CALLS = [
     ("freefall_point", {"instruction": ""}),
     ("freefall_decide", {"questions": [{"name": "q"}]}),
     ("freefall_set_mode", {"mode": "drive"}),
+    ("freefall_confirm", {"id": "nope", "approve": True}),
 ]
 
 
