@@ -39,9 +39,22 @@ headless binaries refuse it).
 ## Linux client
 
 ```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
-               [--max-width N]
+freefall-linux [--brain URL] [--text TEXT | --stay] [--mode dry-run|background|guide|drive]
+               [--private NAME|pid:N] [--max-width N]
 ```
+
+`--stay` keeps the session open with no task of its own, so `freefall mcp`
+(Claude Code, Codex, Cursor) sees and uses this screen through it. Start
+`freefall serve`, then the client, then the agent. The agent gets the screen
+too and may send it to its own model. It runs until Esc twice or Ctrl+C; both
+let go of held keys and buttons. The safety gate's questions come as desktop
+notifications with Allow and Deny (`notify-send` 0.8 or later): no answer, no
+button or no notification service means no.
+
+`--mode drive` uses the real mouse and keyboard. It needs two switches: a
+typed `yes` in the terminal on every run (`--yes` does not count, and the
+answer is not kept), and `drive_allowed = true` in the brain's
+`~/.config/freefall/config.toml` unless this launch started the brain.
 
 Screenshots are scaled down by a whole factor to at most 1920 px wide.
 `--max-width N` (320 to 7680) sets another cap. A vision model on this

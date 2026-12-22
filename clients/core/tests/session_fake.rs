@@ -1042,3 +1042,69 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+#[test]
+fn a_confirmer_answers_for_the_user_and_a_stop_withdraws_the_question() {
+    use freefall_client_core::protocol::{ConfirmRequest, encode, ev};
+    use freefall_client_core::safety::{UserEvent, UserEventKind};
+    use freefall_client_core::session::Confirmer;
+    use freefall_client_core::transport::{Incoming, Transport, mem_pair};
+    use serde_json::{Value, json};
+    use std::time::Duration;
+
+    /// Says yes to the first question on the second look, or cannot ask.
+    struct Later(bool, Option<String>, u32);
+    impl Confirmer for Later {
+        fn ask(&mut self, r: &ConfirmRequest) -> Result<(), String> {
+            self.1 = Some(r.confirm_id.clone());
+            if self.0 { Ok(()) } else { Err("no one to ask".into()) }
+        }
+        fn answers(&mut self) -> Vec<(String, bool)> {
+            self.2 += 1;
+            if self.0 && self.2 > 3 {
+                self.1.take().map(|id| (id, true)).into_iter().collect()
+            } else {
+                Vec::new()
+            }
+        }
+    }
+    let run = |can_ask: bool, stop: bool| {
+        let (transport, mut brain) = mem_pair();
+        let mut c = freefall_client_core::Client::new(
+            freefall_client_core::ClientConfig::new("test"),
+            transport,
+            freefall_client_core::fakes::backends(None).0,
+        );
+        c.set_confirmer(Some(Box::new(Later(can_ask, None, 0))));
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        let ask = json!({"confirm_id": "k_1", "summary": "send it", "countdown_s": 5.0});
+        brain
+            .send_text(encode(ev::CONFIRM_REQUEST, Some("s_1"), 0.0, 2, &ask))
+            .unwrap();
+        c.pump(Duration::from_millis(10)).unwrap();
+        if stop {
+            for t in [1.0, 1.2] {
+                let kind = UserEventKind::KeyDown { escape: true };
+                c.on_user_event(UserEvent { kind, tag: 0, t }).unwrap();
+            }
+        }
+        for _ in 0..5 {
+            c.pump(Duration::from_millis(5)).unwrap();
+        }
+        let mut replies = Vec::new();
+        while let Ok(Some(Incoming::Text(t))) = brain.recv(Duration::from_millis(20)) {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["type"] == ev::CONFIRM_REPLY {
+                replies.push(v["data"]["approved"].as_bool().unwrap());
+            }
+        }
+        replies
+    };
+    assert_eq!(run(true, false), [true]);
+    assert_eq!(run(false, false), [false], "no one to ask means no");
+    assert!(run(true, true).is_empty(), "Esc twice: the yes never goes out");
+}

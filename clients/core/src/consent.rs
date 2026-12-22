@@ -77,6 +77,24 @@ impl Gate {
         std::fs::write(path, text).map_err(|e| format!("cannot keep the consent in {}: {e}", path.display()))
     }
 
+    /// Drive mode moves the real mouse and types on the real keyboard: ask on
+    /// every run for the word `yes`. `--yes` accepts who sees the screen, not
+    /// this, and the answer is never kept.
+    pub fn check_drive(&mut self, output: &mut dyn FnMut(String)) -> Result<(), String> {
+        let answer = (self.ask)(
+            "Drive mode lets the brain, and any MCP client using it, move your real mouse and type on your real \
+             keyboard until you stop it. Esc twice stops everything. Type yes and Enter to allow it: ",
+        );
+        match answer {
+            Some(a) if a.trim().eq_ignore_ascii_case("yes") => {
+                output("drive: allowed for this run".into());
+                Ok(())
+            }
+            Some(_) => Err("drive mode not started: you did not type yes".into()),
+            None => Err("drive mode not started: it needs a typed yes, so run it in a terminal".into()),
+        }
+    }
+
     /// Ok once the user accepted every name in `recipients` (now or on an
     /// earlier run); an error, and no frame, otherwise. `output` gets the
     /// line that says which way it went.
