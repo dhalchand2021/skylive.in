@@ -219,6 +219,8 @@ def test_mistral_coordinate_space_follows_the_model(spec, space, frame_size):
     provider = get_provider(spec, Config())
     assert coordinate_space(provider, "auto") == space
     assert provider.frame_size_in_prompt == frame_size
+    # Only Mistral 5 is told to ask which file is meant: Medium asks too much with it.
+    assert ("do not pick one" in provider.prompt_note) == ("mistral-5" in spec)
 
 
 def test_prompt_names_the_grid_only_for_grid_models():
@@ -274,6 +276,14 @@ def test_frame_size_is_left_out_only_on_the_grid(space, told):
     assert "of display 7" in ctx
     # Every other provider still names the size, on the grid too.
     assert "Screenshot: 1280x831 px of display 7 (1512x982" in build_context(**parts)
+
+
+def test_a_providers_own_rule_reaches_its_planner_prompt():
+    script = ["click 414 384 left\n", 'done "ok"\n']
+    rule = "Ask which one is meant."
+    assert rule in run_brain(872, 576, script, prompt_note=rule)[1].calls[0]["messages"][0].content
+    assert system_prompt(note=rule).replace(f"\n{rule}\n", "") == system_prompt()
+    assert system_prompt(guide=True, note=rule) == system_prompt(guide=True)  # the user does the steps there
 
 
 def test_brain_leaves_the_size_out_for_a_provider_it_misleads():

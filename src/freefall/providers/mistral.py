@@ -12,6 +12,15 @@ from collections.abc import Sequence
 from .base import Frame, Message, ProviderError
 from .openai_compatible import OpenAICompatibleProvider
 
+# Mistral 5 Flash picked one of three reports itself when asked to send "the
+# report". Not for the other models: with it, Mistral Medium asked about clear
+# requests too.
+ASK_WHICH = (
+    "When a task sends, deletes, cancels, pays for or overwrites one thing and several on screen fit its "
+    'description, do not pick one: reply only with say "...?" naming them. In every other case act at once, '
+    "without asking."
+)
+
 
 class MistralProvider(OpenAICompatibleProvider):
     vendor = "mistral"
@@ -26,6 +35,11 @@ class MistralProvider(OpenAICompatibleProvider):
         """Mistral 5 points on the 0-1000 grid. Next to the screenshot's size in
         pixels it often converts its grid coordinates again and misses."""
         return not self.model.startswith("mistral-5")
+
+    @property
+    def prompt_note(self) -> str:
+        """A planner rule only this model needs."""
+        return ASK_WHICH if self.model.startswith("mistral-5") else ""
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = super().payload(messages, images, max_tokens)

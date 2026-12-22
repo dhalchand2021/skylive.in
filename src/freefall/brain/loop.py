@@ -1778,6 +1778,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            note=getattr(self.provider, "prompt_note", ""),
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
