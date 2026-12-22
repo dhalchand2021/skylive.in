@@ -22,6 +22,8 @@
 
 pub mod background;
 pub mod brain;
+#[cfg(any(windows, test))]
+mod display;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
@@ -44,9 +46,13 @@ pub const CLIENT_NAME: &str = concat!(
 
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
+    disclosure_on(a, None)
+}
+
+fn disclosure_on(a: &Args, display: Option<u32>) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name} (Private mode)"),
-        None => "your full screen (display 1)".into(),
+        None => format!("your full screen (display {})", display.unwrap_or(1)),
     };
     format!(
         "Freefall is sharing {what} with the brain at {} until this run ends. \
@@ -61,10 +67,16 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match runner::parse_args(&args) {
+    if matches!(args.as_slice(), [arg] if arg == "--list-displays") {
+        return runner::exit_code(list_displays());
+    }
+    let (a, display) = match runner::parse_args_with_display(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
+            if e.ends_with(runner::USAGE) {
+                eprintln!("       --list-displays or --display N (full screen only)");
+            }
             return 2;
         }
     };
@@ -72,17 +84,42 @@ pub fn main() -> i32 {
     let result = if a.fake {
         // --fake never starts a brain: it is the Start menu entry's check
         // for one that already answers.
+        if display.is_some_and(|id| id != 1) {
+            eprintln!("--fake has only display 1");
+            return 2;
+        }
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print).map_err(explain)
     } else {
-        run_real(&a, print)
+        run_real(&a, display, print)
     };
     runner::exit_code(result)
 }
 
+#[cfg(windows)]
+fn list_displays() -> Result<(), String> {
+    win::init()?;
+    win::capture::list_displays()
+}
+
+#[cfg(not(windows))]
+fn list_displays() -> Result<(), String> {
+    Err("--list-displays requires Windows".into())
+}
+
 /// A real run, with the bundled brain started first when none listens
 /// (public #1213), before anything is shared.
-fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
+fn run_real(a: &Args, display: Option<u32>, print: impl FnMut(String)) -> Result<(), String> {
+    // Resolve a requested number before a potentially slow brain startup.
+    #[cfg(windows)]
+    let selected = if let Some(number) = display {
+        win::init()?;
+        Some((number, win::capture::select_display(number)?))
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let selected = display;
     let exe = std::env::current_exe().unwrap_or_default();
     let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
     let mut started = ensured.started;
@@ -108,7 +145,7 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
         };
         runner::run_with_output(CLIENT_NAME, a, backends, hooks, print)
     } else {
-        real(a, owner_token, print)
+        real(a, owner_token, selected, print)
     };
     match &mut started {
         // The brain this run started: if it died, its own output says why.
@@ -131,10 +168,23 @@ pub fn explain(error: String) -> String {
 }
 
 #[cfg(windows)]
-fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
-    win::init()?;
+fn real(
+    a: &Args,
+    owner_token: Option<String>,
+    selected: Option<(u32, win::capture::DisplayHandle)>,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    // An explicit selection already initialized Windows for monitor enumeration.
+    if selected.is_none() {
+        win::init()?;
+    }
+    let (number, handle) = selected.unzip();
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let backends = win::backends_on_display(
+        target,
+        a.mode == freefall_client_core::protocol::Mode::Background,
+        handle,
+    )?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -142,14 +192,14 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
         // What is shared, printed once the user said yes.
-        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        consent: Some(Gate::terminal(a.yes).sharing(disclosure_on(a, number))),
         owner_token,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
 
 #[cfg(not(windows))]
-fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, owner_token: Option<String>, _: Option<u32>, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
@@ -172,6 +222,7 @@ mod tests {
     #[test]
     fn the_disclosure_names_what_is_shared() {
         let full = runner::parse_args(&["--fake".to_string()]).unwrap();
+        assert!(disclosure_on(&full, Some(2)).contains("full screen (display 2)"));
         assert!(disclosure(&full).contains("full screen"));
         assert!(disclosure(&full).contains("Esc twice"));
         assert!(
@@ -197,7 +248,7 @@ mod tests {
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), None, |_| {})
+            real(&runner::parse_args(&[]).unwrap(), None, None, |_| {})
                 .unwrap_err()
                 .contains("Windows only")
         );

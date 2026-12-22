@@ -36,6 +36,7 @@ use windows::core::{BOOL, Interface};
 
 use super::jpeg::Jpeg;
 use super::probe;
+use crate::display;
 use crate::frame::{self, Bgra, Layer};
 use crate::winlist;
 
@@ -209,12 +210,8 @@ impl Drop for Stream {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Monitor {
-    handle: HMONITOR,
-    /// `[left, top, right, bottom]`, physical pixels.
-    rect: [i32; 4],
-}
+pub(crate) type DisplayHandle = HMONITOR;
+type Monitor = display::Monitor<HMONITOR>;
 
 unsafe extern "system" fn collect_monitor(m: HMONITOR, _: HDC, _: *mut RECT, lparam: LPARAM) -> BOOL {
     // SAFETY: lparam is the &mut Vec<(HMONITOR, bool, RECT)> passed below.
@@ -224,9 +221,12 @@ unsafe extern "system" fn collect_monitor(m: HMONITOR, _: HDC, _: *mut RECT, lpa
         ..Default::default()
     };
     // SAFETY: valid monitor handle from the enumeration and a sized struct.
-    if unsafe { GetMonitorInfoW(m, &mut info) }.as_bool() {
-        out.push((m, info.dwFlags & MONITORINFOF_PRIMARY != 0, info.rcMonitor));
+    if !unsafe { GetMonitorInfoW(m, &mut info) }.as_bool() {
+        // A partial list could give another monitor the requested number.
+        out.clear();
+        return BOOL(0);
     }
+    out.push((m, info.dwFlags & MONITORINFOF_PRIMARY != 0, info.rcMonitor));
     BOOL(1)
 }
 
@@ -234,7 +234,10 @@ unsafe extern "system" fn collect_monitor(m: HMONITOR, _: HDC, _: *mut RECT, lpa
 fn monitors() -> Vec<Monitor> {
     let mut found: Vec<(HMONITOR, bool, RECT)> = Vec::new();
     // SAFETY: the callback only pushes into `found`, which outlives the call.
-    let _ = unsafe { EnumDisplayMonitors(None, None, Some(collect_monitor), LPARAM(&mut found as *mut _ as isize)) };
+    let ok = unsafe { EnumDisplayMonitors(None, None, Some(collect_monitor), LPARAM(&mut found as *mut _ as isize)) };
+    if !ok.as_bool() {
+        return Vec::new();
+    }
     found.sort_by_key(|(_, primary, r)| (!primary, r.left, r.top));
     found
         .into_iter()
@@ -245,10 +248,26 @@ fn monitors() -> Vec<Monitor> {
         .collect()
 }
 
+pub(crate) fn list_displays() -> Result<(), String> {
+    let layout = monitors();
+    if layout.is_empty() {
+        return Err("cannot read the monitor layout".into());
+    }
+    for (i, m) in layout.iter().enumerate() {
+        println!("{}", display::describe(i, m.rect));
+    }
+    Ok(())
+}
+
+pub(crate) fn select_display(number: u32) -> Result<DisplayHandle, String> {
+    display::select(&monitors(), number)
+}
+
 pub struct WinCapture {
     d3d: D3d,
     jpeg: Jpeg,
     monitors: Vec<Monitor>,
+    selected: Option<DisplayHandle>,
     /// Open streams: monitors keyed by -(display id), windows by HWND.
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
@@ -257,6 +276,16 @@ pub struct WinCapture {
 
 impl WinCapture {
     pub fn new(target: Option<TargetBinding>) -> Result<WinCapture, String> {
+        Self::on_display(target, None)
+    }
+
+    pub(crate) fn on_display(
+        target: Option<TargetBinding>,
+        selected: Option<DisplayHandle>,
+    ) -> Result<WinCapture, String> {
+        if selected.is_some() && target.is_some() {
+            return Err("a Private session selects its own monitor".into());
+        }
         let mut session = 0u32;
         // SAFETY: a plain out-parameter call on this process's own id.
         let session = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }
@@ -267,14 +296,16 @@ impl WinCapture {
         if let Some(why) = frame::capture_unavailable(session, supported) {
             return Err(why);
         }
-        let monitors = monitors();
+        let mut monitors = monitors();
+        display::restrict(&mut monitors, selected);
         if monitors.is_empty() {
-            return Err("capture: no monitor".into());
+            return Err("capture: no matching monitor".into());
         }
         Ok(WinCapture {
             d3d: D3d::new()?,
             jpeg: Jpeg::new()?,
             monitors,
+            selected,
             streams: HashMap::new(),
             target,
         })
@@ -288,10 +319,11 @@ impl WinCapture {
     /// The session calls this at the top of every capture cycle, so
     /// bounds, the display list and the frame crop can never disagree
     /// with live window/input coordinates. Cheap (EnumDisplayMonitors
-    /// only); a failed enumeration keeps the last known layout.
+    /// only). Never reuse stale bounds for an explicitly selected display.
     fn refresh_layout(&mut self) {
-        let fresh = monitors();
-        if fresh.is_empty() {
+        let mut fresh = monitors();
+        display::restrict(&mut fresh, self.selected);
+        if fresh.is_empty() && self.selected.is_none() {
             return;
         }
         let old_pairs: Vec<(isize, [i32; 4])> = self.monitors.iter().map(|m| (m.handle.0 as isize, m.rect)).collect();
