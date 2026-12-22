@@ -1,0 +1,5 @@
+"NSScreenCaptureUsageDescription" = "Freefall 查看屏幕，以了解你的请求并检查执行结果。";
+"NSMicrophoneUsageDescription" = "Freefall 在你按住语音快捷键时聆听，以便接收你的语音请求。";
+"NSSpeechRecognitionUsageDescription" = "当语音设置无法转录按键通话时，Freefall 使用本机的 Apple 语音识别，不会为此发送数据。";
+"NSAppleEventsUsageDescription" = "在你提出请求时，Freefall 使用 Apple Events 控制 Mac 上的应用。";
+"NSAccessibilityUsageDescription" = "Freefall 使用辅助功能为你按按钮和输入文字，并在你操作鼠标或键盘时立即停止。";
