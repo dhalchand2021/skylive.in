@@ -243,6 +243,10 @@ class ProviderGrounder:
             else:
                 p = parse_line(line, width=frame.width, height=frame.height)
             if isinstance(p, Command) and p.verb in POINTER and "x" in p.args:
+                # A scroll anchor isn't a target, and later coordinates may
+                # refer to the screen after scrolling.
+                if p.verb == "scroll":
+                    return None
                 return int(p.args["x"]), int(p.args["y"])
         return None
 
