@@ -12,8 +12,19 @@ public enum BrainLaunch {
         public let keyAccount: String?  // Keychain account = env var name
         public let defaultModel: String
         public let keyHint: String  // where to get a key, plain words
+        public let keyURL: URL?  // optional clickable signup / key URL
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
+
+        public init(name: String, vendor: String, keyAccount: String?, defaultModel: String,
+                    keyHint: String, keyURL: URL? = nil) {
+            self.name = name
+            self.vendor = vendor
+            self.keyAccount = keyAccount
+            self.defaultModel = defaultModel
+            self.keyHint = keyHint
+            self.keyURL = keyURL
+        }
     }
 
     /// What a change of provider, model or key does to a running setup.
@@ -43,6 +54,9 @@ public enum BrainLaunch {
     public static let providers: [Provider] = [
         Provider(name: "OpenRouter", vendor: "openrouter", keyAccount: "OPENROUTER_API_KEY",
                  defaultModel: "anthropic/claude-haiku-5.5", keyHint: "One key for many models: openrouter.ai/keys"),
+        Provider(name: "OpenDesign Go", vendor: "opendesign", keyAccount: "OPENDESIGN_API_KEY",
+                 defaultModel: "gpt-6-luna", keyHint: "go.open-design.ai",
+                 keyURL: URL(string: "https://go.open-design.ai/?utm_source=affiliate&utm_medium=creator&utm_campaign=affiliate_evergreen&utm_content=aff_049&ref=adee900f91524d49b9b6553e899b389f")),
         Provider(name: "OpenAI", vendor: "openai", keyAccount: "OPENAI_API_KEY",
                  defaultModel: "gpt-6-luna", keyHint: "platform.openai.com/api-keys"),
         Provider(name: "Anthropic", vendor: "anthropic", keyAccount: "ANTHROPIC_API_KEY",

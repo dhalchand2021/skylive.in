@@ -24,6 +24,8 @@ VENDORS: dict[str, str] = {
     "gemini-live": "gemini_live",
     "gemini-computer-use": "gemini_computer_use",
     "openrouter": "openrouter",
+    "opendesign": "opendesign",
+    "opendesign-go": "opendesign",
     "deepseek": "deepseek",
     "vercel": "vercel",
     "openai-compatible": "openai_compatible",

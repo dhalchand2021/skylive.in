@@ -14,7 +14,7 @@ enum KeyCheckPhase: Equatable {
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("OpenDesign Go", "OpenDesign Go"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -289,8 +289,14 @@ extension OnboardingView {
                 Label("Could not save to Keychain. Try again.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(OB.ink)
             }
-            Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
-                .font(.callout).foregroundStyle(OB.ink2)
+            if let url = chosen.keyURL,
+               let linked = try? AttributedString(markdown: "Get one at [\(chosen.keyHint)](\(url.absoluteString)). Kept as \(account) in your login Keychain.") {
+                Text(linked)
+                    .font(.callout).foregroundStyle(OB.ink2)
+            } else {
+                Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
+                    .font(.callout).foregroundStyle(OB.ink2)
+            }
         }
     }
 

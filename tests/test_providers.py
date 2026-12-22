@@ -136,6 +136,35 @@ def test_ollama_uses_ollama_api_key_when_set(mock, monkeypatch):
     assert seen[2].headers["authorization"] == f"Bearer {override}"
 
 
+def test_opendesign_stream(mock, monkeypatch):
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"content": "click 1 2\n"}}]},
+                {"choices": [], "usage": {"prompt_tokens": 8, "completion_tokens": 3}},
+            ]
+        )
+    )
+    cfg = cfg_with(monkeypatch, OPENDESIGN_API_KEY="od-k")
+    p = get_provider("opendesign:gpt-6-luna", cfg)
+    assert p.model == "gpt-6-luna"
+    assert "".join(collect(p)) == "click 1 2\n"
+    assert str(seen[0].url) == "https://amr-link.open-design.ai/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer od-k"
+    assert seen[0].headers["x-title"] == "Freefall"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "gpt-6-luna" and body["stream"] is True
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+def test_opendesign_needs_its_key(mock, monkeypatch):
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("OPENDESIGN_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="OPENDESIGN_API_KEY"):
+        collect(get_provider("opendesign:gpt-6-luna", Config()))
+    assert seen == []
+
+
 def test_deepseek_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(
