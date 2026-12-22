@@ -407,7 +407,12 @@ APP_KEYS_ENV = "FREEFALL_APP_KEYS"
 
 
 def app_keychain_service() -> str:
-    return os.environ.get("FREEFALL_KEYCHAIN_SERVICE") or APP_ID
+    keychain = os.environ.get("FREEFALL_KEYCHAIN_SERVICE")
+    if keychain is not None and not keychain.strip():
+        import sys
+        print(f"warning: FREEFALL_KEYCHAIN_SERVICE is empty, using default", file=sys.stderr)
+        keychain = None
+    return (keychain or APP_ID)
 
 
 def _run_quiet(argv: list[str]):
@@ -489,6 +494,11 @@ PERM_PANES = {
 def _host_app() -> str:
     """Plain name of the app that owns this terminal's permissions."""
     term = os.environ.get("TERM_PROGRAM", "")
+    if term and term not in {"Apple_Terminal", "iTerm2", "Windows-Terminal"}:
+        # Invalid TERM_PROGRAM: use empty and warn
+        import sys
+        print(f"warning: TERM_PROGRAM=\"{term}\" is unexpected, using default", file=sys.stderr)
+        term = ""
     return {
         "Apple_Terminal": "Terminal",
         "iTerm.app": "iTerm",
@@ -1823,7 +1833,12 @@ def cmd_serve(args):
         print(f"note: {cfg.provider_note}", flush=True)
     for note in serve_notes(cfg):
         print(f"note: {note}", flush=True)
-    if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
+    exit_raw = os.environ.get("FREEFALL_EXIT_WITH_APP")
+    if exit_raw not in ("0", "1"):
+        # Invalid value: warn and ignore
+        import sys
+        print(f"warning: FREEFALL_EXIT_WITH_APP=\"{exit_raw}\" is invalid, expected 0 or 1", file=sys.stderr)
+    elif exit_raw == "1":
         exit_with_app()
     from .audio import local_speech
 
