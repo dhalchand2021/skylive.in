@@ -413,10 +413,10 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, force=False):
         if value in ("Paused", "Listening"):
             self.held.clear()
-        if value != self.status:
+        if force or value != self.status:
             self.status = value
             await self.emit("computer.label.updated", label=value)
 
@@ -1695,7 +1695,11 @@ class Session:
             # cancelled while waiting.
             self.stopping = False
         if notify:
-            await self.label("Paused")
+            # Say so even when the label was already Paused: a Stop (the app's
+            # button, Esc twice, a spoken stop) is how the app knows the
+            # recording it was transcribing is answered. Its label change
+            # alone missed a second stop while the brain stayed Paused.
+            await self.label("Paused", force=True)
             await self.publish_tasks()
 
     async def close(self):

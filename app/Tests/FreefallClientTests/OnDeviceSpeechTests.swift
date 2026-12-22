@@ -119,6 +119,144 @@ final class FakeRecognizer: OnDeviceRecognizer {
         #expect(s.talkPCM.isEmpty)  // not kept after use
     }
 
+    @Test func fallbackDoesNotUseTheRejectedRecording() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8]), seq: 3)  // B
+        s.endAudio()
+        s.handle(Envelope(type: EventType.error, ts: 0, data: [
+            "code": .string("audio_busy"), "message": .string("Still transcribing, try again"),
+        ]))
+        audioError(s, fallback: true)  // A
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([100, -100, 200, 50])])
+    }
+
+    @Test func aFallbackWhileTheNextTalkIsStillHeldGetsItsOwnRecording() async throws {
+        let r = FakeRecognizer()
+        let (s, _, errors) = session(r)
+        talk(s)  // A
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8]), seq: 3)  // B, key still held
+        audioError(s, fallback: true)  // A fails before B is released
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([100, -100, 200, 50])])
+        s.sendAudio(PCMChunker.littleEndian([9]), seq: 4)
+        s.endAudio()
+        audioError(s, fallback: true)  // B
+        try await waitFor { r.heard.count == 2 }
+        #expect(r.heard == [PCMChunker.littleEndian([100, -100, 200, 50]), PCMChunker.littleEndian([7, 8, 9])])
+        #expect(errors().isEmpty)
+    }
+
+    @Test func aTaskEndingWhileTheNextTranscriptionIsPendingLosesNoFallback() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A transcribes and starts a task
+        s.handle(Envelope(type: EventType.taskUpdated, ts: 0, data: ["task_id": .number(1), "state": .string("active"),
+                                                                    "title": .string("open safari")]))
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string("Thinking")]))
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8]), seq: 3)  // B, released while A runs
+        s.endAudio()
+        // A finishes before B's transcription is answered.
+        s.handle(Envelope(type: EventType.taskUpdated, ts: 1, data: ["task_id": .number(1), "state": .string("done"),
+                                                                   "title": .string("open safari")]))
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 2, data: ["label": .string("Listening")]))
+        audioError(s, fallback: true)  // B
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([7, 8])])
+    }
+
+    @Test func aRecordingTheBrainAnsweredIsNotOfferedToALaterFallback() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A
+        audioError(s, fallback: nil)  // A was answered (no speech heard, no fallback offered)
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8]), seq: 3)  // B
+        s.endAudio()
+        audioError(s, fallback: true)  // B
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([7, 8])])
+    }
+
+    @Test func aStopDropsTheRecordingWhoseTranscriptionWasPending() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A, transcription still pending on the server
+        s.userStop()
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": .string("Paused")]))
+        s.resumeInput()
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8, 9]), seq: 3)  // C
+        s.endAudio()
+        audioError(s, fallback: true)  // C
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([7, 8, 9])])
+    }
+
+    @Test func aLatePausedAfterANewTalkBeganKeepsTheNewRecording() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A, transcription still pending on the server
+        s.userStop()
+        s.resumeInput()
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8]), seq: 3)  // C begins before the Paused acknowledgement
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": .string("Paused")]))
+        s.sendAudio(PCMChunker.littleEndian([9]), seq: 4)
+        s.endAudio()
+        audioError(s, fallback: true)  // C
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([7, 8, 9])])
+    }
+
+    @Test func aLatePausedAfterTheNewTalkEndedKeepsTheNewRecording() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A, transcription still pending on the server
+        s.userInput(.killAll)  // Esc twice
+        s.resumeInput()
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8, 9]), seq: 3)  // C, released before Paused arrives
+        s.endAudio()
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": .string("Paused")]))
+        audioError(s, fallback: true)  // C
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([7, 8, 9])])
+    }
+
+    @Test func anActiveTaskRetiresAStopAcknowledgementThatNeverCame() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        talk(s)  // A
+        s.userStop()
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string("Paused")]))
+        // A second Stop while the brain is still Paused: no Paused label comes.
+        s.resumeInput()
+        talk(s)
+        s.userStop()
+        s.resumeInput()
+        // An ordinary task runs and ends.
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": .string("Thinking")]))
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 2, data: ["label": .string("Listening")]))
+        // B is transcribed as the spoken word "stop": the brain sends a fresh Paused.
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([4, 4]), seq: 5)
+        s.endAudio()
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 3, data: ["label": .string("Paused")]))
+        // C asks for the fallback: it is C that must be transcribed, not B.
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([7, 8, 9]), seq: 6)
+        s.endAudio()
+        audioError(s, fallback: true)
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [PCMChunker.littleEndian([7, 8, 9])])
+    }
+
     @Test func whenAppleCannotHearItTheBrainsMessageShows() async throws {
         let (s, sent, errors) = session(FakeRecognizer(result: .failure(OnDeviceSpeechError.nothingHeard)))
         talk(s)
@@ -126,6 +264,57 @@ final class FakeRecognizer: OnDeviceRecognizer {
         try await waitFor { !errors().isEmpty }
         #expect(errors().map(\.message) == ["No key for OpenAI speech. See Settings."])
         #expect(!sent().contains { $0.type == EventType.inputTextAppend })
+    }
+
+    @Test func aHeldTalkWithTheSamplesOfTheAnsweredOneKeepsAllItsAudio() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        let a = PCMChunker.littleEndian([100, -100, 200, 50])
+        talk(s)  // A: the samples below
+        // B starts with the same samples as A while its key is still held.
+        s.beginTalk()
+        s.sendAudio(a, seq: 3)
+        audioError(s, fallback: true)  // A fails while B is still held
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [a])
+        // B keeps its own live samples after A's fallback took A.
+        s.endAudio()
+        audioError(s, fallback: true)  // B
+        try await waitFor { r.heard.count == 2 }
+        #expect(r.heard == [a, a])
+    }
+
+    @Test func aHeldTalkWithTheSamplesOfASettledOneKeepsAllItsAudio() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        let a = PCMChunker.littleEndian([100, -100, 200, 50])
+        talk(s)  // A
+        // B starts with the same samples as A and is still held when A's transcription succeeds.
+        s.beginTalk()
+        s.sendAudio(a, seq: 3)
+        s.handle(Envelope(type: EventType.taskUpdated, ts: 0, data: ["task_id": .number(1), "state": .string("active"),
+                                                                      "title": .string("open safari")]))
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string("Thinking")]))
+        s.endAudio()  // B is released after A's events
+        audioError(s, fallback: true)  // B's transcription asks for the fallback
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [a])
+    }
+
+    @Test func aQueuedTalkIsSettledOnlyOnceByTheActiveTaskAndTheThinkingLabel() async throws {
+        let r = FakeRecognizer()
+        let (s, _, _) = session(r)
+        let b = PCMChunker.littleEndian([7, 8, 9])
+        talk(s)  // A
+        s.beginTalk()
+        s.sendAudio(b, seq: 3)
+        s.endAudio()  // B is already queued when A's events arrive
+        s.handle(Envelope(type: EventType.taskUpdated, ts: 0, data: ["task_id": .number(1), "state": .string("active"),
+                                                                      "title": .string("open safari")]))
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string("Thinking")]))
+        audioError(s, fallback: true)  // B's transcription asks for the fallback
+        try await waitFor { !r.heard.isEmpty }
+        #expect(r.heard == [b])
     }
 
     @Test func withoutTheBrainsFlagNothingIsTranscribedHere() {
