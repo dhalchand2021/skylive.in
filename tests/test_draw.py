@@ -41,6 +41,52 @@ def cmd(line, **kw):
 
 
 # ----------------------------------------------------------------- grammar
+@pytest.mark.parametrize(
+    "line,args",
+    [
+        ("answer It's here", {"text": "It's here"}),
+        ("answer don't stop", {"text": "don't stop"}),
+        ("answer: here's why", {"text": "here's why"}),
+        ('answer "It\'s here"', {"text": "It's here"}),
+        ('answer 10 10 "hi"', {"x": 10, "y": 10, "text": "hi"}),
+    ],
+)
+def test_answer_apostrophes(line, args):
+    p = cmd(line)
+    assert (p.verb, p.args) == ("answer", args)
+    again = cmd(p.raw)
+    assert (again.verb, again.args, again.raw) == (p.verb, p.args, p.raw)
+
+
+def test_curly_apostrophe_answer():
+    # commands.py decides whether to fold U+2019 to U+0027 (#1769); a lone curly apostrophe must not reject the answer.
+    p = cmd("answer It’s here")
+    assert isinstance(p, Command) and p.verb == "answer"
+    assert p.args in ({"text": "It's here"}, {"text": "It’s here"})
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'answer "It is here',
+        "answer 'It is here",
+        'answer #1 "hi',
+        'answer 10 10 "hi',
+        'answer -10 10 "hi',
+        'label 10 10 "hi',
+        'card 10 10 "hi',
+        'text 10 10 "hi',
+    ],
+)
+def test_unterminated_draw_quotes(line):
+    r = cmd(line)
+    assert isinstance(r, Rejected) and r.reason == "unterminated quoted string"
+
+
+def test_capitalized_answer_remains_prose():
+    assert cmd("Answer It's here") is None
+
+
 def test_every_shape_parses_to_a_canonical_line():
     cases = {
         'box 10 10 50 20 "Save" @s color=red keep': (
@@ -91,6 +137,7 @@ def test_element_shapes_need_the_turn_table():
     )
     assert parse_line('step 3 #1 "Type"', elements=t).args["n"] == 3
     assert parse_line('answer #1 "That one"', elements=t).verb == "el_answer"
+    assert parse_line('answer #1 "It\'s here"', elements=t).verb == "el_answer"
     assert parse_line("box #3", elements=t).verb == "el_box"  # a disabled element may be shown
     assert {"el_box", "el_step", "el_answer"} <= ELEMENT_REF_VERBS
     for line, why in [("box #9", "no element #9"), ("line #1", "not #N")]:
