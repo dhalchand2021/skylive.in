@@ -1586,7 +1586,9 @@ def build_parser() -> argparse.ArgumentParser:
     notes.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
     nsub = notes.add_subparsers(dest="notes_cmd")
     nsub.add_parser("list", help="show every app's notes (the default)")
-    na = nsub.add_parser("add", help='add a note for an app: freefall notes add Mail "Sign emails with Best, Sam"')
+    na = nsub.add_parser(
+        "add", help='add a note for an app ("*" for every app): freefall notes add Mail "Sign emails with Best, Sam"'
+    )
     na.add_argument("app")
     na.add_argument("text")
     nr = nsub.add_parser("remove", help="forget every note for an app")
@@ -1614,7 +1616,7 @@ def _running_apps() -> list[tuple[str, str]]:
 
 
 def cmd_notes(args) -> int:
-    from .app_notes import MAX_APPS, MAX_CHARS, MAX_LINES, AppNotes, AppNotesError, shown_name_hint
+    from .app_notes import EVERY_APP, MAX_APPS, MAX_CHARS, MAX_LINES, AppNotes, AppNotesError, shown_name_hint
 
     try:
         cfg = _config_from_args(args)
@@ -1651,9 +1653,9 @@ def cmd_notes(args) -> int:
             case _:
                 notes = store.all()
                 if not notes:
-                    print('no app notes yet: freefall notes add <App> "<note>"')
+                    print('no app notes yet: freefall notes add <App> "<note>" (or "*" for every app)')
                 for app, lines in notes.items():
-                    print(f"{app}:")
+                    print(f"{'every app (*)' if app == EVERY_APP else app}:")
                     for line in lines:
                         print(f"  - {line}")
                 print(

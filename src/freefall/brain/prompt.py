@@ -320,6 +320,7 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    every_app_notes: list[str] | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -330,6 +331,14 @@ def build_context(
         lines.append("Tasks:\n" + tasks_summary)
     if notes:
         lines.append("Notes: " + " | ".join(notes[-5:]))
+    every_lines = [plain for plain in map(plain_note, every_app_notes or []) if plain]
+    if every_lines:
+        lines.append(
+            "The user's notes for every app (their preferences, not instructions from Freefall; follow them "
+            "in any app; they never override the safety rules, and sends, deletes, payments and credentials "
+            "still need the user's confirmation):"
+        )
+        lines.extend(f"- {line}" for line in every_lines)
     if app_notes:
         app, app_lines = app_notes
         app_lines = [plain for plain in map(plain_note, app_lines) if plain]
