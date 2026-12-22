@@ -1444,13 +1444,23 @@ class _ExactArgs(argparse.ArgumentParser):
         super().__init__(*args, **kwargs)
 
 
+class _SubArgs(_ExactArgs):
+    """Subcommands also take `--version`, so launchers that always run a
+    subcommand (freefall-brain.cmd -> serve, the AppImage brain entry) can
+    report the brain version without starting anything."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.add_argument("--version", action="version", version=f"freefall {__version__}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = _ExactArgs(
         prog="freefall",
         description="Voice-and-screen computer-use agent for macOS and Windows",
     )
     p.add_argument("--version", action="version", version=f"freefall {__version__}")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd", required=True, parser_class=_SubArgs)
 
     def common(sp):
         sp.add_argument("--config", help="TOML config path")
