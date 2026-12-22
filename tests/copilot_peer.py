@@ -34,6 +34,15 @@ def main(mode, log):
         },
         "models.list": {"models": [] if mode == "missing-model" else available},
         "session.create": {"sessionId": "s", "modelState": {"modelId": "other" if mode == "switch" else "vision"}},
+        # Copilot CLI lists the bundled servers once they are turned off for the session.
+        "session.mcp.disable": {},
+        "session.mcp.list": {
+            "servers": [
+                {"name": "github-mcp-server", "status": "connected" if mode == "mcp-on" else "disabled"},
+                {"name": "githubiq", "status": "disabled"},
+            ],
+            "host": {"clients": [], "pendingConnections": []},
+        },
         "session.tools.initializeAndValidate": {},
         "session.tools.getCurrentMetadata": {"tools": ["shell"] if mode == "tools" else []},
     }
@@ -44,6 +53,9 @@ def main(mode, log):
         req = json.loads(source.read(size))
         with open(log, "a", encoding="utf-8") as out:
             print(json.dumps(req), file=out)
+        if mode == "mcp-old" and req["method"] == "session.mcp.disable":
+            write(id=req["id"], error={"message": "private detail"})
+            continue
         if mode == "catalog-error" and req["method"] == "models.list":
             write(id=req["id"], error={"message": "private detail"})
             continue
@@ -60,6 +72,15 @@ def main(mode, log):
             print("Content-Length: invalid\r\n\r\n", end="", flush=True)
         elif mode == "request":
             write(id=42, method="userInput.request", params={})
+        # MCP loads lazily on the first send, as in Copilot CLI 1.0.
+        if mode == "mcp-late":  # a server Freefall did not know to turn off
+            event("session.mcp_server_status_changed", serverName="new-builtin", status="pending")
+        elif mode == "mcp-tools":
+            event("session.mcp_server_tools_loaded", serverName="github-mcp-server", toolCount=6)
+        event(
+            "session.mcp_servers_loaded",
+            servers=[{"name": "github-mcp-server", "status": "disabled"}, {"name": "githubiq", "status": "disabled"}],
+        )
         event("assistant.reasoning_delta", deltaContent="private detail")
         event("model.call_start", turnId="0")
         # Shapes seen from Copilot CLI 1.0 with GPT models: command lines in a

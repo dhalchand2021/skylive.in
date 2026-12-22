@@ -40,6 +40,8 @@ def runtime(tmp_path, monkeypatch):
     def calls():
         return {v["method"]: v["params"] for v in map(json.loads, log.read_text().splitlines())}
 
+    calls.order = lambda: [json.loads(line) for line in log.read_text().splitlines()]
+
     return configure, calls, processes
 
 
@@ -91,6 +93,18 @@ def test_a_second_model_call_stops_the_turn(runtime):
     assert processes[0].returncode is not None
 
 
+def test_bundled_mcp_servers_are_off_before_the_screen_is_sent(runtime):
+    configure, calls, _ = runtime
+    configure("stream")
+    asyncio.run(collect(get_provider("github-copilot:vision")))
+    order = calls.order()
+    methods = [c["method"] for c in order]
+    disabled = [c["params"]["serverName"] for c in order if c["method"] == "session.mcp.disable"]
+    assert disabled == list(copilot.BUILTIN_MCP)
+    assert methods.index("session.mcp.list") < methods.index("session.send")
+    assert max(i for i, m in enumerate(methods) if m == "session.mcp.disable") < methods.index("session.mcp.list")
+
+
 @pytest.mark.parametrize(
     "mode,error",
     [
@@ -100,6 +114,8 @@ def test_a_second_model_call_stops_the_turn(runtime):
         ("tools", "tools are disabled"),
         ("switch", "requested model"),
         ("old", "protocol v3"),
+        ("mcp-on", "MCP servers are off"),
+        ("mcp-old", "MCP servers are off"),
     ],
 )
 def test_refusal_before_sending_screen(runtime, mode, error):
@@ -110,7 +126,7 @@ def test_refusal_before_sending_screen(runtime, mode, error):
     assert "session.send" not in calls()
 
 
-@pytest.mark.parametrize("mode", ["permission", "tool", "error", "malformed", "request"])
+@pytest.mark.parametrize("mode", ["permission", "tool", "error", "malformed", "request", "mcp-late", "mcp-tools"])
 def test_unexpected_activity_fails_closed(runtime, mode):
     configure, _, processes = runtime
     configure(mode)

@@ -15,6 +15,13 @@ from ..config import Config
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 from .chatgpt import child_env
 
+# MCP servers bundled with Copilot CLI (`copilot --help`, --disable-builtin-mcps).
+# Copilot loads them lazily on the first session.send and ignores that flag in
+# --headless --stdio mode, so each is turned off for the session by name. Any
+# other server that shows up is caught when it loads (_check_mcp).
+BUILTIN_MCP = ("github-mcp-server", "githubiq")
+_MCP_OFF = ("disabled", "not_configured")
+_MCP_ERROR = "Could not confirm that Copilot's MCP servers are off, so Freefall will not use this Copilot CLI."
 _PROTOCOL_ERROR = "Invalid GitHub Copilot CLI response. Update Copilot CLI and check copilot login."
 
 
@@ -100,6 +107,41 @@ class _RPC:
         return result
 
 
+def _check_mcp(kind: str, data: dict) -> None:
+    """Every MCP server Copilot loads must be off, with no tools (fail closed).
+    The runtime is killed with its process group when this raises."""
+    if kind == "session.mcp_server_tools_loaded":
+        raise ProviderError(_MCP_ERROR)
+    if kind == "session.mcp_server_status_changed" and data.get("status") not in _MCP_OFF:
+        raise ProviderError(_MCP_ERROR)
+    if kind == "session.mcp_servers_loaded":
+        servers = data.get("servers")
+        if not isinstance(servers, list) or any(
+            not isinstance(s, dict) or s.get("status") not in _MCP_OFF for s in servers
+        ):
+            raise ProviderError(_MCP_ERROR)
+
+
+async def _mcp_off(rpc: _RPC, sid: str) -> None:
+    """Turn the bundled MCP servers off for this session, then read them back
+    before anything is sent: all off, no client, nothing connecting."""
+    try:
+        for name in BUILTIN_MCP:
+            await rpc.request("session.mcp.disable", sessionId=sid, serverName=name)
+        state = await rpc.request("session.mcp.list", sessionId=sid)
+    except ProviderError:
+        raise ProviderError(_MCP_ERROR + " Update Copilot CLI.") from None
+    servers, host = state.get("servers"), state.get("host") or {}
+    if (
+        not isinstance(servers, list)
+        or any(not isinstance(s, dict) or s.get("status") not in _MCP_OFF for s in servers)
+        or not {name for name in BUILTIN_MCP} <= {s.get("name") for s in servers}
+        or host.get("clients")
+        or host.get("pendingConnections")
+    ):
+        raise ProviderError(_MCP_ERROR)
+
+
 def _event(msg: dict) -> tuple[str, dict]:
     if msg.get("method") != "session.event":
         return "", {}
@@ -107,6 +149,7 @@ def _event(msg: dict) -> tuple[str, dict]:
     kind, data = event["type"], event["data"]
     if not isinstance(kind, str) or not isinstance(data, dict):
         raise ProviderError(_PROTOCOL_ERROR)
+    _check_mcp(kind, data)
     if kind.startswith(("tool.", "permission.", "external_tool.", "subagent.")) or data.get("toolRequests"):
         raise ProviderError("Copilot tried to use a tool. Only Freefall can execute commands.")
     if kind == "session.error" or data.get("aborted"):
@@ -262,6 +305,7 @@ class CopilotProvider:
                         raise ProviderError(_PROTOCOL_ERROR)
                     if session["modelState"]["modelId"] != self.model:
                         raise ProviderError("Copilot did not select the requested model.")
+                    await _mcp_off(rpc, sid)
                     await rpc.request("session.tools.initializeAndValidate", sessionId=sid)
                     metadata = await rpc.request("session.tools.getCurrentMetadata", sessionId=sid)
                     if metadata.get("tools") != []:
