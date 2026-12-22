@@ -201,6 +201,75 @@ def test_redact_stays_fast_on_long_text_without_spaces(unit):
     assert len(out) <= len(text)
 
 
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password=correcthorsebatterystaple",
+        '{"password": "correcthorsebatterystaple"}',
+        "?password=correcthorsebatterystaple&user=ana",
+        '{"client_secret": "correcthorsebatterystaple"}',
+        "refresh_token=correcthorsebatterystaple",
+        "Account password: correcthorsebatterystaple",
+    ],
+)
+def test_a_password_made_of_words_is_scrubbed_by_its_label(text):
+    # A password is often words, so the random-run heuristic cannot catch it and
+    # a configured value only helps when it is this process's own key. The label
+    # is what makes it a credential.
+    out = redact(text)
+    assert "correcthorsebatterystaple" not in out
+    assert MARK in out
+
+
+def test_a_word_shaped_password_reaches_no_provider_error():
+    from freefall.redact import redact_provider_text
+
+    out = redact_provider_text('{"error": {"message": "bad password=correcthorsebatterystaple"}}')
+    assert "correcthorsebatterystaple" not in out
+
+
+def test_a_password_label_alone_does_not_scrub_the_text_after_it():
+    # "password is too short" is prose: only a label with a value after ":" or
+    # "=" is a credential.
+    text = "the password is too short"
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "X-Auth-Token: correcthorsebatterystaple",
+        "Private-Token: correcthorsebatterystaple",
+        "auth_token=correcthorsebatterystaple",
+        '{"secret_key": "correcthorsebatterystaple"}',
+        '{"private_key": "correcthorsebatterystaple"}',
+        "AWS_SECRET_ACCESS_KEY=correcthorsebatterystaple",
+        "AWS_SESSION_TOKEN=correcthorsebatterystaple",
+        "Cookie: session=correcthorsebatterystaple; theme=dark",
+        "Set-Cookie: sid=correcthorsebatterystaple; HttpOnly",
+        "cookie=correcthorsebatterystaple",
+        "set-cookie=correcthorsebatterystaple",
+    ],
+)
+def test_every_labelled_credential_is_scrubbed_by_its_label(text):
+    out = redact(text)
+    assert "correcthorsebatterystaple" not in out
+    assert MARK in out
+
+
+def test_a_cookie_header_keeps_the_header_name():
+    out = redact("Cookie: session=correcthorsebatterystaple")
+    assert out.startswith("Cookie: [redacted]")
+
+
+def test_a_short_cookie_value_is_left_alone():
+    # Nothing to hide, and the line stays readable.
+    text = "cookie: none"
+    assert redact(text) == text
+
+
 def test_redact_scans_only_the_first_64_kb():
     from freefall.redact import MAX_SCAN
 

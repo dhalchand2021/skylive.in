@@ -86,6 +86,29 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
         ),
         r"\1" + MARK,
     ),
+    # password=..., "password": "...", "client_secret": ..., refresh_token=...
+    # A password is often words ("correcthorsebatterystaple"), so the
+    # random-run heuristic below cannot catch it, and a configured value only
+    # helps when it is this process's own key. The label is what makes it a
+    # credential. A bare "password is too short" has no ":" or "=" and is left
+    # alone; "pwd" is not a label here because PWD=... is an ordinary shell
+    # variable in a logged command.
+    (
+        re.compile(
+            r"(\b(?:password|passwd|client[_-]?secret|refresh[_-]?token|private[_-]?key|secret[_-]?key"
+            r"|auth[_-]?token|session[_-]?token|x-auth-token|private-token|aws_access_key_id"
+            r"|aws_secret_access_key|aws_session_token)\"?\s*[:=]\s*\"?)"
+            r"[^\s\"',;&}]{6,}",
+            re.I,
+        ),
+        r"\1" + MARK,
+    ),
+    # Cookie: ... and Set-Cookie: ... — a session cookie is a credential, and a
+    # gateway that echoes the request headers puts it in the error text. Both
+    # separators are accepted, as they are for every other label here, so a
+    # cookie logged as `cookie=<value>` is scrubbed like `Cookie: <value>`. A
+    # value shorter than 8 characters ("cookie: none") is not scrubbed.
+    (re.compile(r"(\b(?:set-cookie|cookie)\"?\s*[:=]\s*)[^\r\n]{8,}", re.I), r"\1" + MARK),
     # Signature=... outside a query (AWS SigV4 "Authorization: ... Signature=<hex>"
     # quoted in a message), and Azure connection-string secrets: AccountKey=,
     # SharedAccessKey=, SharedAccessSignature=. Base64 values hold "/", "+" and
