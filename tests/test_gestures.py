@@ -25,3 +25,21 @@ def test_jitter_around_the_last_sent_point_is_still_dropped():
     assert lane.lines(Gesture("move", 0.5033, 0.5)) == []  # 1 px
     assert lane.lines(Gesture("move", 0.5, 0.5)) == []  # back to the sent point
     assert lane.cursor == (150, 100)
+
+
+def test_click_updates_the_last_sent_point():
+    # A click commands the pointer to its target: a later move compares
+    # against where the click sent the pointer, not the click's start.
+    lane = Lane(Rect(0, 0, 100, 100), (10, 10))
+    assert lane.lines(Gesture("click", 0.8, 0.8)) == ["click 80 80"]
+    assert lane.lines(Gesture("move", 0.1, 0.1)) == ["move 10 10"]
+    assert lane.cursor == (10, 10)
+
+
+def test_right_click_and_double_click_also_update_the_last_sent_point():
+    lane = Lane(Rect(0, 0, 100, 100), (10, 10))
+    assert lane.lines(Gesture("right", 0.8, 0.8)) == ["click 80 80 right"]
+    assert lane.lines(Gesture("move", 0.1, 0.1)) == ["move 10 10"]
+    lane = Lane(Rect(0, 0, 100, 100), (10, 10))
+    assert lane.lines(Gesture("double", 0.8, 0.8)) == ["double 80 80"]
+    assert lane.lines(Gesture("move", 0.1, 0.1)) == ["move 10 10"]

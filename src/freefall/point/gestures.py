@@ -95,12 +95,16 @@ class Lane:
             self.hold_from = None
         if g.kind == "click":
             out.append(f"click {x} {y}")
+            self.cursor = (x, y)
         elif g.kind == "double":
             out.append(f"double {x} {y}")
+            self.cursor = (x, y)
         elif g.kind == "right":
             out.append(f"click {x} {y} right")
+            self.cursor = (x, y)
         elif g.kind == "scroll":
             out.append(f"scroll {x} {y} 0 {-g.ticks * SCROLL_PX}")
+            self.cursor = (x, y)
         elif g.kind == "move":
             last = self.cursor
             if last is None or abs(last[0] - x) + abs(last[1] - y) >= MOVE_MIN_PX:
