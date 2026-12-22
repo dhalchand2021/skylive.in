@@ -225,6 +225,9 @@ def test_run_dry_run_with_vercel_against_the_fake_gateway(offline, server, monke
     )
     server.routes[("POST", "/v1/chat/completions")] = lambda body: sse(*next(turns))
     vercel_cfg(monkeypatch, server)
+    # Environment overrides would route the fake run into the caller's task store and logs.
+    monkeypatch.delenv("FREEFALL_DATA_DIR", raising=False)
+    monkeypatch.delenv("FREEFALL_RUNS_DIR", raising=False)
     monkeypatch.setattr("freefall.act.backend.live_backend", lambda: pytest.fail("unexpected live input"))
     conf = tmp_path / "c.toml"
     conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n')
@@ -247,6 +250,8 @@ def test_run_dry_run_with_vercel_against_the_fake_gateway(offline, server, monke
     assert code == 0, out
     assert "dry-run" in out and "cmd 1.1  click 40 50" in out and "would post: mouse_move(40.5,50.5)" in out
     assert "result: done after 2 turn(s)" in out and "clicked Apply" in out
+    assert (tmp_path / "tasks.sqlite").is_file()
+    assert list((tmp_path / "runs").glob("*.jsonl"))
     assert len(server.requests) == 2 and KEY not in out
     assert offline == []
 
@@ -371,6 +376,7 @@ def test_catalog_with_no_network_and_no_cache_is_a_plain_error(offline, monkeypa
 def test_models_command_lists_only_qualifying_models(offline, server, monkeypatch, tmp_path, capsys):
     """Done check: `freefall models --provider openrouter --vision --tools`."""
     catalog_cfg(monkeypatch, server, tmp_path)
+    monkeypatch.delenv("FREEFALL_DATA_DIR", raising=False)
     conf = tmp_path / "c.toml"
     conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\n')
     assert main(["models", "--config", str(conf), "--provider", "openrouter", "--vision", "--tools"]) == 0
@@ -382,6 +388,7 @@ def test_models_command_lists_only_qualifying_models(offline, server, monkeypatc
     data = json.loads(capsys.readouterr().out)
     assert data["vendor"] == "vercel" and [m["id"] for m in data["models"]] == ["openai/gpt-6-luna", "xai/grok-vision"]
     assert all(m["vision"] and m["tools"] for m in data["models"]) and data["source"] == "network"
+    assert [r["path"] for r in server.requests] == ["/api/v1/models", "/v1/models"]
 
 
 def test_committed_tested_list_is_valid():
