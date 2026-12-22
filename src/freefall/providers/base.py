@@ -101,6 +101,23 @@ def _chain(exc: BaseException):
         e = e.__cause__ or e.__context__
 
 
+def _request_refusal(exc: BaseException) -> ProviderError | None:
+    """Identify the current HTTP refusal, looking through adapter wrappers."""
+    for e in _chain(exc):
+        if isinstance(e, ProviderError):
+            if e.status is not None:
+                return e if e.status in (401, 403) else None
+            if getattr(e, "code", None) is not None:
+                break  # An in-stream error is not an HTTP refusal.
+            # Older adapters supplied only this prefix. A quoted status in
+            # a parser error does not describe the current request.
+            if m := re.match(r"HTTP ([0-9]{3}) from \S+(?:: |$)", str(e)):
+                return e if m[1] in ("401", "403") else None
+        elif _network(e):
+            break
+    return None
+
+
 def _status(e: BaseException) -> int | None:
     status = getattr(e, "status", None) if isinstance(e, ProviderError) else None
     if status is None and isinstance(e, ProviderError):
@@ -122,7 +139,10 @@ def _network(e: BaseException) -> bool:
 def blip_delay(exc: BaseException) -> float | None:
     """Seconds to wait before planning the turn once more, or None when the
     failure is not a blip. Retry-After is honoured up to BLIP_MAX_WAIT_S."""
+    refusal = _request_refusal(exc)
     for e in _chain(exc):
+        if e is refusal:
+            return None  # An earlier network failure does not undo a refusal.
         if _status(e) in BLIP_STATUS:
             wait = getattr(e, "retry_after", None)
             return min(BLIP_MAX_WAIT_S, wait) if wait is not None else BLIP_WAIT_S
@@ -156,6 +176,8 @@ def unreadable_reply(exc: BaseException) -> bool:
     work. Any other provider error is not this."""
     if not isinstance(exc, ProviderError):
         return False
+    if _request_refusal(exc) is not None:
+        return False  # The request was refused, even if the message quotes a parser error.
     text = str(exc).lower()
     return "xml syntax error" in text or "tool call parsing failed" in text
 

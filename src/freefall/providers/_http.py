@@ -70,6 +70,17 @@ async def aclose_all() -> None:
         await _clients.pop(key)[1].aclose()
 
 
+async def _http_error_text(resp: httpx.Response, limit: int = 400) -> str:
+    """Keep a refusal even if the server disconnects while sending the explanation."""
+    try:
+        body = await resp.aread()
+    except httpx.RequestError:
+        if resp.status_code not in (401, 403):
+            raise
+        return "error details unavailable"
+    return _safe_error_text(body, limit)
+
+
 def _safe_error_text(body: bytes, limit: int = 400) -> str:
     """Error message only, with credentials scrubbed. Drops account ids and
     other echoed fields; keeps the error code when the body has one."""
@@ -141,8 +152,8 @@ async def sse_json(
         if timing:
             timing.mark_headers()
         if resp.status_code >= 400:
-            body = await resp.aread()
-            text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}"
+            reason = await _http_error_text(resp)
+            text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {reason}"
             if resp.status_code == 404 and model_spec:
                 text += model_not_found_hint(model_spec)
             raise ProviderError(
