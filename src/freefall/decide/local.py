@@ -165,7 +165,10 @@ def normalize(text: str) -> str:
     Ｓｅｎｄ, math 𝐒𝐞𝐧𝐝 and ligatures become Send; decomposed accents are
     composed), case folded (Paßwort becomes passwort) and invisible
     characters dropped."""
-    return _INVISIBLE.sub("", unicodedata.normalize("NFKC", text)).casefold()
+    # Every format character (Cf) is invisible, not only the ones listed by
+    # hand: tag characters and interlinear annotations can split a word too.
+    n = unicodedata.normalize("NFKC", text)
+    return _INVISIBLE.sub("", "".join(ch for ch in n if unicodedata.category(ch) != "Cf")).casefold()
 
 
 def strip_marks(text: str) -> str:
