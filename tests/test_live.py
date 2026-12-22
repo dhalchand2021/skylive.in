@@ -973,6 +973,144 @@ def test_live_batch_holds_the_turn_between_lines():
     asyncio.run(run())
 
 
+def test_delegate_while_a_planner_job_runs_is_queued_not_dropped():
+    """A second spoken request while a delegated job holds the turn used to
+    die as a bare busy error: the voice model apologised and no task was
+    ever created for it. It now queues behind the running job."""
+
+    async def run():
+        s, _ = local_session()
+        started = []
+        try:
+            await s.live_start()
+
+            async def fake_start(text, user=False):
+                started.append(text)
+                if len(started) == 1:
+                    raise ValueError("busy, stop the active task first")
+                s.job = asyncio.create_task(asyncio.sleep(0))
+                return {"task_id": 99, "state": "active"}
+
+            s.start = fake_start
+            s.describe = lambda t: {"state": "done", "notes": ["page open"]}
+            s.job = asyncio.create_task(asyncio.sleep(0.2))
+            out = await s.live.tool_task("delegate", "go to the One Piece Wikipedia page")
+            assert out["ok"] and out.get("queued"), out
+            async with asyncio.timeout(3):
+                while len(started) < 2:
+                    await asyncio.sleep(0.02)
+            assert len(started) == 2 and started[0] == started[1]
+            assert started[0].startswith("go to the One Piece Wikipedia page")
+            assert "https://en.wikipedia.org/wiki/One_Piece" in started[0]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["busy", "reply", "disconnected"])
+def test_queued_delegate_reports_an_uncertain_start_without_replaying(failure):
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        agent.backend.send_text = AsyncMock(side_effect=OSError("fixture") if failure == "disconnected" else None)
+        try:
+            s.job = asyncio.get_running_loop().create_future()
+            reply = await agent.tool_task("delegate", "Read the second label")
+            assert reply["queued"]
+            s.job.set_result(None)
+            if failure == "reply":
+                # start() scheduled the job, but constructing its reply failed.
+                s.plan = AsyncMock()
+                s.describe = Mock(side_effect=ValueError("private fixture"))
+                await asyncio.gather(*agent.tasks)
+                await s.job
+                s.plan.assert_awaited_once()
+                assert len(s.tasks.recent(8)) == 1
+            else:
+                # Another Live action got the turn before the watcher woke.
+                with s.live_turn() as held:
+                    assert held
+                    async with asyncio.timeout(2):
+                        await asyncio.gather(*agent.tasks)
+                assert not s.tasks.recent(8)
+            note = "Could not confirm whether a queued task started. Do not repeat it automatically."
+            agent.backend.send_text.assert_awaited_once_with(f"[Freefall note] {note}")
+            assert agent.metrics.errors == (
+                [note, "Could not send the queued task notice."] if failure == "disconnected" else [note]
+            )
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_cancelling_a_queued_delegate_leaves_the_running_job_alone():
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        try:
+            waiting = asyncio.Event()
+
+            class Job(asyncio.Future):
+                def add_done_callback(self, fn, *, context=None):
+                    super().add_done_callback(fn, context=context)
+                    waiting.set()
+
+            s.job = Job()
+            reply = await agent.tool_task("delegate", "Read the second label")
+            assert reply["queued"]
+            async with asyncio.timeout(2):
+                await waiting.wait()  # the watcher subscribed to completion
+            await asyncio.gather(*agent.cancel_tools(), return_exceptions=True)
+            assert not s.job.done()
+            assert not s.tasks.recent(8)
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_delegate_fragment_uses_the_full_heard_sentence_and_url():
+    from freefall.live.agent import full_delegate_text
+
+    # A clean request is never glued to other things the user said.
+    heard = "Bro, hörst du mich? Wie sieht die Arbeit aus. Öffne die One-Piece-Seite in Safari."
+    assert full_delegate_text("Öffne die One-Piece-Seite in Safari", heard) == "Öffne die One-Piece-Seite in Safari"
+    # A clipped one takes only the sentence it was cut from.
+    assert full_delegate_text("ne-Piece-Seite in Safari.", heard) == "Öffne die One-Piece-Seite in Safari."
+    # A few shared letters ("do" in "Redo") are not a clipped request.
+    assert full_delegate_text("undo", "Redo the last edit.") == "undo"
+
+    """A clipped delegation tail ("...ikipedia-Seite.") must not starve the
+    planner of the article name. The full heard sentence wins, and a spoken
+    Wikipedia request carries the exact article URL so the planner opens it
+    directly instead of the home page."""
+
+    async def run():
+        s, _ = local_session()
+        started = []
+        try:
+            await s.live_start()
+
+            async def fake_start(text, user=False):
+                started.append(text)
+                s.job = asyncio.create_task(asyncio.sleep(0))
+                return {"task_id": 7, "state": "active"}
+
+            s.start = fake_start
+            s.describe = lambda t: {"state": "done", "notes": ["page open"]}
+            s.live.user_text = "Geh auf die Wikipedia-Seite von One Piece."
+            out = await s.live.tool_task("delegate", "ikipedia-Seite.")
+            assert out["ok"], out
+            assert started and started[0].startswith("Geh auf die Wikipedia-Seite von One Piece.")
+            assert "https://de.wikipedia.org/wiki/One_Piece" in started[0]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def live_confirm_session(monkeypatch):
     """A Background session bound to FixtureApp whose gate asks about every
     line, with a fake client that records what it is sent."""

@@ -68,6 +68,7 @@ How to work:
 - Start with the single most useful command immediately; speed matters.
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
+- To open a specific web page or article, open its exact URL directly (for example open "https://de.wikipedia.org/wiki/One_Piece"). Never open a site home page or use its search box when the user named a specific page or article, and only write done once the screenshot shows that page loaded.
 {shortcuts}
 - Click the center of targets. Never guess coordinates outside the screenshot.
 {draw_in_app}
