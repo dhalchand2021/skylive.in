@@ -15,6 +15,7 @@ the model files are downloaded, each checked against its SHA-256.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import hashlib
 import importlib.metadata
 import os
@@ -28,6 +29,8 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 import httpx
+
+from .speech_worker import SpeechWorker
 
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
@@ -389,8 +392,16 @@ class Model:
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
 
 
-_model: Model | None = None
+_model: Model | SpeechWorker | None = None
 _lock = threading.Lock()  # one load, and one utterance at a time
+_isolate = False  # only the long-lived Mac server needs a worker
+
+
+def _unload():
+    global _model
+    old, _model = _model, None
+    if isinstance(old, SpeechWorker):
+        old.close()
 
 
 def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "") -> str:
@@ -399,14 +410,32 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
         if _model is None or _model.spec != spec:
             if why := problem(spec):
                 raise LocalSpeechError(why)
-            _model = None  # free the other one first
-            _model = Model(spec)
-        return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
+            _unload()  # free the other one first
+            if _isolate:
+                try:
+                    _model = SpeechWorker(spec, models_root())
+                except (OSError, EOFError, ValueError):
+                    # An installation that cannot start a helper can still
+                    # use the existing in-process, local decoder.
+                    _model = Model(spec)
+            else:
+                _model = Model(spec)
+        try:
+            return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
+        except (OSError, EOFError, ValueError):
+            if isinstance(_model, SpeechWorker):
+                _unload()  # never pass a late reply to the next request
+                raise LocalSpeechError("Local speech stopped. Please repeat.") from None
+            raise
 
 
 def preload(spec: str) -> None:
     """Load the model in the background, so the first request does not wait."""
+    global _isolate
     if problem(spec) is None:
+        if sys.platform == "darwin" and not getattr(sys, "frozen", False) and not _isolate:
+            _isolate = True
+            atexit.register(_unload)
         threading.Thread(target=_run, args=(spec, None), name="speech-model", daemon=True).start()
 
 
