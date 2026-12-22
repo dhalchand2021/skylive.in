@@ -156,24 +156,41 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
     return math.sqrt(sum(x * x for x in a[::4]) / len(a[::4])) / 32768 > threshold
 
 
-def diff_box(
-    prev: Image.Image | None, cur: Image.Image, threshold: int = 24
+THUMB_W = 160
+
+
+def thumb(img: Image.Image) -> Image.Image:
+    """The small gray image two frames are compared through: one conversion
+    and one resize. The frame loop keeps the previous frame's thumb and reuses
+    it, because rebuilding it per frame cost another 6.3 ms on a 1600x1000
+    screen (two conversions and two resizes, 12.8 ms, every frame)."""
+    return img.convert("L").resize((THUMB_W, max(1, round(img.height * THUMB_W / img.width))))
+
+
+def diff_thumbs(
+    a: Image.Image, b: Image.Image, size: tuple[int, int], threshold: int = 24
 ) -> tuple[float, tuple[int, int, int, int] | None]:
-    """(changed fraction 0..1, bounding box in `cur` pixels) between frames."""
-    if prev is None or prev.size != cur.size:
-        return 1.0, (0, 0, cur.width, cur.height)
-    w = 160
-    h = max(1, round(cur.height * w / cur.width))
-    a = prev.convert("L").resize((w, h))
-    b = cur.convert("L").resize((w, h))
+    """(changed fraction 0..1, bounding box in `size` pixels) between two
+    thumbs of frames that size. 0.04 ms on a 1600x1000 screen's thumbs."""
     d = ImageChops.difference(a, b).point(lambda v: 255 if v > threshold else 0)
     box = d.getbbox()
     if box is None:
         return 0.0, None
-    sx, sy = cur.width / w, cur.height / h
+    sx, sy = size[0] / a.width, size[1] / a.height
     full = (int(box[0] * sx), int(box[1] * sy), int(box[2] * sx) + 1, int(box[3] * sy) + 1)
-    frac = (box[2] - box[0]) * (box[3] - box[1]) / (w * h)
+    frac = (box[2] - box[0]) * (box[3] - box[1]) / (a.width * a.height)
     return frac, full
+
+
+def diff_box(
+    prev: Image.Image | None, cur: Image.Image, threshold: int = 24
+) -> tuple[float, tuple[int, int, int, int] | None]:
+    """(changed fraction 0..1, bounding box in `cur` pixels) between frames.
+    The frame loop keeps its own thumbs and calls diff_thumbs; this is the
+    one-shot form for callers with no thumb to reuse."""
+    if prev is None or prev.size != cur.size:
+        return 1.0, (0, 0, cur.width, cur.height)
+    return diff_thumbs(thumb(prev), thumb(cur), cur.size, threshold)
 
 
 QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
@@ -384,7 +401,7 @@ class LiveAgent:
         """Change-gated frames at <= the backend's fps (paced by activity);
         crops of small changes for backends that bill each image separately."""
         ring = self.s.ring
-        last_seq, last_sent, prev = 0, -1e9, None
+        last_seq, last_sent, prev, prev_thumb = 0, -1e9, None, None
         while True:
             f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
             if f is None:
@@ -409,7 +426,13 @@ class LiveAgent:
                     img = im.convert("RGB")
             except Exception:
                 continue
-            frac, box = diff_box(prev, img)
+            # One thumb per frame, and the previous frame's kept: diff_box()
+            # would rebuild both, 12.8 ms on a 1600x1000 screen, every frame.
+            cur_thumb = thumb(img)
+            if prev is None or prev.size != img.size:
+                frac, box = 1.0, (0, 0, img.width, img.height)
+            else:
+                frac, box = diff_thumbs(prev_thumb, cur_thumb, img.size)
             if box is None:
                 self.metrics.frames_skipped += 1
                 continue
@@ -420,7 +443,7 @@ class LiveAgent:
             if await self.backend.send_frame(send, note):
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
-                prev = img
+                prev, prev_thumb = img, cur_thumb
 
     def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box

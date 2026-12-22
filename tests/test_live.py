@@ -1407,3 +1407,50 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_the_frame_loop_converts_one_thumb_per_frame(monkeypatch):
+    """diff_box() rebuilt both thumbs per frame; the loop must build one per
+    frame and keep the previous one (6.3 ms each on a 1600x1000 screen)."""
+    from freefall.live.agent import LiveAgent
+
+    screen = Image.new("RGB", (320, 160))
+    frames = []
+    for seq in range(1, 5):
+        screen.paste("black" if seq % 2 else "white", (16 * seq, 16, 16 * seq + 16, 32))
+        buf = BytesIO()
+        screen.save(buf, "JPEG")
+        frames.append(Frame(buf.getvalue(), *screen.size, t=float(seq), seq=seq))
+
+    converts = []
+    real = Image.Image.convert
+
+    def counting(self, mode=None, *args, **kwargs):
+        converts.append(mode)
+        return real(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "convert", counting)
+
+    async def run():
+        session = Mock()
+        session.ring.wait_for = AsyncMock(side_effect=frames)
+        session.ring.newest.side_effect = frames
+        backend = OpenAIRealtimeBackend(api_key="k")
+        backend._ws = AsyncMock()
+        agent = LiveAgent(session, backend, None, None)
+        agent.frame_gap = lambda: 0
+        with pytest.raises(StopAsyncIteration):
+            await agent._frames()
+
+    asyncio.run(run())
+    # One gray thumb per frame; diff_box() would make it two.
+    assert converts.count("L") == len(frames)
+
+
+def test_a_kept_thumb_gives_the_same_change_box_as_a_fresh_diff():
+    from freefall.live.agent import diff_box, diff_thumbs, thumb
+
+    a = Image.new("RGB", (320, 160), "white")
+    b = a.copy()
+    b.paste("black", (40, 40, 120, 100))
+    assert diff_thumbs(thumb(a), thumb(b), a.size) == diff_box(a, b)
