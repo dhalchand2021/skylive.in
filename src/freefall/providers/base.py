@@ -63,7 +63,9 @@ class ProviderError(RuntimeError):
     configured keys and token shapes (`freefall.redact`) as a backstop;
     adapters should still never put a key in it."""
 
-    def __init__(self, *args: object, status: int | None = None, retry_after: float | None = None) -> None:
+    def __init__(
+        self, *args: object, status: int | None = None, retry_after: float | None = None, provider: str = ""
+    ) -> None:
         from ..redact import redact
 
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
@@ -71,6 +73,9 @@ class ProviderError(RuntimeError):
         # seconds, when there was one (blip_delay and next_step read them).
         self.status = status
         self.retry_after = retry_after
+        # The backend that failed ("anthropic:claude-..."), so a report names
+        # the model that could not be reached rather than "the model".
+        self.provider = provider
 
 
 # A model blip: the server was busy or failed, or the connection did. Planning

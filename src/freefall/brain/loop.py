@@ -2485,6 +2485,9 @@ class Brain:
                     )
                 if self._model_failed:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
+                elif getattr(exc, "provider", ""):
+                    # The adapter named the backend it could not reach.
+                    result.failed_model = str(exc.provider)[:80]
                 break
             reread = blip_retried = False
             result.commands += n

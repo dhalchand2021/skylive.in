@@ -125,6 +125,7 @@ class GeminiProvider:
                     timing=self.timing,
                     base_url=self.base_url,
                     model_spec=self.name,
+                    provider=self.name,
                 ):
                     if "error" in ev:
                         err = ev["error"] if isinstance(ev["error"], dict) else {}

@@ -101,6 +101,7 @@ class OpenAICompatibleProvider:
             timing=self.timing,
             base_url=self.base_url,
             model_spec=self.name,
+            provider=self.name,
         ):
             if "error" in ev:
                 err = ev["error"]

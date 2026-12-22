@@ -498,6 +498,7 @@ class GeminiComputerUseProvider:
                     timing=self.timing,
                     base_url=self.base_url,
                     model_spec=self.name,
+                    provider=self.name,
                 ):
                     if "error" in event:
                         status = event["error"].get("status") or event["error"].get("code") or "unknown"

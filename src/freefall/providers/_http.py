@@ -133,6 +133,7 @@ async def sse_json(
     timing: StreamTiming | None = None,
     base_url: str = "",
     model_spec: str = "",
+    provider: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
     """POST `payload` and yield each SSE `data:` JSON object as it arrives.
     `model_spec` ("ollama:qwen2.5vl:7b") is named when the server answers 404."""
@@ -149,6 +150,7 @@ async def sse_json(
                 text,
                 status=resp.status_code,
                 retry_after=parse_retry_after(resp.headers.get("retry-after")),
+                provider=provider,
             )
         pending: list[str] = []
         async for data in _sse_data(resp):
@@ -175,7 +177,13 @@ async def sse_json(
 
 
 async def post_json(
-    url: str, *, headers: dict[str, str], payload: dict[str, Any], base_url: str = "", timeout: float | None = None
+    url: str,
+    *,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    base_url: str = "",
+    timeout: float | None = None,
+    provider: str = "",
 ) -> dict[str, Any]:
     c = client(base_url or _origin(url))
     resp = await c.post(url, headers=headers, json=payload, timeout=timeout or timeout_for(url))
@@ -184,5 +192,6 @@ async def post_json(
             f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}",
             status=resp.status_code,
             retry_after=parse_retry_after(resp.headers.get("retry-after")),
+            provider=provider,
         )
     return resp.json()

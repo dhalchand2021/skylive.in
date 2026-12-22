@@ -62,6 +62,7 @@ class AnthropicProvider:
             timing=self.timing,
             base_url=self.base_url,
             model_spec=self.name,
+            provider=self.name,
         ):
             kind = ev.get("type")
             if kind == "content_block_delta":
