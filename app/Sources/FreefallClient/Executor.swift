@@ -93,6 +93,32 @@ public final class Executor {
         return Self.clickStack(info, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
     }
 
+    /// Every on-screen window, front to back, marked when `pid` owns it: what
+    /// WindowView judges after `open`. Replaceable in tests.
+    public lazy var openedStack: (pid_t) -> [StackedWindow] = { [unowned self] pid in
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        let own = OwnWindows.snapshot()
+        return Self.clickStack(info, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
+    }
+
+    /// The normal (layer 0) windows of `pid` that are not on screen: on
+    /// another Space, minimized, or the app hidden. Replaceable in tests.
+    public lazy var offScreenWindows: (pid_t) -> [StackedWindow] = { pid in
+        guard let all = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        return all.compactMap { w in
+            guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                  (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  (w[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue != true,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
+            return StackedWindow(x: Double(b["X"] ?? 0), y: Double(b["Y"] ?? 0), w: Double(b["Width"] ?? 0),
+                                 h: Double(b["Height"] ?? 0), isTarget: true)
+        }
+    }
+
     /// The windows a HID click can land on, front to back, from
     /// CGWindowListCopyWindowInfo rows (already front to back, all layers):
     /// floating panels, banners, the Dock, menus and popovers count like any
@@ -276,7 +302,7 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
-        if case .open(let name) = cmd { return open(name) }
+        if case .open(let name) = cmd { return open(name, mapping: mapping) }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
@@ -458,6 +484,8 @@ public final class Executor {
             }
         case .press(let keys) where keys.count == 1:
             if let out = axPress(keys[0], app: app, planned: planned) { return out }
+        case .press(let keys):
+            if let out = axMenuShortcut(keys, held: planHeld, app: app, planned: planned) { return out }
         default:
             break
         }
@@ -687,6 +715,41 @@ public final class Executor {
         return ExecOutcome(ok: true, via: "ax-confirm", postedAt: t, observed: f.summary, planned: planned)
     }
 
+    /// The menu item a shortcut names: its key (AXMenuItemCmdChar) and
+    /// AXMenuItemCmdModifiers (shift 1, option 2, control 4; cmd implied).
+    /// Nil unless it is cmd plus one character with nothing already held:
+    /// a modifier held by an earlier `hold` changes the chord, so the keys
+    /// keep the normal path.
+    static func menuShortcut(_ keys: [String], held: HeldState) -> (char: String, modifiers: Int)? {
+        guard held.isEmpty else { return nil }
+        let base = ["rightcmd": "cmd", "rightshift": "shift", "rightoption": "option", "rightcontrol": "control"]
+        let names = keys.map { base[$0] ?? $0 }
+        let mods = Set(names.filter(Keys.isModifier))
+        let rest = names.filter { !Keys.isModifier($0) }
+        guard mods.contains("cmd"), !mods.contains("fn"), rest.count == 1, rest[0].count == 1 else { return nil }
+        var mask = 0
+        if mods.contains("shift") { mask |= 1 }
+        if mods.contains("option") { mask |= 2 }
+        if mods.contains("control") { mask |= 4 }
+        return (rest[0].uppercased(), mask)
+    }
+
+    /// A shortcut that is also a menu item (cmd+shift+n in Chrome is File >
+    /// New Incognito Window): press that item through Accessibility. Apps
+    /// ignore key equivalents posted to a process that is not frontmost, so
+    /// the keys alone would be reported sent and do nothing.
+    func axMenuShortcut(_ keys: [String], held: HeldState, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
+        guard let want = Self.menuShortcut(keys, held: held), let bar = app.node(kAXMenuBarAttribute) else { return nil }
+        let hit = bar.first(maxNodes: 8000) { n in
+            n.role == "AXMenuItem" && n.enabled
+                && n.string("AXMenuItemCmdChar")?.uppercased() == want.char
+                && (n.attr("AXMenuItemCmdModifiers") as? Int) == want.modifiers
+        }
+        let t = clock.now()
+        guard let item = hit, item.perform(kAXPressAction) else { return nil }
+        return ExecOutcome(ok: true, via: "ax-menu", postedAt: t, observed: ["menu_item": item.title], planned: planned)
+    }
+
     // MARK: - open "name"
 
     /// Name -> app or folder on this Mac (OpenTarget), else a running app by
@@ -761,7 +824,7 @@ public final class Executor {
     /// Background opens without bringing anything forward; drive brings it
     /// forward. A session with a target app opens only that app. Drive
     /// reports only the opened app's display name for verification.
-    func open(_ name: String) -> ExecOutcome {
+    func open(_ name: String, mapping: Mapping? = nil) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
@@ -831,6 +894,16 @@ public final class Executor {
         if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
+        }
+        // Can the frames show it? Background leaves windows where they are,
+        // so behind another window or on another display it never appears
+        // (#1051). Drive brings it forward after this returns: only the
+        // display is settled now.
+        if case .app(let path) = target, let m = mapping, let pid = runningPID(path),
+           let view = WindowView.of(stack: openedStack(pid), offScreen: offScreenWindows(pid),
+                                    area: (m.display.x, m.display.y, m.display.widthPt, m.display.heightPt)),
+           mode == .background || view == .otherDisplay {
+            observed["window"] = view.rawValue
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
     }
