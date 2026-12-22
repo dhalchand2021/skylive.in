@@ -15,6 +15,36 @@ import sys
 _MAX_DRAIN = 65536
 
 
+def prompt_stream():
+    """Where a prompt is drawn: the terminal the person is looking at.
+    A prompt written to a redirected stdout lands in the log or the pipe, so
+    the person who is supposed to answer it never sees the question."""
+    out = sys.stdout
+    if out is not None and _is_tty(out):
+        return out
+    err = sys.stderr
+    if err is not None and _is_tty(err):
+        return err
+    return out
+
+
+def _is_tty(stream) -> bool:
+    try:
+        return bool(stream.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _draw(text: str) -> None:
+    """Write a prompt out and flush it: a prompt that sits in a buffer is a
+    prompt nobody has read."""
+    out = prompt_stream()
+    if out is None:  # pythonw: nowhere to draw a prompt
+        return
+    out.write(text)
+    out.flush()
+
+
 def discard_typeahead(stream=None) -> None:
     """Discard the keys waiting in the terminal input buffer of `stream`
     (stdin by default). Does nothing when it is not a terminal: piped input
@@ -37,7 +67,9 @@ def discard_typeahead(stream=None) -> None:
 
 
 def ask_line(prompt: str) -> str:
-    """`input(prompt)` that never reads keys typed before the prompt opened.
+    """`input(prompt)` that never reads keys typed before the prompt opened,
+    and that draws the prompt on the terminal even when stdout is a log.
     A failed flush raises, never returns an answer."""
     discard_typeahead()
-    return input(prompt)
+    _draw(prompt)
+    return input()
