@@ -416,24 +416,19 @@ public final class SecureFieldMask: @unchecked Sendable {
         }
     }
 
-    /// System processes whose windows never take keyboard focus: the Dock,
-    /// the menu bar and its system items. Any other process's window above
-    /// the frontmost app's keeps the fallback off.
-    /// Each name with the exact executables it may run from: the sealed
-    /// system volume, never /System/Volumes/ (the writable data volume).
-    static let nonFocusOwners: [String: Set<String>] = {
-        let windowServer: Set<String> = [
-            "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer",
-            "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
-        ]
-        return [
-            "Dock": ["/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"],
-            "SystemUIServer": ["/System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer"],
-            "Control Center": ["/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"],
-            "Window Server": windowServer,
-            "WindowServer": windowServer,
-        ]
-    }()
+    /// Exact executables of the system processes whose windows never take
+    /// keyboard focus: the Dock, the menu bar and its system items. Any other
+    /// process's window above the frontmost app's keeps the fallback off.
+    /// Matched by exact path on the sealed system volume (never
+    /// /System/Volumes/, the writable data volume), not by kCGWindowOwnerName,
+    /// which macOS localizes (e.g. "程序坞", "控制中心", "Control Centre").
+    static let nonFocusOwnerPaths: Set<String> = [
+        "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock",
+        "/System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer",
+        "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter",
+        "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer",
+        "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+    ]
 
     /// The executable of a process (proc_pidpath); nil when it cannot be read.
     static func processPath(_ pid: pid_t) -> String? {
@@ -442,19 +437,20 @@ public final class SecureFieldMask: @unchecked Sendable {
         return String(cString: buf)
     }
 
-    /// One of `nonFocusOwners`, checked by its executable too: any app can
-    /// give itself one of those names, so only that name's exact system
-    /// binary counts. A path that cannot be read, any other path, and anything
-    /// under /System/Volumes/ do not count (the window then holds).
-    static func isSystemNonFocusOwner(name: String?, pid: pid_t, path: (pid_t) -> String?) -> Bool {
-        guard let name, let allowed = nonFocusOwners[name], let p = path(pid) else { return false }
-        return !p.hasPrefix("/System/Volumes/") && allowed.contains(p)
+    /// True when `pid` runs one of `nonFocusOwnerPaths`. Checked by exact
+    /// executable path rather than `kCGWindowOwnerName`: any app can set its
+    /// own window owner name, and macOS localizes system bundle names across
+    /// locales. A path that cannot be read, any other path, and anything under
+    /// /System/Volumes/ do not count (the window then holds).
+    static func isSystemNonFocusOwner(pid: pid_t, path: (pid_t) -> String?) -> Bool {
+        guard let p = path(pid) else { return false }
+        return !p.hasPrefix("/System/Volumes/") && nonFocusOwnerPaths.contains(p)
     }
 
     /// True when `front` owns the frontmost on-screen window, at any level
     /// (CGWindowList order, front to back): no window of another process sits
     /// above that app's top window. Skipped: our own windows (the overlay),
-    /// invisible or empty windows, `nonFocusOwners` running from their exact
+    /// invisible or empty windows, `nonFocusOwnerPaths` running from their exact
     /// system binary, and any app's menu bar item (`isStatusItem`). False when
     /// `front` has no window on screen. `menuBars`: each screen's menu bar
     /// strip, Quartz global points. `path`: a process's executable.
@@ -466,7 +462,7 @@ public final class SecureFieldMask: @unchecked Sendable {
             guard let b = w[kCGWindowBounds as String] as? [String: CGFloat],
                   (b["Width"] ?? 0) > 1, (b["Height"] ?? 0) > 1 else { continue }
             if pid == front { return true }
-            if isSystemNonFocusOwner(name: w[kCGWindowOwnerName as String] as? String, pid: pid, path: path) { continue }
+            if isSystemNonFocusOwner(pid: pid, path: path) { continue }
             let rect = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
             if isStatusItem(layer: w[kCGWindowLayer as String] as? Int, rect: rect, menuBars: menuBars) { continue }
             return false

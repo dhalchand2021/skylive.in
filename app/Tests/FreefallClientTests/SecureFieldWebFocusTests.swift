@@ -202,8 +202,9 @@ import FreefallCore
         #expect(!onTop([w(42, alpha: 0)]))
     }
 
-    /// Stub executables: 30 to 33 are the real system processes; 40 names
-    /// itself "Dock" from an app bundle; 41 cannot be read.
+    /// Stub executables: 30 to 33 and 45 are the real system processes; 40
+    /// names itself "Dock" from an app bundle; 41 cannot be read; 46 and 47
+    /// are other system binaries not in `nonFocusOwnerPaths`.
     static let paths: [pid_t: String] = [
         30: "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer",
         31: "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter",
@@ -215,6 +216,9 @@ import FreefallCore
         43: "/System/Volumes/Data/Users/" + "x/Dock",
         44: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock2",
         45: "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+        46: "/System/Applications/Passwords.app/Contents/MacOS/Passwords",
+        47: "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow",
+        48: "/System/Volumes/Data/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock",
     ]
     static func path(_ pid: pid_t) -> String? { paths[pid] }
 
@@ -232,15 +236,51 @@ import FreefallCore
         #expect(!onTop(w(40, "Dock", layer: 20)))  // an app calling itself Dock
         #expect(!onTop(w(41, "Control Center", layer: 25)))  // path unreadable
         #expect(!onTop(w(43, "Dock", layer: 20)))  // under /System/Volumes/, not the system volume
+        #expect(!onTop(w(48, "Dock", layer: 20)))  // under /System/Volumes/Data/ even with the system subpath
         #expect(!onTop(w(44, "Dock", layer: 20)))  // under /System/, but not Dock's exact binary
-        #expect(!onTop(w(33, "Control Center", layer: 25)))  // Dock's binary under another listed name
         #expect(onTop(w(45, "WindowServer", layer: 24)))  // WindowServer's other exact path
         #expect(onTop(w(30, "Window Server", layer: 24)) && onTop(w(31, "Control Center", layer: 25)))
         #expect(onTop(w(32, "SystemUIServer", layer: 25)))
-        #expect(!onTop(w(33, "Passwords", layer: 3)))  // a /System/ binary with another name is not listed
-        #expect(!SecureFieldMask.isSystemNonFocusOwner(name: nil, pid: 33, path: Self.path))
+        #expect(!onTop(w(46, "Passwords", layer: 3)))  // another /System/ binary is not listed
+        #expect(!onTop(w(47, "loginwindow", layer: 2002)))  // another CoreServices binary is not listed
+        #expect(SecureFieldMask.isSystemNonFocusOwner(pid: 33, path: Self.path))
+        #expect(!SecureFieldMask.isSystemNonFocusOwner(pid: 40, path: Self.path))
+        #expect(!SecureFieldMask.isSystemNonFocusOwner(pid: 41, path: Self.path))
+        #expect(!SecureFieldMask.isSystemNonFocusOwner(pid: 43, path: Self.path))
+        #expect(!SecureFieldMask.isSystemNonFocusOwner(pid: 44, path: Self.path))
+        #expect(!SecureFieldMask.isSystemNonFocusOwner(pid: 46, path: Self.path))
         // The live reader finds this process's own executable.
         #expect(SecureFieldMask.processPath(ProcessInfo.processInfo.processIdentifier) != nil)
+    }
+
+    @Test func localizedAndMissingSystemOwnerNamesStillAllowTheFallback() {
+        func w(_ pid: pid_t, _ name: String?, layer: Int) -> [String: Any] {
+            var info: [String: Any] = [
+                kCGWindowOwnerPID as String: pid, kCGWindowLayer as String: layer, kCGWindowAlpha as String: 1.0,
+                kCGWindowBounds as String: ["X": CGFloat(0), "Y": CGFloat(0), "Width": CGFloat(300), "Height": CGFloat(300)],
+            ]
+            if let name { info[kCGWindowOwnerName as String] = name }
+            return info
+        }
+        let front = w(42, "App", layer: 0)
+        func onTop(_ windows: [[String: Any]]) -> Bool {
+            SecureFieldMask.frontIsOnTop(windows, front: 42, excluding: 1, path: Self.path)
+        }
+        // macOS localizes Dock and Control Center in kCGWindowOwnerName across locales.
+        for name in ["程序坞", "شريط الأيقونات", "\u{200f}Dock", nil] as [String?] {
+            #expect(onTop([w(33, name, layer: 20), front]), "Dock name \(name ?? "nil")")
+        }
+        for name in ["控制中心", "Control Centre", "コントロールセンター", "Centre de contrôle",
+                     "Kontrollzentrum", "제어 센터", nil] as [String?] {
+            #expect(onTop([w(31, name, layer: 25), front]), "Control Center name \(name ?? "nil")")
+        }
+        #expect(onTop([w(30, nil, layer: 24), w(31, "控制中心", layer: 25),
+                       w(32, nil, layer: 25), w(33, "程序坞", layer: 20), front]))
+        // Localized names never bypass executable-path validation.
+        #expect(!onTop([w(40, "程序坞", layer: 20), front]))
+        #expect(!onTop([w(41, "控制中心", layer: 25), front]))
+        #expect(!onTop([w(43, "程序坞", layer: 20), front]))
+        #expect(!onTop([w(44, "程序坞", layer: 20), front]))
     }
 
     /// Menu bars of two screens, Quartz global points: 1512 wide with a 37-pt
