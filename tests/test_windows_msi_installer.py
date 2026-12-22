@@ -200,6 +200,8 @@ def test_freefall_brain_cmd_works_by_name_from_path():
 
 def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
     assert START.isascii()
+    for phrase in ("Smart App Control", "no per app override", "Code Integrity log"):
+        assert phrase in START, phrase
     lines = [ln.strip() for ln in START.splitlines() if not ln.strip().lower().startswith(("rem", "echo"))]
     body = "\n".join(lines)
     # Start the brain only when no brain answers the connection check. The
@@ -295,6 +297,17 @@ def test_the_launcher_stops_when_the_client_fails_and_never_says_ready(tmp_path)
     client = "Free fall (x86) & co\\bin\\freefall-windows.cmd"
     stopped(run([], client=False), "client is missing", client)
     stopped(run([2]), "code 2:", client)
+    # Public #1826: Smart App Control blocks the unsigned client and the
+    # launcher used to leave only the exit code. It now names that block.
+    stopped(
+        run([1073751882]),
+        "code 1073751882:",
+        client,
+        "Windows may have blocked the unsigned client",
+        "Smart App Control",
+        "no per app override",
+        "Code Integrity log",
+    )
     stopped(run([-1073741515]), "code -1073741515:", client)
     # Another Freefall's brain answers and serves only its own Freefall (exit 3):
     # say so at once instead of starting a brain that cannot get the port.

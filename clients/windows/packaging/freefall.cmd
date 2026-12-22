@@ -80,7 +80,11 @@ goto stop
 :client_failed
 echo Freefall cannot start: the Windows client exited with code %CODE%:
 echo   "%CLIENT%"
-echo Run that file in a terminal to see the error, or reinstall Freefall.
+echo Windows may have blocked the unsigned client. Smart App Control blocks
+echo unsigned programs with no Run anyway choice and no per app override.
+echo The Code Integrity log in Event Viewer names the block when that is it.
+echo Run that file in a terminal to see the error. Reinstalling will not
+echo change a Smart App Control block.
 goto stop
 
 :missing
