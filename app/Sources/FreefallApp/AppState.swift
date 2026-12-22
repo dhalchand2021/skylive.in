@@ -736,7 +736,22 @@ final class AppState: ObservableObject {
     private var connectionAttempt = UUID()
 
     /// Start the local brain if needed (and allowed), then open the session.
+    var mimicActive = false
+    func pauseForMimic() -> Bool {
+        guard !mimicActive, current == nil, !listening, !live, !firstLook,
+              pendingText.isEmpty, demo != .running else { return false }
+        mimicActive = true
+        connectionAttempt = UUID()
+        reconnectWork?.cancel()
+        reconnectWork = nil
+        session?.close()
+        session = nil
+        status = .off
+        return true
+    }
+
     func connect() {
+        guard !mimicActive else { return }
         reconnectWork?.cancel()  // a connect now replaces a scheduled retry
         reconnectWork = nil
         let attempt = UUID()
@@ -890,6 +905,7 @@ final class AppState: ObservableObject {
     }
 
     func openSession(at url: URL) {
+        guard !mimicActive else { return }
         session?.close()
         session = nil
         var cfg = SessionConfig()
@@ -1030,6 +1046,7 @@ final class AppState: ObservableObject {
     /// by the model or the Live model, so the brain starts it as a model task
     /// (origin "model") and it never becomes a remembered task or preference.
     func ask(_ text: String, replay: Bool = false) {
+        guard !mimicActive else { return }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         // Name a missing permission now, instead of sending a request no frame can follow.
@@ -1061,6 +1078,7 @@ final class AppState: ObservableObject {
     /// A safe first run: a dry-run session (nothing is posted to any app) with
     /// the picked model, or the scripted Demo model when no key is set.
     func runDemo() {
+        guard !mimicActive else { return }
         if let missing = missingKey {
             demo = .failed(missing + " Or go back and pick the Demo model.")
             return
@@ -1081,6 +1099,7 @@ final class AppState: ObservableObject {
     static let instantDemoText = "scroll down"
 
     func runInstantDemo() {
+        guard !mimicActive else { return }
         demo = .running
         demoInstant = true
         demoSaid = ""
@@ -1124,6 +1143,7 @@ final class AppState: ObservableObject {
     /// "See it work first": "scroll down" as a dry run, before any key,
     /// consent or permission. The brain matches it before any model call.
     func runFirstLook() {
+        guard !mimicActive else { return }
         guard firstLookAvailable, !firstLook else { return }
         firstLook = true
         firstLookState = .running
@@ -1174,6 +1194,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        if mimicActive { Mimic.shared.stop("Arrêt demandé.") }
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
@@ -1299,6 +1320,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
+        guard !mimicActive else { return }
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
@@ -1343,6 +1365,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
+        guard !mimicActive else { return }
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }

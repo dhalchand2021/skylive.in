@@ -361,6 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func statusMenu() -> NSMenu {
         let m = NSMenu()
         m.autoenablesItems = false
+        m.addItem(withTitle: "MIMIC…", action: #selector(openMimic), keyEquivalent: "").target = self
         if let u = updates {
             let check = NSMenuItem(title: u.menuTitle, action: #selector(UpdateController.menuAction), keyEquivalent: "")
             check.target = u
@@ -380,6 +381,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         m.addItem(withTitle: "Quit KOREV Vox", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         return m
     }
+
+    @objc func openMimic() { Mimic.shared.show() }
 
     @objc func openSettingsWindow() { show("settings") }
 
@@ -516,7 +519,9 @@ final class Hotkey {
 
 let argv = CommandLine.arguments
 let app = NSApplication.shared
-if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
+if let i = argv.firstIndex(of: "--mimic-test"), i + 1 < argv.count {
+    MimicTest.run(URL(fileURLWithPath: argv[i + 1]))
+} else if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
     exit(MainActor.assumeIsolated { OnboardingRender.run(to: argv[i + 1]) } ? 0 : 1)
 } else if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
     Shots.run(name: argv[i + 1], argv: argv)

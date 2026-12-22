@@ -152,6 +152,8 @@ struct PopoverView: View {
                 Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
             }
             .accessibilityElement(children: .combine)
+            Button("MIMIC") { Mimic.shared.show() }
+                .font(.caption.bold()).help("Observer et reproduire une procédure")
             Button(action: openSettings) {
                 Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
             }
