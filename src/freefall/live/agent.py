@@ -31,7 +31,7 @@ from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from .resolve import Found, Resolver
+from .resolve import Ambiguous, Found, Resolver
 
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
@@ -52,6 +52,7 @@ Tools:
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
+If a tool returns clarify=true, ask the user which control they mean and wait for their answer. Never guess an ordinal.
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
 ACT_LINE_LIMIT = 12
@@ -286,7 +287,7 @@ class LiveAgent:
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
         self.metrics = LiveMetrics()
-        self.refs: dict[str, Found] = {}
+        self.refs: dict[str, tuple[str, Found]] = {}
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
@@ -603,13 +604,45 @@ class LiveAgent:
         except Exception as exc:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
 
-    def _ref(self, found: Found) -> str:
+    def _ref(self, target: str, found: Found) -> str:
         key = f"t{len(self.refs) + 1}"
-        self.refs[key] = found
+        self.refs[key] = target, found
         return key
 
+    def _nearby_ref(self, x: int, y: int) -> tuple[str, Found] | None:
+        # Two small controls can both be within the raw-coordinate tolerance.
+        # Check the closest one, independent of which was found most recently.
+        nearest = None
+        best = RAW_TOLERANCE_PX + 1
+        for ref in self.refs.values():
+            target, f = ref
+            distance = max(abs(f.x - x), abs(f.y - y))
+            if distance < best:
+                nearest, best = ref, distance
+            elif distance == best and nearest:
+                desc, other = nearest
+                if (target, f.x, f.y) != (desc, other.x, other.y):
+                    nearest = None  # equally close, use an explicit ref
+        return nearest
+
+    @staticmethod
+    def _clarify(tie: Ambiguous, **extra) -> dict:
+        return dict(ok=False, clarify=True, target=tie.target, error="Ask the user which control they mean.", **extra)
+
+    async def _target(self, m: re.Match) -> Found | Ambiguous | None:
+        desc = m.group(1) or m.group(2)
+        if not desc:
+            saved = self.refs.get(m.group(3))
+            return await self.resolver.recheck(*saved) if saved else None
+        result = await self.resolver.lookup(desc)
+        if isinstance(result, Found):
+            self._ref(desc, result)
+        return result
+
     async def tool_find(self, target: str = "") -> dict:
-        f = await self.resolver.find(target, wait_s=0.6)
+        f = await self.resolver.lookup(target, wait_s=0.6)
+        if isinstance(f, Ambiguous):
+            return self._clarify(f, found=False)
         if f is None:
             return {"ok": True, "found": False, "target": target}
         await self.s.emit(
@@ -619,13 +652,14 @@ class LiveAgent:
             color="#4285ff",
             ttl_ms=900,
         )
-        return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
+        return {"ok": True, "found": True, "ref": self._ref(target, f), "label": f.label, "via": f.via}
 
-    async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
+    async def _resolve_line(self, line: str) -> tuple[str | None, str | Ambiguous | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
+        checked: dict[tuple[int, int], tuple[str, Found]] = {}
         if verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
             pos = 0
@@ -634,16 +668,17 @@ class LiveAgent:
                 if verb == "point" and m.start() != target_at:
                     continue
                 parts.append(resolved[pos : m.start()])
-                desc = m.group(1) or m.group(2)
-                if desc:
-                    f = await self.resolver.find(desc)
-                    if f is None:
-                        return None, f"could not find {desc!r} on screen"
-                    self._ref(f)
-                else:
-                    f = self.refs.get(m.group(3))
-                    if f is None:
+                f = await self._target(m)
+                if isinstance(f, Ambiguous):
+                    return None, f
+                if f is None:
+                    if m.group(3):
+                        if m.group(3) in self.refs:
+                            return None, f"stale ref {m.group(3)}, use find again"
                         return None, f"unknown ref {m.group(3)}"
+                    return None, f"could not find {m.group(1) or m.group(2)!r} on screen"
+                target = m.group(1) or m.group(2) or self.refs[m.group(3)][0]
+                checked[f.x, f.y] = target, f
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])
@@ -660,11 +695,19 @@ class LiveAgent:
                 if p.verb == "drag"
                 else [(p.args["x"], p.args["y"])]
             )
+            # The destination lookup can outlive the origin. Recheck both
+            # drag endpoints on one fresh reply, without polling single clicks again.
+            snapshot = None
+            if p.verb == "drag" and self.resolver.ax_query is not None:
+                snapshot = await self.resolver.ax_query() or []
             for x, y in pts:
-                near = any(
-                    abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values()
-                )
-                if not near:
+                if (x, y) in checked and snapshot is None:
+                    continue
+                near = checked.get((x, y)) or self._nearby_ref(x, y)
+                current = await self.resolver.recheck(*near, point=(x, y), candidates=snapshot) if near else None
+                if isinstance(current, Ambiguous):
+                    return None, current
+                if current is None:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
         return resolved, None
 
@@ -696,6 +739,8 @@ class LiveAgent:
                     }
                 for line in batch:
                     resolved, err = await self._resolve_line(line.strip())
+                    if isinstance(err, Ambiguous):
+                        return self._clarify(err, done=done)
                     if err:
                         return {"ok": False, "done": done, "error": err}
                     out = await self.s.live_act([resolved])
@@ -720,12 +765,11 @@ class LiveAgent:
         for line in lines[:12]:
             line = line.strip()
             while m := REF.search(line):
-                desc = m.group(1) or m.group(2)
-                f = await self.resolver.find(desc) if desc else self.refs.get(m.group(3))
+                f = await self._target(m)
+                if isinstance(f, Ambiguous):
+                    return self._clarify(f)
                 if f is None:
-                    return {"ok": False, "error": f"could not find {desc or m.group(3)!r} on screen"}
-                if desc:
-                    self._ref(f)
+                    return {"ok": False, "error": f"could not find {m.group(0)!r} on screen"}
                 line = line[: m.start()] + f"{f.x} {f.y}" + line[m.end() :]
             p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
             if not isinstance(p, Command) or p.verb not in draw.ALL_DRAW_VERBS:

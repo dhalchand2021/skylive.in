@@ -43,14 +43,15 @@ def test_an_unknown_layer_never_reaches_the_prompt():
 
 def test_duplicate_labels_resolve_to_the_open_popover():
     # The window's Archive is higher on screen, which used to win the tie.
-    found = match_ax("archive", [dict(e) for e in POPOVER])
-    assert found is not None and found[0]["id"] == "popover-archive"
+    for controls in (POPOVER, reversed(POPOVER)):
+        found = match_ax("archive", [dict(e) for e in controls])
+        assert found is not None and found[0]["id"] == "popover-archive"
 
 
-def test_without_an_open_container_the_higher_one_still_wins():
+def test_without_an_open_container_the_two_archive_buttons_are_ambiguous():
     plain = [{k: v for k, v in e.items() if k != "layer"} for e in POPOVER]
-    found = match_ax("archive", plain)
-    assert found is not None and found[0]["id"] == "window-archive"
+    assert match_ax("archive", plain) is None
+    assert match_ax("first archive", plain)[0]["id"] == "window-archive"
 
 
 def test_a_better_match_behind_still_wins_over_a_weaker_one_on_top():
