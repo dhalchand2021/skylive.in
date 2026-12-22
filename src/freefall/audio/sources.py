@@ -88,7 +88,9 @@ async def wav_chunks(
         if exc.filename == str(source):
             exc.filename = str(path)
         raise
-    step = rate * chunk_ms // 1000 * 2
+    if rate <= 0 or chunk_ms <= 0:
+        raise ValueError("WAV sample rate and chunk duration must be positive")
+    step = max(1, rate * chunk_ms // 1000) * 2
     for i in range(0, len(pcm), step):
         if realtime:
             await asyncio.sleep(chunk_ms / 1000)
