@@ -329,7 +329,11 @@ def language(supported: tuple[str, ...]) -> str:
             wanted += list(NSLocale.preferredLanguages())
         except ImportError:
             pass
-    wanted.append(os.environ.get("LANG", ""))
+    locale = os.environ.get("LANG", "")
+    if sys.platform == "linux":
+        # A category override replaces LANG, even when it selects the C locale.
+        locale = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or locale
+    wanted.append(locale.partition(".")[0].partition("@")[0])
     for tag in wanted:
         code = tag.replace("_", "-").split("-")[0].lower()
         if code in supported:
