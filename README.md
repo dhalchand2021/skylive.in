@@ -366,6 +366,8 @@ Cursor (`.cursor/mcp.json`):
 { "mcpServers": { "freefall": { "command": "freefall", "args": ["mcp"] } } }
 ```
 
+Antigravity: see [MCP-ANTIGRAVITY.md](MCP-ANTIGRAVITY.md) for stdio and token-protected HTTP setup.
+
 Tools:
 
 | Tool | What it does |
