@@ -190,8 +190,12 @@ _REMOTE_SCRIPT = (
     rf"|{_INTERP_RUNS}"
 )
 DENY_TEXT = re.compile(
-    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
-    rf"{_REMOTE_SCRIPT}|\bdiskutil\s+erase|csrutil\s+disable)",
+    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|"
+    r"\b(?:mke2fs|mkdosfs|mkntfs|mkswap|blkdiscard)\b|"
+    r"\bwipefs\b(?=[^;&|\r\n]*\s(?:-[a-z]*a|--all\b))|"
+    r"\bdd\s+if=|:\(\)\s*\{|"
+    rf"{_REMOTE_SCRIPT}|\bdiskutil\s+(?:erase\w*|secureErase|zeroDisk|randomDisk|reformat|partitionDisk)\b|"
+    r"csrutil\s+disable)",
     re.I | re.M,
 )
 # Match command positions (including shell wrappers and pipelines) instead
