@@ -46,7 +46,8 @@ pub fn wheel_units(lines: i64) -> Option<i16> {
 pub const MODIFIER_VKS: [u16; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
 
 const NAMED: &[(&str, u16)] = &[
-    ("delete", 0x08),
+    ("delete", 0x2E),
+    ("del", 0x2E),
     ("backspace", 0x08),
     ("tab", 0x09),
     ("return", 0x0D),
@@ -91,6 +92,8 @@ const EXTENDED: &[&str] = &[
     "right",
     "down",
     "forwarddelete",
+    "delete",
+    "del",
     "cmd",
     "win",
     "rightcmd",
@@ -641,6 +644,9 @@ mod tests {
     fn named_letters_function_and_layout_keys() {
         assert_eq!(virtual_key("return").unwrap(), Vk::Code(0x0D));
         assert_eq!(virtual_key("cmd").unwrap(), Vk::Code(0x5B));
+        assert_eq!(virtual_key("delete").unwrap(), Vk::Code(0x2E));
+        assert_eq!(virtual_key("del").unwrap(), Vk::Code(0x2E));
+        assert_eq!(virtual_key("backspace").unwrap(), Vk::Code(0x08));
         assert_eq!(virtual_key("a").unwrap(), Vk::Code(0x41));
         assert_eq!(virtual_key("7").unwrap(), Vk::Code(0x37));
         assert_eq!(virtual_key("F12").unwrap(), Vk::Code(0x7B));
@@ -648,6 +654,14 @@ mod tests {
         assert!(virtual_key("f13").is_err());
         assert!(virtual_key("hyper").is_err());
         assert!(is_extended("left") && !is_extended("a"));
+        assert!(is_extended("delete") && is_extended("del") && is_extended("forwarddelete"));
+        assert!(!is_extended("backspace"));
+        for key in ["delete", "del", "backspace"] {
+            let down = records(&[PlannedEvent::KeyDown { key: key.into() }], [0, 0, 1920, 1080]).unwrap();
+            let Record::Key { vk, flags, .. } = down[0] else { panic!("{key}") };
+            assert_eq!(vk, if key == "backspace" { 0x08 } else { 0x2E });
+            assert_eq!(flags & KEYEVENTF_EXTENDEDKEY != 0, key != "backspace");
+        }
         for k in EXTENDED {
             let Vk::Code(vk) = virtual_key(k).unwrap() else {
                 panic!("{k}")
