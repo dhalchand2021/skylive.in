@@ -347,3 +347,52 @@ private func runOverlayErrorReset(_ state: AppState) {
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
 }
+
+// MARK: - Interface language switch mid-warning (PR #2027 review)
+
+@MainActor @Test func warningClearsWhenLanguageSwitchesBeforeRecovery() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    var now: TimeInterval = 100
+    state.audioClock = { now }
+    defer { L10n.language = .english }
+
+    state.interfaceLanguage = .english
+    state.startListening()
+    now += 2.1
+    state.checkMicrophoneAudio()
+    #expect(state.overlay.model.labelText == "No microphone audio")
+
+    // Switch language while the warning is up, then audio returns before
+    // the next watchdog tick: recovery must still clear the old label.
+    state.interfaceLanguage = .simplifiedChinese
+    mic.emit(Data(repeating: 0, count: 1920))
+    #expect(state.overlay.model.state == .listening)
+    state.stopListening()
+}
+
+@MainActor @Test func warningFollowsLanguageSwitchAndThenClearsInLive() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    var now: TimeInterval = 50
+    state.audioClock = { now }
+    defer { L10n.language = .english }
+
+    state.interfaceLanguage = .simplifiedChinese
+    state.setLive(true)
+    now += 2.1
+    state.checkMicrophoneAudio()
+    #expect(state.overlay.model.state == .error)
+    #expect(state.overlay.model.labelText == AppState.noAudioWarning)
+
+    // Switch back: the next tick re-shows the warning in English…
+    state.interfaceLanguage = .english
+    now += 0.25
+    state.checkMicrophoneAudio()
+    #expect(state.overlay.model.labelText == "No microphone audio")
+
+    // …and recovery clears it as usual.
+    mic.emit(Data(repeating: 0, count: 1920))
+    #expect(state.overlay.model.state == .listening)
+    state.endLive(notify: false)
+}
