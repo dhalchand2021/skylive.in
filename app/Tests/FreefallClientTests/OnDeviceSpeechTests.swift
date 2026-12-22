@@ -156,4 +156,26 @@ final class FakeRecognizer: OnDeviceRecognizer {
         s.sendAudio(PCMChunker.littleEndian([8]), seq: 4)  // after release (Live streams this way): not kept
         #expect(s.talkPCM == PCMChunker.littleEndian([7]))
     }
+
+    @Test func cancelTalkDropsKeptAudioWithoutSendingEndAudio() async throws {
+        let r = FakeRecognizer()
+        let (s, sent, errors) = session(r)
+        s.beginTalk()
+        s.sendAudio(PCMChunker.littleEndian([100, -100]), seq: 1)
+        #expect(!s.talkPCM.isEmpty)
+
+        s.cancelTalk()
+        #expect(s.talkPCM.isEmpty)
+        #expect(!sent().contains { $0.type == EventType.inputAudioEnd })
+
+        // Later audio is not kept until the next beginTalk().
+        s.sendAudio(PCMChunker.littleEndian([50]), seq: 2)
+        #expect(s.talkPCM.isEmpty)
+
+        // A fallback error cannot transcribe the cancelled recording.
+        audioError(s, fallback: true)
+        try await waitFor { !errors().isEmpty }
+        #expect(r.heard.isEmpty)
+        #expect(!sent().contains { $0.type == EventType.inputTextAppend })
+    }
 }

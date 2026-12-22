@@ -583,6 +583,12 @@ public final class ClientSession {
         talk.begin(keeping: config.onDeviceSpeech != nil)
     }
 
+    /// Push to talk aborted (microphone stalled or failed to start): drop the
+    /// kept audio and stop keeping chunks without sending `input.audio.end`.
+    public func cancelTalk() {
+        talk.begin(keeping: false)
+    }
+
     /// Push to talk released. Carries the pointer at that moment, so a spoken
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.

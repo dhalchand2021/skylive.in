@@ -1,5 +1,5 @@
 import Foundation
-import FreefallClient
+@testable import FreefallClient
 import FreefallCore
 import Testing
 @testable import FreefallApp
@@ -11,6 +11,8 @@ private final class FakeMic: MicrophoneStreaming {
     var onLevel: ((Double) -> Void)?
     var deviceID: UInt32?
     var startError: Error?
+    /// Tail bytes emitted inside `stop()`, like `MicStreamer.stop()` flushing its chunker.
+    var flushOnStop: Data?
     private(set) var starts = 0
     private(set) var stops = 0
 
@@ -19,9 +21,22 @@ private final class FakeMic: MicrophoneStreaming {
         if let startError { throw startError }
     }
 
-    func stop() { stops += 1 }
+    func stop() {
+        stops += 1
+        if let tail = flushOnStop { onChunk?(tail) }
+    }
 
     func emit(_ data: Data = Data([0, 0])) { onChunk?(data) }
+}
+
+private final class StubRecognizer: OnDeviceRecognizer {
+    private(set) var heard: [Data] = []
+    func supportsOnDevice(_ locale: Locale) -> Bool { true }
+    func authorize() async -> Bool { true }
+    func transcribe(_ pcm: Data, locale: Locale) async throws -> String {
+        heard.append(pcm)
+        return "delete everything"
+    }
 }
 
 @MainActor
@@ -346,4 +361,126 @@ private func runOverlayErrorReset(_ state: AppState) {
     mic.emit(Data(repeating: 0, count: 1920))  // nor does the recovery
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
+}
+
+// MARK: - Silent-mic stall cancellation
+
+@MainActor
+private func connectedWatchState(_ mic: FakeMic, recognizer: StubRecognizer? = nil)
+    -> (state: AppState, sent: () -> [Envelope])
+{
+    let state = watchState(mic)
+    var cfg = SessionConfig()
+    cfg.mode = .dryRun
+    cfg.inputTap = false
+    cfg.captureEnabled = false
+    cfg.onDeviceSpeech = recognizer
+    let session = ClientSession(config: cfg, overlay: state.overlay)
+    var sent: [Envelope] = []
+    session.connection.sentTap = { sent.append($0) }
+    state.session = session
+    state.status = .connected
+    return (state, { sent })
+}
+
+@MainActor @Test func pushToTalkStallWithNoAudioDoesNotSendEndAudio() {
+    let mic = FakeMic()
+    let (state, sent) = connectedWatchState(mic)
+    var now: TimeInterval = 10
+    state.audioClock = { now }
+
+    state.startListening()
+    now = 10 + AppState.micStopAfter
+    state.checkMicrophoneAudio()
+
+    #expect(!state.listening && mic.stops == 1)
+    #expect(state.overlay.model.state == .error)
+    #expect(state.overlay.model.labelText == AppState.talkMicStopped)
+    #expect(sent().filter { $0.type == EventType.inputAudioEnd }.isEmpty,
+            "stalled push to talk must not send input.audio.end (which triggers audio_empty)")
+
+    // Releasing the talk shortcut afterwards is a no-op and keeps the stall error visible.
+    state.stopListening()
+    #expect(sent().filter { $0.type == EventType.inputAudioEnd }.isEmpty)
+    #expect(state.overlay.model.labelText == AppState.talkMicStopped)
+}
+
+@MainActor @Test func midUtteranceMicStallDropsTailAndDoesNotSubmitPartialSpeech() async throws {
+    let mic = FakeMic()
+    mic.flushOnStop = Data([9, 9])
+    let recognizer = StubRecognizer()
+    let (state, sent) = connectedWatchState(mic, recognizer: recognizer)
+    let session = try #require(state.session)
+    var now: TimeInterval = 20
+    state.audioClock = { now }
+
+    state.startListening()
+    now += 0.5
+    mic.emit(Data([1, 2, 3, 4]))
+    #expect(session.connection.sentFrames == 1)
+    #expect(session.talkPCM == Data([1, 2, 3, 4]))
+
+    now += 2.1
+    state.checkMicrophoneAudio()
+    #expect(state.overlay.model.labelText == AppState.noAudioWarning)
+
+    now = 20.5 + AppState.micStopAfter
+    state.checkMicrophoneAudio()
+
+    #expect(!state.listening && mic.stops == 1)
+    #expect(state.overlay.model.state == .error)
+    #expect(state.overlay.model.labelText == AppState.talkMicStopped)
+    #expect(sent().filter { $0.type == EventType.inputAudioEnd }.isEmpty,
+            "mid-utterance stall must not submit 12 s-old partial audio")
+    #expect(session.connection.sentFrames == 1,
+            "tail flushed by mic.stop() during abort must not be sent")
+    #expect(session.talkPCM.isEmpty, "aborted partial recording must not stay kept for on-device fallback")
+
+    // Even if a stray speech_fallback error arrives, the aborted audio is never transcribed.
+    session.handle(Envelope(type: EventType.error, ts: 0,
+                            data: ["code": .string("audio"), "message": .string("No speech key"),
+                                   "speech_fallback": .bool(true)]))
+    try await Task.sleep(nanoseconds: 30_000_000)
+    #expect(recognizer.heard.isEmpty)
+}
+
+@MainActor @Test func nextPushToTalkAfterSilentMicAbortWorksNormally() throws {
+    let mic = FakeMic()
+    mic.flushOnStop = Data([7, 8])
+    let recognizer = StubRecognizer()
+    let (state, sent) = connectedWatchState(mic, recognizer: recognizer)
+    let session = try #require(state.session)
+    var now: TimeInterval = 50
+    state.audioClock = { now }
+
+    // First attempt stalls and aborts.
+    state.startListening()
+    now = 50 + AppState.micStopAfter
+    state.checkMicrophoneAudio()
+    #expect(!state.listening && sent().filter { $0.type == EventType.inputAudioEnd }.isEmpty)
+
+    // Next attempt succeeds normally and keeps its flushed tail.
+    now += 1
+    state.startListening()
+    #expect(state.listening && state.overlay.model.state == .listening)
+    mic.emit(Data([5, 6]))
+    state.stopListening()
+    #expect(!state.listening && state.overlay.model.state == .thinking)
+    #expect(sent().filter { $0.type == EventType.inputAudioEnd }.count == 1)
+    #expect(session.talkPCM == Data([5, 6, 7, 8]))
+}
+
+@MainActor @Test func failedMicStartStopsKeepingTalkAudio() throws {
+    let mic = FakeMic()
+    mic.startError = MicFailure()
+    let recognizer = StubRecognizer()
+    let (state, sent) = connectedWatchState(mic, recognizer: recognizer)
+    let session = try #require(state.session)
+
+    state.startListening()
+    #expect(!state.listening)
+    #expect(sent().filter { $0.type == EventType.inputAudioEnd }.isEmpty)
+    // Subsequent audio (for example from Live) must not accumulate into talkPCM.
+    session.sendAudio(Data([1, 2, 3, 4]), seq: 1)
+    #expect(session.talkPCM.isEmpty)
 }
