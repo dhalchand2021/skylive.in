@@ -30,6 +30,21 @@ def test_blank_voice_file_never_falls_back_to_another_input(monkeypatch, capsys,
     start.assert_not_awaited()
 
 
+@pytest.mark.parametrize("path", ["", " \t", "\u00a0"])
+@pytest.mark.parametrize("source", [["--voice"], ["--text", "example"]])
+@pytest.mark.parametrize("flags", [[], ["--yes-live"]])
+def test_blank_wave_path_stops_before_live_prompt_or_session(monkeypatch, capsys, path, source, flags):
+    prompt = Mock(return_value="live")
+    start = AsyncMock(return_value=0)
+    monkeypatch.setattr("freefall.safety.terminal.ask_line", prompt)
+    monkeypatch.setattr(cli, "_run_async", start)
+    args = ["run", "--provider", "ollama:test", "--live", *flags, *source, "--voice-file", path]
+    assert cli.main(args) == 2
+    assert "--voice-file" in capsys.readouterr().err
+    prompt.assert_not_called()
+    start.assert_not_awaited()
+
+
 @pytest.mark.parametrize("args", [["--text", "  keep spaces  "], ["--voice"], ["--voice-file", "  voice sample.wav"]])
 def test_text_and_voice_requests_reach_session_setup_unchanged(monkeypatch, args):
     start = AsyncMock(return_value=0)
