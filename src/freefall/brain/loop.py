@@ -1951,7 +1951,16 @@ class Brain:
                 else:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
-            await disp_task
+            if self._stopping():
+                # A stop broke out of the reply: the dispatcher may be waiting on
+                # a gate assessment (a risk check, or a confirmation the user has
+                # stopped answering). Cancel it with the turn, so Stop is
+                # immediate and nothing keeps running behind it.
+                for task in [disp_task, *assessments]:
+                    task.cancel()
+                await asyncio.gather(disp_task, *assessments, return_exceptions=True)
+            else:
+                await disp_task
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
                 # The dispatcher re-raises its own failures here too; only the
