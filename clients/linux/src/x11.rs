@@ -588,6 +588,7 @@ impl Capture for X11Capture {
 /// the focused window. Refuses while the user holds a modifier.
 pub struct XTestInput {
     x: X11,
+    hold: input::Hold,
 }
 
 impl XTestInput {
@@ -596,12 +597,18 @@ impl XTestInput {
             .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
             .map_err(e)?
             .ok_or("the X server lacks XTest")?;
-        Ok(XTestInput { x })
+        Ok(XTestInput {
+            x,
+            hold: input::Hold::default(),
+        })
     }
 
     fn user_holds_modifier(&self) -> Result<bool, String> {
         let keys = self.x.conn.query_keymap().map_err(e)?.reply().map_err(e)?.keys;
         for sym in keysyms::MODIFIERS {
+            if self.hold.has_key(sym) {
+                continue;
+            }
             for (code, _) in self.x.keycodes_for(sym)? {
                 if keys[(code / 8) as usize] & (1 << (code % 8)) != 0 {
                     return Ok(true);
@@ -619,7 +626,7 @@ impl XTestInput {
         Ok(())
     }
 
-    fn key(&self, keysym: u32, press: bool) -> Result<(), String> {
+    fn key(&mut self, keysym: u32, press: bool) -> Result<(), String> {
         let kind = if press {
             xproto::KEY_PRESS_EVENT
         } else {
@@ -633,10 +640,19 @@ impl XTestInput {
             };
             if let (Some(s), true) = (shift_code, press) {
                 self.fake(xproto::KEY_PRESS_EVENT, s, 0, 0)?;
+                self.hold.note_key(0xffe1, true);
             }
-            self.fake(kind, code, 0, 0)?;
+            if let Err(err) = self.fake(kind, code, 0, 0) {
+                if let (Some(s), true) = (shift_code, press) {
+                    let _ = self.fake(xproto::KEY_RELEASE_EVENT, s, 0, 0);
+                    self.hold.note_key(0xffe1, false);
+                }
+                return Err(err);
+            }
+            self.hold.note_key(keysym, press);
             if let (Some(s), false) = (shift_code, press) {
                 self.fake(xproto::KEY_RELEASE_EVENT, s, 0, 0)?;
+                self.hold.note_key(0xffe1, false);
             }
             return Ok(());
         }
@@ -668,7 +684,39 @@ impl XTestInput {
             self.x.conn.sync().map_err(e)?;
             set(0)?;
         }
+        self.hold.note_key(keysym, press);
         Ok(())
+    }
+
+    fn same_window(&self, window: &X11Window, target: TargetBinding) -> bool {
+        match window.pid {
+            Some(pid) if pid == target.pid => ProcProbe.start_time(&ProcProbe, pid) == Some(target.start_time),
+            _ => false,
+        }
+    }
+
+    /// The focused window's owner, walking up to a listed top-level. Unknown
+    /// focus is not the target.
+    fn focus_owner(&self) -> Option<TargetBinding> {
+        let focus = self.x.conn.get_input_focus().ok()?.reply().ok()?.focus;
+        let windows = self.x.list();
+        let mut id = focus;
+        for _ in 0..32 {
+            if id == x11rb::NONE || id == self.x.root {
+                return None;
+            }
+            if let Some(window) = windows.iter().find(|w| w.id == id || w.frame == id) {
+                let pid = window.pid?;
+                let start_time = ProcProbe.start_time(&ProcProbe, pid)?;
+                return Some(TargetBinding { pid, start_time });
+            }
+            let parent = self.x.conn.query_tree(id).ok()?.reply().ok()?.parent;
+            if parent == id {
+                return None;
+            }
+            id = parent;
+        }
+        None
     }
 }
 
@@ -689,34 +737,84 @@ impl Input for XTestInput {
         if self.user_holds_modifier()? {
             return Err("bad_command: the user holds a modifier key".into());
         }
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => {
-                    self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?;
-                }
-                Op::Button { button, press } => {
-                    let kind = if press {
-                        xproto::BUTTON_PRESS_EVENT
-                    } else {
-                        xproto::BUTTON_RELEASE_EVENT
-                    };
-                    self.fake(kind, keysyms::x_button(button), 0, 0)?;
-                }
-                Op::Scroll { x_button, count } => {
-                    for _ in 0..count {
-                        self.fake(xproto::BUTTON_PRESS_EVENT, x_button, 0, 0)?;
-                        self.fake(xproto::BUTTON_RELEASE_EVENT, x_button, 0, 0)?;
-                    }
-                }
-                Op::Key { keysym, press } => self.key(keysym, press)?,
-                Op::Sleep { ms } => {
-                    self.x.conn.flush().map_err(e)?;
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
-                }
+        let ops = input::ops(events)?;
+        if let Some(target) = target {
+            let (px, py) = self.x.pointer()?;
+            let rects: Vec<[f64; 4]> = self
+                .x
+                .list()
+                .iter()
+                .filter(|w| self.same_window(w, target))
+                .map(|w| w.rect.map(|v| v as f64))
+                .collect();
+            let keys_on_target = self.focus_owner() == Some(target);
+            input::guard_private(
+                events,
+                (f64::from(px), f64::from(py)),
+                &|x, y| rects.iter().any(|rect| input::contains(*rect, x, y)),
+                keys_on_target,
+            )?;
+        }
+        for op in ops {
+            if let Err(err) = self.send(&op) {
+                let _ = self.release_all();
+                return Err(err);
             }
         }
         self.x.conn.sync().map_err(e)?;
         Ok("hid-events")
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.hold.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let names = self.hold.names();
+        let ups = self.hold.release_ops();
+        self.hold.clear();
+        let mut failed: Option<String> = None;
+        for op in ups {
+            if let Err(err) = self.send(&op) && failed.is_none() {
+                failed = Some(err);
+            }
+        }
+        if failed.is_none() && !names.is_empty() {
+            self.x.conn.sync().map_err(e)?;
+        }
+        match failed {
+            Some(err) => Err(err),
+            None => Ok(names),
+        }
+    }
+}
+
+impl XTestInput {
+    fn send(&mut self, op: &Op) -> Result<(), String> {
+        match *op {
+            Op::Motion { x, y } => self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?,
+            Op::Button { button, press } => {
+                let kind = if press {
+                    xproto::BUTTON_PRESS_EVENT
+                } else {
+                    xproto::BUTTON_RELEASE_EVENT
+                };
+                self.fake(kind, keysyms::x_button(button), 0, 0)?;
+                self.hold.note_button(button, press);
+            }
+            Op::Scroll { x_button, count } => {
+                for _ in 0..count {
+                    self.fake(xproto::BUTTON_PRESS_EVENT, x_button, 0, 0)?;
+                    self.fake(xproto::BUTTON_RELEASE_EVENT, x_button, 0, 0)?;
+                }
+            }
+            Op::Key { keysym, press } => self.key(keysym, press)?,
+            Op::Sleep { ms } => {
+                self.x.conn.flush().map_err(e)?;
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+        }
+        Ok(())
     }
 }
 
