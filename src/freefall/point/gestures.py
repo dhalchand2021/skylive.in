@@ -105,10 +105,27 @@ class Lane:
             last = self.cursor
             if last is None or abs(last[0] - x) + abs(last[1] - y) >= MOVE_MIN_PX:
                 out.append(f"move {x} {y}")
-                # Only a sent move changes where the pointer really is; a
-                # dropped step must stay measured from the last one sent.
+                # A dropped step must stay measured from the last point the
+                # pointer was actually sent to.
                 self.cursor = (x, y)
-        else:
+        if g.kind != "move":
+            # The four that changed here are `click`, `double`, `right` and
+            # `scroll`. Each positions the pointer before acting ("Mouse
+            # down/up and scroll act at the cursor: position it first",
+            # act/windows.py; QuartzBackend matches), so each moves it as
+            # surely as a `move` does, and each had a branch that recorded
+            # nothing. The lane went on believing the pointer was where it
+            # last moved to, and dropped the next small move as unnecessary
+            # while the pointer sat on whatever was clicked.
+            #
+            # `hold` and `release` reach this line too, and do what they did
+            # before: a pending hold records its point although no move was
+            # sent, and a release records where it ended although a short one
+            # emits `click` at the hold origin instead. Both leave `cursor`
+            # within DRAG_MIN_PX of a point the pointer was never sent to, so
+            # for those two it is the gesture's own point rather than the last
+            # one commanded. That is not what this change is about and it is
+            # not changed here.
             self.cursor = (x, y)
         self.sent.extend(out)
         return out
