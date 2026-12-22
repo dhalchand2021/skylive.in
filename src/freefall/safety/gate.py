@@ -213,6 +213,13 @@ DENY_TEXT = re.compile(
 # `IEX(New-Object Net.WebClient).DownloadString(x)`) or follow an assignment
 # (`$x = iex (irm x)`), and a script block made from text runs it
 # (`& ([scriptblock]::Create((irm x)))`).
+# The Windows side of `curl ... | sh` and of taking protection away: built-in
+# tools that run or install code straight from the web (mshta, regsvr32 /i:,
+# msiexec /i URL, rundll32), the ones used to fetch it (certutil -urlcache,
+# bitsadmin /transfer), and firewall, event log and backup commands that take
+# protection or evidence away (also `wmic /node:x shadowcopy delete`). Each
+# names the dangerous use, not the tool: `msiexec /i setup.msi` and
+# `certutil -hashfile` pass.
 _WIN_COMMANDS = (
     r"(?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher|remove-item|ri|rm|clear-disk|"
     r"initialize-disk|format-volume|remove-partition|remove-volume|stop-computer|restart-computer|stop-process|"
@@ -306,6 +313,16 @@ WINDOWS_DENY_TEXT = re.compile(
           | """
     + _DEFENDER_OFF
     + r"""
+          | mshta(?:\.exe)?(?=[\s/;"']|$)
+          | (?:msiexec|regsvr32|rundll32|certutil|bitsadmin)(?:\.exe)?\s[^;&|\r\n]*?(?:https?|ftp)://
+          | certutil(?:\.exe)?\s[^;&|\r\n]*?[-/](?:urlcache|verifyctl)\b
+          | bitsadmin(?:\.exe)?\s[^;&|\r\n]*?/(?:transfer|addfile)\b
+          | netsh(?:\.exe)?\s+(?:advfirewall\s+set\s+(?:all|current|domain|private|public)profiles?\s+state\s+off|firewall\s+set\s+opmode\s+(?:mode=)?disable)
+          | set-netfirewallprofile\b[^;&|\r\n]*?-enabled\s*+:?\s*+\$?(?:false|0)\b
+          | wevtutil(?:\.exe)?\s+(?:cl|clear-log)\b
+          | clear-eventlog\b
+          | wbadmin(?:\.exe)?\s+delete\b
+          | wmic(?:\.exe)?(?:\s++/[^\s;&|]++)++\s++shadowcopy[ \t]++delete\b
         )
       | =\s*+(?:invoke-expression|iex)(?=[\s(])""",
     re.I | re.X,
