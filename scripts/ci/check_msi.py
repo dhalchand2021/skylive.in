@@ -13,7 +13,7 @@ clean Windows does not have.
 what the sources say. It fails unless the package has:
   - the launchers, the client, the brain's python.exe and LICENSE.txt, at
     their paths under the install folder;
-  - the Start menu entry "Freefall" running freefall.cmd;
+  - the Start menu entry "KOREV Vox" running freefall.cmd;
   - bin\\ added to PATH;
   - the setup pages (license, progress, a last page naming the folder);
   - the upgrade code of every earlier release, so it upgrades in place.
@@ -34,7 +34,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-UPGRADE_CODE = "{8CE23E8A-4ACA-422D-93C7-FC73103F1D20}"
+UPGRADE_CODE = "{5108AACF-22F2-4602-9574-95090FBC0792}"
 # Paths under the install folder, compared without case.
 REQUIRED_FILES = (
     "freefall.cmd",
@@ -206,11 +206,11 @@ def problems(tables: dict[str, Table]) -> list[str]:
             s
             for s in tables["Shortcut"]
             if s.get("Directory_") == "ProgramMenuFolder"
-            and _long(s.get("Name", "")) == "Freefall"
+            and _long(s.get("Name", "")) == "KOREV Vox"
             and s.get("Target", "").lower() in targets
         ]
         if not entry:
-            out.append("Shortcut table: no Start menu entry Freefall running freefall.cmd")
+            out.append("Shortcut table: no Start menu entry KOREV Vox running freefall.cmd")
 
     if not any(
         re.fullmatch(r"[=+!*-]*PATH", e.get("Name", ""), re.IGNORECASE) and "[INSTALLFOLDER]bin" in e.get("Value", "")

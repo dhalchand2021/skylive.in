@@ -115,8 +115,8 @@ public final class LaunchAtLogin {
     public var note: String? {
         if let lastError { return lastError }
         switch service.state {
-        case .needsApproval: return "Approve Freefall in System Settings > General > Login Items."
-        case .unavailable: return "Available once Freefall runs as an app from its bundle."
+        case .needsApproval: return "Approve KOREV Vox in System Settings > General > Login Items."
+        case .unavailable: return "Available once KOREV Vox runs as an app from its bundle."
         default: return nil
         }
     }
