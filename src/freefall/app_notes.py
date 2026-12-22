@@ -68,6 +68,33 @@ def _while_shared(op):
     return op()
 
 
+def _fsync_dir(path: Path) -> None:
+    """Make a rename or a delete in `path` durable, as far as the platform
+    allows. A rename can reach the disk before the bytes it points at, and a
+    power cut then leaves an empty notes file. Best effort by design: Windows
+    cannot open a folder to fsync it, and a filesystem may refuse the call, so
+    a failure here never fails the write. The flush of the file itself, before
+    the rename, is what every platform does and what the write depends on."""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _unreadable(path: Path, exc: BaseException) -> str:
+    """Why the notes cannot be read, and how to get out of it: a refused file
+    stops every change, and the app has no button for the way out."""
+    return f"cannot read {path}: {exc} (fix or delete it, or run: freefall notes clear)"
+
+
 class AppNotesError(ValueError):
     """A note or app name the store refuses, or a file it will not overwrite."""
 
@@ -127,11 +154,21 @@ class AppNotes:
     def _read(self) -> dict[str, list[str]]:
         """The stored notes; raises AppNotesError when the file is unreadable."""
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            text = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as exc:
-            raise AppNotesError(f"cannot read {self.path}: {exc}") from exc
+            raise AppNotesError(_unreadable(self.path, exc)) from exc
+        if not text.strip():
+            # A power cut between creating the file and its data reaching the
+            # disk leaves it empty. There were no notes in it, so it reads as
+            # none. A file with any content that does not parse is still
+            # refused below: notes may be in it, and they are the user's words.
+            return {}
+        try:
+            raw = json.loads(text)
+        except ValueError as exc:
+            raise AppNotesError(_unreadable(self.path, exc)) from exc
         apps = raw.get("apps") if isinstance(raw, dict) else None
         if not isinstance(apps, dict):
             raise AppNotesError(f"cannot read {self.path}: no apps table")
@@ -181,8 +218,9 @@ class AppNotes:
         """One writer at a time (the app and a terminal can both change notes):
         an exclusive lock on a lock file next to the notes for the whole
         read-modify-write, flock on macOS and Linux and msvcrt.locking on
-        Windows. Writes go through a unique temp file and an atomic replace,
-        so a reader never sees half a file."""
+        Windows. Writes go through a unique temp file, flushed to the disk and
+        then replaced in one rename, so a reader never sees half a file and a
+        power cut cannot leave an empty one."""
         # Private like the rest of the data folder (tasks, control endpoint).
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(self.path.with_name(self.path.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
@@ -203,25 +241,42 @@ class AppNotes:
             os.close(fd)  # closing releases a flock
 
     def _write(self, notes: dict[str, list[str]]) -> None:
-        """Replace the file atomically. Call with the lock held."""
+        """Replace the file atomically and durably. Call with the lock held."""
         if not notes:
             self._unlink()
             return
+        self._sweep_temps()  # a write that was killed left its temp file behind
         # A unique temp name in the same folder: two writers never share one.
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:  # mkstemp makes it 0600
                 json.dump({"version": 1, "apps": notes}, fh, ensure_ascii=False, indent=2)
+                fh.flush()
+                # Without this the rename below can reach the disk first and
+                # leave an empty notes file after a power cut.
+                os.fsync(fh.fileno())
             _while_shared(lambda: os.replace(tmp, self.path))
+            _fsync_dir(self.path.parent)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+
+    def _sweep_temps(self) -> None:
+        """Remove temp files a killed write left behind. Call with the lock
+        held: no other writer is mid-write then, so every one of them is
+        stale. A file that cannot be removed does not fail the write."""
+        for stale in self.path.parent.glob(self.path.name + ".*.tmp"):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
 
     def _unlink(self) -> None:
         try:
             _while_shared(self.path.unlink)
         except FileNotFoundError:
-            pass
+            return
+        _fsync_dir(self.path.parent)
 
     def add(self, app: str, line: str) -> tuple[str, list[str]]:
         """Append one note for `app`; returns the app's stored name (as first
