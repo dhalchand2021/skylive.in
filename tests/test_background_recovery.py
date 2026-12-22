@@ -446,3 +446,21 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+def test_a_drive_refusal_names_the_line_and_the_reason_in_the_task_note(monkeypatch):
+    """public #1297: the stopped note said only "command failed or denied"."""
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [["click 60 40 left"], ['done "x"']], seen)
+
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="open Safari and search for kites")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await refuse(ws, c, "off_target_window: blocked by another app's window")
+            return (await until(ws, "task.updated", state="stopped"))["notes"]
+
+    notes = asyncio.run(run())
+    assert any("click 60 40" in n and "off_target_window" in n for n in notes), notes

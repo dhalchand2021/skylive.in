@@ -7,8 +7,8 @@ import FreefallCore
 public struct ExecOutcome: Sendable {
     public var ok: Bool
     public var error: String?
-    /// How it was done: "ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events",
-    /// "hid-events", "dry-run", "virtual", "noop".
+    /// How it was done: "ax-press", "ax-focus", "ax-select", "ax-insert", "ax-value", "ax-confirm",
+    /// "pid-events", "hid-events", "dry-run", "virtual", "noop".
     public var via: String
     /// Session-clock time when the OS event (or AX call) was issued.
     public var postedAt: Double?
@@ -476,7 +476,10 @@ public final class Executor {
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
     }
 
-    /// Press a button-like element, or focus a text element.
+    /// Press a button-like element, or focus a text element. A row or cell in
+    /// an outline is selected, not pressed (a System Settings sidebar item has
+    /// no AXPress): pid-posted clicks land on nothing while it ignores them
+    /// (public #1297).
     func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
         var node: AXNode? = hit
         for _ in 0..<4 {
@@ -493,6 +496,11 @@ public final class Executor {
                 let t = clock.now()
                 guard n.perform(kAXPressAction) else { return nil }
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: n.summary, planned: planned, cursor: cursor)
+            }
+            if AXNode.selectRoles.contains(n.role), n.isSettable(kAXSelectedAttribute) {
+                let t = clock.now()
+                guard n.set(kAXSelectedAttribute, kCFBooleanTrue) else { return nil }
+                return ExecOutcome(ok: true, via: "ax-select", postedAt: t, observed: n.summary, planned: planned, cursor: cursor)
             }
             node = n.parent
         }

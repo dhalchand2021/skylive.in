@@ -142,6 +142,23 @@ def test_the_task_stops_when_the_model_keeps_sending_long_lines(monkeypatch):
     result, brain, sent = _run(_session(monkeypatch), [over] * 6, task="paste the essay")
     assert sent == []
     assert brain.killswitch.stopped and result.status == "stopped"
+    # The stop note names the line by its length summary, so the refusal
+    # reason still fits the session's 300-character cap (#1849 review).
+    assert result.summary == "type (1001 characters) failed or denied (too long for Windows Drive)"
+    assert len(result.summary) < 300
+
+
+def test_a_short_refused_line_is_quoted_not_summarized(monkeypatch):
+    from freefall.commands import short_line
+
+    long = _type(1_001)
+    assert short_line(long) == "type (1001 characters)"
+    click = parse_line("click 10 10", width=80, height=60)
+    assert isinstance(click, Command) and short_line(click) == click.raw
+    said = parse_line(f'say "{"x" * 200}"', width=80, height=60)
+    assert isinstance(said, Command) and short_line(said) == "say (200 characters)"
+    short = parse_line('say "ready"', width=80, height=60)
+    assert isinstance(short, Command) and short_line(short) == short.raw
 
 
 def test_live_and_mcp_act_refuse_the_line_before_it_gets_a_command_id(monkeypatch):

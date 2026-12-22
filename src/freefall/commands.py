@@ -192,6 +192,17 @@ def describe_command(cmd: "Command") -> str:
     return f"{cmd.raw} ({what})" if what else cmd.raw
 
 
+def short_line(cmd: "Command", limit: int = 120) -> str:
+    """The line for a stop or refusal message, bounded so the reason after it
+    survives the session's 300-character note cap: a long payload becomes
+    `type (1,001 characters)` instead of quoting the text (#1297 review)."""
+    text = cmd.args.get("text")
+    if isinstance(text, str) and len(text) > limit:
+        return f"{cmd.verb} ({len(text)} characters)"
+    raw = cmd.raw
+    return raw if len(raw) <= limit else raw[: limit - 1] + "…"
+
+
 @dataclass
 class Command:
     verb: str

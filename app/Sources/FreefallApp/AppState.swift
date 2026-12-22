@@ -14,6 +14,20 @@ struct Step: Identifiable, Codable, Equatable {
     var status: Status
     var ok = true
     var via = ""
+    var error: String? = nil  // the client's refusal ("off_target_window: blocked by…"), else nil
+    /// What the row reads: the refusal's own words for a failed step, the
+    /// plain words otherwise (public #1297: a refused click showed "Clicked").
+    /// A failed row saved before the reason was kept still names the failure,
+    /// without inventing one or falling back to the raw command.
+    var detail: String {
+        guard !ok else { return text }
+        guard let error, !error.isEmpty else { return "Failed" }
+        if let colon = error.firstIndex(of: ":") {
+            let words = error[colon...].dropFirst().drop(while: { $0 == " " })
+            return words.isEmpty ? error : String(words)
+        }
+        return error
+    }
     var see: Double?, send: Double?, think: Double?, act: Double?, app: Double?, check: Double?
     var waitedMs: Double?  // confirmation wait inside Act
     var totalMs: Double { [see, send, think, act, app, check].compactMap { $0 }.reduce(0, +) }
@@ -1504,7 +1518,7 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
+        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via, error: out.error)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }

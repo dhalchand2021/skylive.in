@@ -162,6 +162,8 @@ public struct AXNode: CustomStringConvertible {
         "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton",
         "AXLink", "AXDisclosureTriangle", "AXMenuBarItem", "AXTab",
     ]
+    /// Selected rather than pressed: sidebar rows, outline cells, table items.
+    public static let selectRoles: Set<String> = ["AXRow", "AXCell", "AXOutlineRow"]
 
     public var isText: Bool { Self.textRoles.contains(role) }
     public var isPressable: Bool { Self.pressRoles.contains(role) || actions.contains(kAXPressAction) && role != "AXWindow" }
