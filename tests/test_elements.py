@@ -82,6 +82,26 @@ def test_element_lines_parse_against_the_table():
     assert parse_line("- press #2", elements=t).verb == parse_line("`press #2`", elements=t).verb == "el_press"
 
 
+@pytest.mark.parametrize("line", [r'type #1 "say \"hi\"', r'type #1 "end\\\"', r"write #1: 'it's done\'"])
+@pytest.mark.parametrize("ending", ["", "\n", "\r\n"])
+def test_element_type_rejects_an_escaped_closing_quote(line, ending):
+    parser = LineParser(elements=table(FIELD))
+    for char in line:
+        assert parser.feed(char) == []
+    result = parser.feed(ending) if ending else parser.flush()
+    assert result == [Rejected(line, "unterminated quoted string")]
+    [retry] = parser.feed('type #1 "fixed"\n')
+    assert retry.index == 1 and retry.verb == "el_type" and retry.args["text"] == "fixed"
+
+
+def test_element_type_can_end_with_a_literal_quote_or_backslash():
+    parser = LineParser(elements=table(FIELD))
+    assert parser.feed(r'type #1 "say \"hi\"') == []
+    quoted, path = parser.feed('"\n' + r'type #1 "C:\\Temp\\"' + "\n")
+    assert quoted.args["text"] == 'say "hi"'
+    assert path.args["text"] == "C:\\Temp\\"
+
+
 def test_element_lines_are_rejected_without_a_usable_table():
     t = table(FIELD, dict(SEARCH, enabled=False))
     for line, why in [

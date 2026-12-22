@@ -329,6 +329,12 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
             tail = tail[1:].strip()
         if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
             return bad('type #N needs quoted text: type #N "text"')
+        # An odd run of backslashes makes the last quote part of the text.
+        if tail[-2] == "\\":
+            end = len(tail) - 1
+            backslashes = end - len(tail[:end].rstrip("\\"))
+            if backslashes % 2:
+                return bad("unterminated quoted string")
         text = _unquote(tail)
         if not text:
             return bad("type needs text")
