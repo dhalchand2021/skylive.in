@@ -144,7 +144,7 @@ fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
     assert_eq!(results[1]["error"], "no_frame_mapping");
 
     let results = send(json!({"cmds": [
-        {"cmd_id": "legacy", "line": "click 10 20", "seq": 1},
+        {"cmd_id": "legacy2", "line": "click 10 20", "seq": 1},
         {"cmd_id": "missing", "line": "click 10 20"}
     ]}));
     assert_eq!(results[0]["ok"], true);
@@ -811,7 +811,7 @@ fn a_failed_post_releases_and_so_do_release_all_and_exit() {
 
 #[test]
 fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
-    let open = |name: &str, mode: &str| json!([{"cmd_id": "c1", "line": format!("open \"{name}\""), "frame_seq": 1, "mode": mode}]);
+    let open = |name: &str, mode: &str| json!([{"cmd_id": format!("open-{name}"), "line": format!("open \"{name}\""), "frame_seq": 1, "mode": mode}]);
     let (mut c, mut brain, _) = session(Mode::DryRun, false);
     let r = command(&mut brain, &mut c, open("Notepad", "dry-run"));
     assert_eq!(r[0]["observed"], json!({"via": "dry-run", "planned": ["open"]}));
@@ -888,7 +888,9 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     assert_eq!(refused[1]["error"], json!("bad_command: interrupted by the user"));
 
     // The brain ends the task: nothing is sent back, and Shift comes up.
-    brain.say("computer.commands", batch);
+    // Its next attempt is numbered fresh, as a session's commands always are.
+    let retry = json!({"cmds": [cmd("c4", "hold shift"), cmd("c5", "wait 60"), cmd("c6", "press a")]});
+    brain.say("computer.commands", retry);
     c.pump(T).unwrap();
     brain.expect("computer.command.results");
     brain.say("computer.label.updated", json!({"label": "Paused"}));
@@ -1041,4 +1043,56 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+#[test]
+fn a_command_delivered_again_never_runs_twice() {
+    // public: the macOS client runs each cmd_id once per session (SeenCommands);
+    // the brain may deliver a batch again after a replay or a retried send.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    let click = json!([{"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "background"}]);
+    let first = command(&mut brain, &mut c, click.clone());
+    assert_eq!(first[0]["observed"]["via"], json!("pid-events"));
+    assert_eq!(h.posted.borrow().len(), 3, "move, down, up");
+    // Delivered again: nothing runs, nothing is posted, no second result.
+    brain.say("computer.commands", json!({ "cmds": click }));
+    c.pump(T).unwrap();
+    assert!(brain.idle(), "a repeat must not answer a second time");
+    assert_eq!(h.posted.borrow().len(), 3, "no second click");
+    assert_eq!(c.results.len(), 1);
+    assert!(
+        c.log.iter().any(|l| l == "cmd c1: delivered again, not run"),
+        "{:?}",
+        c.log
+    );
+    // A fresh batch with its own id still runs.
+    let next = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c2", "line": "click 10 10", "frame_seq": 1, "mode": "background"}]),
+    );
+    assert_eq!(next[0]["observed"]["via"], json!("pid-events"));
+    assert_eq!(h.posted.borrow().len(), 6);
+}
+
+#[test]
+fn a_new_session_runs_its_command_ids_again() {
+    // Ids are remembered per session: a new session numbers from 1 again.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    let click = json!([{"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "background"}]);
+    command(&mut brain, &mut c, click.clone());
+    assert_eq!(h.posted.borrow().len(), 3);
+    brain.say("session.created", json!({"session": "s_2", "brain": "freefall/0.2"}));
+    c.pump(T).unwrap();
+    let again = command(&mut brain, &mut c, click);
+    assert_eq!(again[0]["observed"]["via"], json!("pid-events"));
+    assert_eq!(h.posted.borrow().len(), 6, "the new session runs c1 again");
 }

@@ -5,7 +5,7 @@
 //! capture unless the user picks Private mode, confirmations denied by a
 //! client without UI, Esc twice stops everything.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -87,10 +87,44 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
+/// Command ids remembered per session (the macOS client's SeenCommands capacity).
+const KEEP_COMMAND_IDS: usize = 512;
 
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
 const KEYBOARD_REFUSAL_HINT: &str = "Background keyboard/text input refused. Check that the target window is still open and the intended field is selected.";
+
+/// The command ids already run in this session. The brain may deliver a batch
+/// again (a reconnect replay, a retried send); each `cmd_id` must run once, as
+/// the macOS client guarantees (SeenCommands), or a click, a type or an open
+/// happens twice. Bounded like it: the oldest ids fall out after 512.
+#[derive(Debug, Default)]
+struct SeenCommands {
+    ids: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl SeenCommands {
+    /// True the first time an id is seen, false for a repeat.
+    fn take(&mut self, id: &str) -> bool {
+        if !self.ids.insert(id.to_string()) {
+            return false;
+        }
+        self.order.push_back(id.to_string());
+        while self.order.len() > KEEP_COMMAND_IDS {
+            if let Some(old) = self.order.pop_front() {
+                self.ids.remove(&old);
+            }
+        }
+        true
+    }
+
+    /// A new session numbers its commands from 1 again.
+    fn reset(&mut self) {
+        self.ids.clear();
+        self.order.clear();
+    }
+}
 
 struct InputRefusal {
     cmd_id: String,
@@ -139,6 +173,9 @@ pub struct Client<T: Transport> {
     wake: Option<Instant>,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
+    /// Command ids already run in this session: a batch delivered again never
+    /// runs twice.
+    seen: SeenCommands,
     stopped: bool,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
@@ -173,6 +210,7 @@ impl<T: Transport> Client<T> {
             queue: VecDeque::new(),
             wake: None,
             finished: Vec::new(),
+            seen: SeenCommands::default(),
             stopped: false,
             monitor: None,
             log: Vec::new(),
@@ -409,7 +447,10 @@ impl<T: Transport> Client<T> {
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
         match event {
-            BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
+            BrainEvent::SessionCreated(c) => {
+                self.session = Some(c.session.clone());
+                self.seen.reset();
+            }
             BrainEvent::Label(l) => {
                 if matches!(l.label.as_str(), "Paused" | "Listening") {
                     // The task ended. As on macOS, what is left never runs and
@@ -423,7 +464,17 @@ impl<T: Transport> Client<T> {
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
-                self.queue.extend(c.cmds.iter().cloned());
+                // A command delivered again never runs twice: the brain already
+                // has (or will get) the first run's result.
+                let mut fresh = Vec::new();
+                for cmd in &c.cmds {
+                    if self.seen.take(&cmd.cmd_id) {
+                        fresh.push(cmd.clone());
+                    } else {
+                        self.log.push(format!("cmd {}: delivered again, not run", cmd.cmd_id));
+                    }
+                }
+                self.queue.extend(fresh);
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
