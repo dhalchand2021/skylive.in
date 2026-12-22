@@ -180,19 +180,76 @@ fn marks_re() -> &'static Regex {
 /// a word (`c\u{ad}all start diskpart`). An engine error is returned.
 fn windows_search_with(re: &Fancy, text: &str, strip_marks: bool) -> Result<bool, fancy_regex::Error> {
     let stripped = (strip_marks && marks_re().is_match(text)).then(|| marks_re().replace_all(text, "").into_owned());
-    for t in std::iter::once(text).chain(stripped.as_deref()) {
-        if re.is_match(t)? {
-            return Ok(true);
+    let bases: Vec<&str> = std::iter::once(text).chain(stripped.as_deref()).collect();
+    for base in bases {
+        let expanded = cmd_variable_text(base);
+        let mut candidates = vec![base];
+        if expanded != base {
+            candidates.push(expanded.as_str());
         }
-        if t.contains('^') {
-            // Python: _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", t)).
-            let unquoted = normalizer().cmd_quote_caret.replace_all(t, "${1}");
-            if re.is_match(&drop_carets(&unquoted))? {
+        for t in candidates {
+            if re.is_match(t)? {
                 return Ok(true);
+            }
+            if t.contains('^') {
+                // Python: _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", t)).
+                let unquoted = normalizer().cmd_quote_caret.replace_all(t, "${1}");
+                if re.is_match(&drop_carets(&unquoted))? {
+                    return Ok(true);
+                }
             }
         }
     }
-    Ok(false)
+    Ok(false)}
+
+/// Expand simple cmd.exe `set` assignments and `%var%` / `!var!` uses in
+/// the same text: `cmd /v:on /c "set x=del&!x! /q file"` runs del.
+fn cmd_variable_text(text: &str) -> String {
+    if !text.to_lowercase().contains("set") {
+        return text.to_string();
+    }
+    let re = normalizer();
+    let mut values: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for c in re.cmd_set.captures_iter(text) {
+        let body = c
+            .get(1)
+            .or_else(|| c.get(2))
+            .map(|m| m.as_str())
+            .unwrap_or("");
+        if let Some((name, value)) = body.split_once('=') {
+            let name = name.trim();
+            if !name.is_empty() && re.cmd_name.is_match(name) {
+                values.insert(name.to_lowercase(), value.trim().to_string());
+            }
+        }
+    }
+    if values.is_empty() {
+        return text.to_string();
+    }
+    let mut out = text.to_string();
+    for _ in 0..2 {
+        let new = re
+            .cmd_var
+            .replace_all(&out, |c: &Captures| {
+                let name = c
+                    .get(1)
+                    .or_else(|| c.get(2))
+                    .map(|m| m.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                values
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_else(|| c.get(0).map(|m| m.as_str().to_string()).unwrap_or_default())
+            })
+            .into_owned();
+        if new == out {
+            break;
+        }
+        out = new;
+    }
+    out
 }
 
 fn windows_extra_re(pattern: &'static str, cell: &'static OnceLock<Fancy>) -> &'static Fancy {
@@ -505,6 +562,9 @@ struct Normalizer {
     caret_line: Regex,
     backtick_line: Regex,
     escape_line: Regex,
+    cmd_set: Regex,
+    cmd_var: Regex,
+    cmd_name: Regex,
 }
 
 fn normalizer() -> &'static Normalizer {
@@ -516,6 +576,9 @@ fn normalizer() -> &'static Normalizer {
         ))
         .unwrap(),
         ansi_c_v1_escape: Regex::new(r"\\x([0-9a-fA-F]{1,2})|\\([0-7]{1,3})").unwrap(),
+        cmd_set: Regex::new(r#"(?i)\bset\s+(?:"([^"\r\n]+)"|([^&\r\n|<>]+))"#).unwrap(),
+        cmd_var: Regex::new(r"%([^%&\r\n|<>]+)%|!([^!&\r\n|<>]+)!").unwrap(),
+        cmd_name: Regex::new(r"\A[\w.$-]+\z").unwrap(),
         ifs: Regex::new(r"\$\{IFS\}|\$IFS").unwrap(),
         continuation: Regex::new(r"\\\r?\n").unwrap(),
         // Python: _ANSI_C_KEEP.fullmatch(ch) with [\w./-].

@@ -391,13 +391,53 @@ WINDOWS_ASK_TEXT = re.compile(
 DEFENDER_REASON = "changes Microsoft Defender's protection"
 
 
+# cmd.exe variable expansion: `set x=del` then `%x% file`, or with delayed
+# expansion (`cmd /v:on`) `!x! file`, runs del on file. Expand simple `set`
+# assignments seen in the same text before the deny check.
+_CMD_SET = re.compile(r'(?i)\bset\s++(?:"([^"\r\n]++)"|([^&\r\n|<>]++))')
+_CMD_VAR = re.compile(r"%([^%&\r\n|<>]++)%|!([^!&\r\n|<>]++)!")
+_CMD_NAME = re.compile(r"[\w.$-]+")
+
+
+def _cmd_variable_text(text: str) -> str:
+    if "set" not in text.lower():
+        return text
+    values: dict[str, str] = {}
+    for m in _CMD_SET.finditer(text):
+        body = m.group(1) if m.group(1) is not None else m.group(2)
+        if "=" not in body:
+            continue
+        name, value = body.split("=", 1)
+        name = name.strip()
+        if name and _CMD_NAME.fullmatch(name):
+            values[name.casefold()] = value.strip()
+    if not values:
+        return text
+
+    def repl(m: re.Match) -> str:
+        name = (m.group(1) or m.group(2) or "").strip().casefold()
+        return values.get(name, m.group(0))
+
+    out = text
+    for _ in range(2):
+        new = _CMD_VAR.sub(repl, out)
+        if new == out:
+            break
+        out = new
+    return out
+
+
 def _windows_search(rx: re.Pattern, text: str) -> bool:
     """rx on the raw text and again without cmd.exe's ^ escapes; then the
     same without invisible marks (_INVISIBLE_MARKS), which can sit inside a
     word: "c\u00adall start diskpart" reads as call start diskpart."""
-    for t in (text, _MARKS.sub("", text)) if _MARKS.search(text) else (text,):
-        if rx.search(t) or ("^" in t and rx.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", t)))):
-            return True
+    bases = (text, _MARKS.sub("", text)) if _MARKS.search(text) else (text,)
+    for base in bases:
+        expanded = _cmd_variable_text(base)
+        candidates = [base] + ([expanded] if expanded != base else [])
+        for t in candidates:
+            if rx.search(t) or ("^" in t and rx.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", t)))):
+                return True
     return False
 
 
