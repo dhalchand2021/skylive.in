@@ -208,6 +208,18 @@ freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voi
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+### Try a task in an isolated browser
+
+The optional [Anchor Browser example](scripts/anchor_browser.py) runs Freefall's planner on a fresh cloud browser instead of your desktop. It needs a source checkout, your usual vision model and an [Anchor API key](https://app.anchorbrowser.io/api-keys) in `ANCHOR_API_KEY`. The app and `freefall run` never start this connector.
+
+```bash
+python scripts/anchor_browser.py --url https://example.com --text "What is the heading on this page?"
+```
+
+Type `preview` to load the page and plan one turn without sending input. **Even a preview uses a billable browser session.** Anchor receives the URL and any live input. Freefall sends browser screenshots to your selected model and decider, never captures your desktop and does not copy local cookies. Use public pages you have permission to automate, not sign-in links or URLs containing secrets.
+
+For remote input on macOS or Windows, add `--live` and type `live`. Watch in [Sessions](https://app.anchorbrowser.io/sessions). Freefall's safety checks and terminal confirmations still apply. Moving your mouse or typing pauses the agent; Esc twice stops it. The example supports clicks, scrolling, single-line typing and basic navigation keys. Navigation is limited to the starting host and its subdomains. The script requests recording off and ends the session on exit, with a five-minute limit if it loses contact.
+
 ### Voice that stays on your Mac
 
 `--stt whisper-local` (in the app: Settings > Voice > "Voice stays on this Mac") turns speech into text on a Whisper server on this Mac. Freefall sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live mode is refused while it is on, because Live streams the microphone to its model. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):
