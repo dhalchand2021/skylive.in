@@ -12,6 +12,14 @@ public enum BrainLaunch {
         public let keyAccount: String?  // Keychain account = env var name
         public let defaultModel: String
         public let keyHint: String  // where to get a key, plain words
+        /// The page in `keyHint` where a key is made, as a link ("aistudio.google.com/apikey"
+        /// becomes https://aistudio.google.com/apikey). Nil when the provider needs no key.
+        public var keyPage: URL? {
+            guard keyAccount != nil,
+                  let r = keyHint.range(of: #"[a-z0-9-]+(\.[a-z0-9-]+)+/[A-Za-z0-9/_-]*"#, options: .regularExpression)
+            else { return nil }
+            return URL(string: "https://" + keyHint[r])
+        }
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
     }
@@ -61,6 +69,11 @@ public enum BrainLaunch {
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
+
+    /// The provider whose key is stored under a Keychain account (Settings > Models > API keys).
+    public static func provider(forKeyAccount account: String) -> Provider? {
+        providers.first { $0.keyAccount == account }
+    }
 
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the

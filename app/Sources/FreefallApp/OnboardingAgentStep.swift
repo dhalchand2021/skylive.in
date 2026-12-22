@@ -289,8 +289,16 @@ extension OnboardingView {
                 Label("Could not save to Keychain. Try again.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(OB.ink)
             }
-            Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
-                .font(.callout).foregroundStyle(OB.ink2)
+            HStack(spacing: 8) {
+                if let page = chosen.keyPage {
+                    Link("Get a \(chosen.name) key ↗", destination: page)
+                        .font(.callout.weight(.semibold))
+                        .obControl("Get a \(chosen.name) key", hint: "Opens \(page.host ?? "the key page") in your browser")
+                }
+                Text(chosen.keyPage == nil ? "\(chosen.keyHint). Kept as \(account) in your login Keychain."
+                                           : "Kept as \(account) in your login Keychain.")
+                    .font(.callout).foregroundStyle(OB.ink2)
+            }
         }
     }
 

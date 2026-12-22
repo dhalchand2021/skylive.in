@@ -16,6 +16,18 @@ import Testing
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
 
+    @Test func everyKeyedProviderLinksToItsKeyPage() {
+        #expect(BrainLaunch.provider(named: "Gemini").keyPage?.absoluteString == "https://aistudio.google.com/apikey")
+        #expect(BrainLaunch.provider(named: "OpenRouter").keyPage?.absoluteString == "https://openrouter.ai/keys")
+        #expect(BrainLaunch.provider(named: "DeepSeek").keyPage?.absoluteString == "https://platform.deepseek.com/api_keys")
+        for p in BrainLaunch.providers {
+            if p.keyAccount == nil { #expect(p.keyPage == nil) }
+            else { #expect(p.keyPage?.scheme == "https" && p.keyPage?.host?.contains(".") == true, "\(p.name)") }
+        }
+        #expect(BrainLaunch.provider(forKeyAccount: "GEMINI_API_KEY")?.name == "Gemini")
+        #expect(BrainLaunch.provider(forKeyAccount: "NOPE") == nil)
+    }
+
     @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {
         #expect(BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: "gemini-live:gemini-4-live")
             == ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"])
