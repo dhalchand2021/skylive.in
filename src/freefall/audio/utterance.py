@@ -31,8 +31,13 @@ def heard_speech(pcm: bytes, rate: int) -> bool:
     return any(rms_dbfs(pcm[i : i + step]) > SILENCE_DBFS for i in range(0, len(pcm), step))
 
 
-# [BLANK_AUDIO], [ Silence ], (coughs), (music), *laughs*, ♪ ... ♪
-_TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
+# Only remove recognized non-speech annotations. Delimiters can also be part of
+# a filename, formula, or other text the user wants the agent to use.
+_NOISE = (
+    r"\s*(?:blank[ _]audio|silence|no speech|noise|background noise|"
+    r"cough(?:s|ing)?|music|laugh(?:s|ing|ter)?|gunshot)\s*"
+)
+_TAGS = re.compile(rf"\[{_NOISE}\]|\({_NOISE}\)|\*{_NOISE}\*|[♪♫]+", re.IGNORECASE)
 
 
 def clean_transcript(text: str) -> str:
