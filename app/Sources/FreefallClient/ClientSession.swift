@@ -1019,7 +1019,8 @@ public final class ClientSession {
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
-                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
+                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
+                                   requestWindow: r.countdown_s)
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
