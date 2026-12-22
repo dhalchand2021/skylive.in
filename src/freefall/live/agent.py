@@ -164,14 +164,21 @@ def diff_box(
         return 1.0, (0, 0, cur.width, cur.height)
     w = 160
     h = max(1, round(cur.height * w / cur.width))
-    a = prev.convert("L").resize((w, h))
-    b = cur.convert("L").resize((w, h))
-    d = ImageChops.difference(a, b).point(lambda v: 255 if v > threshold else 0)
-    box = d.getbbox()
+    # Red and green status indicators can be identical in grayscale. Compare
+    # each channel on the small grid, with the same tolerance for JPEG noise.
+    a = prev.resize((w, h), reducing_gap=2.0)
+    b = cur.resize((w, h), reducing_gap=2.0)
+    delta = ImageChops.difference(a, b)
+    box = delta.point(lambda v: 255 if v > threshold else 0).getbbox()
     if box is None:
         return 0.0, None
     sx, sy = cur.width / w, cur.height / h
-    full = (int(box[0] * sx), int(box[1] * sy), int(box[2] * sx) + 1, int(box[3] * sy) + 1)
+    full = (
+        int(box[0] * sx),
+        int(box[1] * sy),
+        min(cur.width, int(box[2] * sx) + 1),
+        min(cur.height, int(box[3] * sy) + 1),
+    )
     frac = (box[2] - box[0]) * (box[3] - box[1]) / (w * h)
     return frac, full
 
