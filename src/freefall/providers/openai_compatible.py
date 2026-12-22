@@ -65,7 +65,7 @@ class OpenAICompatibleProvider:
         self.model = model
         self.name = f"{self.vendor}:{model}"
         self._key = api_key
-        self.base_url = base_url
+        self.base_url = (base_url or "").rstrip("/")
         self.timing = StreamTiming()
         self.coordinate_space = model_space(model)
 
@@ -102,21 +102,28 @@ class OpenAICompatibleProvider:
             base_url=self.base_url,
             model_spec=self.name,
         ):
-            if "error" in ev:
-                err = ev["error"]
+            err = ev.get("error")
+            if err is not None:
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
-                raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
-            for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
-                if text:
-                    self.timing.mark_token()
-                    yield text
-                if choice.get("finish_reason") == "length":
-                    self.timing.truncated = True
+                raise ProviderError(f"{self.vendor} error: {redact_provider_text(str(msg))[:200]}")
+            choices = ev.get("choices")
+            if isinstance(choices, list):
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        continue
+                    delta = choice.get("delta")
+                    text = delta.get("content") if isinstance(delta, dict) else None
+                    if isinstance(text, str) and text:
+                        self.timing.mark_token()
+                        yield text
+                    if choice.get("finish_reason") == "length":
+                        self.timing.truncated = True
             usage = ev.get("usage")
-            if usage:
-                self.timing.input_tokens = usage.get("prompt_tokens")
-                self.timing.output_tokens = usage.get("completion_tokens")
+            if isinstance(usage, dict):
+                if usage.get("prompt_tokens") is not None:
+                    self.timing.input_tokens = usage.get("prompt_tokens")
+                if usage.get("completion_tokens") is not None:
+                    self.timing.output_tokens = usage.get("completion_tokens")
         self.timing.mark_done()
 
 
