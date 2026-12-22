@@ -1585,13 +1585,31 @@ def build_parser() -> argparse.ArgumentParser:
     notes.add_argument("--config", help="TOML config path")
     notes.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
     nsub = notes.add_subparsers(dest="notes_cmd")
-    nsub.add_parser("list", help="show every app's notes (the default)")
-    na = nsub.add_parser("add", help='add a note for an app: freefall notes add Mail "Sign emails with Best, Sam"')
+
+    def leaf(name, help):
+        """One notes subcommand, with the two options above repeated after it.
+
+        People write the flag where it reads: `freefall notes add Mail "..."
+        --json`. Without this argparse answers "unrecognized arguments: --json",
+        while `freefall update check --json` works with the flag after the
+        subcommand. SUPPRESS keeps a value given before the subcommand: the
+        leaf only writes the attribute when its own flag is typed, so
+        `notes --json add ...` still reaches cmd_notes as True.
+        """
+        sp = nsub.add_parser(name, help=help)
+        sp.add_argument("--config", default=argparse.SUPPRESS, help="TOML config path")
+        sp.add_argument(
+            "--json", action="store_true", default=argparse.SUPPRESS, help="one JSON object (Freefall.app reads it)"
+        )
+        return sp
+
+    leaf("list", "show every app's notes (the default)")
+    na = leaf("add", 'add a note for an app: freefall notes add Mail "Sign emails with Best, Sam"')
     na.add_argument("app")
     na.add_argument("text")
-    nr = nsub.add_parser("remove", help="forget every note for an app")
+    nr = leaf("remove", "forget every note for an app")
     nr.add_argument("app")
-    nsub.add_parser("clear", help="forget all notes for all apps")
+    leaf("clear", "forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
     return p
 
