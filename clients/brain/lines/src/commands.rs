@@ -301,6 +301,68 @@ fn starts_with_num(s: &str) -> bool {
     res().num.match_(s).is_some()
 }
 
+/// Remove balanced `[bracket]` and `(parenthesis)` notes, respecting nested
+/// notes and quotes (mirror of Python `_strip_notes`).
+fn strip_notes(text: &str) -> String {
+    let mut out = String::new();
+    let mut stack: Vec<char> = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if let Some(q) = quote {
+            if stack.is_empty() {
+                out.push(ch);
+            }
+            if q == '"' && escaped {
+                escaped = false;
+            } else if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        if !stack.is_empty() {
+            if ch == '"' || ch == '\'' {
+                quote = Some(ch);
+            } else if ch == '(' || ch == '[' {
+                stack.push(ch);
+            } else if (ch == ')' && stack.last() == Some(&'(')) || (ch == ']' && stack.last() == Some(&'[')) {
+                stack.pop();
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            out.push(ch);
+        } else if ch == '(' || ch == '[' {
+            stack.push(ch);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// True when tokens after a verb's own arguments include another command word
+/// (mirror of Python `_trailing_command`).
+fn trailing_command(tokens: &[&str]) -> bool {
+    if tokens.is_empty() {
+        return false;
+    }
+    let text = strip_notes(&tokens.join(" "));
+    for word in text.split_whitespace() {
+        let Some(m) = res().verb.match_(word) else {
+            continue;
+        };
+        let leading = lower(group(&m, 1));
+        if is_verb(&alias(&leading)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// An optional quoted label after a point: "" when absent, None when the
 /// tail is not one short quoted string.
 fn label(tail: &str) -> Option<String> {
@@ -579,6 +641,11 @@ pub fn parse_line(
             if !bounds.contains(xy[0], xy[1]) {
                 return bad(format!("point {},{} outside screenshot", xy[0], xy[1]));
             }
+            if trailing_command(&tokens[2..]) {
+                return bad(format!(
+                    "{verb} takes X Y and nothing after it: send one command per line"
+                ));
+            }
             cmd(&verb, args! {"x" => xy[0], "y" => xy[1]})
         }
         "click" => {
@@ -623,6 +690,9 @@ pub fn parse_line(
             if !(bounds.contains(v[0], v[1]) && bounds.contains(v[2], v[3])) {
                 return bad("drag point outside screenshot".into());
             }
+            if trailing_command(&tokens[4..]) {
+                return bad("drag takes X1 Y1 X2 Y2 and nothing after it: send one command per line".into());
+            }
             cmd("drag", args! {"x1" => v[0], "y1" => v[1], "x2" => v[2], "y2" => v[3]})
         }
         "scroll" => {
@@ -632,6 +702,9 @@ pub fn parse_line(
             if !bounds.contains(v[0], v[1]) {
                 return bad("scroll point outside screenshot".into());
             }
+            if trailing_command(&tokens[4..]) {
+                return bad("scroll takes X Y DX DY and nothing after it: send one command per line".into());
+            }
             cmd("scroll", args! {"x" => v[0], "y" => v[1], "dx" => v[2], "dy" => v[3]})
         }
         "inspect" => {
@@ -640,6 +713,9 @@ pub fn parse_line(
             };
             if v[2] <= 0 || v[3] <= 0 {
                 return bad("inspect needs positive W H".into());
+            }
+            if trailing_command(&tokens[4..]) {
+                return bad("inspect takes X Y W H and nothing after it: send one command per line".into());
             }
             cmd("inspect", args! {"x" => v[0], "y" => v[1], "w" => v[2], "h" => v[3]})
         }
@@ -653,11 +729,17 @@ pub fn parse_line(
             if !bounds.contains(v[0], v[1]) {
                 return bad("copy region starts outside screenshot".into());
             }
+            if trailing_command(&tokens[4..]) {
+                return bad("copy takes X Y W H and nothing after it: send one command per line".into());
+            }
             cmd("copy", args! {"x" => v[0], "y" => v[1], "w" => v[2], "h" => v[3]})
         }
         "press" => {
             if tokens.is_empty() {
                 return bad("press needs KEY[+KEY]".into());
+            }
+            if trailing_command(&tokens[1..]) {
+                return bad("press takes one combo and nothing after it: send one command per line".into());
             }
             let combo = if rest.contains('+') {
                 parse_combo(&rest.replace(' ', ""), windows_keys)
@@ -678,14 +760,29 @@ pub fn parse_line(
                 if !["left", "right", "middle"].contains(&button.as_str()) {
                     return bad(format!("unknown mouse button {}", repr(tokens[1])));
                 }
+                if tokens.len() > 2 && trailing_command(&tokens[2..]) {
+                    return bad(format!(
+                        "{verb} mouse takes a button and nothing after it: send one command per line"
+                    ));
+                }
                 return cmd(&verb, args! {"key" => "mouse", "button" => button, "modifier" => false});
             }
             match normalize_key(tokens[0], windows_keys) {
                 Some(key) => {
+                    if trailing_command(&tokens[1..]) {
+                        return bad(format!(
+                            "{verb} takes one key and nothing after it: send one command per line"
+                        ));
+                    }
                     let m = is_modifier(&key);
                     cmd(&verb, args! {"key" => key, "modifier" => m})
                 }
-                None if verb == "release" && lower(tokens[0]) == "all" => cmd("release", args! {"key" => "all"}),
+                None if verb == "release" && lower(tokens[0]) == "all" => {
+                    if trailing_command(&tokens[1..]) {
+                        return bad("release all takes nothing after it: send one command per line".into());
+                    }
+                    cmd("release", args! {"key" => "all"})
+                }
                 None => bad(format!("unknown key {}", repr(tokens[0]))),
             }
         }
@@ -695,6 +792,9 @@ pub fn parse_line(
             };
             if !(0..=MAX_WAIT_MS).contains(&v[0]) {
                 return bad(format!("wait must be 0-{MAX_WAIT_MS} ms"));
+            }
+            if trailing_command(&tokens[1..]) {
+                return bad("wait takes MS and nothing after it: send one command per line".into());
             }
             cmd("wait", args! {"ms" => v[0]})
         }
