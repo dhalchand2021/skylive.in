@@ -26,6 +26,7 @@ from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgra
 from ..config import ConfigError
 from ..redact import redact
 from .dispatch import DryRunOnly, MissingKey
+from .observers import Observers
 from .session import Session
 
 
@@ -106,6 +107,7 @@ class Hub:
         self.task_ids = functools.partial(next, itertools.count(_task_id_start()))
         self._nonces = set()  # owner nonces already used: a proof is good once
         self._control_tasks: set[asyncio.Task] = set()  # control requests in flight
+        self.observers = Observers()  # read-only subscribers on the control channel
 
     @property
     def owner_only(self) -> bool:
@@ -132,7 +134,7 @@ class Hub:
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
-        s = Session(self.cfg, ws, task_ids=self.task_ids)
+        s = Session(self.cfg, ws, task_ids=self.task_ids, observers=self.observers)
         try:
             async with asyncio.timeout(10):
                 raw = await ws.recv()
@@ -201,6 +203,10 @@ class Hub:
                     presented = req.pop("token", None) if isinstance(req, dict) else None
                     if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
                         raise ValueError("unauthorized")
+                if isinstance(req, dict) and req.get("op") == "events":
+                    # Read-only: what the app shows, one JSON line per event, until either side stops.
+                    await self.observers.stream(reader, writer)
+                    return
                 if not self.sessions:
                     result = {"offline": True}
                 elif len(self.sessions) > 1:

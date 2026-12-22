@@ -259,8 +259,10 @@ MAX_TALK_S = 120
 
 
 class Session:
-    def __init__(self, cfg, ws=None, task_ids=None):
+    def __init__(self, cfg, ws=None, task_ids=None, observers=None):
         self.ws = ws
+        # The brain's read-only observers (server/observers.py), if any.
+        self.observers = observers
         self.local = ws is None
         self.cfg = cfg
         self.id = "s_" + uuid.uuid4().hex
@@ -393,19 +395,11 @@ class Session:
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
     async def emit(self, kind, **data):
+        envelope = dict(type=kind, id="evt_" + uuid.uuid4().hex, session=self.id, ts=self.clock.now(), data=data)
+        if self.observers is not None:
+            self.observers.publish(envelope)
         if self.ws is not None:
-            await self.ws.send(
-                json.dumps(
-                    dict(
-                        type=kind,
-                        id="evt_" + uuid.uuid4().hex,
-                        session=self.id,
-                        ts=self.clock.now(),
-                        data=data,
-                    ),
-                    allow_nan=False,
-                )
-            )
+            await self.ws.send(json.dumps(envelope, allow_nan=False))
 
     async def emit_media(self, kind, payload):
         """Binary frame to the client (kind 3 = agent voice, PCM16 24 kHz)."""

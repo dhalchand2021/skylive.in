@@ -381,6 +381,18 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+### Follow what it says and does (read only)
+
+`freefall events` prints what the app shows, one JSON line per event, in the same envelope the app gets (`type`, `id`, `session`, `ts`, `data`): replies (`say`), tasks (`task.updated`, without its notes or the routine's steps), the status label (`computer.label.updated`) and Live mode's voice state and transcripts (`live.state`, `live.activity`, `live.transcript`). Commands, typed text, screen frames, drawings, confirmations, memory and errors are never sent. Use it for captions, a streaming overlay, an avatar that speaks the replies or a status light.
+
+```bash
+freefall events
+# {"subscribed": ["computer.label.updated", "live.activity", "live.state", "live.transcript", "say", "task.updated"]}
+# {"type": "say", "id": "evt_…", "session": "s_…", "ts": 12.3, "data": {"text": "Opening Mail"}}
+```
+
+A program can do the same itself: connect to the brain's control channel (the unix socket `~/.freefall/control-<port>.sock`; on Windows the port and token in `~/.freefall/control-<port>.json`) and send `{"op": "events"}` as one line (with `"token"` on Windows). It is read only: anything it sends afterwards is ignored. An observer that falls 256 events behind gets `{"error": …}` and is disconnected; it can subscribe again.
+
 ## Use any model
 
 | Provider string | Uses |

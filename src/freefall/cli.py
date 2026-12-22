@@ -1577,6 +1577,8 @@ def build_parser() -> argparse.ArgumentParser:
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
+    ev = sub.add_parser("events", help="print what the app shows (replies, tasks, status, Live), one JSON line each")
+    ev.set_defaults(func=cmd_events)
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # freefall update check|download (design: src/freefall/update.py)
@@ -1932,6 +1934,15 @@ def cmd_mcp(args):
     from .mcp import run
 
     run(args.http)
+
+
+def cmd_events(args) -> int:
+    from .server.observers import watch
+
+    try:
+        return asyncio.run(watch(int(os.getenv("FREEFALL_PORT", "8765")), sys.stdout))
+    except KeyboardInterrupt:
+        return 0
 
 
 def main(argv: list[str] | None = None) -> int:
