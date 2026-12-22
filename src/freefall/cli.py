@@ -1849,6 +1849,13 @@ def cmd_serve(args):
     if not 0 <= args.port <= 65535:
         print(f"error: port must be 0-65535, got {args.port}", file=sys.stderr)
         return 2
+    # getaddrinfo encodes the host before resolving it. An empty or overlong
+    # label raises UnicodeError there, outside the socket error path below.
+    try:
+        args.host.encode("idna")
+    except UnicodeError as exc:
+        print(f"error: cannot listen on {args.host}:{args.port}: invalid host name ({exc})", file=sys.stderr)
+        return 2
     print(
         f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
         flush=True,
