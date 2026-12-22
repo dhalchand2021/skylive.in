@@ -82,6 +82,15 @@ def test_an_unfinished_task_can_be_explicitly_reactivated(monkeypatch, tmp_path)
         assert store.notes(1) == ["old note", "follow up"]
 
 
+def test_a_pasted_task_is_sent_once_and_whole_when_it_is_reactivated(monkeypatch, tmp_path):
+    pasted = "fill the form\n\nRESUME\n" + "marker text " * 50
+    prompts = run_request(monkeypatch, tmp_path, pasted, 'note "x"\n', max_turns=1)
+    assert prompts[0].count("marker text") == 50  # on the Task line only
+    prompts = run_request(monkeypatch, tmp_path, "new job", ["task activate 1\n", 'done "ok"\n'])
+    assert "marker text" not in prompts[0]
+    assert prompts[1].count("marker text") == 50
+
+
 def test_explicit_task_done_does_not_load_all_notes_or_log_completion_twice(monkeypatch, tmp_path):
     with closing(TaskStore(tmp_path / "tasks.sqlite")) as store:
         previous = store.add("previous")
