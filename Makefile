@@ -214,7 +214,7 @@ fmt: tools-python
 	$(TPY)/ruff format .
 	$(CARGO) fmt --manifest-path $(CLIENTS) --all
 
-# Lint: ruff (rules in pyproject.toml), ruff format, cargo fmt; mypy reports only.
+# Lint: ruff (rules in pyproject.toml), ruff format, cargo fmt; mypy is a ratchet.
 ci-lint: ci-style ci-types
 
 ci-style: tools-python venv
@@ -222,9 +222,26 @@ ci-style: tools-python venv
 	$(TPY)/ruff format --check .
 	$(CARGO) fmt --manifest-path $(CLIENTS) --all --check
 
+# mypy is a ratchet: the error count in src/ may go down, never up. The ceiling
+# is in scripts/ci/mypy-baseline.txt; fixed some? Lower it in the same change.
+MYPY_BASELINE := scripts/ci/mypy-baseline.txt
+
+# mypy exits 1 when it found errors and 2 when it couldn't check everything
+# (a syntax error stops it early, with a short count): only 0 or 1 with the
+# "(checked N source files)" summary is a finished run.
 ci-types: tools-python venv
-	@n=$$($(TPY)/mypy --python-executable $(PY) 2>&1 | grep -c ': error:' || true); \
-		echo "mypy (report only, not a gate yet): $$n error(s) in src/"
+	@max=$$(cat $(MYPY_BASELINE)); \
+		case "$$max" in ''|*[!0-9]*) echo "$(MYPY_BASELINE) must hold one whole number, the error ceiling"; exit 1;; esac; \
+		out=$$($(TPY)/mypy --python-executable $(PY) 2>&1); rc=$$?; \
+		if [ "$$rc" -gt 1 ] || ! echo "$$out" | grep -qE '^(Found [0-9]+ errors? in [0-9]+ files? \(checked|Success:)'; then \
+			echo "$$out" | tail -n 20; echo "mypy did not finish (exit $$rc)"; exit 1; fi; \
+		n=$$(echo "$$out" | grep -c ': error:' || true); \
+		if [ "$$n" -gt "$$max" ]; then \
+			echo "$$out" | grep ': error:'; \
+			echo "mypy: $$n error(s) in src/, more than the $$max in $(MYPY_BASELINE): fix the new ones"; exit 1; \
+		elif [ "$$n" -lt "$$max" ]; then \
+			echo "mypy: $$n error(s) in src/, down from $$max: set $(MYPY_BASELINE) to $$n"; \
+		else echo "mypy: $$n error(s) in src/, at the ceiling in $(MYPY_BASELINE)"; fi
 
 # The protocol schema is valid JSON Schema and every example in it validates,
 # and the brain's frames match it (tests/test_protocol_spec.py).
