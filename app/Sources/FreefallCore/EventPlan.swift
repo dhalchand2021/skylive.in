@@ -127,17 +127,29 @@ public enum EventPlanner {
             var evs: [OSEvent] = []
             var chunk = ""
             var units = 0
+            func flush() {
+                if !chunk.isEmpty { evs.append(OSEvent(.unicode, flags: f, text: chunk)) }
+                chunk = ""
+                units = 0
+            }
             for ch in text {
                 let u = ch.utf16.count
-                if units + u > typeChunk {
-                    evs.append(OSEvent(.unicode, flags: f, text: chunk))
-                    chunk = ""
-                    units = 0
+                if units + u > typeChunk { flush() }
+                if u <= typeChunk {
+                    chunk.append(ch)
+                    units += u
+                    continue
                 }
-                chunk.append(ch)
-                units += u
+                // A single grapheme can exceed the event budget. Split only
+                // that grapheme at scalar boundaries, never inside a surrogate pair.
+                for scalar in ch.unicodeScalars {
+                    let width = scalar.value > 0xFFFF ? 2 : 1
+                    if units + width > typeChunk { flush() }
+                    chunk.unicodeScalars.append(scalar)
+                    units += width
+                }
             }
-            if !chunk.isEmpty { evs.append(OSEvent(.unicode, flags: f, text: chunk)) }
+            flush()
             return evs
         case .press(let keys):
             let mods = keys.filter(Keys.isModifier)
