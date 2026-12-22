@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Combine
+import Darwin
 import FreefallClient
 import FreefallCore
 import Security
@@ -33,6 +34,7 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var mode: String
     var notes: [String] = []
     var steps: [Step] = []
+    var receipt: RunReceipt?
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
 }
@@ -333,6 +335,17 @@ final class AppState: ObservableObject {
     @Published var status: ConnectionStatus = .off
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
+    @Published var keepReceiptImages: Bool {
+        didSet {
+            defaults.set(keepReceiptImages, forKey: "keepReceiptImages")
+            if !keepReceiptImages {
+                receiptFrames = ReceiptFrames()
+                HistoryStore.clearThumbnails(&tasks, session: brainSession)
+            }
+        }
+    }
+    private var receiptFrames = ReceiptFrames()
+    private var pendingConfirmation: (id: String, run: String, command: String)?
     @Published var draft = ""
     @Published var listening = false
     @Published var live = false
@@ -419,7 +432,15 @@ final class AppState: ObservableObject {
     var quietSessions = false
     var pendingText: [PendingText] = []
     var forcedMode: InputMode?
-    var session: ClientSession?
+    var session: ClientSession? {
+        didSet {
+            if session !== oldValue {
+                receiptFrames = ReceiptFrames()
+                pendingConfirmation = nil
+                confirmStarted.removeAll()
+            }
+        }
+    }
     let mic: any MicrophoneStreaming
     var audioSeq: UInt32 = 0
     /// Monotonic clock for the microphone arrival watchdog; replaced in tests.
@@ -491,6 +512,7 @@ final class AppState: ObservableObject {
             d.set(first.model, forKey: "model")
             d.set(true, forKey: "providerPickedForMe")
         }
+        keepReceiptImages = d.bool(forKey: "keepReceiptImages")
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -993,6 +1015,7 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
+            self.receiptFrames = ReceiptFrames()
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
@@ -1010,8 +1033,38 @@ final class AppState: ObservableObject {
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
-        s.events.task = { [weak self] t in self?.taskUpdated(t) }
-        s.events.commandDone = { [weak self] c, out in
+        s.events.frame = { [weak self, weak s] frame in
+            guard let self, let s, self.session === s, self.keepReceiptImages, !self.quietSessions,
+                  let index = TaskBook.activeIndex(session: self.brainSession, in: self.tasks),
+                  let run = self.tasks[index].run else { return }
+            self.receiptFrames.observe(frame.jpeg, for: run)
+        }
+        s.events.safety = { [weak self, weak s] event, finished in
+            guard let self, let s, self.session === s, finished, let verdict = event.outcome,
+                  let i = TaskBook.activeIndex(session: self.brainSession, in: self.tasks) else { return }
+            self.tasks[i].receipt?.record(event.cmd_id, verdict: verdict)
+        }
+        s.events.confirmationRequested = { [weak self, weak s] request in
+            guard let self, let s, self.session === s, let command = request.cmd_id,
+                  let i = TaskBook.activeIndex(session: self.brainSession, in: self.tasks),
+                  let run = self.tasks[i].run else { return }
+            self.tasks[i].receipt?.record(command, verdict: "confirm")
+            self.pendingConfirmation = (request.confirm_id, run, command)
+            self.confirmStarted[command] = Date()
+        }
+        s.events.confirmationAnswered = { [weak self, weak s] id, approved in
+            guard let self, let s, self.session === s, let pending = self.pendingConfirmation,
+                  pending.id == id, let i = self.tasks.firstIndex(where: { $0.run == pending.run }) else { return }
+            self.pendingConfirmation = nil
+            self.tasks[i].receipt?.answer(pending.command, approved: approved)
+            if !approved { self.confirmStarted[pending.command] = nil }
+        }
+        s.events.task = { [weak self, weak s] t in
+            guard let self, let s, self.session === s else { return }
+            self.taskUpdated(t)
+        }
+        s.events.commandDone = { [weak self, weak s] c, out in
+            guard let s, self?.session === s else { return }
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
         }
@@ -1022,7 +1075,10 @@ final class AppState: ObservableObject {
             let n = CompanionNotice.error(code: e.code, message: e.message)
             if n.full != n.short { self?.showProblem(n.full) }
         }
-        s.events.clock = { [weak self] c in self?.clock(c) }
+        s.events.clock = { [weak self, weak s] c in
+            guard let self, let s, self.session === s else { return }
+            self.clock(c)
+        }
         s.events.log = { NSLog("Freefall: %@", $0) }
     }
 
@@ -1494,6 +1550,14 @@ final class AppState: ObservableObject {
 
     func taskUpdated(_ t: TaskUpdated) {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
+        let run = TaskBook.run(session: brainSession, task: t.task_id)
+        if let i = tasks.firstIndex(where: { $0.run == run }) {
+            var receipt = tasks[i].receipt ?? RunReceipt(model: live ? liveProvider : model)
+            if t.state == "done" || t.state == "stopped" {
+                receiptFrames.finish(run, into: &receipt)
+            }
+            tasks[i].receipt = receipt
+        }
         // Task ids restart with each brain session; this set is cleared on connect.
         if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
            rememberedTaskIDs.insert(t.task_id).inserted {
@@ -1561,9 +1625,30 @@ enum HistoryStore {
         guard enabled, let d = try? Data(contentsOf: url) else { return [] }
         return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
     }
-    static func save(_ t: [TaskRecord], session: String?) {
-        guard enabled else { return }
-        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) { try? d.write(to: url, options: .atomic) }
+    static func clearThumbnails(_ tasks: inout [TaskRecord], session: String?, to file: URL? = nil) {
+        for i in tasks.indices {
+            tasks[i].receipt?.before = nil
+            tasks[i].receipt?.after = nil
+        }
+        save(tasks, session: session, to: file)
+    }
+    static func save(_ t: [TaskRecord], session: String?, to file: URL? = nil) {
+        guard file != nil || enabled else { return }
+        guard let data = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) else { return }
+        // History may contain private text and opt-in thumbnails. Set the mode
+        // before writing any bytes, then replace the previous file atomically.
+        let destination = file ?? url
+        let temp = destination.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        guard FileManager.default.createFile(atPath: temp.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { return }
+        defer { try? FileManager.default.removeItem(at: temp) }
+        do {
+            let handle = try FileHandle(forWritingTo: temp)
+            defer { try? handle.close() }
+            try handle.write(contentsOf: data)
+            guard Darwin.rename(temp.path, destination.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        } catch {
+            NSLog("Freefall: could not save task history")
+        }
     }
 }
 

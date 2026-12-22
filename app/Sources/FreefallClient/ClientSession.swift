@@ -103,6 +103,8 @@ public struct SessionEvents {
     public var error: (ErrorEvent) -> Void = { _ in }
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
+    public var confirmationRequested: (ConfirmRequest) -> Void = { _ in }
+    public var confirmationAnswered: (String, Bool) -> Void = { _, _ in }
     public var frame: (CapturedFrame) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
@@ -310,6 +312,7 @@ public final class ClientSession {
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
+            self?.events.confirmationAnswered(id, ok)
         }
         overlay?.drawing.store.onEvent = { [weak self] e in
             guard let self, !self.stopped else { return }
@@ -1017,6 +1020,7 @@ public final class ClientSession {
     }
 
     func confirm(_ r: ConfirmRequest) {
+        events.confirmationRequested(r)
         if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
@@ -1024,6 +1028,7 @@ public final class ClientSession {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
             send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: ok))
+            events.confirmationAnswered(r.confirm_id, ok)
         }
     }
 

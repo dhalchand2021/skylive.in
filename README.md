@@ -208,6 +208,18 @@ freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voi
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+### Export a receipt from Mac History
+
+On Mac, select a task in **History** and choose **Export receipt**. The HTML file includes
+recorded actions, task status, decisions and timings. The save dialog has separate options for
+private text and images, both off by default. Review the file before sharing it.
+
+**Settings > Privacy > Task history** can save the first and last available frame of each task
+as thumbnails. This is off by default. It uses frames already shared during the task, including
+the app-only view in Private mode. A short task may have only one frame or none. Images can show
+private text. Thumbnails live inside the local History record and expire with it. Turning the
+setting off removes thumbnails from History. Exported copies must be deleted separately.
+
 ### Voice that stays on your Mac
 
 `--stt whisper-local` (in the app: Settings > Voice > "Voice stays on this Mac") turns speech into text on a Whisper server on this Mac. Freefall sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live mode is refused while it is on, because Live streams the microphone to its model. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):

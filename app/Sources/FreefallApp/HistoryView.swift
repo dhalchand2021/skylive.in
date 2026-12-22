@@ -1,5 +1,6 @@
 import FreefallClient
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// History: tasks by day, each action with its six clocks
 /// (See, Send, Think, Act, App, Check). 780 x 520.
@@ -88,6 +89,24 @@ struct HistoryView: View {
                         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
                 }
+                if let receipt = t.receipt {
+                    Text("Configured model: \(receipt.model)").font(T.caption).foregroundStyle(P.ink2)
+                    if receipt.before != nil || receipt.after != nil {
+                        HStack {
+                            preview(receipt.before, "First frame")
+                            preview(receipt.after, "Last frame")
+                        }
+                    }
+                    ForEach(receipt.decisions, id: \.command) { decision in
+                        if let index = t.steps.firstIndex(where: { $0.id == decision.command }) {
+                            if decision.verdict != "allow" || decision.approved != nil {
+                                Text("Action \(index + 1) · \(decision.label)").font(T.caption)
+                            }
+                        } else {
+                            Text("\(decision.label) · No recorded result").font(T.caption)
+                        }
+                    }
+                }
                 legend
                 VStack(spacing: 0) {
                     ForEach(Array(t.steps.enumerated()), id: \.1.id) { i, s in
@@ -96,6 +115,7 @@ struct HistoryView: View {
                     }
                 }
                 HStack(spacing: 8) {
+                    Button("Export receipt…") { exportReceipt(t) }.buttonStyle(SecondaryButton())
                     Button("Replay in Dry-run") {
                         state.mode = .dryRun
                         state.ask(t.title, replay: true)  // never remembered: the title may be model text
@@ -111,6 +131,40 @@ struct HistoryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(P.surface)
+    }
+
+    @ViewBuilder
+    private func preview(_ data: Data?, _ label: String) -> some View {
+        if let data, let image = NSImage(data: data) {
+            VStack(alignment: .leading) {
+                Text(label).font(T.caption)
+                Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 140)
+            }
+        }
+    }
+
+    private func exportReceipt(_ task: TaskRecord) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.html]
+        panel.nameFieldStringValue = "Freefall receipt.html"
+        panel.message = "Exports actions, decisions and timings. Private text and images are excluded unless selected below."
+        let text = NSButton(checkboxWithTitle: "Include request, model, notes and command text", target: nil, action: nil)
+        let images = NSButton(checkboxWithTitle: "Include images (may show private text)", target: nil, action: nil)
+        text.state = .off
+        images.state = .off
+        images.isEnabled = task.receipt?.before != nil || task.receipt?.after != nil
+        let choices = NSStackView(views: [text, images])
+        choices.orientation = .vertical
+        choices.alignment = .leading
+        choices.setFrameSize(choices.fittingSize)
+        panel.accessoryView = choices
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let html = RunReceipt.html(task, includeText: text.state == .on, includeImages: images.state == .on)
+        do {
+            try html.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            NSAlert(error: error).runModal()
+        }
     }
 
     func meta(_ t: TaskRecord, waited: Double) -> String {

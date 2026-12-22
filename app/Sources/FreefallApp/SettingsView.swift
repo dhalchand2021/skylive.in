@@ -271,6 +271,11 @@ struct SettingsView: View {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
+            Section(header: FormHeader("Task history")) {
+                Toggle("Save first and last frame thumbnails", isOn: $state.keepReceiptImages)
+                Text("Saved on this Mac with History. Images may show private text. Turning this off removes saved thumbnails from History. Exported files are separate.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             memorySection
             appNotesSection
             Section(header: FormHeader("Permissions")) {
