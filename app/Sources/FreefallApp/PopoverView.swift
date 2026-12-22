@@ -36,6 +36,18 @@ struct PopoverView: View {
             if let offer = state.modelOffer {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
+            if state.offersPlannerSwitch {
+                Picker("Planner", selection: Binding(get: { state.useChatGPTPlan }, set: state.setUseChatGPTPlan)) {
+                    Text("Local").tag(false)
+                    Text("ChatGPT").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Planner")
+                .disabled(state.status == .connecting || state.listening)
+                .help("Current model: \(state.model). Switching to Local stops Live.")
+                .padding(.horizontal, 14).padding(.bottom, 10)
+            }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
             if let note = state.talkMovedNote ?? state.shortcutNote {

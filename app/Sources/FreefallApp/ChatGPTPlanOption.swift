@@ -15,16 +15,24 @@ struct CodexLaunch: Equatable {
 extension AppState {
     var useChatGPTPlan: Bool { provider == ChatGPTPlan.providerName }
 
+    var offersPlannerSwitch: Bool {
+        guard autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else { return false }
+        if useChatGPTPlan { return defaults.string(forKey: "providerBeforeChatGPT") == "Local" }
+        return provider == "Local" && (chatgptSignIn.usable || defaults.string(forKey: "chatGPTPlanModel") != nil)
+    }
+
     func setUseChatGPTPlan(_ on: Bool) {
         guard on != useChatGPTPlan else { return }
         if on {
             defaults.set(provider, forKey: "providerBeforeChatGPT")
             defaults.set(model, forKey: "modelBeforeChatGPT")
             provider = ChatGPTPlan.providerName
-            model = BrainLaunch.provider(named: provider).defaultModel
+            model = defaults.string(forKey: "chatGPTPlanModel") ?? BrainLaunch.provider(named: provider).defaultModel
         } else {
             // Never back to the Demo model: the user already chose a real one.
+            defaults.set(model, forKey: "chatGPTPlanModel")
             let before = defaults.string(forKey: "providerBeforeChatGPT")
+            if before == "Local" { setLive(false) }
             provider = ModelChoice.providerAfterChatGPTOff(previous: before)
             model = (provider == before ? defaults.string(forKey: "modelBeforeChatGPT") : nil)
                 ?? ModelChoice.preselectedModel(provider: provider)
