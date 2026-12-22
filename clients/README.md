@@ -129,8 +129,9 @@ with HMAC-SHA256 over a fresh nonce in `session.create` and stops with "brain
 not verified" before any frame unless the brain proves it back in
 `session.created` (the Mac app's handshake, `core/src/owner.rs`). A brain the
 launch did not start is used but named: "brain not verified: this launch did
-not start the brain". The Windows client starts its brain on the next free
-port when another program (not a Freefall brain) holds the asked one.
+not start the brain". The Windows client and the Linux AppImage start their
+brain on the next free port when another program (not a Freefall brain) holds
+the asked one.
 `FREEFALL_OWNER_BRAIN` names the brain the token is for, so a token in the
 environment is never offered to a brain at another address. Until the proof
 matches, the client acts on nothing the brain sends. A brain started with a
