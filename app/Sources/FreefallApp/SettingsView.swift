@@ -463,7 +463,9 @@ struct SettingsView: View {
         }
     }
 
-    @ViewState var memoryContents = MemoryStore.Contents()
+    /// Show the same entries the planner uses, even when this pane stays open.
+    var memoryContents: MemoryStore.Contents { state.memory.contents }
+    var canClearMemory: Bool { !memoryContents.isEmpty || state.memoryClearFailed }
 
     var memorySection: some View {
         Section(header: FormHeader("Memory")) {
@@ -474,7 +476,7 @@ struct SettingsView: View {
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
-            if memoryContents.isEmpty {
+            if !canClearMemory {
                 Text("Nothing remembered yet.").font(T.callout).foregroundStyle(P.ink3)
             } else {
                 ForEach(memoryContents.preferences) { e in
@@ -484,13 +486,13 @@ struct SettingsView: View {
                     LabeledContent("Task") { Text(e.text).font(T.callout).lineLimit(1).truncationMode(.middle).textSelection(.enabled) }
                 }
             }
-            Button("Clear memory") {
-                state.clearMemory()
-                memoryContents = state.memory.load()
+            if state.memoryClearFailed {
+                Text("Could not remove the saved memory file. Try clearing memory again.")
+                    .font(T.callout).foregroundStyle(.red)
             }
-            .disabled(memoryContents.isEmpty)
+            Button("Clear memory") { state.clearMemory() }
+                .disabled(!canClearMemory)
         }
-        .onAppear { memoryContents = state.memory.load() }
     }
 
     /// Per-app notes (#143): the brain keeps them and sends an app's notes

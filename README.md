@@ -260,6 +260,8 @@ Live mode is a preview. Results with real models are still being measured, and t
 
 Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
 
+In **Settings → Privacy → Memory**, the list updates as Freefall remembers tasks and preferences. If **Clear memory** cannot remove the saved file, the app shows a warning and you can retry from the same pane.
+
 ```bash
 make app                             # .venv brain + app/build/Freefall.app, ad-hoc signed
 make app-debug                       # same with a faster debug build

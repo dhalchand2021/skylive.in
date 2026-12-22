@@ -1471,7 +1471,10 @@ final class AppState: ObservableObject {
     /// Task ids of this session already in memory (ids restart per brain session).
     var rememberedTaskIDs = Set<String>()
 
+    @Published private(set) var memoryClearFailed = false
+
     func remember(task: String) {
+        objectWillChange.send()  // MemoryStore is a reference. Settings can stay open between tasks.
         memory.record(task: task)
         sendMemory()
     }
@@ -1485,9 +1488,15 @@ final class AppState: ObservableObject {
     }
 
     func clearMemory() {
-        try? memory.clear()
+        // clear() forgets the in-memory copy even if disk removal fails.
+        // Keep Clear available to retry in that case.
+        do {
+            try memory.clear()
+            memoryClearFailed = false
+        } catch {
+            memoryClearFailed = true
+        }
         sendMemory()
-        objectWillChange.send()
     }
 
     // MARK: - Task bookkeeping
