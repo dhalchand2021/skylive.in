@@ -73,6 +73,47 @@ def test_overlapping_speech_installs_keep_each_download_intact(files):
     assert not list(folder.glob("*.part"))
 
 
+@pytest.mark.parametrize("winerror", [5, 32])
+def test_transient_windows_lock_retries_replace_without_redownloading(files, monkeypatch, winerror):
+    real_replace = os.replace
+    attempts: list[Path] = []
+    seen: list[str] = []
+
+    def busy_once(src, dst):
+        attempts.append(src)
+        if len(attempts) == 1:
+            exc = PermissionError("file in use")
+            exc.winerror = winerror
+            raise exc
+        real_replace(src, dst)
+
+    monkeypatch.setattr(local_speech.os, "replace", busy_once)
+    monkeypatch.setattr(local_speech.time, "sleep", lambda _: None)
+    folder = local_speech.install(SPEC, http=web(files, seen))
+
+    assert local_speech.installed(SPEC)
+    assert len(seen) == len(files)
+    assert len(attempts) == len(files) + 1 and attempts[0] == attempts[1]
+    assert not list(folder.glob("*.part"))
+
+
+def test_non_sharing_permission_error_is_not_retried_and_cleans_up(files, monkeypatch):
+    attempts = 0
+
+    def denied(src, dst):
+        nonlocal attempts
+        attempts += 1
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(local_speech.os, "replace", denied)
+    monkeypatch.setattr(local_speech.time, "sleep", lambda _: None)
+    with pytest.raises(local_speech.LocalSpeechError, match="Cannot save the speech model"):
+        local_speech.install(SPEC, http=web(files))
+
+    assert attempts == 1
+    assert not list(local_speech.model_dir(SPEC).glob("*.part"))
+
+
 def test_a_wrong_or_failed_download_never_looks_installed(files):
     with pytest.raises(local_speech.LocalSpeechError, match="not the expected"):
         local_speech.install(SPEC, http=web({**files, "a.onnx": b"x" * 5000}))

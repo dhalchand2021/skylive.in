@@ -249,6 +249,23 @@ def installed(spec: str) -> bool:
     )
 
 
+# Windows: another installer or a virus scan can briefly hold the destination
+# open; retry only the rename, never the download (same pattern as catalog.py).
+SHARING_RETRY_S = (0.001, 0.004, 0.016, 0.032, 0.064)
+
+
+def _replace_file(src: Path, dst: Path) -> None:
+    for delay in SHARING_RETRY_S:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(delay)
+    os.replace(src, dst)
+
+
 def install(
     spec: str,
     progress: Callable[[float], None] = lambda _: None,
@@ -287,7 +304,7 @@ def install(
                             progress(min(1.0, (done + got) / total))
                     if digest.hexdigest() != sha:
                         return False
-                    part.replace(target)
+                    _replace_file(part, target)
                     return True
                 finally:
                     part.unlink(missing_ok=True)
