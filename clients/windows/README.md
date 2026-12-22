@@ -43,6 +43,9 @@ session:
 $env:CARGO_TARGET_DIR = "C:\ft"
 ```
 
+`live-bar/` is an optional add-on for the installed 0.3.0: a bar with voice, a visible
+cursor and the ChatGPT plan on Windows. See `live-bar/README.md`.
+
 ## What each part does
 
 | Part | Windows API | Decisions (tested on any OS) |

@@ -1,0 +1,5 @@
+*.exe
+*.bak
+__pycache__/
+voice-lib/
+settings.json
