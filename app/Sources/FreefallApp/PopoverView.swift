@@ -26,38 +26,43 @@ struct PopoverView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
-            if let note = state.brainNote, state.status != .connected {
-                brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
-            }
-            if state.status == .connected {
-                sending.padding(.horizontal, 14).padding(.bottom, 10)
-            }
-            if let offer = state.modelOffer {
-                modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
-            }
-            askField.padding(.horizontal, 14)
-            talkHint.padding(.horizontal, 14).padding(.top, 6)
-            if let note = state.talkMovedNote ?? state.shortcutNote {
-                shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
-            }
-            if let note = state.updateNote {
-                updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
-            }
-            mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
-            if maximumHeight != nil {
-                // Its natural height until the screen runs out; then only the
-                // answer, the steps and Recent scroll, and the controls stay.
-                ScrollView {
-                    activity.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { activityHeight = $0 }
+            // Two Groups: Swift 5.8 (macOS 13 tools) allows 10 views per builder block.
+            Group {
+                header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
+                if let note = state.brainNote, state.status != .connected {
+                    brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
                 }
-                .frame(idealHeight: activityHeight, maxHeight: activityHeight)
-                .scrollBounceBehavior(.basedOnSize)
-            } else {
-                activity
+                if state.status == .connected {
+                    sending.padding(.horizontal, 14).padding(.bottom, 10)
+                }
+                if let offer = state.modelOffer {
+                    modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
+                }
+                askField.padding(.horizontal, 14)
+                talkHint.padding(.horizontal, 14).padding(.top, 6)
+                if let note = state.talkMovedNote ?? state.shortcutNote {
+                    shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
+                }
+                if let note = state.updateNote {
+                    updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
+                }
+                mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
             }
-            Divider().overlay(P.hairline)
-            footer.padding(.horizontal, 14).padding(.vertical, 9)
+            Group {
+                if maximumHeight != nil {
+                    // Its natural height until the screen runs out; then only the
+                    // answer, the steps and Recent scroll, and the controls stay.
+                    ScrollView {
+                        activity.onHeightChange { activityHeight = $0 }
+                    }
+                    .frame(idealHeight: activityHeight, maxHeight: activityHeight)
+                    .scrollBounceBehavior(.basedOnSize)
+                } else {
+                    activity
+                }
+                Divider().overlay(P.hairline)
+                footer.padding(.horizontal, 14).padding(.vertical, 9)
+            }
         }
         .frame(width: 360)
         .frame(maxHeight: maximumHeight)
@@ -375,5 +380,23 @@ struct PopoverView: View {
         let f = DateFormatter()
         f.dateFormat = "EEE"
         return f.string(from: d)
+    }
+}
+
+private struct HeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+extension View {
+    /// `onGeometryChange` for the height. That modifier is in the SDK from
+    /// Swift 6 on; the Swift 5.8 tools for macOS 13 measure with a preference.
+    @ViewBuilder func onHeightChange(_ action: @escaping (CGFloat) -> Void) -> some View {
+        #if compiler(>=6.0)
+        onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: action)
+        #else
+        background(GeometryReader { Color.clear.preference(key: HeightKey.self, value: $0.size.height) })
+            .onPreferenceChange(HeightKey.self, perform: action)
+        #endif
     }
 }

@@ -177,7 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverDidShow(_ notification: Notification) {
         guard let w = popover.contentViewController?.view.window else { return }
         let check: @Sendable (Notification) -> Void = { [weak self] _ in
-            MainActor.assumeIsolated { self?.keepPopoverOnScreen() }
+            assumeMainActor { self?.keepPopoverOnScreen() }
         }
         popoverWatch = [NSWindow.didResizeNotification, NSWindow.didMoveNotification].map {
             NotificationCenter.default.addObserver(forName: $0, object: w, queue: .main, using: check)
@@ -256,14 +256,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let center = NotificationCenter.default
         panelWatch = [
             center.addObserver(forName: NSWindow.didResizeNotification, object: p, queue: .main) { [weak p] _ in
-                MainActor.assumeIsolated {
+                assumeMainActor {
                     guard let p else { return }
                     let inside = CommandBox.clamped(p.frame, to: (p.screen ?? screen).visibleFrame)
                     if inside != p.frame { p.setFrame(inside, display: true) }
                 }
             },
             center.addObserver(forName: NSWindow.willCloseNotification, object: p, queue: .main) { [weak self] note in
-                MainActor.assumeIsolated {
+                assumeMainActor {
                     // Only this window's close: a replaced window's close must not drop the new one's watch.
                     guard let self, (note.object as? NSWindow) === self.commandPanel else { return }
                     self.stopPanelWatch()
@@ -534,7 +534,7 @@ final class Hotkey {
 let argv = CommandLine.arguments
 let app = NSApplication.shared
 if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
-    exit(MainActor.assumeIsolated { OnboardingRender.run(to: argv[i + 1]) } ? 0 : 1)
+    exit(assumeMainActor { OnboardingRender.run(to: argv[i + 1]) } ? 0 : 1)
 } else if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
     Shots.run(name: argv[i + 1], argv: argv)
 } else if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {

@@ -214,7 +214,7 @@ struct SettingsView: View {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
                 }
-                .onChange(of: keyAccount) { _, _ in
+                .onChange(of: keyAccount) { _ in
                     keyDraft = KeychainDraft()
                 }
                 if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
@@ -403,7 +403,7 @@ struct SettingsView: View {
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
                 }
                 .disabled(!state.voiceOn)
-                .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
+                .onChange(of: state.voiceEngine) { _ in state.voiceName = "" }
                 Picker("Voice", selection: $state.voiceName) {
                     Text("Default").tag("")
                     if state.voiceEngine == .system {

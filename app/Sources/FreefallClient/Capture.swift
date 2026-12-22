@@ -543,7 +543,16 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Replaceable in tests.
     lazy var snapshot: (SCStreamConfiguration, @escaping (CVPixelBuffer?) -> Void) -> Void = { [weak self] cfg, done in
         guard let filter = self?.snapshotFilter else { return done(nil) }
-        SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: cfg) { sb, _ in done(sb?.imageBuffer) }
+        // SCScreenshotManager is macOS 14 (in the SDK from Swift 5.9). On
+        // macOS 13 there is no fresh picture: a quiet stream stays quiet.
+        #if compiler(>=5.9)
+        if #available(macOS 14, *) {
+            SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: cfg) { sb, _ in done(sb?.imageBuffer) }
+            return
+        }
+        #endif
+        _ = filter
+        done(nil)
     }
 
     /// ScreenCaptureKit can stop calling back on a quiet display (a still

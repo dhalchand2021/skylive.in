@@ -18,6 +18,16 @@ public enum OpenTarget: Equatable, Sendable {
         case invalid = "open_invalid_url"
     }
 
+    /// `URL(string:)` that never repairs invalid characters. From macOS 14 that
+    /// needs `encodingInvalidCharacters: false`; before it, `URL(string:)` is
+    /// always strict, and the SDK for Swift 5.8 has no such parameter.
+    static func strictURL(_ text: String) -> URL? {
+        #if compiler(>=5.9)
+        if #available(macOS 14, *) { return URL(string: text, encodingInvalidCharacters: false) }
+        #endif
+        return URL(string: text)
+    }
+
     /// A refused scheme never falls through to an application lookup.
     public static func linkURL(_ name: String) throws -> URL? {
         let text = name.trimmingCharacters(in: .whitespaces)
@@ -27,7 +37,7 @@ public enum OpenTarget: Equatable, Sendable {
         guard text.count <= 200, !text.contains("\\"),
               let decoded = text.removingPercentEncoding,
               decoded.rangeOfCharacter(from: .controlCharacters) == nil,
-              let url = URL(string: text, encodingInvalidCharacters: false),
+              let url = strictURL(text),
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               parts.user == nil, parts.password == nil else { throw LinkError.invalid }
         if scheme == "mailto" {

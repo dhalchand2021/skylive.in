@@ -23,13 +23,7 @@ public enum UpdateInstall {
     }
 
     /// Reads a bundle's signature. Tests inject a fake.
-    public protocol SignatureChecking {
-        /// `team`: when given, `valid` is true only if the signature also
-        /// chains to Apple as a Developer ID certificate of that team
-        /// (`developerIDRequirement`). A team ID read from a signature alone
-        /// proves nothing: any self-made certificate can carry one.
-        func signature(of bundle: URL, team: String?) -> Signature
-    }
+    public typealias SignatureChecking = UpdateInstallSignatureChecking
 
     /// The designated requirement for "Developer ID Application, this team":
     /// Apple's anchor, the Developer ID leaf marker, and the team in the leaf.
@@ -106,11 +100,7 @@ public enum UpdateInstall {
 
     // MARK: - Disk images
 
-    public protocol DiskImageMounting {
-        /// Returns the image's disk device (/dev/diskN) when known, for detach.
-        func attach(_ dmg: URL, at mountPoint: URL) throws -> String?
-        func detach(_ mountPoint: URL, device: String?)
-    }
+    public typealias DiskImageMounting = UpdateInstallDiskImageMounting
 
     /// hdiutil, read-only, not shown in Finder, nothing opened. Detaches by
     /// device, so an image whose volume is already unmounted is released too.
@@ -401,4 +391,21 @@ public final class UpdateInstaller {
         try? fm.removeItem(at: updatesDir)
         try? fm.removeItem(at: Self.stagedApp(next: runningApp))
     }
+}
+
+// Top-level because Swift 5.8 (macOS 13 Command Line Tools) cannot nest a
+// protocol in a type; `UpdateInstall.SignatureChecking` and
+// `UpdateInstall.DiskImageMounting` are aliases of these.
+public protocol UpdateInstallSignatureChecking {
+    /// `team`: when given, `valid` is true only if the signature also
+    /// chains to Apple as a Developer ID certificate of that team
+    /// (`developerIDRequirement`). A team ID read from a signature alone
+    /// proves nothing: any self-made certificate can carry one.
+    func signature(of bundle: URL, team: String?) -> UpdateInstall.Signature
+}
+
+public protocol UpdateInstallDiskImageMounting {
+    /// Returns the image's disk device (/dev/diskN) when known, for detach.
+    func attach(_ dmg: URL, at mountPoint: URL) throws -> String?
+    func detach(_ mountPoint: URL, device: String?)
 }
