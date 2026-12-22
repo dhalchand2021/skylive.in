@@ -108,8 +108,11 @@ IMPERATIVE_I18N_PLAIN = re.compile(
 )
 
 
-# Invisible characters an app (or a page) can put inside a word: zero-width
-# space, joiners, word joiner, BOM, soft hyphen, and the other format marks.
+# Invisible characters an app (or a page) can put inside a word that are not
+# Unicode format characters: the Hangul and halfwidth fillers, the combining
+# grapheme joiner, the Mongolian and standard variation selectors. The format
+# characters themselves are dropped by category in normalize(), so this list
+# does not have to name them.
 _INVISIBLE = re.compile(
     "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
     "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]"
@@ -165,7 +168,15 @@ def normalize(text: str) -> str:
     Ｓｅｎｄ, math 𝐒𝐞𝐧𝐝 and ligatures become Send; decomposed accents are
     composed), case folded (Paßwort becomes passwort) and invisible
     characters dropped."""
-    return _INVISIBLE.sub("", unicodedata.normalize("NFKC", text)).casefold()
+    folded = unicodedata.normalize("NFKC", text)
+    # By category, not by a list: a format character is invisible wherever it
+    # comes from, and only 29 of the 170 are named above. The TAG block alone
+    # (U+E0020 to U+E007F) is 96 of them, so a page that labels its button
+    # "De<U+E0041>lete" renders Delete and used to read as a name the risky
+    # check had never seen.
+    if any(unicodedata.category(c) == "Cf" for c in folded):
+        folded = "".join(c for c in folded if unicodedata.category(c) != "Cf")
+    return _INVISIBLE.sub("", folded).casefold()
 
 
 def strip_marks(text: str) -> str:
