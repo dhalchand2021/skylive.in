@@ -52,6 +52,12 @@ def test_a_reply_cut_before_any_newline_runs_nothing():
     assert "cut off at the token limit" in told and "no valid command lines" not in told
 
 
+def test_a_cut_reply_with_prose_does_not_quote_it():
+    brain, _, _ = _run("ls -la\nclick 640 3")
+    told = brain.provider.calls[1]["messages"][1].content
+    assert "cut off at the token limit" in told and "listed commands" not in told
+
+
 def test_a_finished_reply_still_runs_its_unterminated_last_line():
     _, backend, logged = _run("click 640 300\nclick 640 3", cut=False)
     assert _clicks(backend) == 2
