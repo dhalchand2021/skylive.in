@@ -141,6 +141,48 @@ def test_setup_error_is_reported_without_the_key():
     asyncio.run(run())
 
 
+def test_an_error_sent_as_text_is_still_an_error():
+    """A server or proxy can send `error` as a plain string; it used to be an
+    AttributeError out of connect() and out of events(), which ended Live
+    without a `closed` event."""
+
+    async def run():
+        sock = FakeSocket([{"event_type": "error", "error": f"quota exceeded {KEY}"}], created=False)
+        b, _ = backend(sock)
+        with pytest.raises(ProviderError) as e:
+            await b.connect("", TOOLS)
+        assert "quota exceeded" in str(e.value) and KEY not in str(e.value)
+
+        sock = FakeSocket([{"event_type": "error", "error": "quota exceeded"}, {"event_type": "interaction.completed"}])
+        b, _ = backend(sock)
+        await b.connect("", TOOLS)
+        events = [ev async for ev in b.events()]
+        await b.close()
+        assert [ev.kind for ev in events] == ["error", "closed"]
+        assert "quota exceeded" in events[0].text
+
+    asyncio.run(run())
+
+
+def test_audio_that_is_not_base64_is_skipped():
+    async def run():
+        sock = FakeSocket(
+            [
+                {"event_type": "output.audio.append", "data": "not base64!"},
+                {"event_type": "output.audio.append", "data": base64.b64encode(b"ok").decode()},
+                {"event_type": "interaction.completed"},
+            ]
+        )
+        b, _ = backend(sock)
+        await b.connect("", TOOLS)
+        events = [ev async for ev in b.events()]
+        await b.close()
+        assert [ev.kind for ev in events] == ["audio_out", "closed"]
+        assert events[0].audio == b"ok"
+
+    asyncio.run(run())
+
+
 def test_silence_keeps_the_audio_stream_unbroken():
     """The duplex model stalls and times out without continuous audio."""
 

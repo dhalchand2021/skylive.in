@@ -239,6 +239,8 @@ class GeminiInteractionsBackend:
 
     def _error_text(self, ev: dict) -> str:
         err = ev.get("error") or {}
+        if not isinstance(err, dict):  # a proxy or a loose server can send the error as plain text
+            err = {"message": err}
         text = str(err.get("code") or "") + (": " + str(err.get("message")) if err.get("message") else "")
         return redact(text.strip(": ") or "error", (self._key,))[:300]
 
@@ -340,7 +342,11 @@ class GeminiInteractionsBackend:
         kind = ev.get("event_type", "")
         if kind == "output.audio.append":
             data = ev.get("data")
-            return [LiveEvent("audio_out", audio=base64.b64decode(data))] if data else []
+            try:
+                audio = base64.b64decode(data) if data else b""
+            except (TypeError, ValueError):  # a frame that cannot be played is skipped, not the session
+                audio = b""
+            return [LiveEvent("audio_out", audio=audio)] if audio else []
         if kind == "function_call":
             args = ev.get("arguments")
             if isinstance(args, str):
