@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession, IDirect3D11CaptureFramePoolStatics2,
+    IGraphicsCaptureSessionStatics,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
@@ -44,6 +47,195 @@ const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("capture: {what}: {e}")
+}
+
+// The WinRT statics below are fetched with `windows::core::factory`, a fresh
+// activation on every call, and never with the class's own static methods
+// (`GraphicsCaptureSession::IsSupported()`,
+// `Direct3D11CaptureFramePool::CreateFreeThreaded(...)`). Those go through
+// windows-rs's process-wide `FactoryCache`: under the MTA apartment that
+// `win::init` joins, the free-threaded marshaler makes the agility check pass
+// for a factory that is not agile, so the raw pointer is cached and leaked,
+// and the next thread that uses it reads freed memory (access violation
+// c0000005 seen on Windows 11 26200 when a second thread opened capture).
+//
+// Windows unloads GraphicsCapture.dll when the last reference goes, but the
+// worker thread the DLL starts for capture sessions outlives the frame pools
+// that started it: the thread's start address is in the DLL, and the next
+// dispatch executes it after the unload (c0000005 at
+// "<Unloaded_GraphicsCapture.dll>", seen on Windows 11 26200 when a second
+// session opened after the first closed). Holding a statics reference does
+// not stop it (checked with the debugger: the DLL was unloaded anyway), so
+// the DLL is pinned once with LoadLibraryExW and never freed.
+
+static PINNED: std::sync::atomic::AtomicPtr<core::ffi::c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// Claims `cell` with a handle from `load`. Two threads can both pass the
+/// null check and both load; only one claim wins. The loser hands its handle
+/// to `release`, so a lost race leaves no extra reference behind. `release`
+/// only drops a reference: the winner's handle is the pin and keeps the DLL
+/// loaded.
+fn pin_once(
+    cell: &std::sync::atomic::AtomicPtr<core::ffi::c_void>,
+    load: impl FnOnce() -> Result<*mut core::ffi::c_void, String>,
+    release: impl FnOnce(*mut core::ffi::c_void),
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    if !cell.load(Ordering::Acquire).is_null() {
+        return Ok(());
+    }
+    let handle = load()?;
+    if cell
+        .compare_exchange(std::ptr::null_mut(), handle, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        release(handle);
+    }
+    Ok(())
+}
+
+fn pin_capture_dll() -> Result<(), String> {
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows::core::PCWSTR;
+    // SystemRoot is always set on Windows; System32 is the folder the DLL
+    // lives in for both 64-bit and WOW64 processes (SysWOW64 is a redirection).
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let mut path: Vec<u16> = root
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .encode_utf16()
+        .collect();
+    for c in "\\System32\\GraphicsCapture.dll".encode_utf16() {
+        path.push(c);
+    }
+    path.push(0);
+    pin_once(
+        &PINNED,
+        move || {
+            // SAFETY: a NUL-terminated path in a live buffer, and a null file handle.
+            unsafe { LoadLibraryExW(PCWSTR(path.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+                .map(|m| m.0)
+                .map_err(err("GraphicsCapture.dll"))
+        },
+        |handle| {
+            // SAFETY: the handle came from LoadLibraryExW in this call. The
+            // winner's handle keeps the DLL loaded, so this only drops the
+            // extra reference this call added.
+            unsafe {
+                let _ = windows::Win32::Foundation::FreeLibrary(HMODULE(handle));
+            }
+        },
+    )
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::pin_once;
+    use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    /// Both threads load before either claims, as when two threads pass the
+    /// null check together. Exactly one claim wins and the loser releases.
+    #[test]
+    fn a_lost_pin_race_releases_the_extra_reference() {
+        for _ in 0..64 {
+            let cell = Arc::new(AtomicPtr::<core::ffi::c_void>::new(std::ptr::null_mut()));
+            let loaded = Arc::new(AtomicUsize::new(0));
+            let released = Arc::new(AtomicUsize::new(0));
+            let go = Arc::new(Barrier::new(2));
+            let threads: Vec<_> = (0..2)
+                .map(|_| {
+                    let (cell, loaded, released, go) = (cell.clone(), loaded.clone(), released.clone(), go.clone());
+                    std::thread::spawn(move || {
+                        pin_once(
+                            &cell,
+                            || {
+                                let n = loaded.fetch_add(1, Ordering::SeqCst) + 1;
+                                go.wait();
+                                Ok(std::ptr::without_provenance_mut(n))
+                            },
+                            |_handle| {
+                                released.fetch_add(1, Ordering::SeqCst);
+                            },
+                        )
+                    })
+                })
+                .collect();
+            for t in threads {
+                t.join().unwrap().unwrap();
+            }
+            assert_eq!(loaded.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                released.load(Ordering::SeqCst),
+                1,
+                "the loser must release its extra reference"
+            );
+            assert!(!cell.load(Ordering::SeqCst).is_null());
+        }
+    }
+
+    #[test]
+    fn a_pinned_cell_loads_nothing_and_a_failed_load_is_reported() {
+        let cell = AtomicPtr::<core::ffi::c_void>::new(std::ptr::null_mut());
+        assert_eq!(
+            pin_once(&cell, || Err("nope".into()), |_| unreachable!()),
+            Err("nope".into())
+        );
+        assert!(cell.load(Ordering::SeqCst).is_null());
+        let one = std::ptr::dangling_mut::<core::ffi::c_void>();
+        pin_once(&cell, || Ok(one), |_| unreachable!()).unwrap();
+        let called = std::cell::Cell::new(false);
+        pin_once(
+            &cell,
+            || {
+                called.set(true);
+                Ok(one)
+            },
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert!(!called.get(), "an already pinned cell must not load again");
+    }
+}
+
+fn is_supported() -> Result<bool, String> {
+    let statics: IGraphicsCaptureSessionStatics =
+        windows::core::factory::<GraphicsCaptureSession, IGraphicsCaptureSessionStatics>()
+            .map_err(err("session statics"))?;
+    let mut supported = false;
+    // SAFETY: a valid statics interface and an out pointer to a local bool.
+    unsafe { (Interface::vtable(&statics).IsSupported)(Interface::as_raw(&statics), &mut supported) }
+        .ok()
+        .map_err(err("IsSupported"))?;
+    Ok(supported)
+}
+
+fn create_free_threaded(
+    device: &IDirect3DDevice,
+    format: DirectXPixelFormat,
+    buffers: i32,
+    size: SizeInt32,
+) -> Result<Direct3D11CaptureFramePool, String> {
+    let statics: IDirect3D11CaptureFramePoolStatics2 =
+        windows::core::factory::<Direct3D11CaptureFramePool, IDirect3D11CaptureFramePoolStatics2>()
+            .map_err(err("frame pool statics"))?;
+    let mut pool: Option<Direct3D11CaptureFramePool> = None;
+    // SAFETY: a valid statics interface and device, and an out pointer to a
+    // local Option the callee fills with one reference.
+    unsafe {
+        (Interface::vtable(&statics).CreateFreeThreaded)(
+            Interface::as_raw(&statics),
+            Interface::as_raw(device),
+            format,
+            buffers,
+            size,
+            &mut pool as *mut _ as *mut _,
+        )
+    }
+    .ok()
+    .map_err(err("frame pool"))?;
+    pool.ok_or_else(|| "capture: no frame pool".into())
 }
 
 struct D3d {
@@ -138,8 +330,7 @@ struct Stream {
 impl Stream {
     fn open(d3d: &D3d, item: GraphicsCaptureItem) -> Result<Stream, String> {
         let size = item.Size().map_err(err("item size"))?;
-        let pool =
-            Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, 2, size).map_err(err("frame pool"))?;
+        let pool = create_free_threaded(&d3d.winrt, FORMAT, 2, size)?;
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
         session.StartCapture().map_err(err("start"))?;
         Ok(Stream {
@@ -257,13 +448,16 @@ pub struct WinCapture {
 
 impl WinCapture {
     pub fn new(target: Option<TargetBinding>) -> Result<WinCapture, String> {
+        pin_capture_dll()?;
         let mut session = 0u32;
         // SAFETY: a plain out-parameter call on this process's own id.
         let session = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }
             .ok()
             .map(|_| session);
-        let supported =
-            GraphicsCaptureSession::IsSupported().map_err(|e| format!("{} ({:#010x})", e.message(), e.code().0));
+        // is_supported() gets the statics through windows::core::factory (see
+        // pin_capture_dll above): the class's own static method would use the
+        // process-wide FactoryCache, which is not agile under the MTA apartment.
+        let supported = is_supported();
         if let Some(why) = frame::capture_unavailable(session, supported) {
             return Err(why);
         }
