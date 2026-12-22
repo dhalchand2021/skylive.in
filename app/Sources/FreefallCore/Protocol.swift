@@ -38,6 +38,8 @@ public enum EventType {
     public static let confirmRequest = "confirm.request"
     public static let inkDraw = "ink.draw"
     public static let say = "say"
+    /// Data read off the screen (a `data` line), checked by the brain: Copy and Save.
+    public static let dataResult = "data.result"
     public static let taskUpdated = "task.updated"
     public static let clockReport = "clock.report"
     public static let error = "error"
@@ -634,6 +636,21 @@ public struct NamedRoutine: Codable, Equatable, Sendable {
         self.name = name
         self.plan = plan
     }
+}
+
+/// `data.result`: the task's data so far (csv, json or markdown), already checked.
+public struct DataResultEvent: Codable, Equatable, Sendable {
+    public var format: String
+    public var text: String
+    public var rows: Int
+    public init(format: String, text: String, rows: Int) {
+        self.format = format
+        self.text = text
+        self.rows = rows
+    }
+
+    /// File name extension for Save.
+    public var fileExtension: String { ["csv": "csv", "json": "json"][format] ?? "md" }
 }
 
 public struct TaskUpdated: Codable, Equatable, Sendable {

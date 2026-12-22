@@ -1107,6 +1107,8 @@ async def _run_async(args, cfg: Config) -> int:
             + (f": {result.summary}" if result.summary else "")
             + (f" [{result.error}]" if result.error else "")
         )
+    if result.data:
+        out("data:\n" + result.data)
     print(
         "\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
         "disp=dispatch app=app response fb=feedback"

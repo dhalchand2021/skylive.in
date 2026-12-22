@@ -30,6 +30,26 @@ public enum AnswerActions {
     }
 }
 
+/// Data read off the screen (`data.result`): Copy and Save keep the text
+/// exactly as the brain checked it.
+public enum DataActions {
+    @discardableResult
+    public static func copy(_ data: DataResultEvent, to pasteboard: PasteboardWriting) -> Bool {
+        guard !data.text.isEmpty else { return false }
+        return pasteboard.write(data.text)
+    }
+
+    /// Write the data to the file the user picked (UTF-8, a final newline).
+    public static func save(_ data: DataResultEvent, to url: URL) throws {
+        try Data((data.text + "\n").utf8).write(to: url, options: .atomic)
+    }
+
+    /// The default name in the Save panel: freefall-data.csv, .json or .md.
+    public static func suggestedName(_ data: DataResultEvent) -> String {
+        "freefall-data.\(data.fileExtension)"
+    }
+}
+
 // MARK: - Microphone choice
 
 /// Lists audio input devices. Listing never opens a microphone.

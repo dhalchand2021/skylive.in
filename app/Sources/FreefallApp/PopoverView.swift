@@ -71,6 +71,10 @@ struct PopoverView: View {
                 Divider().overlay(P.hairline)
                 answerCard(a).padding(14)
             }
+            if let d = state.data {
+                Divider().overlay(P.hairline)
+                dataCard(d).padding(14)
+            }
             if let t = state.current {
                 Divider().overlay(P.hairline)
                 now(t).padding(14)
@@ -275,6 +279,28 @@ struct PopoverView: View {
                 }
                 Spacer()
                 if let note = state.answerNote { Text(note).font(T.caption).foregroundStyle(P.ink2) }
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
+    }
+
+    /// Data read off the screen (csv, json or markdown): copy it, or save it to a file.
+    /// Neither types anything into an app.
+    func dataCard(_ d: DataResultEvent) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(text: "Data · \(d.format.uppercased()) · \(d.rows) rows",
+                          trailing: AnyView(Button("Dismiss") { state.data = nil }.buttonStyle(LinkButton())))
+            ScrollView([.vertical, .horizontal]) {
+                Text(d.text).font(T.mono).foregroundStyle(P.ink).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 140)
+            HStack(spacing: 8) {
+                Button("Copy") { state.copyData() }.buttonStyle(SecondaryButton())
+                Button("Save…") { state.saveData() }.buttonStyle(SecondaryButton())
+                Spacer()
+                if let note = state.dataNote { Text(note).font(T.caption).foregroundStyle(P.ink2) }
             }
         }
         .padding(10)

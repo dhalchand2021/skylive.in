@@ -98,6 +98,19 @@ final class FakeInputs: AudioInputListing {
         #expect(pb.items.count == 1)
     }
 
+    @Test func dataCopyAndSaveKeepTheExactText() throws {
+        let csv = DataResultEvent(format: "csv", text: "Invoice,Amount\nA-17,\"1,200.00\"", rows: 1)
+        let pb = FakePasteboard()
+        #expect(DataActions.copy(csv, to: pb))
+        #expect(pb.items == [csv.text])
+        #expect(DataActions.suggestedName(csv) == "freefall-data.csv")
+        #expect(DataActions.suggestedName(DataResultEvent(format: "markdown", text: "- a", rows: 1)) == "freefall-data.md")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-data-\(UUID().uuidString).csv")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try DataActions.save(csv, to: url)
+        #expect(try String(contentsOf: url, encoding: .utf8) == csv.text + "\n")
+    }
+
     @Test func insertGoesToTheBrainThenRunsInTheDryRunExecutor() async throws {
         var config = SessionConfig()
         config.mode = .dryRun
