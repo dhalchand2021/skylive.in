@@ -19,7 +19,10 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
+
+fcntl: Any
+msvcrt: Any
 
 try:
     import fcntl

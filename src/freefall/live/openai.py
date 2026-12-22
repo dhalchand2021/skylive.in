@@ -13,8 +13,9 @@ import asyncio
 import base64
 import json
 import ssl
-from typing import Any, AsyncIterator, Sequence
+from typing import Any, AsyncIterator, Sequence, cast
 from urllib.parse import urlencode
+
 
 import certifi
 from websockets.asyncio.client import connect
@@ -74,7 +75,7 @@ class OpenAIRealtimeBackend:
         self.speak = speak
         self.transcribe = transcribe
         self._ws = None
-        self._cm = None
+        self._cm: Any = None
         self._lock = asyncio.Lock()
         self._images: list[str] = []
         self._crops_since_full = 0
@@ -113,13 +114,17 @@ class OpenAIRealtimeBackend:
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         url = self.url()
-        self._cm = connect(
-            url,
-            ssl=ssl.create_default_context(cafile=certifi.where()),
-            additional_headers={"Authorization": f"Bearer {self._key}"},
-            max_size=16 << 20,
-            proxy=ws_proxy(url),
+        self._cm = cast(
+            Any,
+            connect(
+                url,
+                ssl=ssl.create_default_context(cafile=certifi.where()),
+                additional_headers={"Authorization": f"Bearer {self._key}"},
+                max_size=16 << 20,
+                proxy=ws_proxy(url),
+            ),
         )
+
         self._ws = await self._cm.__aenter__()
         await self._send(self.session_update(system, tools))
         self._images.clear()
@@ -190,6 +195,8 @@ class OpenAIRealtimeBackend:
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
+            if self._ws is None:
+                raise ProviderError("Realtime WebSocket is not connected")
             try:
                 ev = json.loads(await self._ws.recv())
             except ConnectionClosed as exc:

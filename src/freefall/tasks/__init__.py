@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import List
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -83,6 +84,7 @@ class TaskStore:
                 (new_id, title, status, now, now),
             )
         self.log("task_add", title, cur.lastrowid)
+        assert cur.lastrowid is not None
         return Task(cur.lastrowid, title, status)
 
     def _deactivate(self) -> None:
@@ -115,19 +117,19 @@ class TaskStore:
         ).fetchone()
         return self._row(r) if r else None
 
-    def list(self, status: str | None = None) -> list[Task]:
+    def list(self, status: str | None = None) -> List[Task]:
         if status:
             rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status=? ORDER BY id", (status,))
         else:
             rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id")
         return [self._row(r) for r in rows]
 
-    def recent(self, limit: int) -> list[Task]:
+    def recent(self, limit: int) -> List[Task]:
         """The last tasks, in the same order as list()."""
         rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id DESC LIMIT ?", (limit,))
         return [self._row(r) for r in rows][::-1]
 
-    def note_targets_since(self, note_id: int) -> list[tuple[int, int | None]]:
+    def note_targets_since(self, note_id: int) -> List[tuple[int, int | None]]:
         """Notes are append-only. Return new note ids and their targets without loading the text."""
         return self.db.execute("SELECT id, task_id FROM notes WHERE id > ? ORDER BY id", (note_id,)).fetchall()
 
@@ -142,7 +144,7 @@ class TaskStore:
         self.db.execute("INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, text, time.time()))
         self.db.commit()
 
-    def notes(self, task_id: int | None = None, limit: int = 10) -> list[str]:
+    def notes(self, task_id: int | None = None, limit: int = 10) -> List[str]:
         if task_id is None:
             rows = self.db.execute("SELECT text FROM notes ORDER BY id DESC LIMIT ?", (limit,))
         else:

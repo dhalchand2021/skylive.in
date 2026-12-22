@@ -127,9 +127,9 @@ class Executor:
                 if count is not None and count() != before:
                     res.error = "typing interrupted by user input"
                     break
-            if ev.kind == "key_down" and ev.key not in self.held.keys:
+            if ev.kind == "key_down" and ev.key is not None and ev.key not in self.held.keys:
                 self.held.keys.append(ev.key)
-            elif ev.kind == "key_up" and ev.key in self.held.keys:
+            elif ev.kind == "key_up" and ev.key is not None and ev.key in self.held.keys:
                 self.held.keys.remove(ev.key)
             elif ev.kind == "mouse_down":
                 self.held.button = ev.button

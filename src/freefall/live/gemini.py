@@ -105,25 +105,33 @@ class GeminiLiveBackend:
         if s is None or s.last_send_at is None:
             return 0.0
         return s._clock() - s.last_send_at
+    def _connected(self) -> GeminiLiveSession:
+        if self.session is None:
+            raise ProviderError("Gemini Live session is not connected")
+        return self.session
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
+        s = self._connected()
         chunk = resample_pcm16(pcm, rate, self.audio_rate)
-        await self.session.send_audio(chunk, sample_rate=self.audio_rate)
+        await s.send_audio(chunk, sample_rate=self.audio_rate)
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
-        ok = await self.session.send_frame(frame, wait=False)
+        s = self._connected()
+        ok = await s.send_frame(frame, wait=False)
         if ok:
             self.frames_sent += 1
         return ok
 
     async def send_text(self, text: str) -> None:
-        await self.session.send_text(text)
+        s = self._connected()
+        await s.send_text(text)
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
-        await self.session.send_tool_response([{"id": call_id, "name": name, "response": result}])
+        s = self._connected()
+        await s.send_tool_response([{"id": call_id, "name": name, "response": result}])
 
     async def events(self) -> AsyncIterator[LiveEvent]:
-        s = self.session
+        s = self._connected()
         while True:
             try:
                 msg = await s.recv_message()

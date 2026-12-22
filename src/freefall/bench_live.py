@@ -38,6 +38,13 @@ import wave
 from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from websockets.asyncio.server import Server
+    from .server import Hub
+    from .decide.base import Decider
+    from .providers.base import Provider
 
 from .audio.sources import resample
 from .config import Config
@@ -160,9 +167,10 @@ class Bench:
         self.fixture = fixture
         self.out_dir = out_dir
         self.log = log
-        self.hub = None
+        self.hub: Hub | None = None
         self.port = 0
-        self.server = None
+        self.server: Server | None = None
+        self.planner_scripts: list[str] = []
 
     async def read_label(self, ident: str) -> str:
         p = await asyncio.create_subprocess_exec(
@@ -230,8 +238,19 @@ class Bench:
         from .server import Hub
 
         self.hub = Hub(self.cfg)
-        self.server = await serve(self.hub.websocket, "127.0.0.1", 0, max_size=8 << 20, origins=[None])
-        self.port = self.server.sockets[0].getsockname()[1]
+        hub = self.hub
+        assert hub is not None
+        server = await serve(
+            hub.websocket,
+            "127.0.0.1",
+            0,
+            max_size=8 << 20,
+            origins=[None],
+        )
+        assert server.sockets is not None
+        sock = next(iter(server.sockets))
+        self.server = server
+        self.port = sock.getsockname()[1]
 
     async def fixture_up(self) -> None:
         subprocess.run(["pkill", "-x", "FixtureApp"], check=False)
@@ -267,7 +286,9 @@ class Bench:
         return args
 
     async def client_up(self, log_path: Path, client: str = "headless"):
-        before = set(self.hub.sessions)
+        assert self.hub is not None
+        hub = self.hub
+        before = set(hub.sessions)
         async with AsyncExitStack() as startup:
             fh = startup.enter_context(log_path.open("w", encoding="utf-8"))
             proc = await asyncio.create_subprocess_exec(
@@ -284,7 +305,7 @@ class Bench:
             startup.push_async_callback(reap)
             for _ in range(100):
                 await asyncio.sleep(0.1)
-                new = set(self.hub.sessions) - before
+                new = set(hub.sessions) - before
                 if new:
                     s = new.pop()
                     if await s.ring.wait_first(8):
@@ -334,12 +355,21 @@ class Bench:
         r = RunResult(mode, i, client)
         counter = {"calls": 0, "images": 0}
         orig = session_mod.get_decider
-        session_mod.get_decider = lambda spec, cfg: CountingDecider(orig(spec, cfg), counter)
+
+        def counting_decider(spec: str, config: Config | None = None) -> Decider:
+            return CountingDecider(orig(spec, config), counter)
+
+        session_mod.get_decider = counting_decider
+
         orig_provider = session_mod.get_provider
         if planner.startswith("fake:fixture"):
             from .providers.fake import FakeProvider
 
-            session_mod.get_provider = lambda spec, cfg: FakeProvider("fixture", script=self.planner_scripts)
+            def fake_provider(spec: str, config: Config | None = None) -> Provider:
+                return FakeProvider("fixture", script=self.planner_scripts)
+
+            session_mod.get_provider = fake_provider
+
         self.cfg.provider = planner
         await self.fixture_up()
         tag = mode if client == "headless" else f"{mode}-{client}"
@@ -410,23 +440,31 @@ class Bench:
             else:
                 if s.job:
                     await asyncio.wait({s.job}, timeout=1)
+
+            if tele is not None:
                 tele.close()
                 from .live.base import PRICES, STT_PER_MIN
 
                 pm = PRICES.get(planner.split(":", 1)[-1], PRICES["gemini-3.5-flash-lite"])
-                ev = read_run(tele.path)
+                tele_path = tele.path
+                assert tele_path is not None
+                ev = read_run(tele_path)
                 turns = [e for e in ev if e["type"] == "turn_done"]
                 tin = sum(e.get("input_tokens") or 0 for e in turns)
                 tout = sum(e.get("output_tokens") or 0 for e in turns)
                 r.model_calls = len(turns)
                 r.frames_to_model = len(turns) * self.cfg.frames_per_turn
                 stt_model = self.cfg.stt.split(":", 1)[-1]
-                r.cost_usd = (tin * pm["in_image"] + tout * pm["out_text"]) / 1e6 + len(pcm) / 2 / rate / 60 * (
-                    0.0 if self.cfg.stt.startswith("fake") else STT_PER_MIN.get(stt_model, 0.003)
+                r.cost_usd = (
+                    (tin * pm["in_image"] + tout * pm["out_text"]) / 1e6
+                    + len(pcm) / 2 / rate / 60
+                    * (0.0 if self.cfg.stt.startswith("fake") else STT_PER_MIN.get(stt_model, 0.003))
                 )
                 r.notes.append(f"planner tokens in={tin} out={tout} turns={len(turns)}")
+
                 if s.last_error:
                     r.notes.append(f"error {s.last_error}")
+
             r.decisions = counter["calls"]
             paid_decider = self.cfg.decider.split(":", 1)[0] in {"openai", "openai-decisions", "decisions"}
             r.cost_usd = round(r.cost_usd + (decision_cost(counter) if paid_decider else 0.0), 5)
@@ -694,6 +732,7 @@ async def bench_live(args, cfg: Config) -> int:
                 await asyncio.sleep(args.pause)
     finally:
         subprocess.run(["pkill", "-x", "FixtureApp"], check=False)
+        assert bench.server is not None
         bench.server.close()
     print()
     print(table(results))

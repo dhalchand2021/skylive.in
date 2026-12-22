@@ -162,7 +162,7 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
-    scored = [(score_candidate(content, roles, c), c) for c in candidates]
+    scored: list[tuple[float, dict]] = [(score_candidate(content, roles, c), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
     if not scored:
         return None
@@ -182,15 +182,15 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     for _, c in group:
         counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
     role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
-    group = sorted(
+    ordered = sorted(
         (c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
     )
-    if not group:
+    if not ordered:
         return None
-    i = len(group) - 1 if ordinal == -1 else ordinal - 1
-    if i >= len(group):
+    i = len(ordered) - 1 if ordinal == -1 else ordinal - 1
+    if i >= len(ordered):
         return None
-    return group[i], best
+    return ordered[i], best
 
 
 class ProviderGrounder:
@@ -319,6 +319,8 @@ class Resolver:
         return usable[options.index(a.choice)] if a.choice in options else None
 
     async def _matching_table(self, target: str, previous: ElementTable | None) -> None:
+        if self.elements is None:
+            return
         while True:
             previous = await self.elements.next_table(previous)
             if match_ax(target, list(previous.elements.values())):
@@ -329,7 +331,7 @@ class Resolver:
         that matches (never act on its coordinates) or a changed screen frame
         after `seq` (public #71: the control usually appears with the frame,
         so the retry runs then instead of at the end of a fixed delay)."""
-        waits = []
+        waits: list[Awaitable[Any]] = []
         if self.elements is not None:
             waits.append(self._matching_table(target, previous))
         if self.ring is not None:
@@ -369,10 +371,10 @@ class Resolver:
                 break
             await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining), seq)
         if cands and self.chooser is not None:
-            c = await self._choose(target, cands)
-            if c is not None:
+            choice = await self._choose(target, cands)
+            if choice is not None:
                 self.stats["ax_choice"] += 1
-                return self._found(c, "ax+choice", t0, 0.8)
+                return self._found(choice, "ax+choice", t0, 0.8)
         frame = self.frame()
         if self.grounder is not None and frame is not None:
             try:

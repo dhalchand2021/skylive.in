@@ -84,6 +84,7 @@ class Step:
             raise RoutineError(f"{where}: role {role!r} is not one a routine can replay")
         if not _public_line(label, 200):
             raise RoutineError(f"{where}: the label must be 1-200 printable characters with nothing secret in it")
+        assert isinstance(label, str)
         step = cls(action, role, label, data.get("word"))
         if action == "type":
             if not _search_field({"role": role, "title": label}):

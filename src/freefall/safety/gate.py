@@ -1126,8 +1126,13 @@ def _bash_reading(text: str, cut: bool, legacy: bool = False) -> str:
                 i += 2
                 continue
             if nxt == "(" and text.startswith("$((", i):
-                pairs = _paren_pairs(text) if pairs is None and not legacy else pairs
-                if legacy or _arithmetic(pairs, i + 1, limit):
+                if legacy:
+                    is_arithmetic = True
+                else:
+                    if pairs is None:
+                        pairs = _paren_pairs(text)
+                    is_arithmetic = _arithmetic(pairs, i + 1, limit)
+                if is_arithmetic:
                     stack.append(["ar", "", 0, limit, limit, 0, False, False, False])
                     out.append("$((")
                     i += 3
@@ -1216,11 +1221,13 @@ def _bash_reading(text: str, cut: bool, legacy: bool = False) -> str:
                     ctx[6], ctx[7], ctx[8] = reserved
                     continue
             dparen = word and text.startswith("((", i)
-            if dparen and not legacy:
-                pairs = _paren_pairs(text) if pairs is None else pairs
+            if dparen and not legacy and pairs is None:
+                pairs = _paren_pairs(text)
             if c == '"':
                 stack.append(["dq", "", 0, limit, limit, 0, False, False, False])
-            elif dparen and (legacy or _arithmetic(pairs, i, limit)):
+            elif dparen and (
+                legacy or (pairs is not None and _arithmetic(pairs, i, limit))
+            ):
                 stack.append(["ar", "", 0, limit, limit, 0, False, False, False])
                 out.append("((")
                 i += 2
@@ -2094,7 +2101,7 @@ class SafetyGate:
         if cmd.verb == "el_type" and not plain_line(cmd.args["text"]):
             return None
         el = command_element(cmd)
-        if not self.fast_field(el) or self.floor(cmd, "", [el]):
+        if el is None or not self.fast_field(el) or self.floor(cmd, "", [el]):
             return None
         what = element_describe(el)
         return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
