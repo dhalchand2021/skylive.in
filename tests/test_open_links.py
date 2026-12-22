@@ -107,6 +107,21 @@ def test_open_with_a_full_stop_follows_the_lead_rule():
     assert instant.match("open http://example.com.").text == "http://example.com."
 
 
+def test_a_file_name_with_a_tld_extension_is_never_a_website():
+    # .zip and .mov are real TLDs: "open invoice.zip" must not become
+    # https://invoice.zip, a site anyone can register.
+    for name in ["invoice.zip", "Invoice.ZIP", "Screen Recording.mov", "clip.mov", "photos.2024.zip"]:
+        quoted = instant.match(f'open "{name}"')
+        assert quoted is None or not quoted.text.startswith("https://")
+        if " " not in name:
+            assert instant.match(f"open {name}").text == name
+            assert instant.match(f"open {name}.").text == name
+    # An explicit link still opens, and other real TLDs are unchanged.
+    assert instant.match("open https://example.zip").text == "https://example.zip"
+    assert instant.match("open claude.ai").text == "https://claude.ai"
+    assert instant.match("open docs.rs.").text == "https://docs.rs"
+
+
 def test_tld_list_is_the_iana_root_zone():
     from freefall.tlds import TLDS
 
