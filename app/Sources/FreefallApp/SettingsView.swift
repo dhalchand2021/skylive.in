@@ -30,6 +30,11 @@ struct SettingsView: View {
     /// The app whose notes Remove is about to delete (asks first).
     @ViewState var removeNotesApp: String?
 
+    init(state: AppState, initialPane: Pane = .general) {
+        self.state = state
+        _pane = ViewState(wrappedValue: initialPane)
+    }
+
     var body: some View {
         NavigationSplitView {
             List(Pane.allCases, selection: $pane) { p in
@@ -44,6 +49,17 @@ struct SettingsView: View {
             }
             .navigationSplitViewColumnWidth(170)
         } detail: {
+            detailPane
+        }
+        .tint(P.canopy)
+        .frame(width: 700, height: 520)
+    }
+
+    var detailPane: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 6)
             Group {
                 switch pane ?? .general {
                 case .general: general
@@ -57,14 +73,8 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .toggleStyle(CanopySwitch())
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.top, 14)
-            }
         }
-        .tint(P.canopy)
-        .frame(width: 700, height: 520)
+        .navigationTitle("")
     }
 
     var general: some View {
