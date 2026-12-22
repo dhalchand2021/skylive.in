@@ -19,6 +19,7 @@ import json
 import re
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any
@@ -319,10 +320,20 @@ class LiveAgent:
         await self.backend.connect(LIVE_PROMPT, TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
-            asyncio.create_task(self._events()),
-            asyncio.create_task(self._frames()),
-            asyncio.create_task(self._audio()),
+            asyncio.create_task(self._pump("events", self._events)),
+            asyncio.create_task(self._pump("frames", self._frames)),
+            asyncio.create_task(self._pump("audio", self._audio)),
         ]
+
+    async def _pump(self, name: str, run: Callable[[], Awaitable[None]]) -> None:
+        try:
+            await run()
+        except Exception as exc:
+            # Provider errors can include request data. Keep the worker and
+            # exception type for diagnostics without recording that data.
+            self.metrics.errors.append(f"{name} worker: {type(exc).__name__}")
+        if self.s.live is self:
+            await self.s.live_stop(disconnected=True)
 
     async def close(self) -> None:
         self.closed = True
@@ -443,8 +454,6 @@ class LiveAgent:
             except Exception as exc:
                 self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
             if ev.kind == "closed":
-                if self.s.live is self:
-                    await self.s.live_stop(disconnected=True)
                 return
 
     async def _on_event(self, ev: LiveEvent) -> None:

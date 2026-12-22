@@ -406,6 +406,40 @@ def test_provider_disconnect_releases_live_session_for_restart():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("worker", ["audio", "events"])
+def test_live_worker_failure_closes_session_and_allows_restart(monkeypatch, worker):
+    from freefall.live.fake import FakeLiveBackend
+
+    async def failed_events(self):
+        for event in ():
+            yield event
+        raise OSError("socket closed before the next event")
+
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        with monkeypatch.context() as patch:
+            if worker == "events":
+                patch.setattr(FakeLiveBackend, "events", failed_events)
+            await s.live_start()
+            old = s.live
+            if worker == "audio":
+                old.backend.send_audio = AsyncMock(side_effect=OSError("socket closed during send"))
+                old.feed_audio(b"\x00\x00")
+            await asyncio.wait_for(old.loops[0 if worker == "events" else 2], 2)
+        try:
+            assert s.live is None
+            assert all(task.done() for task in old.loops)
+            assert s.emit.await_args.kwargs["error"] == "live session closed"
+            assert any(worker in error and "OSError" in error for error in old.metrics.errors)
+            await s.live_start()
+            assert s.live is not None and s.live is not old
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("text", ["draft notes", "scroll down"])
 @pytest.mark.parametrize("disconnect", [False, True])
 def test_live_close_finishes_cancelled_delegate(monkeypatch, text, disconnect):
