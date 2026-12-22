@@ -132,20 +132,22 @@ impl Canvas {
         n * (y2 - y1) as usize
     }
 
-    /// Box-average down by an integer factor so the width is at most `max_w`.
+    /// Box-average by an integer factor to at most `max_w`, keeping partial edge blocks.
     pub fn fit_width(self, max_w: u32) -> Canvas {
         if self.width <= max_w || max_w == 0 {
             return self;
         }
         let k = self.width.div_ceil(max_w) as usize;
-        let (w, h) = (self.width as usize / k, self.height as usize / k);
+        let (w, h) = ((self.width as usize).div_ceil(k), (self.height as usize).div_ceil(k));
         let mut rgb = vec![0u8; w * h * 3];
         for y in 0..h {
+            let rows = k.min(self.height as usize - y * k);
             for x in 0..w {
+                let cols = k.min(self.width as usize - x * k);
                 let mut sum = [0u32; 3];
-                for yy in 0..k {
+                for yy in 0..rows {
                     let row = (y * k + yy) * self.width as usize;
-                    for xx in 0..k {
+                    for xx in 0..cols {
                         let p = (row + x * k + xx) * 3;
                         for (s, v) in sum.iter_mut().zip(&self.rgb[p..p + 3]) {
                             *s += *v as u32;
@@ -154,7 +156,7 @@ impl Canvas {
                 }
                 let d = (y * w + x) * 3;
                 for (out, s) in rgb[d..d + 3].iter_mut().zip(sum) {
-                    *out = (s / (k * k) as u32) as u8;
+                    *out = (s / (rows * cols) as u32) as u8;
                 }
             }
         }
@@ -209,6 +211,86 @@ pub const JPEG_QUALITY: u8 = 70;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn solid(width: u32, height: u32, rgb: [u8; 3]) -> Canvas {
+        let mut canvas = Canvas::black(width, height);
+        for pixel in canvas.rgb.chunks_exact_mut(3) {
+            pixel.copy_from_slice(&rgb);
+        }
+        canvas
+    }
+
+    #[test]
+    fn downscale_keeps_a_valid_one_row_image_encodable() {
+        let canvas = solid(3840, 1, [10, 20, 30]);
+        assert!(canvas.jpeg(JPEG_QUALITY).is_ok());
+        let small = canvas.fit_width(1920);
+        assert_eq!((small.width, small.height), (1920, 1));
+        assert_eq!(small.rgb.len(), 1920 * 3);
+        assert!(small.rgb.chunks_exact(3).all(|pixel| pixel == [10, 20, 30]));
+        assert!(small.jpeg(JPEG_QUALITY).is_ok());
+    }
+
+    #[test]
+    fn downscale_retains_right_and_bottom_boundary_pixels() {
+        let mut canvas = Canvas::black(5, 3);
+        for y in 0..3 {
+            canvas.rgb[(y * 5 + 4) * 3] = 255;
+        }
+        for x in 0..5 {
+            canvas.rgb[(2 * 5 + x) * 3 + 1] = 255;
+        }
+        let small = canvas.fit_width(3);
+        assert_eq!((small.width, small.height), (3, 2));
+        assert_eq!(
+            small.rgb,
+            [0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 255, 255, 0]
+        );
+    }
+
+    #[test]
+    fn downscale_averages_a_partial_right_block_by_its_actual_area() {
+        let small = solid(5, 4, [60, 90, 120]).fit_width(3);
+        assert_eq!((small.width, small.height), (3, 2));
+        assert!(small.rgb.chunks_exact(3).all(|pixel| pixel == [60, 90, 120]));
+    }
+
+    #[test]
+    fn downscale_averages_a_partial_bottom_block_by_its_actual_area() {
+        let small = solid(4, 3, [60, 90, 120]).fit_width(2);
+        assert_eq!((small.width, small.height), (2, 2));
+        assert!(small.rgb.chunks_exact(3).all(|pixel| pixel == [60, 90, 120]));
+    }
+
+    #[test]
+    fn downscale_handles_an_aspect_ratio_smaller_than_one_block() {
+        let mut canvas = Canvas::black(9, 1);
+        for (value, pixel) in canvas.rgb.chunks_exact_mut(3).enumerate() {
+            pixel.copy_from_slice(&[value as u8; 3]);
+        }
+        let small = canvas.fit_width(1);
+        assert_eq!((small.width, small.height), (1, 1));
+        assert_eq!(small.rgb, [4, 4, 4]);
+    }
+
+    #[test]
+    fn downscale_preserves_disabled_and_unneeded_scaling() {
+        let canvas = solid(8, 4, [10, 20, 30]);
+        for max in [0, 8, 16] {
+            assert_eq!(canvas.clone().fit_width(max), canvas);
+        }
+    }
+
+    #[test]
+    fn downscale_preserves_the_average_of_complete_blocks() {
+        let mut canvas = Canvas::black(4, 4);
+        for (value, pixel) in canvas.rgb.chunks_exact_mut(3).enumerate() {
+            pixel.copy_from_slice(&[(value * 4) as u8; 3]);
+        }
+        let small = canvas.fit_width(2);
+        assert_eq!((small.width, small.height), (2, 2));
+        assert_eq!(small.rgb, [10, 10, 10, 18, 18, 18, 42, 42, 42, 50, 50, 50]);
+    }
 
     #[test]
     fn common_layouts_ignore_alpha_and_padding_between_rows() {
