@@ -667,6 +667,9 @@ class Session:
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
+            if text.casefold().rstrip(" .!?…") in {"open", "open a", "open an", "open the"}:
+                await self.emit("error", code="audio", message="What would you like to open?")
+                return
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while

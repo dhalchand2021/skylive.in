@@ -51,9 +51,10 @@ def test_spoken_request_without_key_says_no_key_not_speech_failure(monkeypatch):
     _clear_keys(monkeypatch)
 
     async def run():
-        cfg = Config(provider="anthropic:claude-haiku-5-5", decider="local", stt="fake:open the Downloads folder")
+        cfg = Config(provider="anthropic:claude-haiku-5-5", decider="local", stt="fake:summarize this document")
         async with _session(cfg, "dry-run") as (ws, s):
-            await s.listen(SPEECH)
+            # FakeSTT returns three words per second. Exercise a complete planner request.
+            await s.listen(SPEECH * 160)
             err = await _next_error(ws)
             assert err == {
                 "code": "missing_key",
