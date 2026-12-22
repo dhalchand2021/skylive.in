@@ -718,6 +718,10 @@ impl Input for XTestInput {
         self.x.conn.sync().map_err(e)?;
         Ok("hid-events")
     }
+
+    fn open(&mut self, target: &str) -> Result<&'static str, String> {
+        input::launch_app(target)
+    }
 }
 
 // ------------------------------------------------------------------ monitor

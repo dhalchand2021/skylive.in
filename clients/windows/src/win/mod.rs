@@ -10,8 +10,13 @@ pub mod probe;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::protocol::ConfirmRequest;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::WindowsAndMessaging::{
+    IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
+};
+use windows::core::PCWSTR;
 
 use crate::winlist;
 
@@ -52,4 +57,25 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
     })
+}
+
+/// Topmost native Win32 confirmation dialog for risky actions. Defaults to No.
+pub fn confirm_prompt(req: &ConfirmRequest) -> bool {
+    let title: Vec<u16> = "Freefall Confirmation\0".encode_utf16().collect();
+    let body: Vec<u16> = format!(
+        "Allow Freefall to perform this action?\n\n{}\n\nClick Yes to allow, or No to deny.\0",
+        req.summary
+    )
+    .encode_utf16()
+    .collect();
+    // SAFETY: NUL-terminated UTF-16 strings passed to MessageBoxW.
+    let res = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND,
+        )
+    };
+    res == IDYES
 }

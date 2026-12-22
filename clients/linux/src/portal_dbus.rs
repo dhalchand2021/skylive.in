@@ -466,6 +466,10 @@ impl Input for RemoteInput {
         }
         Ok("hid-events")
     }
+
+    fn open(&mut self, target: &str) -> Result<&'static str, String> {
+        input::launch_app(target)
+    }
 }
 
 // ------------------------------------------------------------------ stop shortcut

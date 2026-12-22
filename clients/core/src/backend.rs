@@ -81,6 +81,11 @@ pub trait Input {
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
     }
+    /// Launch an application by name (`open "notepad"`). Backends that do not
+    /// support launching apps return an error.
+    fn open(&mut self, _target: &str) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.

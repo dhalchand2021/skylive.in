@@ -6,6 +6,8 @@
 //! posts system input through XTest (X11) or the RemoteDesktop portal
 //! (Wayland); both use the operations below.
 
+use std::process::{Command, Stdio};
+
 use freefall_client_core::backend::Input;
 use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
@@ -99,6 +101,53 @@ impl Input for ElementsOnly {
             Mode::DryRun | Mode::Guide => Err("bad_command: this mode posts nothing".into()),
         }
     }
+    fn open(&mut self, target: &str) -> Result<&'static str, String> {
+        launch_app(target)
+    }
+}
+
+/// Validates and spawns a Linux application or HTTP(S) URL without a shell.
+pub fn launch_app(target: &str) -> Result<&'static str, String> {
+    let name = target.trim();
+    if name.is_empty()
+        || name.contains("..")
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '&' | '|' | '<' | '>' | '^' | ';' | '"' | '\'' | '`' | '$'))
+    {
+        return Err("bad_command: invalid app or URL".into());
+    }
+    if name.starts_with("https://") || name.starts_with("http://") {
+        Command::new("xdg-open")
+            .arg(name)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("open: xdg-open failed: {e}"))?;
+        return Ok("xdg-open");
+    }
+    let exe = match name.to_lowercase().as_str() {
+        "firefox" => "firefox",
+        "chrome" | "google chrome" => "google-chrome",
+        "chromium" => "chromium",
+        "files" | "nautilus" => "nautilus",
+        "dolphin" => "dolphin",
+        "terminal" | "gnome-terminal" => "gnome-terminal",
+        "konsole" => "konsole",
+        "code" | "vscode" | "visual studio code" => "code",
+        "calculator" | "gnome-calculator" => "gnome-calculator",
+        "text editor" | "gedit" => "gedit",
+        "kate" => "kate",
+        _ => name,
+    };
+    Command::new(exe)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("open: could not launch {exe:?}: {e}"))?;
+    Ok("linux-launch")
 }
 
 #[cfg(test)]
@@ -191,5 +240,13 @@ mod tests {
         let r = i.post(&[PlannedEvent::MouseMove { x: 1.0, y: 1.0 }], Mode::Background, None);
         assert_eq!(r, Err(BACKGROUND_REFUSAL.into()));
         assert!(i.post(&[], Mode::Guide, None).is_err());
+    }
+
+    #[test]
+    fn launch_app_rejects_shell_metacharacters() {
+        assert!(launch_app("").is_err());
+        assert!(launch_app("firefox; rm -rf /").is_err());
+        assert!(launch_app("../bin/sh").is_err());
+        assert!(launch_app("$(whoami)").is_err());
     }
 }
