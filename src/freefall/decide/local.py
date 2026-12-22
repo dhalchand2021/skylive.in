@@ -11,6 +11,7 @@ import unicodedata
 import time
 from typing import Sequence
 
+from ..instant import shortcut_name
 from ..types import Frame
 from .base import Answer, Question
 
@@ -212,6 +213,33 @@ def risky(text: str) -> bool:
 
 def imperative(text: str) -> bool:
     return bool(IMPERATIVE.search(text) or IMPERATIVE_I18N.search(text) or IMPERATIVE_I18N_PLAIN.search(text))
+
+
+_REQUEST_PREFIX = re.compile(
+    r"^(?:(?:hey|okay|ok|please|can you|could you|would you|and then|then)\b[\s,.!?…—-]*)+", re.I
+)
+_ADDRESS = re.compile(r"^freefall\b[\s,.!?…—-]*", re.I)
+_DESKTOP_VERB = re.compile(
+    r"(?:switch|run|press|select|copy|paste|save|create|rename|delete|summari[sz]e|explain|describe|look up)\b",
+    re.I,
+)
+
+
+def direct_request(text: str) -> bool:
+    """Local check for a continuously open mic. An English action mentioned
+    mid-sentence ('Alex said to open Mail') can be part of a conversation."""
+    request = _REQUEST_PREFIX.sub("", text)
+    if address := _ADDRESS.match(request):
+        # An address can introduce a question, but just calling the app's
+        # name (possibly followed by "please") is not a task.
+        return bool(_REQUEST_PREFIX.sub("", request[address.end() :]).strip())
+    return bool(
+        IMPERATIVE.match(request)
+        or _DESKTOP_VERB.match(request)
+        or IMPERATIVE_I18N.match(request)
+        or IMPERATIVE_I18N_PLAIN.search(request)
+        or shortcut_name(request)
+    )
 
 
 def risk_level(text: str, levels: int = 5) -> float:

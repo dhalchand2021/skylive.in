@@ -92,6 +92,18 @@ _SHORTCUT_PHRASES = {
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
+
+
+def shortcut_name(text: str) -> str | None:
+    """Recognize the phrase. Dispatch separately checks which app would receive the keys."""
+    if any(q in text for q in "\"'“”‘«»"):
+        return None
+    # Some keyboards and dictation send decomposed accents, e.g. in “atrás”.
+    words = unicodedata.normalize("NFC", text).strip().lstrip("¡¿").rstrip(" .!").strip()
+    match = _SHORTCUT.fullmatch(words)
+    return match.lastgroup if match else None
+
+
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
 # Reply in Mail, cmd+[ outdents in code editors, cmd+t opens the Fonts panel
 # in Mail, cmd+f finds in the source, not on a page. They run locally only
@@ -248,18 +260,12 @@ def match(
     verb = verb_match.group(1).lower()
     rest = (verb_match.group(2) or "").strip()
 
-    # Quoted words are text to act on, never a shortcut ("search 'undo'").
-    if not any(q in s for q in "\"'“”‘«»"):
-        # Dictation and some keyboards send decomposed accents ("atra" plus a
-        # combining acute), which the phrases below never match. Normalise
-        # only this copy: the text that gets typed must stay as it was sent.
-        m = _SHORTCUT.match(unicodedata.normalize("NFC", low).lstrip("¡¿").strip())
-        if m and m.lastgroup:
-            if m.lastgroup in BROWSER_ONLY and not is_browser(app):
-                # Not here, and not as anything else either: "open the find
-                # bar" must not become `open "find bar"`.
-                return None
-            return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+    if name := shortcut_name(s):
+        if name in BROWSER_ONLY and not is_browser(app):
+            # Not here, and not as anything else either: "open the find
+            # bar" must not become `open "find bar"`.
+            return None
+        return Intent("press", keys=_shortcut_keys(name, platform))
 
     if verb == "type" and rest:
         q = _quoted(rest)
