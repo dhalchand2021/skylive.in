@@ -393,3 +393,60 @@ def test_context_flags_are_untrusted_in_cwd_config_and_env_overridable(monkeypat
     assert cfg.turn_history == 0
     assert cfg.compare_prev_frame is False
     assert cfg.state_diff is False
+
+
+def test_visual_diff_draws_in_memory_red_crosshair_without_mutating_prev_frame():
+    import io
+    from PIL import Image
+
+    from freefall.brain.loop import _annotate_click_points
+
+    def make_jpeg(color: tuple[int, int, int]) -> bytes:
+        img = Image.new("RGB", (320, 180), color)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=90)
+        return buf.getvalue()
+
+    img1 = make_jpeg((240, 240, 240))
+    img2 = make_jpeg((220, 230, 240))
+    f1 = _frame(1, payload=img1, w=320, h=180)
+    f2 = _frame(2, payload=img2, w=320, h=180)
+
+    # Direct helper check: returns annotated copy with red pixel at (160, 90) and leaves f1 immutable.
+    marked = _annotate_click_points(f1, [(160, 90)])
+    assert marked is not None and marked.jpeg != f1.jpeg and f1.jpeg == img1
+    with Image.open(io.BytesIO(marked.jpeg)) as im:
+        r, g, b = im.getpixel((160, 90))
+        assert r > 180 and g < 90 and b < 90
+
+    # End-to-end Brain check: Turn 2 gets annotated Image 1 + red crosshair hint.
+    brain, provider, ring = _make_live_brain(
+        ["click 160 90 left\n", 'done "ok"\n'],
+        turn_history=2,
+        compare_prev_frame=True,
+        state_diff=True,
+    )
+    ring.push(f1)
+    captured: list[list[Frame]] = []
+    orig_stream = provider.stream
+
+    async def spy_stream(messages, *, images=(), **kwargs):
+        captured.append(list(images))
+        async for chunk in orig_stream(messages, images=images, **kwargs):
+            yield chunk
+
+    provider.stream = spy_stream
+    orig_exec = brain.executor.execute
+
+    async def fake_exec(cmd, frame):
+        res = await orig_exec(cmd, frame)
+        ring.push(f2)
+        return res
+
+    brain.executor.execute = fake_exec
+    res = asyncio.run(brain.run("click button"))
+    assert res.status == "done" and len(captured) == 2
+    assert len(captured[1]) == 2
+    assert captured[1][0].jpeg != img1  # annotated in-memory copy
+    assert f1.jpeg == img1  # original frame untouched
+    assert "red crosshair on Image 1" in provider.calls[1]["messages"][-1].content

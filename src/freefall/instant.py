@@ -158,6 +158,22 @@ _ZH_OPEN_INDEF_LEAD = re.compile(r"^(?:一个|个(?!性|人))")
 _ZH_OPEN_NEW_LEAD = re.compile(
     r"^(?:一?个)?(?:新的|新建|新(?:窗口|标签页|文档|文件|页面|记事本|浏览器|表格|演示|幻灯片))"
 )
+_ZH_OPEN_DOC_TAIL = (
+    "文档",
+    "文件",
+    "表格",
+    "工作簿",
+    "幻灯片",
+    "演示文稿",
+    "页面",
+    "网页",
+    "标签页",
+    "窗口",
+    "照片",
+    "笔记",
+    "邮件",
+)
+_EN_OPEN_DOC_TAIL = re.compile(r"\b(?:document|doc|file|spreadsheet|workbook|presentation|slide)\b$", re.I)
 _ZH_DRIVE = re.compile(r"^(?:打开|进入)?\s*([a-zA-Z])\s*盘$")
 _EN_DRIVE = re.compile(r"^open\s+(?:(?:the\s+)?([a-zA-Z])\s+drive|drive\s+([a-zA-Z])|([a-zA-Z]):\\?)$", re.I)
 _ZH_FIND_FILE = re.compile(
@@ -637,6 +653,7 @@ def match(
                     and len(raw_target.split()) <= 3
                     and _OPEN_NAME.match(raw_target)
                     and raw_target not in {"它", "这个", "那个", "页面", "网页", "窗口", "标签页", "新标签页"}
+                    and not raw_target.endswith(_ZH_OPEN_DOC_TAIL)
                     and not raw_target.startswith(("这", "那", "我的", "当前", "上面", "下面", "另"))
                 ):
                     return Intent("open", text=raw_target)
@@ -691,6 +708,7 @@ def match(
             or not _OPEN_NAME.match(name)
             or _ARTICLE.match(name)
             or _TASKY.search(name)
+            or _EN_OPEN_DOC_TAIL.search(name)
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None

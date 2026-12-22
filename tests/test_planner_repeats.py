@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from freefall.config import Config
+from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.session import Session
 from freefall.types import Frame
@@ -106,3 +107,48 @@ def test_app_skips_just_the_repeated_line_and_finishes_the_check(rest):
             await s.close()
 
     asyncio.run(run())
+
+
+def test_period2_alternating_click_loop_warns_and_stops_instead_of_spinning():
+    # Mirrors real WPS failure where two clicks alternate (`A -> B -> A -> B -> A`) while
+    # subtle hover/focus changes keep bumping frame.changed.
+    scripts = [
+        "click 247 164 left\n",
+        "click 325 327 left\n",
+        "click 247 164 left\n",
+        "click 325 327 left\n",
+        "click 247 164 left\n",
+        "click 325 327 left\n",
+    ]
+    brain, provider, backend, _ = _live(scripts, max_turns=8)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("新建一个 Word 文档"))
+    assert result.status == "stuck"
+    assert result.turns == 5
+    assert _clicks(backend) == 4  # 5th turn's repeated A is skipped before posting
+    assert "alternating loop" in result.error and "click 247 164 left" in result.error
+    # Turn 5 receives corrective warning feedback after Turn 4 completed A->B->A->B.
+    t5_ctx = provider.calls[4]["messages"][-1].content
+    assert "alternating between the same two actions" in t5_ctx
+    assert "inspect X Y W H" in t5_ctx
+
+
+def test_breaking_period2_loop_after_warning_succeeds():
+    scripts = [
+        "click 247 164 left\n",
+        "click 325 327 left\n",
+        "click 247 164 left\n",
+        "click 325 327 left\n",
+        "click 500 240 left\n",
+        'done "created document"\n',
+    ]
+    brain, _, backend, _ = _live(
+        scripts,
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        early_done_threshold=None,
+        max_turns=8,
+    )
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("新建一个 Word 文档"))
+    assert result.status == "done"
+    assert _clicks(backend) == 5

@@ -777,8 +777,9 @@ def coordinate_space(provider, override: str | None = None) -> str:
 def model_space(model: str) -> str:
     """Convention by model id, for adapters that serve many vendors' models."""
     model = model.lower()
-    # Qwen3-VL uses relative coordinates. Qwen2.5-VL uses pixels.
+    # Qwen3-VL, Qwen3.5+, Qwen3.8+, Qwen3-Omni, Qwen4, and UI-TARS models natively
+    # use 0-1000 normalized coordinates. Qwen2.5-VL and text-only qwen3:4b stay pixels.
     name = model.rsplit("/", 1)[-1]
-    if re.match(r"qwen3-vl(?:$|[:-])", name):
+    if re.match(r"(?:qwen(?:3(?:[._-]vl|[._-]omni|\.[5-9])|4(?:$|[:._-]))|ui-tars(?:$|[:._-]))", name):
         return NORM1000
     return NORM1000 if "gemini" in model else PIXELS

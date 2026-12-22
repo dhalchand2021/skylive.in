@@ -595,8 +595,20 @@ def test_mandarin_open_strips_modal_particles_and_routes_new_window_to_planner()
         "打开新窗口",
         "打开新标签页",
         "打开另一个浏览器",
+        "打开Word文档。",
+        "打开一个Word文档",
+        "打开WPS文档",
+        "打开Excel表格",
+        "打开PPT文件",
+        "open word document",
+        "open excel file",
     ):
         assert instant.match(phrase, platform="windows") is None, phrase
+    # Known folder aliases ("文档" / "我的文档") and real app names still open instantaneously.
+    assert instant.match("打开文档", platform="windows") == instant.Intent("open", text="Documents")
+    assert instant.match("打开我的文档", platform="windows") == instant.Intent("open", text="Documents")
+    assert instant.match("打开Word", platform="windows") == instant.Intent("open", text="Word")
+    assert instant.match("打开WPS", platform="windows") == instant.Intent("open", text="WPS")
 
 
 def test_windows_notepad_new_tab_and_close_tab_shortcuts():

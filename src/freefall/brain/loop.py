@@ -10,6 +10,7 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+from io import BytesIO
 import re
 import sys
 import time
@@ -99,6 +100,46 @@ def _compact_history_lines(lines: list[str]) -> str:
         out.append(line)
         used += sep + len(line)
     return "\n".join(out)
+
+
+def _annotate_click_points(frame: Frame, pts: list[tuple[int, int]]) -> Frame | None:
+    """Return an in-memory copy of `frame` with crisp red crosshairs at executed click
+    pixels `pts`, or None when `pts` is empty or `frame.jpeg` is not a decodable image.
+    Never modifies the original Frame, screen, or disk."""
+    if not pts or not frame.jpeg or frame.width <= 0 or frame.height <= 0:
+        return None
+    try:
+        from PIL import Image, ImageDraw
+
+        with Image.open(BytesIO(frame.jpeg)) as im:
+            rgb = im.convert("RGB")
+        w, h = rgb.size
+        if w <= 0 or h <= 0:
+            return None
+        draw_ctx = ImageDraw.Draw(rgb)
+        r = max(10, min(18, min(w, h) // 50))
+        arm = r + 6
+        for raw_x, raw_y in pts[-3:]:
+            # Scale proportionally in the unlikely case JPEG size differs from frame meta.
+            x = max(0, min(w - 1, round(raw_x * w / frame.width) if w != frame.width else raw_x))
+            y = max(0, min(h - 1, round(raw_y * h / frame.height) if h != frame.height else raw_y))
+            # White outer halo + vivid red ring + crosshair with open center dot so the clicked pixel stays visible.
+            draw_ctx.ellipse((x - r - 2, y - r - 2, x + r + 2, y + r + 2), outline=(255, 255, 255), width=3)
+            draw_ctx.ellipse((x - r, y - r, x + r, y + r), outline=(255, 34, 34), width=2)
+            for seg in (
+                (x - arm, y, x - 4, y),
+                (x + 4, y, x + arm, y),
+                (x, y - arm, x, y - 4),
+                (x, y + 4, x, y + arm),
+            ):
+                draw_ctx.line(seg, fill=(255, 255, 255), width=4)
+                draw_ctx.line(seg, fill=(255, 34, 34), width=2)
+            draw_ctx.ellipse((x - 2, y - 2, x + 2, y + 2), fill=(255, 34, 34))
+        buf = BytesIO()
+        rgb.save(buf, format="JPEG", quality=80)
+        return replace(frame, jpeg=buf.getvalue())
+    except Exception:
+        return None
 
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -716,6 +757,8 @@ class Brain:
         self._prev_actions: list[str] = []
         self._turn_keys: list[str] = []
         self._prev_keys: list[str] = []
+        self._action_history: list[list[str]] = []
+        self._osc_streak = 0
         self._turn_opened: set[str] = set()
         self._task_opened: set[str] = set()
         self._repeat_streak = 0
@@ -729,10 +772,12 @@ class Brain:
         self._turn_history: list[tuple[str, str]] = []
         self._prev_turn_frame: Frame | None = None
         self._prev_turn_cmds: list[str] = []
+        self._prev_turn_click_pts: list[tuple[int, int]] = []
         self._prev_turn_mutated = False
         self._prev_state: TurnStateSnapshot | None = None
         self._turn_emitted: list[str] = []
         self._turn_ran: list[str] = []
+        self._turn_click_pts: list[tuple[int, int]] = []
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -2081,6 +2126,7 @@ class Brain:
         frame = frames[-1]
         prev_frame = self._prev_turn_frame
         prev_cmds = list(self._prev_turn_cmds)
+        prev_click_pts = list(self._prev_turn_click_pts)
         compare_prev = (
             self.cfg.compare_prev_frame
             and not self.cfg.guide
@@ -2093,8 +2139,16 @@ class Brain:
             and prev_frame.jpeg != frame.jpeg
             and (prev_frame.width, prev_frame.height) == (frame.width, frame.height)
         )
+        click_marked = False
         if compare_prev:
-            frames = [prev_frame, frame]
+            marked = (
+                await asyncio.to_thread(_annotate_click_points, prev_frame, prev_click_pts) if prev_click_pts else None
+            )
+            if marked is not None:
+                frames = [marked, frame]
+                click_marked = True
+            else:
+                frames = [prev_frame, frame]
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
@@ -2173,6 +2227,12 @@ class Brain:
                 'new tab/window/line appeared or text changed), write done "summary" immediately instead of '
                 "clicking or pressing again. Write ALL new X Y coordinates from Image 2 ONLY."
             )
+            if click_marked:
+                diff_hint += (
+                    " The red crosshair on Image 1 marks the exact point(s) where your previous click landed — "
+                    "if it missed the target button or menu item, adjust your X Y coordinates on Image 2 "
+                    "(or use inspect X Y W H to zoom in)."
+                )
         state_diff_hint = ""
         if (
             self.cfg.state_diff
@@ -2284,6 +2344,8 @@ class Brain:
                 ran_ok = timing.extra.get("verdict") != "deny" and not timing.extra.get("error")
                 if ran_ok:
                     self._turn_ran.append(cmd.as_written)
+                    if cmd.verb in ("click", "double") and "x" in cmd.args and "y" in cmd.args:
+                        self._turn_click_pts.append((int(cmd.args["x"]), int(cmd.args["y"])))
                 if cmd.verb in MUTATING and ran_ok:
                     self._turn_mutated = True
                 elif cmd.verb == "point" and ran_ok and self.last_point is not None and self.last_point.lines:
@@ -2472,6 +2534,7 @@ class Brain:
         if n_cmds > 0 and self._turn_emitted:
             self._prev_turn_frame = frame
             self._prev_turn_cmds = list(self._turn_ran)
+            self._prev_turn_click_pts = list(self._turn_click_pts)
             self._prev_turn_mutated = self._turn_mutated
             self._prev_state = curr_state
             if history_cap > 0:
@@ -2514,22 +2577,24 @@ class Brain:
 
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
-        turns ran these same actions and this turn is starting a third copy."""
+        turns ran these same actions (period-1) or alternated two turns twice
+        (period-2 `A -> B -> A -> B`) and this turn is starting a third cycle."""
         i = len(self._turn_actions)
         key = _repeat_key(cmd)
         self._turn_actions.append(cmd.as_written)
         self._turn_keys.append(key)
         prev_keys = self._prev_keys if len(self._prev_keys) == len(self._prev_actions) else self._prev_actions
         cur_keys = self._turn_keys if len(self._prev_keys) == len(self._prev_actions) else self._turn_actions
-        return self._repeat_streak >= 1 and cur_keys == prev_keys[: i + 1]
+        if self._repeat_streak >= 1 and cur_keys == prev_keys[: i + 1]:
+            return True
+        if self._osc_streak >= 2 and len(self._action_history) >= 2 and cur_keys == self._action_history[-2][: i + 1]:
+            return True
+        return False
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
-        """After a turn: update the repeat streak, warn on the first repeat.
-        True when the turn only tried to repeat itself again (every action
-        was skipped): the run is stuck. A repeat counts when the screen did not
-        change during the turn, or when the turn repeats non-repeatable actions
-        (identical `open` targets or verbatim `type` strings) that always shift
-        pixels when re-executed."""
+        """After a turn: update period-1 repeat streak and period-2 oscillation
+        streak, warn before blocking, and stop as stuck if every action in this
+        turn was skipped."""
         acts = self._turn_actions
         if not acts:
             return False  # a turn without actions (say, wait) neither repeats nor resets
@@ -2546,17 +2611,41 @@ class Brain:
             self._repeat_streak += 1
         else:
             self._repeat_streak = 0
+        # Period-2 oscillation (`A -> B -> A -> B`): common when two misaimed clicks
+        # toggle between two views or hover/focus states while pixels slightly shift.
+        if len(self._action_history) >= 2 and keys == self._action_history[-2] and keys != self._action_history[-1]:
+            self._osc_streak += 1
+        else:
+            self._osc_streak = 0
+        self._action_history.append(list(keys))
+        del self._action_history[:-8]
         self._prev_actions = list(acts)
         self._prev_keys = list(keys)
         if len(self._repeat_blocked) == len(acts):
             result.status = "stuck"
-            result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
+            prefix = (
+                "skipped a repeated alternating loop: "
+                if self._osc_streak >= 2
+                else "skipped a third attempt at the same actions: "
+            )
+            result.error = (prefix + "; ".join(self._repeat_blocked))[:300]
             return True
         if self._repeat_streak == 1:
             self.feedback.append(
                 "You wrote exactly the same actions as last turn: " + "; ".join(acts) + ". They did not finish "
                 "the task. Do something different, or say what is blocking you. The same actions again will be "
                 "skipped."
+            )
+        elif self._osc_streak == 2:
+            safe_prev = [
+                "type [redacted]" if k.startswith(("type:", "el_type:")) else k for k in self._action_history[-2]
+            ]
+            safe_cur = ["type [redacted]" if k.startswith(("type:", "el_type:")) else k for k in keys]
+            self.feedback.append(
+                f"You are alternating between the same two actions ({'; '.join(safe_prev)} <-> "
+                f"{'; '.join(safe_cur)}) without finishing the task. Do NOT click those same coordinates again: "
+                "check the red crosshair on Image 1, pick a different target, use inspect X Y W H to zoom in, "
+                "or use a keyboard shortcut. Repeating this loop again will be skipped."
             )
         return False
 
@@ -2833,8 +2922,11 @@ class Brain:
             # the next turn never misattributes user edits to our earlier command.
             self._prev_turn_frame = None
             self._prev_turn_cmds = []
+            self._prev_turn_click_pts = []
             self._prev_turn_mutated = False
             self._prev_state = None
+            self._action_history = []
+            self._osc_streak = 0
             self.feedback.append("The user interrupted; re-check the screen before acting.")
         return None
 
@@ -2883,8 +2975,11 @@ class Brain:
         self._turn_history = []
         self._prev_turn_frame = None
         self._prev_turn_cmds = []
+        self._prev_turn_click_pts = []
         self._prev_turn_mutated = False
         self._prev_state = None
+        self._action_history = []
+        self._osc_streak = 0
         result = RunResult("max_turns")
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
@@ -2938,6 +3033,7 @@ class Brain:
             self._turn_actions, self._turn_keys, self._repeat_blocked = [], [], []
             self._turn_emitted = []
             self._turn_ran = []
+            self._turn_click_pts = []
             self._turn_opened = set()
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
