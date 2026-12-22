@@ -237,6 +237,46 @@ import Testing
             == "Freefall sends your screen, your voice and the text of the app you are using to OpenRouter (Google model) and OpenAI, while it is running.")
     }
 
+    /// The "config.toml" choice: the app shows the planner and endpoint the
+    /// file resolves to — a gateway swap changes both on the next read, a
+    /// missing file falls back to the brain's default (#800 review).
+    @Test func configTomlChoiceResolvesTheFilesPlannerAndEndpoint() {
+        let gatewayA = "provider = \"openrouter:anthropic/claude-haiku-5.5\"\n[base_urls]\nopenrouter = \"https://gw-a.lan/v1\"\n"
+        #expect(Disclosure.configFilePlannerSpec(configText: gatewayA) == "openrouter:anthropic/claude-haiku-5.5")
+        #expect(Disclosure.configFileEndpoint(env: [:], configText: gatewayA) == "https://gw-a.lan/v1")
+        // A reload after the gateway file changed: another vendor and address.
+        let gatewayB = "provider = \"openai:gpt-6-luna\"\n[base_urls]\nopenai = \"https://gw-b.lan/v1\"\n"
+        #expect(Disclosure.configFilePlannerSpec(configText: gatewayB) == "openai:gpt-6-luna")
+        #expect(Disclosure.configFileEndpoint(env: [:], configText: gatewayB) == "https://gw-b.lan/v1")
+        // The environment still wins over the file, as the brain reads it.
+        #expect(Disclosure.configFileEndpoint(env: ["FREEFALL_OPENAI_BASE_URL": "https://env.lan/v1"],
+                                              configText: gatewayB) == "https://env.lan/v1")
+        // A file without `provider`, or no file at all: the brain's default.
+        #expect(Disclosure.configFilePlannerSpec(configText: "[base_urls]\nx = \"y\"\n")
+            == Disclosure.defaultPlannerSpec)
+        #expect(Disclosure.configFilePlannerSpec(configText: nil) == Disclosure.defaultPlannerSpec)
+        #expect(Disclosure.configFileEndpoint(env: [:], configText: nil) == nil)
+    }
+
+    /// The file's planner is named like any other recipient — the generic
+    /// "config" vendor never reaches the list.
+    @Test func configTomlRecipientNamesTheFilesVendor() {
+        let spec = Disclosure.configFilePlannerSpec(configText: "provider = \"openrouter:google/m\"\n")
+        let resolved = Disclosure.recipient(spec: spec) { _ in nil }
+        #expect(Disclosure.recipients(provider: "config.toml", model: nil, liveProvider: nil,
+                                      openAIKey: false, plannerRecipient: resolved)
+            == ["OpenRouter (Google model)"])
+        // A self-hosted spec in the file is named by its base_url.
+        let selfHosted = Disclosure.recipient(spec: "openai-compatible:m") { _ in "https://gpu-box.lan/v1" }
+        #expect(Disclosure.recipients(provider: "config.toml", model: nil, liveProvider: nil,
+                                      openAIKey: false, plannerRecipient: selfHosted)
+            == ["the model server at gpu-box.lan"])
+        // Without the override (a caller that never resolved the file), the
+        // unknown "config" vendor names nothing — and that is the bug fixed.
+        #expect(Disclosure.recipients(provider: "config.toml", model: nil, liveProvider: nil,
+                                      openAIKey: false).isEmpty)
+    }
+
     /// Idle: frames stay with the brain on this Mac until you ask.
     @Test func idleIndicatorSaysSharedWhenYouAsk() {
         #expect(Disclosure.menuBarTitle(capture: .screen, targetApp: nil, recipients: ["OpenAI"], active: false)

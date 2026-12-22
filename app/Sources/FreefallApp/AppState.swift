@@ -544,7 +544,11 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
-    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
+    /// nil for the "config.toml" choice: `serve` runs without --provider and
+    /// the brain reads the planner (and any custom endpoint) from the file.
+    var providerSpec: String? {
+        BrainLaunch.provider(named: provider).fromConfigFile ? nil : BrainLaunch.spec(provider: provider, model: model)
+    }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
@@ -579,10 +583,31 @@ final class AppState: ObservableObject {
     /// Who receives data: the model's company, the Live model's (only while
     /// Live is on), OpenAI when its key is saved (speech-to-text and the
     /// safety check), and whoever the connected brain reported it uses.
+    /// The provider spec a "config.toml" brain will run, for display only;
+    /// nil for every other provider choice.
+    var configPlannerSpec: String? {
+        guard BrainLaunch.provider(named: provider).fromConfigFile else { return nil }
+        return Disclosure.configFilePlannerSpec(configText: brainConfigText)
+    }
+
+    /// Who the file's planner sends to, named like the disclosure (its
+    /// vendor's base_url applies); nil for other provider choices.
+    var configPlannerRecipient: String? {
+        guard BrainLaunch.provider(named: provider).fromConfigFile else { return nil }
+        return Disclosure.recipient(spec: Disclosure.configFilePlannerSpec(configText: brainConfigText),
+                                    baseURL: { self.brainBaseURL(vendor: $0) })
+    }
+
+    /// The endpoint the file's planner is reached at, for display; nil = the
+    /// vendor's own API.
+    var configPlannerEndpoint: String? {
+        Disclosure.configFileEndpoint(env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+    }
+
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal, decider: deciderSpec,
+                              voiceLocal: voiceStaysLocal, decider: deciderSpec, plannerRecipient: configPlannerRecipient,
                               brainSpecs: brainReportsSpecs,
                               baseURL: { self.brainBaseURL(vendor: $0) })
     }
@@ -615,7 +640,7 @@ final class AppState: ObservableObject {
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        configPlannerRecipient ?? Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
     }
 
     var disclosureText: String {
@@ -1101,7 +1126,7 @@ final class AppState: ObservableObject {
     var brainAccounts: [String] { firstLook ? [] : keyAccountsForBrain }
 
     /// The model spec the brain we start gets: the Demo model during the first look.
-    var brainProviderSpec: String {
+    var brainProviderSpec: String? {
         firstLook ? BrainLaunch.spec(provider: OnboardingFlow.firstLookProvider, model: "") : providerSpec
     }
 

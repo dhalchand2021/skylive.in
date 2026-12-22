@@ -45,6 +45,23 @@ public enum Disclosure {
         }
     }
 
+    /// The planner the brain runs when no --app-provider is passed (the
+    /// "config.toml" choice): the file's own `provider`, else the brain's
+    /// built-in default (providers/config.py's `provider`).
+    public static let defaultPlannerSpec = "openrouter:anthropic/claude-haiku-5.5"
+
+    /// The provider spec a config.toml-managed brain will use.
+    public static func configFilePlannerSpec(configText: String?) -> String {
+        configValue(section: "", key: "provider", configText: configText) ?? defaultPlannerSpec
+    }
+
+    /// The endpoint the file's planner is reached at: its vendor's base_url
+    /// override (environment, then `[base_urls]`), else the vendor's own API.
+    public static func configFileEndpoint(env: [String: String], configText: String?) -> String? {
+        let vendor = configFilePlannerSpec(configText: configText).split(separator: ":").first.map(String.init) ?? ""
+        return baseURL(vendor: vendor, env: env, configText: configText)
+    }
+
     /// The planner's recipient as people read it: "OpenAI", or for a router
     /// that passes the request on, "OpenRouter (Google model)".
     public static func plannerName(provider: String, model: String?) -> String? {
@@ -105,13 +122,16 @@ public enum Disclosure {
     /// connected brain reported (`session.created`), named with `recipient`.
     /// A brain the app did not start can use other companies than the app's
     /// settings say (a key in the shell it was started from).
+    /// `plannerRecipient`: stands in for the picker when the planner does not
+    /// come from it — the "config.toml" choice resolves the file's own
+    /// `provider` (with the vendor's base_url) instead of a named provider.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
                                   localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                  decider: String? = nil,
+                                  decider: String? = nil, plannerRecipient: String? = nil,
                                   brainSpecs: [String] = [], baseURL: (String) -> String? = { _ in nil }) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
-        add(plannerName(provider: provider, model: model))
+        add(plannerRecipient ?? plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
@@ -160,7 +180,7 @@ public enum Disclosure {
 
     /// One `key = "value"` of the brain's TOML config, in `section` ("" is the
     /// top level); a dotted `section.key` at the top level counts too.
-    static func configValue(section wanted: String, key wantedKey: String, configText: String?) -> String? {
+    public static func configValue(section wanted: String, key wantedKey: String, configText: String?) -> String? {
         guard let text = configText else { return nil }
         var section = ""
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
