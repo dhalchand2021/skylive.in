@@ -701,10 +701,14 @@ class LiveAgent:
                     out = await self.s.live_act([resolved])
                     status = out[-1] if out else "no result"
                     done.append(status)
-                    self.last_act_t = self.s.clock.now()
-                    if act_failed(status):
-                        if act_denied(status):
-                            self.denials += 1
+                    failed = act_failed(status)
+                    if failed and act_denied(status):
+                        # Nothing was posted. A later check still belongs to
+                        # the previous action, if any.
+                        self.denials += 1
+                    else:
+                        self.last_act_t = self.s.clock.now()
+                    if failed:
                         return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
