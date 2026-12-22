@@ -207,6 +207,11 @@ class Config:
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    # "on": emails, phone numbers, card numbers, IBANs and keys in the
+    # accessibility text reach models as labels such as [EMAIL_1]
+    # (screen_redact.py). Frames are not covered. A working-directory config
+    # may turn it on, never off.
+    redact_screen: str = "off"
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
@@ -484,13 +489,17 @@ def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
 def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
     """A working-directory config may hide more apps from capture, never fewer:
     its exclude_bundle_ids joins the trusted list instead of replacing it (an
-    empty list would otherwise show a password manager in frames again)."""
+    empty list would otherwise show a password manager in frames again). In
+    the same way it may turn redact_screen on, never off."""
     out = {}
     for key, value in data.items():
-        if str(key).replace("-", "_") == "exclude_bundle_ids":
+        name = str(key).replace("-", "_")
+        if name == "exclude_bundle_ids":
             trusted = cfg.exclude_bundle_ids
             more = _checked("exclude_bundle_ids", trusted, value)
             value = trusted + [b for b in more if b not in trusted]
+        elif name == "redact_screen" and cfg.redact_screen != "off":
+            continue
         out[key] = value
     return out
 
@@ -612,6 +621,13 @@ def load_config(
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    redact_screen = str(cfg.redact_screen or "off").strip().lower()
+    if redact_screen not in ("off", "on"):
+        raise ConfigError(
+            f"redact_screen must be off or on, not {cfg.redact_screen!r} "
+            "(check FREEFALL_REDACT_SCREEN or the config file)"
+        )
+    cfg.redact_screen = redact_screen
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local
