@@ -19,6 +19,7 @@ use zbus::blocking::Connection;
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value};
 
+use crate::grants;
 use crate::input::{self, Op};
 use crate::keysyms;
 use crate::monitor;
@@ -133,39 +134,82 @@ impl Portal {
         Self::session_handle(&r)
     }
 
+    /// The `version` property of a portal interface (0 when unreadable, so
+    /// nothing version-gated is asked for).
+    fn version(&self, iface: &str) -> u32 {
+        self.conn
+            .call_method(
+                Some(DESTINATION),
+                OBJECT,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(iface, "version"),
+            )
+            .ok()
+            .and_then(|m| m.body().deserialize::<OwnedValue>().ok())
+            .and_then(|v| match unwrap(&v) {
+                Value::U32(n) => Some(*n),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
     /// Start a screencast (and, for drive mode, remote input in the same
-    /// session). Shows the compositor's picker.
-    pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
+    /// session). Shows the compositor's picker, unless a restore token from
+    /// an earlier run brings back a kept grant (never in Private mode; for
+    /// drive mode only with `remember_drive`).
+    pub fn start(mut self, private: bool, remote: bool, remember_drive: bool) -> Result<PortalSession, String> {
         const SC: &str = "org.freedesktop.portal.ScreenCast";
         const RD: &str = "org.freedesktop.portal.RemoteDesktop";
-        let session = self.create_session(if remote { RD } else { SC })?;
+        let (grant, iface) = if remote {
+            (portal::Grant::RemoteDesktop, RD)
+        } else {
+            (portal::Grant::ScreenCast, SC)
+        };
+        let version = self.version(iface);
+        let store = grants::TokenStore::from_env();
+        let persists = grant.persists(version, private, remember_drive);
+        if remote
+            && !remember_drive
+            && let Some(store) = &store
+        {
+            // Drive mode without the opt-in asks every time: drop a grant
+            // kept by an earlier opted-in run.
+            let _ = store.forget(portal::Grant::RemoteDesktop);
+        }
+        let restore = match (&store, persists) {
+            (Some(store), true) => store.load(grant),
+            _ => None,
+        };
+        let persist = || portal::persist_options(grant, version, private, remember_drive, restore.as_deref());
+        let session = self.create_session(iface)?;
         let handle = ObjectPath::from(&session);
         if remote {
             let token = self.token();
-            let mut o = Options::new();
-            o.insert("handle_token", Value::from(token.as_str()));
-            o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
-            self.request(RD, "SelectDevices", &token, &(&handle, o))?;
+            let o = portal::select_devices_options(&token, persist());
+            self.request(RD, "SelectDevices", &token, &(&handle, to_dict(&o)))?;
         }
+        // A RemoteDesktop session keeps its grant through SelectDevices; its
+        // SelectSources must not ask for it.
+        let sources_persist = || if remote { Vec::new() } else { persist() };
         let token = self.token();
-        let mut o = Options::new();
-        o.insert("handle_token", Value::from(token.as_str()));
-        o.insert("types", Value::from(portal::source_type(private)));
-        o.insert("multiple", Value::from(false));
-        o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
-        if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
+        let o = portal::select_sources_options(&token, private, true, sources_persist());
+        if self
+            .request(SC, "SelectSources", &token, &(&handle, to_dict(&o)))
+            .is_err()
+        {
             // Some backends do not offer an embedded cursor: ask without it.
             let token = self.token();
-            let mut o = Options::new();
-            o.insert("handle_token", Value::from(token.as_str()));
-            o.insert("types", Value::from(portal::source_type(private)));
-            o.insert("multiple", Value::from(false));
-            self.request(SC, "SelectSources", &token, &(&handle, o))?;
+            let o = portal::select_sources_options(&token, private, false, sources_persist());
+            self.request(SC, "SelectSources", &token, &(&handle, to_dict(&o)))?;
         }
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
-        let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
+        let results = self.request(iface, "Start", &token, &(&handle, "", o))?;
+        if persists && let Some(store) = &store {
+            keep_token(store, grant, results.get("restore_token").map(|v| unwrap(v)));
+        }
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
         if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
@@ -190,6 +234,45 @@ impl Portal {
             stream,
             fd: Some(fd),
         })
+    }
+}
+
+/// A value with any `v` wrapping taken off.
+fn unwrap<'a>(v: &'a Value<'a>) -> &'a Value<'a> {
+    match v {
+        Value::Value(inner) => unwrap(inner),
+        other => other,
+    }
+}
+
+fn to_dict(o: &portal::Opts) -> Options<'_> {
+    o.iter()
+        .map(|(k, v)| {
+            let v = match v {
+                portal::Opt::U32(n) => Value::from(*n),
+                portal::Opt::Bool(b) => Value::from(*b),
+                portal::Opt::Str(t) => Value::from(t.as_str()),
+            };
+            (*k, v)
+        })
+        .collect()
+}
+
+/// Keep the token Start returned for the next run. Without one (the user
+/// did not choose to remember, or the backend declined) the old token can
+/// no longer be used: delete it rather than send it on every run. Best
+/// effort: when it is not kept, the next run shows the dialog.
+fn keep_token(store: &grants::TokenStore, grant: portal::Grant, token: Option<&Value>) {
+    match token {
+        Some(Value::Str(t)) if !t.trim().is_empty() => {
+            if let Err(err) = store.save(grant, t.as_str()) {
+                eprintln!("freefall: the screen grant is not kept ({err}); the next run shows the dialog");
+                let _ = store.forget(grant);
+            }
+        }
+        _ => {
+            let _ = store.forget(grant);
+        }
     }
 }
 
