@@ -142,6 +142,38 @@ def test_install_reuses_a_verified_copy(files, tmp_path):
     assert local_speech.installed(SPEC) and [u.rsplit("/", 1)[-1] for u in seen] == ["vocab.txt"]
 
 
+def test_repair_leaves_a_verified_file_in_place(files, monkeypatch):
+    folder = local_speech.model_dir(SPEC)
+    folder.mkdir(parents=True)
+    existing = folder / "a.onnx"
+    existing.write_bytes(files["a.onnx"])
+    seen, steps = [], []
+    mkstemp = local_speech.tempfile.mkstemp
+
+    def stage(*, prefix, **kwargs):
+        assert not prefix.startswith("a.onnx.")
+        return mkstemp(prefix=prefix, **kwargs)
+
+    monkeypatch.setattr(local_speech.tempfile, "mkstemp", stage)
+    with web(files, seen) as client:
+        local_speech.install(SPEC, steps.append, http=client)
+    assert existing.read_bytes() == files["a.onnx"]
+    assert [url.rsplit("/", 1)[-1] for url in seen] == ["vocab.txt"]
+    assert steps == sorted(steps) and steps[-1] == 1.0
+
+
+def test_repair_replaces_a_same_size_corrupt_file(files):
+    folder = local_speech.model_dir(SPEC)
+    folder.mkdir(parents=True)
+    (folder / "a.onnx").write_bytes(b"z" * len(files["a.onnx"]))
+    (folder / "vocab.txt").write_bytes(files["vocab.txt"])
+    seen = []
+    with web(files, seen) as client:
+        local_speech.install(SPEC, http=client)
+    assert (folder / "a.onnx").read_bytes() == files["a.onnx"]
+    assert [url.rsplit("/", 1)[-1] for url in seen] == ["a.onnx"]
+
+
 def test_speech_model_command(files, monkeypatch, capsys):
     monkeypatch.setattr(local_speech, "python_supported", lambda: True)
     monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
