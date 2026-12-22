@@ -884,11 +884,161 @@ def test_gui_native_worker_events_and_speech_switch(desktop, monkeypatch):
     assert desktop.mode.get() == "guide"
     desktop._handle_worker_event(dict(type="error", message="App is minimized"))
     assert desktop.status.get() == "App is minimized"
+    assert "Error\nApp is minimized" in desktop.conversation.get("1.0", "end")
+    assert desktop.overlay.calls[-1] == ("status", ("Error", "App is minimized"), {})
     desktop.speech.set(True)
     desktop._toggle_speech()
     desktop.speech.set(False)
     desktop._toggle_speech()
     assert process.messages()[-2:] == [dict(type="speech", enabled=True), dict(type="speech", enabled=False)]
+
+
+def test_new_task_keeps_draft_and_active_task(desktop):
+    desktop.task.insert("1.0", "Keep this draft")
+    desktop._update_task(dict(task_id=5, title="Still running", state="active"))
+    desktop._new_task()
+    assert desktop.task.get("1.0", "end").strip() == "Keep this draft"
+    assert desktop._selected_task == "5"
+    assert "Pause the current task" in desktop.status.get()
+
+
+def test_failed_worker_start_keeps_the_original_task_after_exit(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    sent = process.messages()[0]["text"]
+    desktop._handle_worker_event(dict(type="error", message="could not initialize capture"))
+    process.returncode = 2
+    desktop._handle_exit(process, 2)
+    assert desktop.task.get("1.0", "end").strip() == sent
+    assert desktop.status.get() == "could not initialize capture"
+    assert desktop.overlay.calls[-1] == ("status", ("Error", "could not initialize capture"), {})
+
+
+def test_error_reason_survives_a_generic_error_label_and_is_not_duplicated(desktop):
+    desktop._handle_worker_event(dict(type="error", message="Model connection refused"))
+    desktop._handle_protocol(dict(type="computer.label.updated", data=dict(label="Error")))
+    desktop._handle_worker_event(dict(type="error", message="Model connection refused"))
+    assert desktop.status.get() == "Model connection refused"
+    assert desktop.conversation.get("1.0", "end").count("Model connection refused") == 1
+    assert desktop.overlay.calls[-1] == ("status", ("Error", "Model connection refused"), {})
+
+
+def test_terminal_listening_label_does_not_hide_task_error(desktop):
+    desktop._handle_worker_event(dict(type="error", message="Browser could not be opened"))
+    desktop._handle_protocol(dict(type="computer.label.updated", data=dict(label="Listening")))
+    assert desktop.status.get() == "Browser could not be opened"
+    assert desktop.overlay.calls[-1] == ("status", ("Error", "Browser could not be opened"), {})
+
+
+def test_graceful_worker_exit_keeps_a_reported_error_visible(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    desktop._handle_worker_event(dict(type="error", message="The browser could not be opened"))
+    process.returncode = 0
+
+    desktop._handle_exit(process, 0)
+
+    assert desktop.status.get() == "The browser could not be opened"
+    assert desktop.conversation.get("1.0", "end").count("The browser could not be opened") == 1
+    assert desktop.overlay.calls[-1] == ("status", ("Error", "The browser could not be opened"), {})
+
+
+@pytest.mark.parametrize("operation", ["task", "audio.end", "pause", "live.start", "speech", "mode"])
+def test_local_worker_command_failures_use_the_shared_error_surface(desktop, monkeypatch, operation):
+    process = connect(desktop, monkeypatch)
+
+    def fail(_message):
+        raise OSError("Worker pipe closed")
+
+    monkeypatch.setattr(desktop, "_send", fail)
+    if operation == "task":
+        desktop._update_task(dict(task_id=23, title="Open a page", state="active"))
+        desktop._task_action("finish")
+    elif operation == "audio.end":
+        desktop._audio_started = True
+        desktop._ptt_release()
+    elif operation == "pause":
+        desktop._stop()
+    elif operation == "live.start":
+        desktop.realtime.set(True)
+        desktop._toggle_realtime()
+        assert desktop.realtime.get() is False
+    elif operation == "speech":
+        desktop.speech.set(True)
+        desktop._toggle_speech()
+        assert desktop.speech.get() is False
+    elif operation == "mode":
+        desktop.mode_label.set("Guide me")
+        desktop._mode_selected()
+        assert desktop.mode.get() == desktop._accepted_mode
+
+    assert desktop.status.get() == "Worker pipe closed"
+    assert "Worker pipe closed" in desktop.conversation.get("1.0", "end")
+    assert desktop.overlay.calls[-1] == ("status", ("Error", "Worker pipe closed"), {})
+    assert desktop.process is process
+
+
+def test_live_failure_is_visible_in_conversation(desktop):
+    desktop._handle_protocol(dict(type="live.state", data=dict(on=False, error="Microphone unavailable")))
+    assert "Microphone unavailable" in desktop.conversation.get("1.0", "end")
+    assert desktop._worker_error == "Microphone unavailable"
+
+
+def test_new_task_keeps_unsent_draft_without_an_active_task(desktop):
+    desktop.task.insert("1.0", "Unsent draft")
+    desktop._show_settings()
+    desktop.new_task_button.invoke()
+    assert desktop.main_notebook.select() == str(desktop.workspace_tab)
+    assert desktop.task.get("1.0", "end").strip() == "Unsent draft"
+
+
+def test_failed_start_never_overwrites_a_newer_draft(desktop, monkeypatch):
+    process = connect(desktop, monkeypatch)
+    desktop.task.insert("1.0", "Newer draft")
+    process.returncode = 2
+    desktop._handle_exit(process, 2)
+    assert desktop.task.get("1.0", "end").strip() == "Newer draft"
+
+
+def test_profile_editor_accepts_tk_event_argument(desktop, monkeypatch):
+    from freefall.windows_model_profiles import upsert
+
+    desktop._store_profiles(upsert(desktop._model_profiles, "Demo", "fake:demo"))
+    desktop.profile_tree.selection_set("Demo")
+    opened = []
+    monkeypatch.setattr(desktop, "_profile_dialog", lambda profile: opened.append(profile))
+    desktop._profile_edit(SimpleNamespace(widget=desktop.profile_tree))
+    assert opened == [desktop._model_profiles["profiles"][0]]
+
+
+@pytest.mark.parametrize("width,height", [(760, 640), (1080, 850), (1280, 900)])
+def test_workspace_keeps_composer_and_controls_inside_window(desktop, tk_root, width, height):
+    tk_root.deiconify()
+    desktop.root.geometry(f"{width}x{height}+0+0")
+    desktop.root.deiconify()
+    desktop.root.update()
+    try:
+        left, top = desktop.root.winfo_rootx(), desktop.root.winfo_rooty()
+        right, bottom = left + desktop.root.winfo_width(), top + desktop.root.winfo_height()
+        for widget in (desktop.task, desktop.start_button, desktop.stop_button, desktop.talk_button,
+                       desktop.end_button, desktop.mode_choice, desktop.capture_choice,
+                       desktop.activate_button, desktop.finish_button, desktop.dismiss_button):
+            assert widget.winfo_ismapped(), f"{widget} {widget.cget('text') if 'text' in widget.keys() else ''}"
+            assert widget.winfo_width() > 10 and widget.winfo_height() > 10, str(widget)
+            assert left <= widget.winfo_rootx() and widget.winfo_rootx() + widget.winfo_width() <= right, str(widget)
+            assert top <= widget.winfo_rooty() and widget.winfo_rooty() + widget.winfo_height() <= bottom, str(widget)
+        assert desktop.conversation.winfo_ismapped() and desktop.conversation.winfo_height() >= 50, (
+            f"conversation={desktop.conversation.winfo_width()}x{desktop.conversation.winfo_height()}"
+            f" mapped={desktop.conversation.winfo_ismapped()}"
+            f" workspace={desktop.workspace_tab.winfo_width()}x{desktop.workspace_tab.winfo_height()}"
+            f" grid={tuple(desktop.workspace_tab.grid_bbox(0, row) for row in range(5))}"
+            f" choices={desktop.mode_choice.master.winfo_width()}x{desktop.mode_choice.master.winfo_height()}"
+            f" target={desktop.target_choice.master.winfo_width()}x{desktop.target_choice.master.winfo_height()}"
+            f" panel={desktop.conversation.master.winfo_width()}x{desktop.conversation.master.winfo_height()}"
+            f" details={desktop.detail.winfo_width()}x{desktop.detail.winfo_height()}"
+            f" composer={desktop.composer.winfo_width()}x{desktop.composer.winfo_height()}"
+        )
+    finally:
+        desktop.root.withdraw()
+        tk_root.withdraw()
 
 
 def test_gui_global_talk_shortcut_works_in_a_text_session(desktop, monkeypatch):

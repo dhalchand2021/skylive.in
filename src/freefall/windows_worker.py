@@ -186,8 +186,10 @@ def main() -> int:
     try:
         request = json.loads(source.readline())
         status = asyncio.run(run_request(request, source, events))
-    except (ValueError, OSError, RuntimeError) as exc:
-        events.log(f"{type(exc).__name__}: {exc}")
+    except Exception as exc:
+        detail = redact(f"{type(exc).__name__}: {exc}")
+        events.log(detail)
+        events.emit("error", message=detail)
         status = 2
     except KeyboardInterrupt:
         events.log("Stopped by user.")

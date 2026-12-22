@@ -51,12 +51,18 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -D
 
 ## 界面与运行模式
 
+桌面主界面采用 Agent 工作台布局：左侧是新任务、模型快速切换和任务/历史列表，
+中间显示对话，底部固定任务输入与发送、暂停、按住说话和 Live 控件；步骤和 Activity
+保留在对话区下方。Models & settings 页提供 profile 编辑、连接测试、默认项和语音/快捷键设置。
+启动、模型、捕获和任务错误会显示在对话、Activity 与鼠标旁 Companion 状态中；如果 worker
+在初始任务被接受前退出，输入会恢复到 composer。
+
 | 功能 | 行为及限制 |
 | --- | --- |
 | Dry-run | 读取当前画面并规划，记录拟执行命令，不注入输入。执行中真实键盘/点击/滚轮操作会中断；指针移动按下方容差判定。离线 Demo 仅用于此模式。 |
 | Guide | 通过屏幕标记、指引和任务记录提供协助；不会代替用户点击/打字。 |
 | Drive | 需要每次会话明确允许控制；使用 SendInput，真实用户键鼠操作会中断，Esc 一秒内两次急停。钩子不可用时拒绝 Drive。 |
-| Background | 必须选择目标 app，通过 UIA 的受支持元素操作处理目标；无元素/不支持的操作会报错，不退回全屏坐标注入。用户可继续操作其他 app；打开 app/文件夹时向 Windows 请求不切换前台，画面可能仍显示之前的窗口。UIA 继续绑定会话当前目标，不会自动改绑新打开的 app；需操作另一 app 时重新选择目标或切换到 Drive。 |
+| Background | 必须选择目标 app，通过 UIA 的受支持元素操作处理目标；无元素/不支持的操作会报错，不退回全屏坐标注入。用户可继续操作其他 app；打开 app/文件夹或 HTTP/HTTPS 地址时向 Windows 请求不切换前台，浏览器可能复用已有窗口。UIA 继续绑定会话当前目标，不会自动改绑新打开的 app 或浏览器；需操作另一 app 时重新选择目标或切换到 Drive。 |
 | Private | 选择目标 app，使用 UIA 列举其窗口，再以 MSS 桌面采集与 PrintWindow 窗口内容合成目标画面；采集失败不退回整屏，也不会写入截图文件。最小化、受保护内容、某些 GPU/UWP 渲染和多窗口场景可能没有可用帧；当前不使用 Windows.Graphics.Capture。 |
 | 任务 | 同一 worker 保持 v1 Session，多轮文本、任务状态/备注、停止和已有任务操作共用会话与 SQLite 数据。 |
 | MCP | `freefall mcp` 通过 stdio 暴露观察、任务、act 与 stop 等工具；桌面会话运行时连接其本地 v1 控制端点，无会话时使用本地 Session。Drive 仍需桌面明确授权。 |

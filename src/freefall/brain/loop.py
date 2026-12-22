@@ -120,6 +120,12 @@ WINDOWS_BACKGROUND_FOLDER_OPENED = (
     "and UI Automation elements still belong to the currently bound app. Do not reopen the folder or claim you "
     "interacted with it. If the task needs another target, ask the user to select an app or switch to Drive."
 )
+WINDOWS_BACKGROUND_URL_OPENED = (
+    "{line} ran. Windows asked the registered browser to open the web address without deliberately activating it. "
+    "The browser may reuse an existing window, but this session's screenshot and UI Automation remain bound to "
+    "the selected target. Do not claim to see or control the browser. Ask the user to select the browser as the "
+    "target or switch to Drive if interaction with the page is needed."
+)
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -1514,19 +1520,21 @@ class Brain:
             self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
-            if SCHEME.match(cmd.args["text"].strip()):
+            if res.opened_kind == "url" or SCHEME.match(cmd.args["text"].strip()):
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
             windows = resolve_platform(self.cfg.platform) == "windows"
             if self.cfg.background and (
-                res.opened_kind == "app" or (windows and res.opened_kind == "folder")
+                res.opened_kind == "app" or (windows and res.opened_kind in {"folder", "url"})
             ):
                 # Background never brings an app forward, so the next
                 # screenshot still shows the old app in front. Without this a
                 # model opened the app again and again ("switch to safari"
                 # repeated for 23 s, public benchmark).
-                if windows and res.opened_kind == "folder":
+                if windows and res.opened_kind == "url":
+                    note = WINDOWS_BACKGROUND_URL_OPENED
+                elif windows and res.opened_kind == "folder":
                     note = WINDOWS_BACKGROUND_FOLDER_OPENED
                 elif windows:
                     note = WINDOWS_BACKGROUND_OPENED

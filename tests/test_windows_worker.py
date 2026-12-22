@@ -226,6 +226,18 @@ def test_logs_scrub_keys_before_json_serialization(monkeypatch):
     assert "[redacted]" in output.getvalue()
 
 
+def test_startup_exception_is_sent_as_a_visible_error(monkeypatch):
+    source = io.StringIO('{"type":"start","text":"hello","mode":"invalid"}\n')
+    output = io.StringIO()
+    monkeypatch.setattr(worker.sys, "stdin", source)
+    monkeypatch.setattr(worker.sys, "stdout", output)
+    assert worker.main() == 2
+    events = [json.loads(line) for line in output.getvalue().splitlines()]
+    assert events[0]["type"] == "log" and "invalid mode" in events[0]["text"]
+    assert events[1] == {"type": "error", "message": "ValueError: invalid mode"}
+    assert events[2] == {"type": "exit", "code": 2}
+
+
 def test_malformed_ipc_type_emits_error_and_worker_keeps_running(monkeypatch):
     source = ControlPipe()
     source.lines.put('{"type": []}\n')

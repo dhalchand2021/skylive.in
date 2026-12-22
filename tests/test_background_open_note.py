@@ -150,6 +150,16 @@ def test_windows_background_open_folder_keeps_ui_automation_on_bound_app(monkeyp
     assert "Do not reopen the folder" in told[1]
 
 
+def test_windows_background_url_explains_browser_and_uia_binding(monkeypatch):
+    told = asyncio.run(
+        run("background", {"via": "workspace", "open": "url"}, monkeypatch, platform="windows")
+    )
+    assert len(told) >= 2
+    assert "registered browser" in told[1]
+    assert "UI Automation remain bound to the selected target" in told[1]
+    assert "Do not claim to see or control the browser" in told[1]
+
+
 @pytest.mark.parametrize(
     "mode, observed",
     [

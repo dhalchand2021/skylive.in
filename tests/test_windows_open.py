@@ -86,6 +86,40 @@ def test_known_folders_use_lookup_and_accept_redirected_paths(
     assert requested == [canonical]
 
 
+@pytest.mark.parametrize("spoken,expected", [
+    ("https://www.4399.com/", "https://www.4399.com/"),
+    ("http://example.com/path?a=1&b=2", "http://example.com/path?a=1&b=2"),
+    ("www.4399.com", "https://www.4399.com"),
+])
+def test_web_addresses_resolve_without_local_filesystem_lookup(spoken, expected):
+    target = open_win.resolve_open_target(spoken, is_file=lambda _: pytest.fail("not a file"))
+    assert target == OpenTarget("url", expected, "url")
+
+
+@pytest.mark.parametrize("address", [
+    "https://example.com:0/",
+    "https://example.com:99999/",
+    "https://example.com/%00",
+    "https://example.com/%zz",
+    "https://",
+    r"https://example.com\bad",
+])
+def test_invalid_web_addresses_never_reach_launcher(address):
+    with pytest.raises(OpenError):
+        open_win.resolve_open_target(address)
+    with pytest.raises(OpenError):
+        open_win.launch_open_target(OpenTarget("url", address, "url"), launcher=lambda _: pytest.fail("launched"))
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_url_launch_uses_registered_browser(monkeypatch, background):
+    calls = []
+    monkeypatch.setattr(open_win.os, "startfile", lambda *a, **kw: calls.append((a, kw)), raising=False)
+    target = open_win.resolve_open_target("https://www.4399.com/")
+    open_win.launch_open_target(target, no_activate=background)
+    assert calls == [((target.path,), {"show_cmd": 4} if background else {})]
+
+
 def test_missing_known_folder_returns_error():
     with pytest.raises(OpenError, match="unavailable"):
         open_win.resolve_open_target(
@@ -168,8 +202,6 @@ def test_absolute_and_tilde_folders_support_spaces_and_normalization():
         "",
         "   ",
         "\t\n",
-        "https://example.com",
-        "http://example.com/path",
         "mailto:test@example.com",
         "shell:Downloads",
         "file:///C:/Windows",

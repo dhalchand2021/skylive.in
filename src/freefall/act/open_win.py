@@ -1,6 +1,6 @@
 """Strict Windows resolver and launcher for the ``open`` command.
 
-Only four target classes are accepted:
+Only five target classes are accepted:
 
 * built-in apps from a small whitelist, resolved under Windows' own
   directories (never the current directory or ``PATH``);
@@ -8,9 +8,10 @@ Only four target classes are accepted:
   ``SHGetKnownFolderPath`` so OneDrive and registry redirection are honored;
 * existing local folders given as drive-absolute or ``~/...`` paths;
 * an exact ``*.exe`` basename mapped under HKCU/HKLM ``App Paths``.
+* a validated HTTP or HTTPS URL opened by the registered browser.
 
-Files, scripts, URLs, URI schemes, UNC/device paths, shell metacharacters and
-command lines with arguments are rejected. Launching passes one path to
+Files, scripts, non-web URI schemes, UNC/device paths, shell metacharacters in
+local targets and command lines with arguments are rejected. Launching passes one path to
 ``os.startfile`` and never invokes a shell or builds a command line.
 """
 from __future__ import annotations
@@ -24,8 +25,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable, Literal
 
-OpenKind = Literal["app", "folder"]
-OpenSource = Literal["whitelist", "known_folder", "path", "app_paths"]
+OpenKind = Literal["app", "folder", "url"]
+OpenSource = Literal["whitelist", "known_folder", "path", "app_paths", "url"]
 PathLike = str | os.PathLike[str]
 
 
@@ -467,7 +468,25 @@ def resolve_open_target(
     Windows directories, Known Folder API, App Paths registry, and file
     system.
     """
-    text = _validate_open_text(name)
+    if not isinstance(name, str):
+        raise OpenError("open target must be a string")
+    if _has_control(name):
+        raise OpenError("open target contains control characters")
+    from ..open_links import instant_link, link_error
+
+    text = name.strip()
+    # A drive letter is a path, even though the shared URL recognizer treats
+    # any leading scheme-like prefix as a candidate link.
+    link = None if _DRIVE_ABSOLUTE.match(text) else instant_link(text)
+    if link is not None:
+        scheme = link.partition(":")[0].casefold()
+        if scheme not in {"http", "https"}:
+            raise OpenError("open only allows HTTP or HTTPS web addresses")
+        error = link_error(link)
+        if error:
+            raise OpenError(error)
+        return OpenTarget("url", link, "url")
+    text = _validate_open_text(text)
     key = text.casefold()
 
     if key in _APP_ALIASES:
@@ -532,6 +551,18 @@ def _validate_target_lexically(target: OpenTarget) -> str:
         if _has_blocked_suffix(path):
             raise OpenError("open only accepts folders, not files or scripts")
         return path
+    if target.kind == "url":
+        from ..open_links import link_error
+
+        if not isinstance(target.path, str) or target.path != target.path.strip() or _has_control(target.path):
+            raise OpenError("open URL must be a printable address without surrounding whitespace")
+        scheme = target.path.partition(":")[0].casefold()
+        if scheme not in {"http", "https"}:
+            raise OpenError("open only allows HTTP or HTTPS web addresses")
+        error = link_error(target.path)
+        if error:
+            raise OpenError(error)
+        return target.path
     raise OpenError(f"unsupported open target kind: {target.kind!r}")
 
 
@@ -543,7 +574,8 @@ def launch_open_target(
 ) -> None:
     """Launch a resolved target with no shell and no extra arguments.
 
-    The default launcher is ``os.startfile(path)``. In Background mode,
+    The default launcher is ``os.startfile(path)``. URLs use the registered
+    HTTP/HTTPS handler. In Background mode,
     ``no_activate`` asks the Windows shell to show the target without taking
     foreground focus. A custom launcher is accepted for tests; it receives
     only the single validated path.
@@ -552,7 +584,9 @@ def launch_open_target(
         launcher(_validate_target_lexically(target))
         return
 
-    if target.kind == "app":
+    if target.kind == "url":
+        path = _validate_target_lexically(target)
+    elif target.kind == "app":
         path = _validate_app_path(target.path, resolve_links=True)
     elif target.kind == "folder":
         path = _validate_folder_path(target.path, resolve_links=True)

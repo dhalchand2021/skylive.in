@@ -575,6 +575,41 @@ def test_open_uses_windows_session_route_for_each_mode(
         assert launches == [(resolved, {"no_activate": expected_no_activate})]
 
 
+@pytest.mark.parametrize("mode,target,no_activate", [
+    ("dry-run", None, None),
+    ("drive", None, False),
+    ("background", 37, True),
+])
+def test_4399_url_uses_validated_default_browser_route(tmp_path, monkeypatch, mode, target, no_activate):
+    from freefall.act import open_win
+
+    launches = []
+    monkeypatch.setattr(open_win, "launch_open_target", lambda value, **kwargs: launches.append((value, kwargs)))
+
+    async def run():
+        client = make_client(tmp_path)
+        options = dict(mode=mode, speech=False, capture="app" if target else "screen")
+        if target is not None:
+            options["target"] = target
+        if mode == "drive":
+            options["drive_consent"] = True
+        try:
+            await client.open(options, control=False)
+            reply = await client.execute(command(client, 'open "https://www.4399.com/"'))
+            assert reply["ok"]
+            assert reply["observed"].get("open") == "url" if mode != "dry-run" else \
+                reply["observed"]["planned_open"]["kind"] == "url"
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+    if no_activate is None:
+        assert launches == []
+    else:
+        assert len(launches) == 1 and launches[0][0].path == "https://www.4399.com/"
+        assert launches[0][1] == {"no_activate": no_activate}
+
+
 def test_private_background_uses_bound_uia_and_never_creates_global_input(tmp_path):
     async def run():
         def no_global(drive):

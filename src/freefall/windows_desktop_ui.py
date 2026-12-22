@@ -26,47 +26,89 @@ class DesktopLayout:
 
     def _build_ui(self) -> None:
         style = ttk.Style(self.root)
-        if "vista" in style.theme_names():
-            style.theme_use("vista")
-        elif "clam" in style.theme_names():
+        if "clam" in style.theme_names():
             style.theme_use("clam")
-        style.configure("TLabel", font=("Segoe UI", 10))
-        style.configure("TButton", font=("Segoe UI", 10), padding=(12, 7))
-        style.configure("Title.TLabel", font=("Segoe UI", 26, "bold"), foreground="#14233b")
-        style.configure("Section.TLabel", font=("Segoe UI", 12, "bold"), foreground="#1b2a41")
-        style.configure("Hint.TLabel", foreground="#64748b", font=("Segoe UI", 9))
+        self._ui_bg, self._sidebar_bg = "#f5f6f8", "#eceef2"
+        self._surface, self._border, self._ink, self._muted = "#ffffff", "#dfe3e8", "#202733", "#657080"
+        self.root.configure(background=self._ui_bg)
+        style.configure("TFrame", background=self._ui_bg)
+        style.configure("App.TFrame", background=self._ui_bg)
+        style.configure("Sidebar.TFrame", background=self._sidebar_bg)
+        style.configure("Surface.TFrame", background=self._surface, relief="solid", borderwidth=1)
+        style.configure("TLabel", font=("Segoe UI", 10), foreground=self._ink, background=self._ui_bg)
+        style.configure("Sidebar.TLabel", font=("Segoe UI", 10), foreground=self._ink, background=self._sidebar_bg)
+        style.configure("SidebarHint.TLabel", foreground=self._muted, background=self._sidebar_bg, font=("Segoe UI", 9))
+        style.configure("TButton", font=("Segoe UI", 10), padding=(10, 6))
+        style.configure("Title.TLabel", font=("Segoe UI", 18, "bold"), foreground=self._ink, background=self._ui_bg)
+        style.configure("Brand.TLabel", font=("Segoe UI", 19, "bold"), foreground="#24364b", background=self._sidebar_bg)
+        style.configure("Section.TLabel", font=("Segoe UI", 11, "bold"), foreground=self._ink, background=self._ui_bg)
+        style.configure("Hint.TLabel", foreground=self._muted, background=self._ui_bg, font=("Segoe UI", 9))
         tk_scale = float(self.root.tk.call("tk", "scaling"))
         style.configure("Treeview", font=("Segoe UI", 10), rowheight=max(32, round(24 * tk_scale)), borderwidth=0)
         style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
-        style.configure("Card.TFrame", background="#ffffff", relief="solid", borderwidth=1)
-        style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"), padding=(14, 8))
+        style.configure("TNotebook", background=self._ui_bg, borderwidth=0)
+        style.configure("TNotebook.Tab", font=("Segoe UI", 9), padding=(12, 7))
+        style.configure("Sidebar.TNotebook", background=self._sidebar_bg, borderwidth=0)
+        style.configure("Sidebar.TNotebook.Tab", font=("Segoe UI", 9), padding=(8, 5))
+        style.configure("Card.TFrame", background=self._surface, relief="solid", borderwidth=1)
+        style.configure("Surface.TLabel", font=("Segoe UI", 11, "bold"), foreground=self._ink, background=self._surface)
+        style.configure("SurfaceHint.TLabel", font=("Segoe UI", 9), foreground=self._muted, background=self._surface)
+        style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"), padding=(14, 8), foreground="#ffffff", background="#263c55")
+        style.map("Accent.TButton", background=[("disabled", "#c3c9d1"), ("active", "#365574")])
         style.configure("Destructive.TButton", font=("Segoe UI", 10), foreground="#b42318", padding=(12, 7))
-        outer = ttk.Frame(self.root, padding=(26, 20))
-        outer.pack(fill="both", expand=True)
-        header = ttk.Frame(outer)
-        header.pack(fill="x", pady=(0, 14))
+        shell = ttk.Frame(self.root, style="App.TFrame")
+        shell.pack(fill="both", expand=True)
+        self.sidebar = ttk.Frame(shell, style="Sidebar.TFrame", padding=(14, 16))
+        self.sidebar.pack(side="left", fill="y")
+        self.sidebar.configure(width=255)
+        self.sidebar.pack_propagate(False)
+        self.content = ttk.Frame(shell, style="App.TFrame", padding=(18, 14, 18, 12))
+        self.content.pack(side="left", fill="both", expand=True)
+        self._build_sidebar()
+
+        header = ttk.Frame(self.content, style="App.TFrame")
+        header.pack(fill="x", pady=(0, 10))
         ttk.Label(header, text="Freefall", style="Title.TLabel").pack(side="left")
-        ttk.Label(header, text="Your computer, with a companion.", style="Hint.TLabel").pack(side="left", padx=18)
+        ttk.Label(header, text="Agent workspace", style="Hint.TLabel").pack(side="left", padx=12)
         ttk.Button(header, text="Quit", command=self._close).pack(side="right")
         ttk.Label(header, textvariable=self.session_clock, style="Hint.TLabel").pack(side="right", padx=12)
-        quick = ttk.Frame(outer, padding=(14, 10), style="Card.TFrame")
-        quick.pack(fill="x", pady=(0, 14))
-        ttk.Label(quick, text="Active model", style="Section.TLabel").pack(side="left", padx=(0, 12))
-        self.quick_profile = ttk.Combobox(quick, state="readonly", width=34)
-        self.quick_profile.pack(side="left")
-        self.quick_profile.bind("<<ComboboxSelected>>", self._quick_profile_selected)
-        ttk.Button(quick, text="Manage models", command=self._show_settings).pack(side="right")
-        notebook = ttk.Notebook(outer)
+        self.status_label = ttk.Label(self.content, textvariable=self.status, wraplength=700, style="Hint.TLabel")
+        self.status_label.pack(fill="x", side="bottom", pady=(6, 0))
+        self.content.bind("<Configure>", lambda event: self.status_label.configure(wraplength=max(220, event.width - 36)))
+        notebook = ttk.Notebook(self.content)
         self.main_notebook = notebook
         notebook.pack(fill="both", expand=True)
-        workspace, settings_page = ttk.Frame(notebook, padding=16), ttk.Frame(notebook)
-        self.settings_tab = settings_page
+        workspace, settings_page = ttk.Frame(notebook, padding=(2, 8, 2, 2)), ttk.Frame(notebook)
+        self.workspace_tab, self.settings_tab = workspace, settings_page
         notebook.add(workspace, text="Workspace")
-        notebook.add(settings_page, text="Settings")
+        notebook.add(settings_page, text="Models & settings")
         self._build_workspace(workspace)
         self._build_settings_page(settings_page, style)
-        ttk.Label(outer, textvariable=self.status, wraplength=1000, style="Hint.TLabel").pack(anchor="w", pady=(12, 0))
+        self.quick_profile.bind("<<ComboboxSelected>>", self._quick_profile_selected)
         self._refresh_profile_views()
+
+    def _build_sidebar(self) -> None:
+        ttk.Label(self.sidebar, text="Freefall", style="Brand.TLabel").pack(anchor="w")
+        self.new_task_button = ttk.Button(self.sidebar, text="＋  New task", style="Accent.TButton", command=self._new_task)
+        self.new_task_button.pack(fill="x", pady=(8, 11))
+        ttk.Label(self.sidebar, text="MODEL", style="SidebarHint.TLabel").pack(anchor="w", pady=(2, 5))
+        self.quick_profile = ttk.Combobox(self.sidebar, state="readonly", width=26)
+        self.quick_profile.pack(fill="x")
+        ttk.Button(self.sidebar, text="Manage models", command=self._show_settings).pack(fill="x", pady=(6, 10))
+        ttk.Label(self.sidebar, text="Tasks", style="Sidebar.TLabel", font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(0, 4))
+        task_actions = ttk.Frame(self.sidebar, style="Sidebar.TFrame")
+        task_actions.pack(side="bottom", fill="x", pady=(7, 0))
+        self.activate_button = ttk.Button(task_actions, text="Resume", command=lambda: self._task_action("activate"), state="disabled")
+        self.finish_button = ttk.Button(task_actions, text="Finish", command=lambda: self._task_action("finish"), state="disabled")
+        self.dismiss_button = ttk.Button(task_actions, text="Dismiss", command=lambda: self._task_action("dismiss"), state="disabled")
+        for column, button in enumerate((self.activate_button, self.finish_button, self.dismiss_button)):
+            task_actions.columnconfigure(column, weight=1, uniform="actions")
+            button.configure(width=6, padding=(3, 6))
+            button.grid(row=0, column=column, sticky="ew", padx=(0, 3))
+        self.task_tabs = ttk.Notebook(self.sidebar, style="Sidebar.TNotebook")
+        self.task_tabs.pack(fill="both", expand=True)
+        self.active_tree = self._task_tree(self.task_tabs, "Active")
+        self.history_tree = self._task_tree(self.task_tabs, "History")
 
     def _build_settings_page(self, page: ttk.Frame, style: ttk.Style) -> None:
         page.rowconfigure(0, weight=1)
@@ -76,7 +118,9 @@ class DesktopLayout:
         canvas.grid(row=0, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
-        canvas.configure(yscrollcommand=scrollbar.set)
+        horizontal = ttk.Scrollbar(page, orient="horizontal", command=canvas.xview)
+        horizontal.grid(row=1, column=0, sticky="ew")
+        canvas.configure(yscrollcommand=scrollbar.set, xscrollcommand=horizontal.set)
         content = ttk.Frame(canvas, padding=20)
         window = canvas.create_window((0, 0), window=content, anchor="nw")
         content.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -84,13 +128,14 @@ class DesktopLayout:
         self.settings_canvas = canvas
         self.settings_content = content
         self.settings_scrollbar = scrollbar
+        self.settings_horizontal_scrollbar = horizontal
         self._build_settings(content)
         for widget in (page, canvas, scrollbar):
             widget.bind("<MouseWheel>", self._settings_mousewheel, add="+")
         self._bind_settings_mousewheel(content)
 
     def _settings_canvas_resized(self, event, window: int) -> None:
-        self.settings_canvas.itemconfigure(window, width=event.width)
+        self.settings_canvas.itemconfigure(window, width=max(event.width, self.settings_content.winfo_reqwidth()))
         wraplength = max(280, event.width - 48)
         self.profile_intro_label.configure(wraplength=wraplength)
         self.profile_status_label.configure(wraplength=wraplength)
@@ -109,27 +154,33 @@ class DesktopLayout:
         return "break"
 
     def _build_workspace(self, parent: ttk.Frame) -> None:
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(2, weight=1, minsize=84)
         choices = ttk.Frame(parent)
-        choices.pack(fill="x")
-        choices.columnconfigure(1, weight=1)
-        choices.columnconfigure(3, weight=1)
-        ttk.Label(choices, text="Help me").grid(row=0, column=0, sticky="w", padx=(0, 10))
-        self.mode_choice = ttk.Combobox(choices, textvariable=self.mode_label, values=tuple(MODES), state="readonly", width=20)
-        self.mode_choice.grid(row=0, column=1, sticky="ew", padx=(0, 24))
+        choices.grid(row=0, column=0, sticky="ew")
+        choices.columnconfigure(0, weight=1, uniform="context")
+        choices.columnconfigure(1, weight=1, uniform="context")
+        ttk.Label(choices, text="Mode", style="Hint.TLabel").grid(row=0, column=0, sticky="w")
+        self.mode_choice = ttk.Combobox(choices, textvariable=self.mode_label, values=tuple(MODES), state="readonly", width=12)
+        self.mode_choice.grid(row=1, column=0, sticky="ew", padx=(0, 12))
         self.mode_choice.bind("<<ComboboxSelected>>", self._mode_selected)
-        ttk.Label(choices, text="Share").grid(row=0, column=2, sticky="w", padx=(0, 10))
-        self.capture_choice = ttk.Combobox(choices, textvariable=self.capture_label, values=tuple(CAPTURES), state="readonly", width=25)
-        self.capture_choice.grid(row=0, column=3, sticky="ew")
+        ttk.Label(choices, text="Share", style="Hint.TLabel").grid(row=0, column=1, sticky="w")
+        self.capture_choice = ttk.Combobox(choices, textvariable=self.capture_label, values=tuple(CAPTURES), state="readonly", width=12)
+        self.capture_choice.grid(row=1, column=1, sticky="ew")
         self.capture_choice.bind("<<ComboboxSelected>>", self._capture_selected)
         self._session_widgets.append((self.capture_choice, "readonly"))
-        ttk.Label(choices, textvariable=self.mode_hint, style="Hint.TLabel", wraplength=400).grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(5, 10), padx=(0, 18))
-        ttk.Label(choices, textvariable=self.capture_hint, style="Hint.TLabel", wraplength=400).grid(
-            row=1, column=2, columnspan=2, sticky="w", pady=(5, 10))
+        mode_hint = ttk.Label(choices, textvariable=self.mode_hint, style="Hint.TLabel", wraplength=240)
+        mode_hint.grid(row=2, column=0, sticky="w", pady=(4, 8), padx=(0, 12))
+        capture_hint = ttk.Label(choices, textvariable=self.capture_hint, style="Hint.TLabel", wraplength=240)
+        capture_hint.grid(row=2, column=1, sticky="w", pady=(4, 8))
+        def resize_hints(event):
+            for label in (mode_hint, capture_hint):
+                label.configure(wraplength=max(120, (event.width - 24) // 2))
+        choices.bind("<Configure>", resize_hints)
         target_row = ttk.Frame(parent)
-        target_row.pack(fill="x", pady=(0, 14))
+        target_row.grid(row=1, column=0, sticky="ew", pady=(0, 3))
         ttk.Label(target_row, text="App").pack(side="left", padx=(0, 10))
-        self.target_choice = ttk.Combobox(target_row, textvariable=self.target, width=35)
+        self.target_choice = ttk.Combobox(target_row, textvariable=self.target, width=12)
         self.target_choice.pack(side="left", fill="x", expand=True)
         self.refresh_button = ttk.Button(target_row, text="Refresh", command=self.refresh_targets)
         self.refresh_button.pack(side="left", padx=(6, 18))
@@ -137,11 +188,28 @@ class DesktopLayout:
         self.display_choice = ttk.Combobox(target_row, textvariable=self.display, width=5, state="readonly", values=("1",))
         self.display_choice.pack(side="left", padx=(8, 0))
         self._session_widgets.extend(((self.target_choice, "normal"), (self.refresh_button, "normal"), (self.display_choice, "readonly")))
-        ttk.Label(parent, text="What would you like to do?", style="Section.TLabel").pack(anchor="w")
-        self.task = tk.Text(parent, height=3, wrap="word", font=("Segoe UI", 11), undo=True,
-                            relief="solid", borderwidth=1, padx=12, pady=10)
-        self.task.pack(fill="x", pady=(7, 9))
-        controls = ttk.Frame(parent)
+        conversation_panel = ttk.Frame(parent, style="Surface.TFrame", padding=(14, 12))
+        conversation_panel.grid(row=2, column=0, sticky="nsew", pady=(2, 8))
+        self.conversation = self._text_view(conversation_panel, "Segoe UI", 11)
+        self._append_text(self.conversation, "Tell Freefall what you want to do. It will show the plan and status here.\n")
+        detail = ttk.Notebook(parent, height=88)
+        detail.grid(row=3, column=0, sticky="ew", pady=(0, 8))
+        self.detail = detail
+        steps_frame, activity_frame = ttk.Frame(detail, padding=8), ttk.Frame(detail, padding=8)
+        detail.add(steps_frame, text="Steps")
+        detail.add(activity_frame, text="Activity")
+        ttk.Label(steps_frame, textvariable=self.task_title, style="Section.TLabel", wraplength=600).pack(anchor="w", pady=(0, 5))
+        self.steps = self._text_view(steps_frame, "Segoe UI", 9)
+        self.log = self._text_view(activity_frame, "Consolas", 9)
+        parent.bind("<Configure>", lambda event: detail.configure(height=50 if event.height < 520 else 88), add="+")
+
+        composer = ttk.Frame(parent, style="Surface.TFrame", padding=(12, 5, 12, 3))
+        composer.grid(row=4, column=0, sticky="ew")
+        self.composer = composer
+        self.task = tk.Text(composer, height=2, wrap="word", font=("Segoe UI", 11), undo=True,
+                            relief="solid", borderwidth=1, padx=12, pady=6)
+        self.task.pack(fill="x", pady=(0, 4))
+        controls = ttk.Frame(composer, style="Surface.TFrame")
         controls.pack(fill="x")
         self.start_button = ttk.Button(controls, text="Send task", command=self._start)
         self.start_button.pack(side="left")
@@ -151,38 +219,15 @@ class DesktopLayout:
         self.talk_button.pack(side="left", padx=(0, 12))
         self.talk_button.bind("<ButtonPress-1>", self._ptt_press)
         self.talk_button.bind("<ButtonRelease-1>", self._ptt_release)
-        self.realtime_check = ttk.Checkbutton(controls, text="Continuous conversation", variable=self.realtime, command=self._toggle_realtime)
+        voice_controls = ttk.Frame(composer, style="Surface.TFrame")
+        voice_controls.pack(fill="x", pady=(6, 0))
+        self.realtime_check = ttk.Checkbutton(voice_controls, text="Continuous conversation", variable=self.realtime, command=self._toggle_realtime)
         self.realtime_check.pack(side="left")
+        self.talk_hint_label = ttk.Label(voice_controls, textvariable=self.talk_hint, style="SurfaceHint.TLabel")
+        self.talk_hint_label.pack(side="right", anchor="e")
         self.end_button = ttk.Button(controls, text="End session", command=self._disconnect, state="disabled")
         self.end_button.pack(side="right")
-        ttk.Label(parent, textvariable=self.talk_hint, style="Hint.TLabel").pack(anchor="w", pady=(7, 12))
-        panes = ttk.Panedwindow(parent, orient="horizontal")
-        panes.pack(fill="both", expand=True)
-        tasks_panel, detail_panel = ttk.Frame(panes), ttk.Frame(panes)
-        panes.add(tasks_panel, weight=2)
-        panes.add(detail_panel, weight=3)
-        self.task_tabs = ttk.Notebook(tasks_panel)
-        self.task_tabs.pack(fill="both", expand=True)
-        self.active_tree = self._task_tree(self.task_tabs, "Tasks")
-        self.history_tree = self._task_tree(self.task_tabs, "History")
-        task_actions = ttk.Frame(tasks_panel)
-        task_actions.pack(fill="x", pady=(8, 0))
-        self.activate_button = ttk.Button(task_actions, text="Resume", command=lambda: self._task_action("activate"), state="disabled")
-        self.finish_button = ttk.Button(task_actions, text="Finish", command=lambda: self._task_action("finish"), state="disabled")
-        self.dismiss_button = ttk.Button(task_actions, text="Dismiss", command=lambda: self._task_action("dismiss"), state="disabled")
-        for button in (self.activate_button, self.finish_button, self.dismiss_button):
-            button.pack(side="left", padx=(0, 4))
-        detail = ttk.Notebook(detail_panel)
-        detail.pack(fill="both", expand=True, padx=(12, 0))
-        conversation_frame, steps_frame, activity_frame = (ttk.Frame(detail, padding=10) for _ in range(3))
-        detail.add(conversation_frame, text="Conversation")
-        detail.add(steps_frame, text="Steps")
-        detail.add(activity_frame, text="Activity")
-        self.conversation = self._text_view(conversation_frame, "Segoe UI", 10)
-        ttk.Label(steps_frame, textvariable=self.task_title, style="Section.TLabel", wraplength=420).pack(anchor="w", pady=(0, 8))
-        self.steps = self._text_view(steps_frame, "Segoe UI", 10)
-        self.log = self._text_view(activity_frame, "Consolas", 9)
-        self._append_text(self.conversation, "Describe a task above, or hold the talk button to speak.\n")
+        composer.bind("<Configure>", lambda event: self.talk_hint_label.configure(wraplength=max(140, event.width - 250)))
 
     def _build_settings(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(1, weight=1)
@@ -308,6 +353,15 @@ class DesktopLayout:
     def _show_settings(self) -> None:
         self.main_notebook.select(self.settings_tab)
 
+    def _new_task(self) -> None:
+        """Return to the composer without changing its draft or prior transcript."""
+        self.main_notebook.select(self.workspace_tab)
+        self.task.focus_set()
+        if self._task_is_active():
+            self.status.set("Pause the current task before sending a new one. Your draft is kept.")
+        else:
+            self.status.set("Describe your next task below. Ctrl+Enter sends it.")
+
     def _profile_data(self) -> dict:
         from .windows_model_profiles import load_profiles_with_error
 
@@ -395,7 +449,7 @@ class DesktopLayout:
     def _profile_add(self) -> None:
         self._profile_dialog()
 
-    def _profile_edit(self) -> None:
+    def _profile_edit(self, _event=None) -> None:
         profile = self._selected_profile()
         if not profile:
             messagebox.showinfo("Model profiles", "Select a profile to edit.", parent=self.root)
@@ -623,8 +677,8 @@ class DesktopLayout:
         tree = ttk.Treeview(frame, columns=("state",), selectmode="browse", height=6)
         tree.heading("#0", text="Task")
         tree.heading("state", text="Status")
-        tree.column("#0", width=190, minwidth=130)
-        tree.column("state", width=80, minwidth=70, stretch=False)
+        tree.column("#0", width=135, minwidth=90)
+        tree.column("state", width=65, minwidth=60, stretch=False)
         scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=scroll.set)
         tree.pack(side="left", fill="both", expand=True)
@@ -656,9 +710,9 @@ class DesktopLayout:
         widget.configure(state="disabled")
 
     def _update_hints(self) -> None:
-        self.mode_hint.set({"dry-run": "Preview the plan before taking action.", "background": "Work inside the selected app.",
-                            "drive": "Use the mouse and keyboard. Press Esc twice to pause.", "guide": "Show where to go, one step at a time."}[self.mode.get()])
-        self.capture_hint.set("Share only the selected app's windows." if self.capture.get() == "app" else "Share the selected display.")
+        self.mode_hint.set({"dry-run": "Plan only", "background": "Selected app only",
+                            "drive": "Control devices · Esc twice pauses", "guide": "Guided steps"}[self.mode.get()])
+        self.capture_hint.set("App only" if self.capture.get() == "app" else "Screen")
         self.talk_hint.set(f"Ctrl+Enter sends a task · Hold {self.ptt_hotkey.get()} to talk")
 
     def _refresh_tasks(self) -> None:
@@ -724,6 +778,8 @@ class DesktopController(DesktopLayout):
         self._write_lock = threading.Lock()
         self._closing = self._disconnecting = self._destroyed = False
         self._worker_ready = self._stop_requested = self._drive_consent = False
+        self._worker_error: str | None = None
+        self._initial_task = ""
         self._ptt_held = self._audio_started = False
         self._confirmation_dialog = self._confirmation_timer = self._confirmation = None
         self._profile_test_token = 0
@@ -907,7 +963,10 @@ class DesktopController(DesktopLayout):
         except (ValueError, OSError) as exc:
             self.mode.set(self._accepted_mode)
             self.mode_label.set(self._label(MODES, self._accepted_mode))
-            self.status.set(str(exc))
+            if isinstance(exc, OSError):
+                self._report_error(str(exc))
+            else:
+                self.status.set(str(exc))
             return
         if not self._running():
             self._accepted_mode = selected
@@ -1050,12 +1109,16 @@ class DesktopController(DesktopLayout):
             return
         if not self._confirm_drive():
             return
+        if not self._running():
+            self._initial_task = text
         try:
+            self._worker_error = None
             if self._running():
                 self._send(dict(type="text", text=text))
             else:
                 self._begin_session(text)
         except (OSError, ValueError, RuntimeError) as exc:
+            self._report_error(str(exc))
             messagebox.showerror("Could not start Freefall", str(exc), parent=self.root)
             self._set_controls()
             return
@@ -1078,6 +1141,7 @@ class DesktopController(DesktopLayout):
         env = self._app.credential_environment(self.provider.get(), self.decider.get(), include_stt=True,
                                                include_live=True, include_speech=self.speech.get(),
                                                live_provider=self.live_provider.get())
+        self._worker_error = None
         process = subprocess.Popen(self._app.worker_command(), cwd=Path.home(), env=env, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                    errors="replace", bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -1140,6 +1204,7 @@ class DesktopController(DesktopLayout):
                 self._frame_region, self._frame_size = tuple(region), (width, height)
         elif kind == "ready":
             self._worker_ready = True
+            self._worker_error = None
             modes = event.get("modes")
             if isinstance(modes, list) and modes:
                 labels = tuple(label for label, mode in MODES.items() if mode in modes)
@@ -1154,7 +1219,7 @@ class DesktopController(DesktopLayout):
         elif kind == "step":
             self._record_step(str(event.get("line", "")), event.get("task_id"))
             if event.get("ok") is False:
-                self.log_line(str(event.get("error", "The step did not complete.")))
+                self._report_error(str(event.get("error", "The step did not complete.")))
         elif kind == "guide":
             self._point(event, str(event.get("label", "")), global_coordinates=True)
         elif kind == "ink":
@@ -1173,6 +1238,18 @@ class DesktopController(DesktopLayout):
                 getattr(self.overlay, method)(*args, **kwargs)
             except (OSError, ValueError, TypeError, tk.TclError) as exc:
                 self.log_line(f"Companion: {exc}")
+
+    def _report_error(self, message: str) -> None:
+        """Keep a readable failure in the conversation as well as the overlay."""
+        from .redact import redact
+
+        detail = redact(self._app._ANSI.sub("", str(message))).strip() or "The task did not complete. Open Activity for details."
+        if detail != self._worker_error:
+            self._append_text(self.conversation, f"Error\n{detail}\n\n")
+        self._worker_error = detail
+        self.status.set(detail)
+        self.log_line(detail)
+        self._overlay_call("status", "Error", detail)
 
     def _point(self, target, label: str = "", *, global_coordinates: bool = False) -> None:
         if isinstance(target, dict):
@@ -1195,6 +1272,18 @@ class DesktopController(DesktopLayout):
         kind, data = event.get("type"), event.get("data", {})
         if kind == "computer.label.updated":
             label = str(data.get("label", "Ready"))
+            if label.casefold() in {"error", "failed"} and self._worker_error:
+                self.status.set(self._worker_error)
+                self._overlay_call("status", label, self._worker_error)
+                return
+            if label.casefold() in {"listening", "idle"} and self._worker_error:
+                # Session.plan emits its terminal Listening label after the
+                # detailed error. Keep the actionable reason visible until
+                # the user starts another task or the worker reconnects.
+                self.status.set(self._worker_error)
+                self._overlay_call("status", "Error", self._worker_error)
+                self._set_controls()
+                return
             self.status.set(label)
             self._overlay_call("status", label)
             if label.casefold() in {"idle", "ready", "done", "stopped", "paused"}:
@@ -1235,8 +1324,7 @@ class DesktopController(DesktopLayout):
             detail = str(data.get("error") or ("Continuous conversation is on" if self.realtime.get() else "Continuous conversation is off"))
             self.status.set(detail)
             if data.get("error"):
-                self.log_line(detail)
-                self._overlay_call("status", "Error", detail)
+                self._report_error(detail)
         elif kind in {"clock.sync", "clock.pong", "session.clock"}:
             self._clock = dict(data)
         elif kind == "error":
@@ -1249,9 +1337,7 @@ class DesktopController(DesktopLayout):
                 self._drive_consent = False
                 self._update_hints()
                 self._set_controls()
-            self.status.set(text)
-            self.log_line(text)
-            self._overlay_call("status", "Error", text)
+            self._report_error(text)
         elif kind == "computer.mode.updated" and data.get("mode") in MODES.values():
             self._pending_mode = None
             self.mode.set(data["mode"])
@@ -1271,6 +1357,8 @@ class DesktopController(DesktopLayout):
         record = self._tasks.setdefault(key, dict(task_id=task_id, session=self._session_number, steps=[]))
         record["session"] = self._session_number
         record.update({name: data[name] for name in ("title", "state", "notes") if name in data})
+        if data.get("state") == "active":
+            self._initial_task = ""
         if data.get("state") in {"active", "queued"}:
             record.pop("dismissed", None)
         if self._selected_task is None or data.get("state") == "active":
@@ -1309,7 +1397,7 @@ class DesktopController(DesktopLayout):
                 record["dismissed"] = True
                 self._refresh_tasks()
         except OSError as exc:
-            self.status.set(str(exc))
+            self._report_error(str(exc))
 
     def _answer_confirmation(self, prompt: dict) -> None:
         if not self._running():
@@ -1352,8 +1440,8 @@ class DesktopController(DesktopLayout):
         self._dismiss_confirmation()
         try:
             self._send(dict(type="confirm", id=prompt.get("id"), approved=approved))
-        except OSError:
-            self.log_line("The session ended before your answer was sent.")
+        except OSError as exc:
+            self._report_error(f"The session ended before your answer was sent: {exc}")
         if show_next:
             self._show_confirmation()
 
@@ -1382,7 +1470,7 @@ class DesktopController(DesktopLayout):
         try:
             self._send({"type": "audio.start"})
         except OSError as exc:
-            self.status.set(str(exc))
+            self._report_error(str(exc))
             self._ptt_held = False
             return
         self._audio_started = True
@@ -1406,8 +1494,7 @@ class DesktopController(DesktopLayout):
             self._start_audio()
         except (OSError, ValueError, RuntimeError) as exc:
             self._ptt_held = False
-            self.status.set(str(exc))
-            self.log_line(str(exc))
+            self._report_error(str(exc))
         return "break"
 
     def _ptt_release(self, _event=None) -> str:
@@ -1418,7 +1505,7 @@ class DesktopController(DesktopLayout):
                 self._send({"type": "audio.end"})
                 self.status.set("Processing your speech…")
             except OSError as exc:
-                self.status.set(str(exc))
+                self._report_error(str(exc))
         self.talk_button.configure(text="Hold to talk")
         return "break"
 
@@ -1448,9 +1535,8 @@ class DesktopController(DesktopLayout):
             else:
                 self._send({"type": "live.start" if desired else "live.stop"})
         except (OSError, ValueError, RuntimeError) as exc:
-            self.realtime.set(False)
-            self.status.set(str(exc))
-            self.log_line(str(exc))
+            self.realtime.set(not desired)
+            self._report_error(str(exc))
 
     def _toggle_speech(self) -> None:
         if self._running() and not (self._closing or self._disconnecting):
@@ -1458,7 +1544,7 @@ class DesktopController(DesktopLayout):
                 self._send(dict(type="speech", enabled=self.speech.get()))
             except OSError as exc:
                 self.speech.set(not self.speech.get())
-                self.status.set(str(exc))
+                self._report_error(str(exc))
 
     def _stop(self) -> None:
         if not self._running() or self._stop_requested or self._closing or self._disconnecting:
@@ -1470,11 +1556,15 @@ class DesktopController(DesktopLayout):
         try:
             self._send({"type": "stop"})
         except OSError as exc:
-            self.status.set(str(exc))
+            self._report_error(str(exc))
             self._stop_requested = False
         else:
-            self.status.set("Pausing the task…")
-            self._overlay_call("clear")
+            if self._worker_error:
+                self.status.set(self._worker_error)
+                self._overlay_call("status", "Error", self._worker_error)
+            else:
+                self.status.set("Pausing the task…")
+                self._overlay_call("clear")
         self._set_controls()
 
     def _disconnect(self) -> None:
@@ -1490,10 +1580,14 @@ class DesktopController(DesktopLayout):
         try:
             self._send({"type": "shutdown"})
         except OSError as exc:
-            self.log_line(str(exc))
+            self._report_error(str(exc))
             if self.process and self.process.stdin:
-                self.process.stdin.close()
-        self.status.set("Ending the session…")
+                try:
+                    self.process.stdin.close()
+                except OSError as close_exc:
+                    self._report_error(f"Could not close the worker input stream: {close_exc}")
+        if not self._worker_error:
+            self.status.set("Ending the session…")
         self._set_controls()
         if self._shutdown_timer:
             self.root.after_cancel(self._shutdown_timer)
@@ -1516,7 +1610,7 @@ class DesktopController(DesktopLayout):
                 try:
                     self.process.terminate()
                 except OSError as exc:
-                    self.log_line(str(exc))
+                    self._report_error(str(exc))
             return
         self._closing = True
         self._request_shutdown()
@@ -1540,7 +1634,10 @@ class DesktopController(DesktopLayout):
             self._shutdown_timer = None
         for stream in (process.stdin, process.stdout):
             if stream:
-                stream.close()
+                try:
+                    stream.close()
+                except OSError as exc:
+                    self._report_error(f"Could not close a worker stream: {exc}")
         self.process = None
         self._worker_ready = self._stop_requested = self._disconnecting = False
         self._pending_mode = None
@@ -1556,10 +1653,17 @@ class DesktopController(DesktopLayout):
             if record["session"] == self._session_number and record.get("state") in {"active", "queued"}:
                 record["state"] = "stopped"
         self.log_line(f"Session closed (exit code {code}).")
-        self.status.set("Session ended · send a task to reconnect" if code == 0 else "The session ended unexpectedly. See Activity for details.")
+        if code != 0 and self._initial_task and not self.task.get("1.0", "end").strip():
+            self.task.insert("1.0", self._initial_task)
+        self._initial_task = ""
+        detail = self._worker_error or f"Session exited with code {code}. Open Activity for details."
+        clean_exit = code == 0 and not self._worker_error
+        self.status.set("Session ended · send a task to reconnect" if clean_exit else detail)
+        if code != 0 and not self._worker_error:
+            self._append_text(self.conversation, f"Error\n{detail}\n\n")
         self.session_clock.set("No session")
         self._overlay_call("clear")
-        self._overlay_call("status", "Idle" if code == 0 else "Error")
+        self._overlay_call("status", "Idle" if clean_exit else "Error", "" if clean_exit else detail)
         self._refresh_tasks()
         self._set_controls()
         if self._closing:
@@ -1590,7 +1694,7 @@ class DesktopController(DesktopLayout):
                 elif kind == "targets_error":
                     self._target_refreshing = False
                     self.refresh_button.configure(state="disabled" if self._running() else "normal")
-                    self.log_line(f"Could not refresh apps: {value}")
+                    self._report_error(f"Could not refresh apps: {value}")
                 elif kind == "shell":
                     if value == "show":
                         self._show()

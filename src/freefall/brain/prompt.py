@@ -157,7 +157,7 @@ point "Click the \\"Apply\\" button"   (one short mouse step: click, double clic
 
 WINDOWS_BACKGROUND_HINT = """
 Mode: Windows background. Only non-activating UI Automation actions inside the shared app are available. The user keeps their own pointer and keyboard focus.
-- The open "Name" command starts an app without activating it, so the screenshot may still show the previous window. Do not repeat open to bring it forward. UI Automation can act only on the currently bound target; if a different app is needed, ask the user to select it as the target or switch to Drive.
+- The open "Name" command starts an app or asks Windows to open an HTTP/HTTPS address without deliberately activating the result. A browser may reuse an existing window, but UI Automation stays on the currently bound target and cannot control the browser unless the user selects it. Do not repeat open to bring it forward. If a different app is needed, ask the user to select it as the target or switch to Drive.
 - Press buttons with press #N, or invoke a single clickable control with click X Y.
 - Append text directly with type #N "text"; do not first click, press or focus a text field.
 - Text is appended to the field's current value. Do not claim that type replaces existing text. Keyboard shortcuts such as ctrl+a, plain keys, drag, and foreground typing are unavailable. If the task needs an unsupported edit such as replacement, use say to ask the user to switch to Drive; do not claim completion.
