@@ -1654,7 +1654,15 @@ class Brain:
             buf = BytesIO()
             crop.convert("RGB").save(buf, "JPEG", quality=80)
             self.extra_images.append(
-                Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
+                Frame(
+                    jpeg=buf.getvalue(),
+                    width=crop.width,
+                    height=crop.height,
+                    t=frame.t,
+                    seq=frame.seq,
+                    label=f"inspect {box}",
+                    meta={"hold_generation": frame.meta.get("hold_generation", 0)},
+                )
             )
         except Exception as exc:
             self.feedback.append(f"inspect failed: {exc}")
@@ -1723,18 +1731,33 @@ class Brain:
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
-        frames = self.ring.latest(self.cfg.frames_per_turn)
-        frame = frames[-1]
         self.draw_budget.new_turn()
-        # The element table read for this frame (the client sends it just
-        # after the frame); none when the client sends no tables or its newest
-        # one is for another frame size.
-        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
-        # A new turn: lines that move focus have run, and client_focus() reads
-        # their time against the client's reports instead.
-        self._client_stale = False
-        self._planned_held = set(self.gate.held)
-        self._plan_app = await self.front_bundle()
+        while True:
+            frames = self.ring.latest(self.cfg.frames_per_turn)
+            frame = frames[-1]
+            self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+            # A new turn: lines that move focus have run, and client_focus() reads
+            # their time against the client's reports instead.
+            self._client_stale = False
+            self._planned_held = set(self.gate.held)
+            self._plan_app = await self.front_bundle()
+            # A hold can start and clear during the AX read. Reacquire both
+            # the screen and its table before giving anything to the planner.
+            if self._stopping():
+                return 0, True
+            if self.frame_ready is None or self.frame_ready(frame):
+                break
+            if (why := await self._wait_frames()) is not None:
+                if not self._stopping():
+                    self.killswitch.trigger(f"the app stopped sending the screen: {why}")
+                return 0, True
+        if ready := self.frame_ready:
+            # Apply the same boundary to screenshots, zooms and the element
+            # store's fallback to an older table of the same dimensions.
+            frames = [f for f in frames if ready(f)]
+            self.extra_images = [f for f in self.extra_images if ready(f)]
+            if self.table is not None and self.table.frame_seq < frame.meta.get("tables_from", 0):
+                self.table = None
         table = self.table
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))

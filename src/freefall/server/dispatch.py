@@ -278,6 +278,9 @@ class WireSink(Executor):
         if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
             # The brain refuses these first; this holds even if a caller skips it.
             return ExecResult(cmd, error="guide_mode: Guide never acts")
+        # A Guide reply may have become stale while the model was writing it.
+        if s.mode == "guide" and s.frame_hold(frame) is not None:
+            return ExecResult(cmd, error=s.held_message())
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb == "task":
@@ -550,6 +553,14 @@ class SessionBrain(Brain):
             # decides what happens next.
             return
         error = timing.extra.get("error")
+        if error and self.cfg.guide and s.sent_cmd_id != cmd_id and s.frame_hold(frame) is not None:
+            # This reply never left the brain. A capture hold is not an
+            # optional drawing failure that can complete a Guide turn.
+            if cmd.verb in ("say", "answer", "el_answer") and self.said and self.said[-1] == cmd.args.get("text"):
+                self.said.pop()
+            reason = s.held_message() if s.frames_held else "the screen paused before the reply could be delivered"
+            self.killswitch.trigger(reason)
+            return
         if error and (cmd.verb in draw.ALL_DRAW_VERBS or cmd.verb in READS_ITS_FRAME):
             # A drawing the client could not show (over a password field, too
             # many on screen, drawing paused), or an inspect the client failed:
