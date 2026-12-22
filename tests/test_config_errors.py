@@ -105,3 +105,59 @@ def test_cli_reports_invalid_env_var_cleanly(monkeypatch, tmp_path, capsys):
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert "FREEFALL_MAX_TURNS" in payload["error"]
+
+
+@pytest.mark.parametrize(
+    ("env_name", "bad_value"),
+    [
+        ("FREEFALL_DRY_RUN", "treu"),
+        ("FREEFALL_CONFIRMATIONS", "ture"),
+        ("FREEFALL_CONFIRMATIONS", "enabled"),
+        ("FREEFALL_CONFIRMATIONS", ""),
+        ("FREEFALL_DRY_RUN", "   "),
+        ("FREEFALL_DRIVE_ALLOWED", "2"),
+        ("FREEFALL_LOG_SESSIONS", "nope"),
+        ("FREEFALL_APP_NOTES", "y"),
+        ("FREEFALL_RISK_FAST_PATH", "disabled"),
+        ("FREEFALL_DEXTER_ALLOW_CLEARTEXT", "maybe"),
+    ],
+)
+def test_invalid_bool_env_raises_config_error(env_name, bad_value, monkeypatch, tmp_path):
+    # Public #2070 / #1758: a typo in a boolean env var must fail loudly instead
+    # of silently turning safety settings like dry_run or confirmations off.
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv(env_name, bad_value)
+    with pytest.raises(config.ConfigError, match=f"{env_name} must be a boolean"):
+        config.load_config()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("1", True),
+        (" 1 ", True),
+        ("true", True),
+        ("TRUE", True),
+        ("\tYes\n", True),
+        (" on ", True),
+        ("0", False),
+        (" 0 ", False),
+        ("false", False),
+        ("FALSE", False),
+        (" No ", False),
+        ("OFF", False),
+    ],
+)
+def test_valid_bool_env_strips_and_parses(raw, expected, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_CONFIRMATIONS", raw)
+    assert config.load_config().confirmations is expected
+
+
+def test_cli_exits_2_on_invalid_bool_env(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_DRY_RUN", "treu")
+    assert main(["doctor"]) == 2
+    captured = capsys.readouterr()
+    assert "error: FREEFALL_DRY_RUN must be a boolean" in captured.err
+    assert captured.out == ""
