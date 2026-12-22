@@ -797,6 +797,14 @@ import Testing
         #expect(c.flush() == nil)
     }
 
+    @Test func flushedPCMUsesSignedLittleEndianSamplesAcrossCallbacks() {
+        var chunker = PCMChunker()
+        #expect(chunker.push([.min, -2]).isEmpty)
+        #expect(chunker.push([0, .max]).isEmpty)
+        #expect(chunker.flush() == Data([0x00, 0x80, 0xfe, 0xff, 0x00, 0x00, 0xff, 0x7f]))
+        #expect(PCMChunker.littleEndian([]).isEmpty)
+    }
+
     @Test func levelFollowsLoudness() {
         #expect(AudioLevel.level([Int16](repeating: 0, count: 100)) == 0)
         let loud = (0..<480).map { Int16(16000 * sin(Double($0) / 3)) }
