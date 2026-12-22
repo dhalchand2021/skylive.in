@@ -28,7 +28,9 @@ extension OnboardingView {
     /// with no key and a signed-in account keeps it folded: the account comes first.
     var showManual: Bool {
         let manual = Self.manualProviders.contains { $0.value == state.provider }
-        return manualOpen ?? (signedInCLIs.isEmpty && !checkingAccounts || manual && hasKey)
+        return manualOpen ?? (signedInCLIs.isEmpty && !checkingAccounts
+                              && state.copilot.signIn != .signedIn && state.provider != GitHubCopilot.providerName
+                              || manual && hasKey)
     }
 
     /// Who receives data with this provider, from the same rule as the
@@ -105,7 +107,10 @@ extension OnboardingView {
             }
         }
         // Ask each agent CLI whether it is signed in, once, when this page shows.
-        .onAppear { if state.agentAccounts.isEmpty && !isStatic { state.checkAgentAccounts() } }
+        .onAppear {
+            if state.agentAccounts.isEmpty && !isStatic { state.checkAgentAccounts() }
+            if state.copilot.signIn == .unchecked && !isStatic { state.checkGitHubCopilot() }
+        }
     }
 
     // MARK: Signed in on this Mac
@@ -116,10 +121,13 @@ extension OnboardingView {
                 Text("Signed in on this Mac").font(.system(.headline)).foregroundStyle(OB.ink)
                     .obLabel("Signed in on this Mac").accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Check again") { state.checkAgentAccounts() }
+                Button("Check again") {
+                    state.checkAgentAccounts()
+                    state.checkGitHubCopilot()
+                }
                     .buttonStyle(OBTextButton(accent: true))
                     .disabled(checkingAccounts && !state.agentAccounts.isEmpty)
-                    .obControl("Check again", hint: "Asks the Codex, Claude and Antigravity command line tools again whether they are signed in")
+                    .obControl("Check again", hint: "Asks the Codex, Claude, Antigravity and Copilot command line tools again whether they are signed in. Never changes your chosen model.")
             }
             if checkingAccounts {
                 HStack(spacing: 8) {
@@ -127,7 +135,7 @@ extension OnboardingView {
                     Text("Looking for agents signed in on this Mac").font(.callout).foregroundStyle(OB.ink2)
                 }
                 .obLabel("Looking for agents signed in on this Mac")
-            } else if signedInCLIs.isEmpty {
+            } else if signedInCLIs.isEmpty && !showsCopilotRow {
                 Text("No signed-in agent found on this Mac. Set one up below.")
                     .font(.callout).foregroundStyle(OB.ink2)
                     .obLabel("No signed-in agent found on this Mac. Set one up below.")
@@ -136,6 +144,10 @@ extension OnboardingView {
                     ForEach(Array(signedInCLIs.enumerated()), id: \.element) { i, cli in
                         if i > 0 { Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 58) }
                         accountRow(cli)
+                    }
+                    if showsCopilotRow {
+                        if !signedInCLIs.isEmpty { Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 58) }
+                        copilotRow
                     }
                 }
                 .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))
@@ -147,6 +159,11 @@ extension OnboardingView {
                         .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                     ChatGPTSignInControls(state: state)
                 }
+            }
+            if !copilotSelected, state.copilot.signIn == .signedOut {
+                Text(Self.copilotSignedOutLine).font(.callout).foregroundStyle(OB.ink2)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    .obLabel(Self.copilotSignedOutLine)
             }
             Text("Freefall only asks each tool whether it is signed in. It never opens their sign-in files.")
                 .font(.caption).foregroundStyle(OB.ink2)
@@ -206,6 +223,79 @@ extension OnboardingView {
             pick(name)
             withAnimation(pageAnimation) { manualOpen = true }
         }
+    }
+
+    // Copilot is not an AgentCLI: the brain checks its sign-in and lists the
+    // account's models (GitHubCopilot.check). Its row sits with the other
+    // signed-in agents; a Copilot CLI that is missing is not shown, like theirs.
+    var copilotSelected: Bool { state.provider == GitHubCopilot.providerName }
+
+    /// Signed in (or signed in with no model list), or already chosen: then
+    /// its state and help stay in view until another agent is picked.
+    var showsCopilotRow: Bool {
+        copilotSelected || [.signedIn, .catalogError].contains(state.copilot.signIn)
+    }
+
+    static let copilotSignedOutLine =
+        "GitHub Copilot CLI is on this Mac but not signed in. Run copilot login in Terminal, then choose Check again."
+
+    var copilotRow: some View {
+        let selected = copilotSelected
+        let signIn = state.copilot.signIn
+        let status = signIn == .signedIn
+            ? (state.copilot.login.isEmpty ? "Signed in on this Mac" : "Signed in on this Mac · @\(state.copilot.login)")
+            : signIn.summary
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right").font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(selected ? OB.actionText : OB.ink)
+                    .frame(width: 34, height: 34)
+                    .background(RoundedRectangle(cornerRadius: 9).fill(selected ? OB.action : OB.surface))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(GitHubCopilot.providerName).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                        Text(status).font(.callout).foregroundStyle(OB.ink2)
+                    }
+                    Text(GitHubCopilot.cardLine).font(.callout).foregroundStyle(OB.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(dataLine(GitHubCopilot.providerName)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 8)
+                if selected {
+                    Label("Selected", systemImage: "checkmark.circle.fill")
+                        .font(.system(.callout, weight: .semibold)).foregroundStyle(OB.accentText).labelStyle(.titleAndIcon)
+                        .obLabel("GitHub Copilot: selected")
+                } else {
+                    Button("Use GitHub Copilot") { pick(GitHubCopilot.providerName) }
+                        .buttonStyle(OBSecondaryButton())
+                        .disabled(signIn != .signedIn)
+                        .obControl("Use GitHub Copilot", hint: GitHubCopilot.cardLine)
+                }
+            }
+            if selected {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        Text("Model").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+                        CopilotModelPicker(state: state)
+                    }
+                    if let help = signIn.help {
+                        Text(help).font(.callout).foregroundStyle(OB.ink2).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true).obLabel(help)
+                    }
+                    if signIn == .missing {
+                        Button("Install Copilot CLI") { NSWorkspace.shared.open(GitHubCopilot.installURL) }
+                            .buttonStyle(OBTextButton(accent: true))
+                            .obControl("Install Copilot CLI", hint: "Opens GitHub's Copilot CLI installation instructions")
+                    }
+                    Text(GitHubCopilot.privacy).font(.caption).foregroundStyle(OB.ink2)
+                        .fixedSize(horizontal: false, vertical: true).obLabel(GitHubCopilot.privacy)
+                }
+                .padding(.leading, 46)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
     }
 
     // MARK: Configure manually

@@ -65,6 +65,16 @@ struct SettingsView: View {
         }
         .tint(P.canopy)
         .frame(width: 700, height: 520)
+        // A button elsewhere asked for a pane ("Choose model" -> Models): the
+        // window is reused, so the request is read when it shows and when it changes.
+        .onAppear { openRequestedPane() }
+        .onChange(of: state.requestedSettingsPane) { _, _ in openRequestedPane() }
+    }
+
+    func openRequestedPane() {
+        guard let requested = state.requestedSettingsPane else { return }
+        pane = requested
+        state.requestedSettingsPane = nil
     }
 
     var general: some View {
@@ -179,13 +189,23 @@ struct SettingsView: View {
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    }.labelsHidden().frame(width: state.provider == GitHubCopilot.providerName ? 150 : 110)
+                    if state.provider == GitHubCopilot.providerName {
+                        CopilotModelPicker(state: state)
+                    } else {
+                        TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                            .onSubmit { state.brainSettingsChanged() }
+                    }
                 }
             }
             ModelPicksNote(provider: state.provider, model: state.model)
-            ChatGPTPlanRow(state: state)
+            if state.provider == GitHubCopilot.providerName {
+                GitHubCopilotRow(state: state)
+                ChatGPTPlanRow(state: state)
+            } else {
+                ChatGPTPlanRow(state: state)
+                GitHubCopilotRow(state: state)
+            }
         }
     }
 

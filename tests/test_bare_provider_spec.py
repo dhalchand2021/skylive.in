@@ -30,6 +30,9 @@ def test_a_vendor_without_a_model_is_named_as_the_problem():
     assert "unknown provider vendor" in spec_problem("nonsense")
     assert spec_problem("gemini:gemini-3.1-flash-lite") is None
     assert spec_problem("chatgpt:") is None and spec_problem("fake:demo") is None
+    # A Copilot model id comes from the signed-in account: say where to list them.
+    assert "freefall models --provider github-copilot --vision" in spec_problem("github-copilot")
+    assert spec_problem("github-copilot:gpt-6-luna") is None
 
 
 def test_a_typed_request_on_a_bare_vendor_says_what_to_fix(monkeypatch):

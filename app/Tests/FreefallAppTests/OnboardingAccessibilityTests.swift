@@ -45,6 +45,7 @@ func onboardingState() -> AppState {
     let s = AppState(store: store)
     s.keyIsSaved = { _ in false }
     s.chatgptSignIn = .chatgpt  // no `codex` process in tests
+    s.copilot = .init(signIn: .missing)  // no brain or Copilot process in tests
     s.agentAccounts = [.codex: .signedIn, .claude: .missing, .antigravity: .missing]  // no CLI runs in tests
     s.speechModel = ""
     s.provider = "OpenAI"

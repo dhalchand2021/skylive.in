@@ -36,6 +36,7 @@ fn company(vendor: &str) -> Option<&'static str> {
         "anthropic" | "claude" => "Anthropic",
         "gemini" | "google" | "gemini-live" | "gemini-computer-use" => "Google",
         "deepseek" => "DeepSeek",
+        "github-copilot" => "GitHub Copilot", // the user's Copilot CLI sign-in
         "dashscope" | "qwen" | "qwen-omni" => "Alibaba Cloud",
         "vercel" => "Vercel",
         "groq" => "Groq",
@@ -291,6 +292,10 @@ mod tests {
             Some("OpenRouter")
         );
         assert_eq!(recipient("jev", &none).as_deref(), Some("TypeSafe"));
+        assert_eq!(
+            recipient("github-copilot:gpt-6-luna", &none).as_deref(),
+            Some("GitHub Copilot")
+        );
         assert_eq!(recipient("groq:whisper-large-v3", &none).as_deref(), Some("Groq"));
         assert_eq!(recipient("whisper-local", &none), None);
         for local in ["parakeet:v3", "canary:180m-flash", "whisper:small", "off"] {

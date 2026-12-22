@@ -351,6 +351,11 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
+    /// The Settings pane a button asked to open (SettingsView reads and clears it).
+    @Published var requestedSettingsPane: SettingsView.Pane?
+    /// The Copilot CLI account and catalog are only held in memory.
+    @Published var copilot = GitHubCopilot.Catalog(signIn: .unchecked)
+    var copilotStatusTool: ([String]) throws -> BrainLaunch.Command = { try BrainProcess.tool($0) }
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
     @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
     /// The onboarding page a first run left off on (`OnboardingStep.key`), so a
@@ -734,6 +739,8 @@ final class AppState: ObservableObject {
     // MARK: - Session
 
     private var connectionAttempt = UUID()
+    /// connect() is waiting for a Copilot catalog check or a model choice.
+    private(set) var waitingForCopilotModel = false
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
@@ -753,6 +760,24 @@ final class AppState: ObservableObject {
             status = .off
             needsDisclosure = true
             showDisclosure()
+            return
+        }
+        // Copilot: the saved model must still be in the account's catalog.
+        // A missing one is never swapped for another: the user picks again.
+        let copilotReadiness = provider == GitHubCopilot.providerName
+            ? GitHubCopilot.readiness(model: model, catalog: copilot) : .ready
+        waitingForCopilotModel = copilotReadiness != .ready
+        if copilotReadiness == .checking {
+            status = .connecting
+            brainNote = GitHubCopilot.SignIn.checking.summary
+            if copilot.signIn == .unchecked { checkGitHubCopilot() }  // connects again when it answers
+            return
+        }
+        if case .choose(let why) = copilotReadiness {
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            endLiveWithoutSession()
             return
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
@@ -837,6 +862,7 @@ final class AppState: ObservableObject {
         }
         switch BrainLaunch.settingsChange(brainRunning: brainIsRunning(), sessionOpen: session != nil) {
         case .nothing:
+            if waitingForCopilotModel { connect() }
             return
         case .reconnect:
             connect()  // re-apply the effective mode (Demo = dry run)
@@ -858,7 +884,7 @@ final class AppState: ObservableObject {
     /// Applies a provider or model change; replaced in tests to count calls.
     lazy var applyBrainSettings: () -> Void = { [unowned self] in self.brainSettingsChanged() }
 
-    /// Onboarding's model cards. On Run onboarding again while connected, the
+    /// Settings and onboarding's model choices. On Run onboarding again while connected, the
     /// running brain and session switch to the new model at once, so frames
     /// never keep going to the old company while the menu bar names the new
     /// one; on a first run nothing is connected yet and nothing else happens.
