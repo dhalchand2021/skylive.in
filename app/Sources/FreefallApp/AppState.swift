@@ -413,6 +413,16 @@ final class AppState: ObservableObject {
     }
     /// Writes what the app found for `freefall-client doctor`; replaced in tests so no file is written.
     var recordReadiness: (InputReadiness.Status) -> Void = { InputReadiness.write($0) }
+    /// Yields app focus back to the app underneath so Drive-mode HID input does
+    /// not land on Freefall itself (matching `insertAnswer()`). Replaced in
+    /// tests; optional-chained so headless `swift test` stays safe when `NSApp` is nil.
+    var deactivateApp: () -> Void = { (NSApp as NSApplication?)?.deactivate() }
+    /// Whether Freefall currently owns focus. Replaced in tests; optional-chained
+    /// so headless `swift test` stays safe when `NSApp` is nil.
+    var appIsActive: () -> Bool = { (NSApp as NSApplication?)?.isActive ?? false }
+    /// Set when a typed, non-replay Drive request is queued while disclosure is
+    /// still pending; consumed once when `events.connected` drains it after consent.
+    private(set) var pendingFocusYield = false
     /// `--self-test` sessions: no screen capture (plain gray frames instead),
     /// no input tap, no Drop flight and no voice, so its dry run asks for no
     /// permission, records nothing, draws nothing on screen and stays silent.
@@ -878,6 +888,7 @@ final class AppState: ObservableObject {
 
     func failPending(_ why: String) {
         pendingText.removeAll()
+        pendingFocusYield = false
         if firstLook {
             firstLookState = .failed(why)
             endFirstLook()
@@ -965,6 +976,13 @@ final class AppState: ObservableObject {
                 self.session = nil
                 self.status = .off
                 if self.live { self.endLive(notify: false) }
+                // A typed, non-replay Drive request queued before a
+                // brain-reported disclosure may have already yielded focus;
+                // showing the disclosure re-activates Freefall, so yield again
+                // after consent before draining pendingText.
+                if self.effectiveMode == .drive, self.pendingText.contains(where: { !$0.replay }) {
+                    self.pendingFocusYield = true
+                }
                 self.needsDisclosure = true
                 self.showDisclosure()
                 return
@@ -973,6 +991,11 @@ final class AppState: ObservableObject {
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
             let queued = self.pendingText
             self.pendingText.removeAll()
+            let yieldAfterConsent = self.pendingFocusYield
+            self.pendingFocusYield = false
+            if yieldAfterConsent, !queued.isEmpty, self.effectiveMode == .drive, self.appIsActive() {
+                self.deactivateApp()
+            }
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
@@ -1037,14 +1060,23 @@ final class AppState: ObservableObject {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return  // the draft stays, so the request can be sent again once it is fixed
         }
+        // Opening the command box activates Freefall; yield focus back before
+        // Drive-mode HID input runs (the transient popover closes and the
+        // floating panel stays visible with `hidesOnDeactivate = false`).
+        let isLiveDrive = !replay && effectiveMode == .drive
+        let shouldYield = isLiveDrive && disclosureAccepted
         if let session, status == .connected, disclosureAccepted {
+            draft = ""
+            if shouldYield { deactivateApp() }
             session.sendText(t, replay: replay)  // also resumes input after a stop
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
             pendingText.append(PendingText(text: t, replay: replay))
+            if isLiveDrive && !disclosureAccepted { pendingFocusYield = true }
+            draft = ""
             if status != .connecting { connect() }
+            if shouldYield, status == .connecting || status == .connected { deactivateApp() }
         }
-        draft = ""
     }
 
     // MARK: - First-run dry run
@@ -1070,6 +1102,7 @@ final class AppState: ObservableObject {
         demoSaid = ""
         demoTaskID = nil
         forcedMode = .dryRun
+        pendingFocusYield = false
         pendingText = ["Find the most obvious button on screen and say what it does. Dry run: do not change anything."]
         connect()
     }
@@ -1086,6 +1119,7 @@ final class AppState: ObservableObject {
         demoSaid = ""
         demoTaskID = nil
         forcedMode = .dryRun
+        pendingFocusYield = false
         pendingText = [PendingText(text: Self.instantDemoText)]
         connect()
     }
@@ -1131,6 +1165,7 @@ final class AppState: ObservableObject {
         firstLookTaskID = nil
         firstLookStarted = audioClock()
         forcedMode = .dryRun
+        pendingFocusYield = false
         pendingText = [PendingText(text: Self.instantDemoText)]
         connect()
     }
@@ -1143,6 +1178,7 @@ final class AppState: ObservableObject {
         firstLook = false
         forcedMode = nil
         pendingText.removeAll()
+        pendingFocusYield = false
         session?.close()
         session = nil
         status = .off
@@ -1175,6 +1211,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        pendingFocusYield = false
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
     }
