@@ -237,6 +237,14 @@ def installed(spec: str) -> bool:
     )
 
 
+def _download_client() -> httpx.Client:
+    # A broken proxy or CA file can prevent even constructing the client.
+    try:
+        return httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+    except (OSError, ValueError, ImportError, httpx.InvalidURL) as exc:
+        raise LocalSpeechError("Cannot start the download. Check your proxy and certificate settings.") from exc
+
+
 def install(
     spec: str,
     progress: Callable[[float], None] = lambda _: None,
@@ -254,8 +262,10 @@ def install(
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     total = sum(size for _, size, _ in model.files.values())
     done = 0
-    client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+    client = http
     try:
+        # Every file needs the same search paths, even if copies is a one-shot iterator.
+        roots = other_copies() if copies is None else list(copies)
         for name, (remote, size, sha) in model.files.items():
             target = folder / name
 
@@ -285,10 +295,12 @@ def install(
                     while chunk := f.read(CHUNK):
                         yield chunk
 
-            sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
+            sources = [target, *(d / model.folder / remote for d in roots)]
             try:
                 ok = any(p.is_file() and p.stat().st_size == size and save(read(p)) for p in sources)
                 if not ok:
+                    if client is None:
+                        client = _download_client()
                     with client.stream(
                         "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{remote}"
                     ) as resp:
@@ -304,7 +316,7 @@ def install(
     except OSError as exc:
         raise LocalSpeechError(f"Cannot save the speech model: {exc.strerror or exc}") from exc
     finally:
-        if http is None:
+        if http is None and client is not None:
             client.close()
     return folder
 

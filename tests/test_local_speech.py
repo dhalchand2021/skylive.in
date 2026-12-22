@@ -8,6 +8,7 @@ import re
 import subprocess
 import tomllib
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -88,6 +89,51 @@ def test_install_reuses_a_verified_copy(files, tmp_path):
     seen = []
     local_speech.install(SPEC, copies=[other], http=web(files, seen))
     assert local_speech.installed(SPEC) and [u.rsplit("/", 1)[-1] for u in seen] == ["vocab.txt"]
+
+
+def test_offline_install_needs_no_http_client(files, monkeypatch, tmp_path):
+    other = tmp_path / "other"
+    (other / "tiny/onnx").mkdir(parents=True)
+    (other / "tiny/onnx/a.onnx").write_bytes(files["a.onnx"])
+    (other / "tiny/vocab.txt").write_bytes(files["vocab.txt"])
+
+    def no_client(**kwargs):
+        pytest.fail("local files should not require HTTP setup")
+
+    monkeypatch.setattr(httpx, "Client", no_client)
+    folder = local_speech.install(SPEC, copies=iter([other]))
+    assert all((folder / name).read_bytes() == data for name, data in files.items())
+    local_speech.install(SPEC)  # Reinstall from the verified destination alone.
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError("private path"), ValueError("private proxy")])
+def test_download_setup_error_reaches_the_speech_model_command(files, monkeypatch, capsys, error):
+    def broken_client(**kwargs):
+        raise error
+
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+    monkeypatch.setattr(httpx, "Client", broken_client)
+    monkeypatch.setattr("signal.signal", lambda *_: None)
+    assert main(["speech-model", "install", SPEC]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("error ") and "download" in out.lower()
+    assert "private" not in out and "ready" not in out
+    assert not local_speech.installed(SPEC)
+
+
+def test_download_client_is_shared_and_only_closed_by_its_owner(files, monkeypatch):
+    seen = []
+    client = web(files, seen)
+    create = Mock(return_value=client)
+    with web(files) as supplied:
+        monkeypatch.setattr(httpx, "Client", create)
+        local_speech.install(SPEC)
+        assert len(seen) == len(files) and client.is_closed
+        local_speech.remove(SPEC)
+        local_speech.install(SPEC, http=supplied)
+        assert not supplied.is_closed
+    create.assert_called_once()
 
 
 def test_speech_model_command(files, monkeypatch, capsys):
