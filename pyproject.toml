@@ -92,6 +92,8 @@ local-stt = [
   "sympy==1.14.0; python_version >= '3.12' and python_version < '3.14'",
   "mpmath==1.3.0; python_version >= '3.12' and python_version < '3.14'",
   "coloredlogs==15.0.1; python_version >= '3.12' and python_version < '3.14'",
+  # humanfriendly requires pyreadline3 on Windows. The MSI installs with --no-deps.
+  "pyreadline3==3.6.1; sys_platform == 'win32' and python_version >= '3.12' and python_version < '3.14'",
   "humanfriendly==10.1; python_version >= '3.12' and python_version < '3.14'",
   "packaging==26.4; python_version >= '3.12' and python_version < '3.14'",
 ]

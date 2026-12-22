@@ -223,6 +223,11 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   ("Microsoft Windows"), which Windows can report instead because it ships the
   same DLLs. The SHA-256 pin on the archive fixes the files themselves. A
   failed check lists every file that did not match.
+- **On-device speech recognition.** The MSI includes the `local-stt` runtime.
+  ONNX Runtime needs the Microsoft Visual C++ x64 Redistributable on the PC.
+  `freefall speech-model status` checks package metadata, not whether the native
+  DLLs load. Model weights are a separate
+  download. This does not add microphone capture to the Windows client.
 - **Hash-locked dependencies,** as the macOS DMG does: every dependency is an
   exact pin in `pyproject.toml` (with `pywin32`, mcp's Windows-only
   dependency, under a `sys_platform == 'win32'` marker), installed from
