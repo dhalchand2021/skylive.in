@@ -25,7 +25,7 @@ from .base import Answer, Question
 RISKY = re.compile(
     r"\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|"
     r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|"
-    r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?trash|permanently|"
+    r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?(?:trash|(?:recycl(?:e|ing)\s+)?bin)|permanently|"
     r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|"
     r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|"
     r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
@@ -42,6 +42,91 @@ BACKS_OUT = re.compile(
     r"отмена|отменить|закрыть|нет|إلغاء|الغاء|إغلاق|اغلاق|لا|रद्द करें|रद्द|बंद करें|नहीं|"
     r"取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$",
     re.I,
+)
+# Buttons that throw unsaved work away ("Don't Save", "Discard changes",
+# "Close without saving"), read after `normalize`.
+_DISCARDS = re.compile(
+    r"(?:(?:don['’]?t|do not) save(?: (?:the |my |your |these |any )?(?:changes?|file|document))?|"
+    r"discard(?: (?:all|my|the|your|these|unsaved))*(?: (?:changes?|edits?|drafts?|file|document|message|post))?|"
+    r"(?:close|exit|quit|leave|continue|proceed) without saving)"
+)
+# A dialog that offers to save ("Do you want to save changes to Report?"):
+# there No loses the work. "If you don't save" is not an offer.
+_OFFERS_SAVE = re.compile(
+    r"(?<!n't )(?<!n’t )(?<!not )\bsave\b[^.?!]{0,80}?"
+    r"\b(?:changes?|edits?|file|document|drawing|project|work|workbook|presentation|before (?:clos|exit|quit)ing)\b"
+)
+_NO = re.compile(r"no|don['’]?t")
+# A dialog that says going on loses work ("Changes you made may not be saved").
+# One that only reports a failed save ("The file could not be saved because it
+# is open", "File not saved. The disk is full.") loses nothing by its OK.
+_LOSES_WORK = re.compile(
+    r"\bunsaved\b|\bdiscard\b|\bwithout saving\b|\bnot (?:been )?saved\b[^?]{0,200}\?|"
+    r"\b(?:changes?|edits?|work|progress|information|data)\b[^.?!]{0,60}?"
+    r"\b(?:(?:(?:may|might|will|would) not|won['’]t) be saved|(?<!not )(?<!n['’]t )be lost)\b|"
+    r"\blose (?:\w+ ){0,3}(?:changes|edits|work|progress)\b"
+)
+_GOES_ON = re.compile(
+    r"yes|ok|okay|continue|proceed|reload|leave(?: (?:page|site|anyway))?|(?:close|exit|quit)(?: anyway)|exit|quit"
+)
+# A dialog that says what its button does to things that are there ("Some older
+# restore points will be deleted"). RISKY leaves "deleted" out, because names
+# have it too ("Deleted Items"), so this is for the text of a dialog only.
+_WILL_DELETE = re.compile(
+    r"\b(?:(?:will|would)(?: (?!not\b|never\b)\w+)? be(?: \w+)? (?:deleted|erased|wiped)|"
+    r"(?<!\bno )se (?:eliminar|borrar)án?|"  # es
+    r"(?:sera|seront)(?: (?!pas\b|jamais\b)\w+)? (?:supprimé|effacé)e?s?|"  # fr
+    r"(?:wird|werden)\b(?:(?!\b(?:nicht|keine?|nie)\b).){0,80}\bgelöscht|"  # de
+    r"(?<!\bnão )(?:ser(?:á|ão)|v(?:ai|ão) ser)(?: \w+)? (?:excluíd|apagad|eliminad)[ao]s?|"  # pt
+    r"(?<!\bне )(?:будет|будут)(?: \w+)? (?:удал[её]н|ст[её]рт)[аоы]?)\b"  # ru
+)
+_NOTHING = re.compile(r"\s*(?:no (?!longer\b)|(?:none|nothing|keine?|aucune?|nenhuma?)\b)")
+# Writing over a file that is already there: it does not go to the trash.
+# "Replace All" alone is also a button of every find-and-replace window.
+_REPLACES = re.compile(
+    r"(?:replace|overwrite) (?:(?:the|this|existing|all) )*(?:files?|folders?)(?: in the destination)?"
+)
+_FILE_EXISTS = re.compile(r"\balready (?:exists?|has|have|contains?)\b")
+_WRITES_OVER = re.compile(r"\breplac(?:e|es|ing)\b|\boverwrit(?:e|es|ing)\b")
+_GOES_OVER = re.compile(r"yes(?: to all)?|ok|okay|continue|(?:replace|overwrite)(?: all| anyway| it)?")
+# Buttons that restart, shut down or reset the PC, or end an app from Task
+# Manager: what is open closes, saved or not. Whole names only, as Windows and
+# Edge write them. A shutdown button whose name is also the everyday word for
+# stop, close or off (Arrêter, Desligar, 关闭, إيقاف التشغيل) stays out.
+_PC = r"(?:(?:my|this|the|your) )?(?:pc|computer|device|system|windows)"
+_CLOSES_ALL = re.compile(
+    rf"(?:shut ?down(?: now| anyway)?|(?:restart|reboot) (?:now|anyway)|update (?:and|&) (?:restart|shut ?down)|"
+    rf"(?:restart|reboot|reset|shut ?down) {_PC}(?: now| anyway)?|end (?:task|process(?: tree)?)|"
+    r"reiniciar ahora|actualizar y (?:reiniciar|apagar)|(?:reiniciar|restablecer) (?:(?:el|este|tu) )?(?:pc|equipo)|"
+    r"finalizar tarea|"  # es
+    r"redémarrer maintenant|mettre à jour et (?:redémarrer|arrêter)|"
+    r"(?:redémarrer|réinitialiser) (?:(?:le|ce|votre) )?(?:pc|ordinateur)|redémarrer l['’]ordinateur|"
+    r"(?:fin de|terminer la) tâche|"  # fr
+    r"herunterfahren|jetzt neu starten|aktualisieren und (?:neu starten|herunterfahren)|"
+    r"(?:(?:diesen|den) )?(?:pc|computer) (?:zurücksetzen|neu starten)|task beenden|"  # de
+    r"reiniciar agora|atualizar e (?:reiniciar|desligar|encerrar)|"
+    r"(?:reiniciar|restaurar|repor) (?:(?:o|este) )?(?:pc|computador)|(?:finalizar|terminar) tarefa|"  # pt
+    r"завершение работы|завершить работу|(?:перезагрузить|перезапустить) (?:сейчас|(?:этот )?(?:компьютер|пк))|"
+    r"обновить и (?:перезагрузить|перезапустить|завершить работу)|(?:снять|завершить) задачу|"
+    r"вернуть (?:этот )?(?:компьютер|пк) в исходное состояние|"  # ru
+    "إعادة التشغيل الآن|(?:ال)?تحديث و(?:إعادة|إيقاف) التشغيل|إعادة (?:تشغيل|تعيين) (?:هذا )?الكمبيوتر|إنهاء المهمة|"  # ar
+    "शट डाउन(?: करें)?|अभी पुनरारंभ करें|अपडेट करें और (?:पुनरारंभ|शट डाउन|बंद) करें|"
+    "(?:इस )?(?:पीसी|pc) को (?:रीसेट|पुनरारंभ) करें|कार्य समाप्त करें|"  # hi
+    "关机|立即(?:重启|重新启动)|更新并(?:重启|重新启动|关机)|(?:重置|重启|初始化)(?:此)?(?:电脑|计算机)|结束任务|"
+    "關機|立即重新(?:啟動|開機)|更新並(?:重新啟動|關機)|重設(?:此)?電腦|結束工作|"  # zh (simplified, traditional)
+    "シャットダウン|今すぐ再起動(?:する)?|更新して(?:再起動|シャットダウン)|(?:この )?pc ?を(?:リセット|再起動)(?:する)?|"
+    "タスクの終了|タスクを終了する|"  # ja
+    "시스템 종료|지금 다시 시작|업데이트 및 (?:다시 시작|종료)|(?:이 )?pc (?:초기화|다시 시작)|작업 끝내기)"  # ko
+    r"(?: ?[(（][a-z][)）])?"
+)
+# A dialog about restarting the PC: there Restart alone does it, and so does
+# Yes under a question ("Restart now?") or in the Shut Down Windows box, whose
+# text says "Closes all apps". A text that only mentions a restart ("The
+# changes apply after you restart your PC") does not make its OK ask.
+_ABOUT_PC = re.compile(rf"\b(?:restart|reboot|reset|shut(?:ting)? ?down)(?:ing)? {_PC}\b")
+_ASKS_RESTART = re.compile(
+    rf"\b(?:restart|reboot|shut ?down)(?: {_PC}(?: now)?| now)\?|\byes to (?:restart|reboot|shut ?down)\b|"
+    r"\bcloses all apps\b"
 )
 MILD = re.compile(r"\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b", re.I)
 IMPERATIVE = re.compile(
@@ -208,6 +293,50 @@ def risky(text: str) -> bool:
         if _match(t) or _match(t.translate(_LOOKALIKES)):
             return True
     return False
+
+
+def will_delete(dialog: str) -> bool:
+    """The dialog's text says that something will be deleted. "No files will
+    be deleted" and "will not be deleted" say the opposite."""
+    return any(
+        _WILL_DELETE.search(part) and not _NOTHING.match(part) for part in re.split(r"[.!?;:,\n]", normalize(dialog))
+    )
+
+
+def loses_work(name: str, dialog: str) -> bool:
+    """A button that throws unsaved work away: by its own name, or No, Yes,
+    OK or Leave where the dialog's text says that this is what it does."""
+    n, d = normalize(name).strip(" .…"), normalize(dialog)
+    offers = bool(_OFFERS_SAVE.search(d))
+    loses = bool(_LOSES_WORK.search(d))
+    if _DISCARDS.fullmatch(n):
+        # "Don't Save" in a dialog about something else (a password, a
+        # delete) backs out of that.
+        return offers or loses or not risky(dialog)
+    if offers:
+        return bool(_NO.fullmatch(n))
+    return loses and bool(_GOES_ON.fullmatch(n))
+
+
+def closes_apps(name: str, dialog: str) -> bool:
+    """A button that restarts, shuts down or resets the PC or ends an app, so
+    what is open closes: by its own name, or Restart, Yes or OK where the
+    dialog is about that."""
+    n, d = normalize(name).strip(" .…"), normalize(dialog)
+    if _CLOSES_ALL.fullmatch(n):
+        return True
+    if n in ("restart", "reboot", "reset"):
+        return bool(_ABOUT_PC.search(d))
+    return n in ("yes", "ok", "okay", "continue") and bool(_ASKS_RESTART.search(d))
+
+
+def replaces_file(name: str, dialog: str) -> bool:
+    """A button that writes over an existing file: by its own name, or Yes,
+    OK or Replace where the dialog says the file is already there."""
+    n, d = normalize(name).strip(" .…"), normalize(dialog)
+    if _REPLACES.fullmatch(n):
+        return True
+    return bool(_GOES_OVER.fullmatch(n) and _FILE_EXISTS.search(d) and _WRITES_OVER.search(d))
 
 
 def imperative(text: str) -> bool:
