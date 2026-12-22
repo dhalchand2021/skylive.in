@@ -136,6 +136,34 @@ def test_an_allowed_line_dropped_as_stale_is_withdrawn(monkeypatch):
     assert started["cmd_id"] not in sent and not acted
 
 
+def test_a_stale_risky_line_does_not_ask_for_confirmation(monkeypatch):
+    from freefall.safety.gate import SafetyGate, Verdict
+    from freefall.server import dispatch
+
+    async def risky(self, cmd, frame=None, context="", under="", targets=(), held=(), app=None):
+        return Verdict("confirm", "risk 0.90 >= 0.6", 0.9)
+
+    monkeypatch.setattr(SafetyGate, "assess", risky)
+    monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set())
+    monkeypatch.setattr(dispatch, "stale", lambda *a: True)
+    turns(monkeypatch, ["click 4 6"])
+    seen, acted = asyncio.run(
+        run_task("background", approve=True, stop_when=lambda e: e["data"].get("withdrawn") is True)
+    )
+    started = next(e["data"] for e in seen if e["type"] == "computer.safety.started" and "target" in e["data"])
+    assert "confirm.request" not in [e["type"] for e in seen]
+    assert started["cmd_id"] in withdrawn(seen)
+    assert any(
+        e["type"] == "computer.safety.finished"
+        and e["data"].get("cmd_id") == started["cmd_id"]
+        and e["data"].get("outcome") == "block"
+        and e["data"].get("reason") == "stale target"
+        for e in seen
+    )
+    assert not any(e["type"] == "computer.commands" for e in seen)
+    assert not acted
+
+
 def test_a_line_the_repeat_guard_skips_is_withdrawn(monkeypatch):
     from freefall.brain.loop import Brain
 

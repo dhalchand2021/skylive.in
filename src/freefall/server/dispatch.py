@@ -18,7 +18,7 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside
 from ..tasks.routines import Recording
 
 
@@ -534,7 +534,23 @@ class SessionBrain(Brain):
         else:
             await s.emit("computer.safety.started", cmd_id=cmd_id)
         try:
-            await super()._dispatch(cmd, timing, frame, assessment, plan)
+            scripted_blocked = getattr(self.executor, "scripted", False) and not s.scripted_ok(s.mode)
+            if not s.local and not scripted_blocked and stale(self._snap(cmd), frame, s.ring.newest(), s.clock.now()):
+                # Already stale before asking the user or posting: drop it and
+                # replan on a fresh frame without prompting a wasted confirm.
+                self._not_run(cmd)
+                if assessment:
+                    assessment.cancel()
+                if cmd.verb in draw.ALL_DRAW_VERBS:
+                    self.draw_budget.release(cmd)
+                await self.gate.finalize(cmd, Verdict("deny", "stale target"))
+                timing.dispatched_t = s.clock.now()
+                timing.extra["error"] = "stale_target"
+                self.confirmed.append(f"{cmd.as_written} (error: stale_target)")
+                self.feedback.append(f"{cmd.as_written} failed: stale_target")
+                self._finish_timing(timing)
+            else:
+                await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
             if preview and s.sent_cmd_id != cmd_id:
                 # It showed where it would act but never went out (blocked,
