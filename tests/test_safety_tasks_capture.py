@@ -1437,3 +1437,16 @@ def test_the_legacy_reading_keeps_340s_case_esac_and_arithmetic(text, read):
     from freefall.safety.gate import ansi_c_strings
 
     assert ansi_c_strings(text, legacy=True) == read
+
+
+@pytest.mark.parametrize("value, threshold, changed", [(74, 1.542, False), (71, 1.4791, True), (72, 1.5, True)])
+def test_change_gate_score_is_the_exact_window_mean(value, threshold, changed):
+    """One pixel in a 96x60 thumbnail: the score is its value over the 48 pixels
+    of an 8x6 window, exactly, so a threshold set between two possible scores
+    decides the same as before (found by jiangjiangshishi123)."""
+    black = Image.new("L", (96, 60))
+    img = black.copy()
+    img.putpixel((20, 12), value)
+    g = ChangeGate(threshold=threshold)
+    g.check(black, 0.0)
+    assert g.check(img, 0.25)[1:] == (changed, value / 48)

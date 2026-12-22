@@ -55,7 +55,9 @@ def max_tile_diff_score(a: Image.Image | None, b: Image.Image) -> float:
     w, h = cells.size
     v = memoryview(cells.tobytes()).cast("f")
     corners = (y * w + x for y in range(h - 1) for x in range(w - 1))
-    return round(max(v[i] + v[i + 1] + v[i + w] + v[i + w + 1] for i in corners) / 4, 3)
+    # A cell mean is a sum of 12 whole numbers over 12, so 12 times the four
+    # means is the window's exact total; the score is that total over 48.
+    return round(12 * max(v[i] + v[i + 1] + v[i + w] + v[i + w + 1] for i in corners)) / 48
 
 
 class ChangeGate:
