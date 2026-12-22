@@ -475,6 +475,59 @@ def command(client, line, **extra):
         mode=client.session.mode, **extra)
 
 
+def test_element_table_survives_new_frames_until_its_frame_expires(tmp_path, monkeypatch):
+    async def run():
+        client = make_client(tmp_path)
+        monkeypatch.setattr(client.session.clock, "now", lambda: 1.0)
+        try:
+            await client.open(dict(mode="background", target=37, capture="app", speech=False), control=False)
+            client.capture_task.cancel()
+            await asyncio.gather(client.capture_task, return_exceptions=True)
+            table = client.session.elements.latest
+            seq = table.frame_seq
+            item = command(client, "press #1", element=dict(table=table.table, n=1))
+            for _ in range(12):
+                await client.capture_once()
+            assert seq in client.frames
+            result = await client.execute(item)
+            assert result["ok"], result
+            assert len(client.ax.actions) == 1
+
+            # Keeping the table must not extend the five-second input limit.
+            monkeypatch.setattr(client.session.clock, "now", lambda: 7.0)
+            assert (await client.execute(item))["error"] == "stale_target"
+            assert len(client.ax.actions) == 1
+            monkeypatch.setattr(client.session.clock, "now", lambda: 1.0)
+
+            for _ in range(32):
+                await client.capture_once()
+            assert seq not in client.frames
+            assert table.table not in client.tables
+            assert len(client.tables) <= len(client.frames) <= 32
+            assert (await client.execute(item))["error"] == "stale_target"
+            assert len(client.ax.actions) == 1
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
+def test_missing_element_table_is_stale_instead_of_bad_command(tmp_path):
+    async def run():
+        client = make_client(tmp_path)
+        try:
+            await client.open(dict(mode="background", target=37, capture="app", speech=False), control=False)
+            result = await client.execute(command(
+                client, "press #1", element=dict(table="expired_table", n=1)
+            ))
+            assert result["error"] == "stale_target"
+            assert client.ax.actions == []
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("mode,target,expected_no_activate", [
     ("dry-run", None, None),
     ("drive", None, False),

@@ -1792,6 +1792,7 @@ class Brain:
             guide=self.cfg.guide,
             platform=self.cfg.platform,
             language=self.cfg.language,
+            background=self.cfg.background,
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,

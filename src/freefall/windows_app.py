@@ -51,7 +51,10 @@ def test_model_connection(spec: str, *, timeout_s: float = 15.0) -> str:
         provider = get_provider(spec, cfg)
 
         async def probe() -> None:
-            stream = provider.stream([Message("user", "Reply with OK.")], max_tokens=8)
+            # Some reasoning models spend more than eight tokens before their
+            # first visible text delta. Keep the probe tiny, but allow a short
+            # answer so a healthy stream is not mistaken for an empty reply.
+            stream = provider.stream([Message("user", "Reply with OK.")], max_tokens=64)
             try:
                 async with asyncio.timeout(timeout_s):
                     await anext(stream)

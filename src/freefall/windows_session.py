@@ -613,8 +613,12 @@ class WindowsSession:
             self.events.log(f"Accessibility unavailable: {exc}")
             return
         self.tables[table.table] = (table, self.target, frame.meta["region"])
-        while len(self.tables) > 8:
-            self.tables.popitem(last=False)
+        # The planner can still be using any retained frame. Eight tables
+        # expire after only two seconds at the default capture rate, before
+        # even a valid five-second command has returned from its model.
+        for table_id in list(self.tables):
+            if self.tables[table_id][0].frame_seq not in self.frames:
+                del self.tables[table_id]
         await self.session.receive(json.dumps(dict(type="ax.elements", data=data)))
 
     async def _client_state(self, *, front=None):
@@ -688,6 +692,8 @@ class WindowsSession:
         reference = item.get("element")
         binding = self.tables.get(reference.get("table")) if isinstance(reference, dict) else None
         table = binding[0] if binding else None
+        if isinstance(reference, dict) and binding is None:
+            return deny("stale_target")
         cmd = parse_line(item.get("line", ""), width=frame.width, height=frame.height, elements=table)
         if not isinstance(cmd, Command):
             return deny("bad_command")

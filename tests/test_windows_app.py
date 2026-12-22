@@ -226,6 +226,7 @@ def test_profile_test_uses_worker_credential_resolution_without_persisting_keys(
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert app.test_model_connection("fake:demo") == "Connection successful: fake:demo"
     assert calls[0][0] == [Message("user", "Reply with OK.")]
+    assert calls[0][1]["max_tokens"] == 64
     assert "OPENAI_API_KEY" not in __import__("os").environ
 
 
