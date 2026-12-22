@@ -34,6 +34,7 @@ from ..commands import (
     Command,
     LineParser,
     Rejected,
+    action_key,
     coordinate_space,
     element_name,
     element_describe,
@@ -516,7 +517,11 @@ class Brain:
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
         self._turn_actions: list[str] = []
-        self._prev_actions: list[str] = []
+        # The same lines as `_turn_actions`, each reduced to the verb and the
+        # arguments it parsed to. The comparison runs on these: `as_written`
+        # is the model's prose, and one action has many spellings of it.
+        self._turn_keys: list[str] = []
+        self._prev_keys: list[str] = []
         self._repeat_streak = 0
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
@@ -1098,6 +1103,7 @@ class Brain:
             self.gate.held.update(held)
         if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
             self._turn_actions.pop()  # _repeats recorded a line that never ran
+            self._turn_keys.pop()
         if cmd.verb in draw.ALL_DRAW_VERBS:
             self.draw_budget.release(cmd)
         if cmd.verb == "hold" and cmd.args.get("key") == "mouse":
@@ -2016,9 +2022,10 @@ class Brain:
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
         turns ran these same actions and this turn is starting a third copy."""
-        i = len(self._turn_actions)
+        i = len(self._turn_keys)
         self._turn_actions.append(cmd.as_written)
-        return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+        self._turn_keys.append(action_key(cmd))
+        return self._repeat_streak >= 1 and self._turn_keys == self._prev_keys[: i + 1]
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
         """After a turn: update the repeat streak, warn on the first repeat.
@@ -2043,11 +2050,11 @@ class Brain:
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
-        if acts == self._prev_actions and not moved:
+        if self._turn_keys == self._prev_keys and not moved:
             self._repeat_streak += 1
         else:
             self._repeat_streak = 0
-        self._prev_actions = list(acts)
+        self._prev_keys = list(self._turn_keys)
         if len(self._repeat_blocked) == len(acts):
             result.status = "stuck"
             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
@@ -2409,7 +2416,7 @@ class Brain:
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
-            self._turn_actions, self._repeat_blocked = [], []
+            self._turn_actions, self._turn_keys, self._repeat_blocked = [], [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0
