@@ -136,6 +136,30 @@ def test_padded_requests_match_or_fall_through_promptly():
     assert min(elapsed) < 0.05, elapsed
 
 
+@pytest.mark.parametrize(
+    "text,dy",
+    [
+        ("scroll down 2 lines", 80),
+        ("scroll up 3 lines", -120),
+        ("scroll down 1 line", 40),
+        ("scroll down 1 Line", 40),
+        ("scroll down by 2 lines", 80),
+        ("Scroll Down 2 Lines", 80),
+        ("scroll down 2", 240),
+        ("scroll down 2 notches", 240),
+    ],
+)
+def test_scroll_units(text, dy):
+    intent = instant.match(text)
+    assert intent == instant.Intent("scroll", dy=dy)
+    assert instant.plan(intent, 200, 100) == [f"scroll 100 50 0 {dy}"]
+
+
+@pytest.mark.parametrize("text", ["scroll down 1 lıne", "scroll down 2 lınes"])
+def test_scroll_units_with_dotless_i_fall_through(text):
+    assert instant.match(text) is None
+
+
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
     last = (100.0, 0, 360)
     again = instant.match("again", last_scroll=last, now=114.9)

@@ -41,6 +41,7 @@ from .open_links import instant_link, link_error
 
 REPEAT_WINDOW_S = 15.0
 NOTCH_PX = 120  # one scroll notch: 3 lines of 40 px in screenshot space
+LINE_PX = NOTCH_PX // 3
 DEFAULT_NOTCHES = 3
 MAX_NOTCHES = 30
 MAX_OPEN_CHARS = 60
@@ -58,8 +59,7 @@ _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
 _SCROLL = re.compile(
-    r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
-    re.I,
+    r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(times|notches|steps|lines?))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
 )
 _NUM = {"a": 1, "one": 1, "1": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 _PAGE_SCROLL = re.compile(
@@ -294,15 +294,16 @@ def match(
     m = _SCROLL.match(low)
     if m:
         sign = 1 if m.group(1) == "down" else -1
-        notches = DEFAULT_NOTCHES
+        count = DEFAULT_NOTCHES
         if m.group(2):
-            notches = int(m.group(2))
-            if not 1 <= notches <= MAX_NOTCHES:
+            count = int(m.group(2))
+            if not 1 <= count <= MAX_NOTCHES:
                 return None
-        elif m.group(3):
-            word = m.group(3)
-            notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
-        return Intent("scroll", dy=sign * notches * NOTCH_PX)
+        elif m.group(4):
+            word = m.group(4)
+            count = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
+        unit = LINE_PX if m.group(3) in ("line", "lines") else NOTCH_PX
+        return Intent("scroll", dy=sign * count * unit)
 
     m = _PAGE_SCROLL.match(low)
     if m:
