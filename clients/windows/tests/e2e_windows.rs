@@ -286,7 +286,9 @@ fn private_background_session_types_and_presses_through_ui_automation() {
         .map(|r| r.observed.as_ref().map(|o| o["via"].to_string()).unwrap_or_default())
         .collect();
     assert!(c.results.iter().all(|r| r.ok), "{:?}", c.results);
-    assert!(via.iter().any(|v| v.contains("ax-value")), "{via:?}");
+    // The Name field is a classic Edit: in Background mode its text goes in
+    // as messages to the field's own window (ax-insert), not SetValue.
+    assert!(via.iter().any(|v| v.contains("ax-insert")), "{via:?}");
     assert!(via.iter().any(|v| v.contains("ax-press")), "{via:?}");
     let pressed = fx
         .out

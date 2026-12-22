@@ -263,6 +263,21 @@ impl UiaAct {
     }
 }
 
+/// In Background mode, is text typed into this element as WM_CHAR messages
+/// sent to its own window instead of ValuePattern.SetValue? Only for the
+/// classic edit classes (Edit, RichEdit*: Windows 11 Notepad's text area is
+/// RichEditD2DPT), which take WM_CHAR and EM_SETSEL. SetValue on them brings
+/// the app to the front (#747); messages to the control leave the
+/// foreground alone. Measured on Windows 11 26200: posted characters reached
+/// Notepad with the foreground unchanged; SetValue made Notepad the
+/// foreground window.
+pub fn types_by_message(window_class: &str) -> bool {
+    window_class.eq_ignore_ascii_case("Edit")
+        || window_class
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("RichEdit"))
+}
+
 /// Pick the pattern for an action, without the pointer. `current` is the
 /// field's ValuePattern.Value read just before (never for a password field);
 /// typed text is appended to it. `background` is the session mode: in
@@ -619,5 +634,23 @@ mod tests {
         ));
         // Drive mode (background=false) keeps Focus.
         assert_eq!(plan_act(&button, &AxAction::Focus, None, false).unwrap(), UiaAct::Focus);
+    }
+
+    #[test]
+    fn only_classic_edit_windows_take_typed_messages() {
+        for class in ["Edit", "EDIT", "RichEdit20W", "RICHEDIT50W", "RichEditD2DPT"] {
+            assert!(types_by_message(class), "{class}");
+        }
+        // WinUI and XAML text boxes have no window of their own (the
+        // element's window is the app's) and keep SetValue.
+        for class in [
+            "",
+            "Rich",
+            "NotepadTextBox",
+            "Windows.UI.Core.CoreWindow",
+            "Chrome_RenderWidgetHostHWND",
+        ] {
+            assert!(!types_by_message(class), "{class}");
+        }
     }
 }

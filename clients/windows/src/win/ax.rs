@@ -14,8 +14,10 @@
 //! password field.
 
 use freefall_client_core::backend::{Accessibility, AxAction};
+use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
@@ -27,9 +29,11 @@ use windows::Win32::UI::Accessibility::{
     UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
 };
+use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH};
 use windows::core::BSTR;
 
 use super::probe;
+use crate::background::{self, Msg};
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
 
@@ -186,6 +190,52 @@ impl WinAx {
     }
 }
 
+/// The element's own window, when it is a classic edit control of the target.
+fn edit_window(e: &IUIAutomationElement, target: TargetBinding) -> Option<HWND> {
+    // SAFETY: a property read on a live element; 0 means no window of its own.
+    let h = unsafe { e.CurrentNativeWindowHandle() }.ok()?;
+    (!h.0.is_null() && probe::pid_of(h) == target.pid && uia::types_by_message(&probe::class_name(h))).then_some(h)
+}
+
+/// One message, sent and waited for (so the text is in before the next
+/// command runs), with a bound in case the app hangs.
+fn send(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<usize, String> {
+    let mut out = 0usize;
+    // SAFETY: plain values to a window of the target, checked by the caller;
+    // no pointers are passed.
+    let r = unsafe {
+        SendMessageTimeoutW(
+            h,
+            msg,
+            WPARAM(wparam),
+            LPARAM(lparam),
+            SMTO_ABORTIFHUNG,
+            2000,
+            Some(&mut out),
+        )
+    };
+    if r.0 == 0 {
+        return Err("uia: the text field did not answer".into());
+    }
+    Ok(out)
+}
+
+/// Appends `text`, as SetValue would: caret to the end, then each
+/// character (Return and Tab as key messages, as in background typing).
+fn type_into(h: HWND, text: &str) -> Result<(), String> {
+    const EM_SETSEL: u32 = 0x00B1;
+    let end = send(h, WM_GETTEXTLENGTH, 0, 0)?;
+    send(h, EM_SETSEL, end, end as isize)?;
+    for m in background::messages(&[PlannedEvent::Unicode { text: text.into() }])? {
+        match m {
+            Msg::Char { unit } => send(h, background::WM_CHAR, unit as usize, 1)?,
+            Msg::Key { msg, vk } => send(h, msg, vk as usize, background::key_lparam(msg, 0, false))?,
+            _ => return Err("bad_command: element text has no such key".into()),
+        };
+    }
+    Ok(())
+}
+
 fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
     let r = e.rect;
     e.rect = uia::frame_rect([r[0] as f64, r[1] as f64, r[2] as f64, r[3] as f64], region, frame);
@@ -257,6 +307,16 @@ impl Accessibility for WinAx {
             None
         };
         let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        // Background: text for a classic edit control goes to the control's
+        // own window as messages, which leave the foreground alone; SetValue
+        // would bring the app to the front (#747).
+        if self.background
+            && let (UiaAct::SetValue(_), AxAction::Insert(text)) = (&act, action)
+            && let Some(h) = edit_window(&live, target)
+        {
+            type_into(h, text)?;
+            return Ok("ax-insert");
+        }
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {
             match &act {
