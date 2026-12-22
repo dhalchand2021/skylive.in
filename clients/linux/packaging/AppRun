@@ -3,6 +3,7 @@
 #
 #   Freefall.AppImage [client flags]   start the brain on 127.0.0.1:8765 if
 #                                      none is running, then the client
+#   Freefall.AppImage --version        print the client version only
 #   Freefall.AppImage brain [flags]    run only the brain (loopback)
 #   Freefall.AppImage client [flags]   run only the client
 #
@@ -52,9 +53,17 @@ need_pipewire() {
   exit 1
 }
 
+if [ "${1:-}" = "--version" ] && [ "$#" -eq 1 ]; then
+  exec "$CLIENT" --version
+fi
 case "${1:-}" in
   brain) shift; brain "$@" ;;
-  client) shift; need_pipewire; exec "$CLIENT" "$@" ;;
+  client)
+    shift
+    if [ "${1:-}" = "--version" ] && [ "$#" -eq 1 ]; then exec "$CLIENT" --version; fi
+    need_pipewire
+    exec "$CLIENT" "$@"
+    ;;
 esac
 
 need_pipewire
