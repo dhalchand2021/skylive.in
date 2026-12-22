@@ -532,6 +532,8 @@ def test_mistral_5_is_asked_without_a_temperature(mock, monkeypatch, model, temp
     body = json.loads(seen[0].content)
     assert body.get("temperature") == temperature
     assert body.get("reasoning_effort") == (None if temperature else "low")
+    # Mistral 5's thinking counts against max_tokens, so it gets room for it.
+    assert body["max_tokens"] == (50 if temperature else 1650)
 
 
 def test_mistral_needs_its_key(mock, monkeypatch):

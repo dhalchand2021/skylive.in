@@ -46,9 +46,10 @@ class MistralProvider(OpenAICompatibleProvider):
         if self.model.startswith("mistral-5"):
             # HTTP 400: "temperature is controlled by reasoning_effort for this model"
             del p["temperature"]
-            # The default level thinks longer, and can use up max_tokens
-            # before the first command line.
-            p["reasoning_effort"] = "low"
+            p["reasoning_effort"] = "low"  # the default level thinks longer and clicks slightly worse
+            # Its thinking counts against max_tokens: a turn could end on
+            # "length" before the first command line.
+            p["max_tokens"] += 1600
         return p
 
 
