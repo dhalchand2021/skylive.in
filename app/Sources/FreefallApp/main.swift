@@ -9,7 +9,7 @@ import SwiftUI
 // utility around it (popover, onboarding, settings, history).
 //
 //   Freefall.app                      normal launch
-//   FreefallApp --shot popover|onboarding|settings|history [--theme light|dark] [--frame-file PATH]
+//   FreefallApp --shot popover|onboarding|settings|history|daily-tasks [--theme light|dark] [--frame-file PATH]
 //                                     render one window with sample data for screenshots
 //                                     (no brain connection, no microphone, no prompts)
 //   Freefall --self-test DIR          onboarding to the Demo model and a dry run with the
@@ -369,6 +369,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func statusMenu() -> NSMenu {
         let m = NSMenu()
         m.autoenablesItems = false
+        let dailyTasks = NSMenuItem(title: "Daily Tasks Demo…", action: #selector(openDailyTasksWindow), keyEquivalent: "")
+        dailyTasks.target = self
+        m.addItem(dailyTasks)
+        m.addItem(.separator())
         if let u = updates {
             let check = NSMenuItem(title: u.menuTitle, action: #selector(UpdateController.menuAction), keyEquivalent: "")
             check.target = u
@@ -390,6 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc func openSettingsWindow() { show("settings") }
+    @objc func openDailyTasksWindow() { show("daily-tasks") }
 
     /// The app menu's update item follows the update phase (title, progress, enabled).
     func refreshUpdateItem() {
@@ -440,6 +445,10 @@ enum AppWindows {
             view = AnyView(HistoryView(state: state))
             title = "History"
             style.insert(.fullSizeContentView)
+        case "daily-tasks":
+            view = AnyView(DailyTasksView())
+            title = "Daily Tasks Demo"
+            style.insert(.fullSizeContentView)
         case "disclosure":
             view = AnyView(DisclosureView(state: state, done: onboardingDone))
             title = "What Freefall sends"
@@ -454,7 +463,7 @@ enum AppWindows {
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
         }
-        if name == "settings" || name == "history" {
+        if name == "settings" || name == "history" || name == "daily-tasks" {
             // Quiet chrome like the mock: no visible title, content runs under the bar.
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true

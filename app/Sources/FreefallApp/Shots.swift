@@ -47,6 +47,10 @@ enum Shots {
             w.isOpaque = false
             w.backgroundColor = .clear
             w.contentView = host
+        case "daily-tasks":
+            w = AppWindows.make("daily-tasks", state: state)
+            w.titleVisibility = .hidden
+            w.titlebarAppearsTransparent = true
         case _ where name == "onboarding" || name.hasPrefix("onboarding-"):
             // onboarding (agent), onboarding-share, -permissions, -voice, -practice (old names still work)
             let step = OnboardingRender.step(named: String(name.dropFirst("onboarding".count).drop { $0 == "-" }))
