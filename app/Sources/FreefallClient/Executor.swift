@@ -823,7 +823,11 @@ public final class Executor {
                 }
             case .link(let url, let browser):
                 // A following key must not go to the app used before the link.
-                lastPID = (browser ?? defaultHandler(url)).flatMap { runningPID($0.path) }
+                // A browser the link is only now launching is waited for, as an
+                // app is above.
+                let handler = (browser ?? defaultHandler(url))?.path
+                lastPID = handler.flatMap { runningPID($0) }
+                if lastPID == nil { launchingPath = handler }
             case .folder: break
             }
         }
@@ -869,8 +873,8 @@ public final class Executor {
         return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url }?.processIdentifier
     }
 
-    /// The app a Background `open` launched that was not in the running list
-    /// yet (bundle path); nil once found, or after a click names another app.
+    /// The app (or a link's browser) a Background `open` launched that was not
+    /// in the running list yet (bundle path); nil once found, or after a click names another app.
     public private(set) var launchingPath: String?
     /// How long a key line waits for that app to appear. Replaceable in tests.
     public var launchWait: TimeInterval = 2.0

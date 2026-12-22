@@ -193,6 +193,29 @@ import Testing
         #expect(!refused.ok && refused.error == "no_target_app" && never.postedCount == 0)
     }
 
+    /// A link opened with the browser closed launches it: the keys that follow
+    /// wait for that browser, never going to the app in front.
+    @Test func keysAfterABackgroundLinkWaitForTheBrowser() {
+        let poster = RecordingPoster()
+        let e = Executor(mode: .background, poster: poster)
+        e.preferAX = false
+        e.launchWait = 0.1
+        e.resolveOpen = { _ in .link(url: URL(string: "https://example.com")!, browser: nil) }
+        e.defaultHandler = { _ in URL(fileURLWithPath: "/Applications/Browser.app") }
+        e.performOpen = { _, _ in nil }
+        var running = false
+        e.runningPID = { $0 == "/Applications/Browser.app" && running ? 4242 : nil }
+        #expect(e.execute(.open(target: "https://example.com"), mapping: nil).ok)
+
+        // Not running yet: nothing is typed anywhere.
+        let early = e.execute(.type(text: "hello"), mapping: nil)
+        #expect(!early.ok && early.error == "no_target_app" && poster.log.isEmpty)
+
+        running = true
+        #expect(e.execute(.type(text: "hello"), mapping: nil).ok)
+        #expect(!poster.log.isEmpty && poster.log.allSatisfy { $0.1 == .process(4242) })
+    }
+
     /// Demo parity: "take a screenshot of just the board, now paste that under
     /// the poem". `copy X Y W H` puts the picture the brain cut from the frame
     /// on the clipboard; nothing else is posted.
