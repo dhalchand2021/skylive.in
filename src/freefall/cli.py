@@ -14,7 +14,7 @@ import textwrap
 import time
 from contextlib import aclosing
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 from . import __version__, app_status
 from .config import Config, ConfigError, load_config, split_spec
@@ -168,7 +168,7 @@ def _perm_checks_windows() -> list[tuple[str, str, str]]:
     try:
         import ctypes
 
-        elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())  # type: ignore[attr-defined]  # Windows-only
     except Exception:
         elevated = False
     rows.append(("Screen capture", "ok", "capture (no permission prompt on Windows)"))
@@ -693,6 +693,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         line = f"{cfg.stt}, audio is {where}{lang}" + (" (key missing)" if missing else "")
         fix = None
         if missing:
+            assert key is not None
             fix = (
                 f"Voice uses {cfg.stt}, which needs {KEY_ENV_FOR.get(key, 'a ' + key + ' key')}. Set it, or keep "
                 "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
@@ -725,7 +726,7 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     if not codex:
         if chatgpt.ownership_issue():
             line = "Codex CLI lookup skipped (file ownership checks unavailable on this platform)"
-            fix = "Freefall cannot verify Codex CLI file ownership. Choose another provider."
+            fix: str | None = "Freefall cannot verify Codex CLI file ownership. Choose another provider."
             return line, fix if selected else None
         return (
             "Codex CLI not found (optional: lets Freefall use your ChatGPT plan, provider chatgpt:)",
@@ -1022,10 +1023,14 @@ async def _run_async(args, cfg: Config) -> int:
 
         loop = asyncio.get_running_loop()
         on_user_input = watch_user_input(brain, executor, loop)
+
+        def announce_kill() -> None:
+            loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping")
+
         monitor = UserInputMonitor(
             killswitch,
             on_user_input=on_user_input if live else None,
-            on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
+            on_kill=announce_kill,
         ).start()
         brain.user_idle = monitor.idle_for
         if monitor.error:
@@ -1342,7 +1347,7 @@ def cmd_replay(args) -> int:
                 if line.strip():
                     emit(f"           | {line}")
         elif kind == "timing":
-            fields = {k: ev.get(k) for k in ActionTiming.__dataclass_fields__}
+            fields = {k: ev[k] for k in ActionTiming.__dataclass_fields__ if k in ev}
             timings.append(ActionTiming(**fields))
         elif kind == "run_done":
             emit(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary', '')}")
@@ -1640,11 +1645,11 @@ def cmd_notes(args) -> int:
                         file=sys.stderr,
                     )
             case "remove":
-                app = store.remove(args.app)
-                if app is None:
+                removed = store.remove(args.app)
+                if removed is None:
                     print(f"no notes for {args.app.strip()}")
                     return 1
-                print(f"removed the notes for {app}")
+                print(f"removed the notes for {removed}")
             case "clear":
                 store.clear()
                 print("removed all app notes")
@@ -1675,7 +1680,7 @@ def _notes_json(args, cfg, store) -> int:
     which Swift decodes): the output survives any locale's stdout encoding."""
     from .app_notes import AppNotesError
 
-    out = {"ok": True, "error": None, "app": None, "apps": {}, "enabled": bool(cfg.app_notes)}
+    out: dict[str, Any] = {"ok": True, "error": None, "app": None, "apps": {}, "enabled": bool(cfg.app_notes)}
     try:
         match args.notes_cmd or "list":
             case "add":

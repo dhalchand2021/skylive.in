@@ -31,7 +31,7 @@ class FakeDecider:
             if q.kind == "predicate":
                 a.probability = 0.5 if v is None else float(v)
             elif q.kind == "choice":
-                a.choice = v if v is not None else (q.options or [None])[0]
+                a.choice = v if v is not None else (q.options[0] if q.options else None)
             else:
                 a.score = 0.0 if v is None else float(v)
             out.append(a)

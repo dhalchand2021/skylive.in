@@ -142,8 +142,8 @@ class GeminiInteractionsBackend:
         self.voice = voice
         self._clock = clock
         self._connect = connector
-        self._cm = None
-        self._ws = None
+        self._cm: Any = None
+        self._ws: Any = None
         self._lock = asyncio.Lock()
         self._keepalive: asyncio.Task | None = None
         self._last_audio = -1e9
@@ -247,7 +247,9 @@ class GeminiInteractionsBackend:
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8")
         data = json.loads(raw)
-        events = data.get("events") if isinstance(data, dict) and isinstance(data.get("events"), list) else [data]
+        events = data.get("events") if isinstance(data, dict) else None
+        if not isinstance(events, list):
+            events = [data]
         return [e for e in events if isinstance(e, dict)]
 
     async def _send(self, payload: dict) -> None:

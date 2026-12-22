@@ -20,11 +20,11 @@ from pathlib import Path
 try:
     import fcntl
 except ImportError:  # Windows: msvcrt.locking below instead
-    fcntl = None
+    fcntl = None  # type: ignore[assignment]
 try:
     import msvcrt
 except ImportError:  # macOS and Linux: fcntl.flock above
-    msvcrt = None
+    msvcrt = None  # type: ignore[assignment]
 
 LOCK_WAIT_S = 10.0  # how long a writer waits for another one on Windows
 # Windows: another program can hold the notes file open for a moment (a
@@ -47,7 +47,7 @@ def _lock_windows(fd: int) -> None:
     while True:
         os.lseek(fd, 0, os.SEEK_SET)
         try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]  # Windows-only API
             return
         except OSError:
             if time.monotonic() >= deadline:

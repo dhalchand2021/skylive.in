@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Any, Callable
 
 from ..clock import SessionClock
 from ..commands import ELEMENT_VERBS, Command
@@ -51,6 +51,9 @@ class Executor:
         self.live = live
         self.user_event_count: Callable[[], int] | None = None
         self.held = HeldState()
+        # The client session a wire sink (server WireSink) attaches; a plain
+        # local Executor never has one.
+        self.s: Any = None
         # Where the last posted pointer event went, and where the held mouse
         # button went down: release_all lets go there.
         self.pointer: tuple[float, float] | None = None
@@ -127,9 +130,9 @@ class Executor:
                 if count is not None and count() != before:
                     res.error = "typing interrupted by user input"
                     break
-            if ev.kind == "key_down" and ev.key not in self.held.keys:
+            if ev.kind == "key_down" and ev.key is not None and ev.key not in self.held.keys:
                 self.held.keys.append(ev.key)
-            elif ev.kind == "key_up" and ev.key in self.held.keys:
+            elif ev.kind == "key_up" and ev.key is not None and ev.key in self.held.keys:
                 self.held.keys.remove(ev.key)
             elif ev.kind == "mouse_down":
                 self.held.button = ev.button

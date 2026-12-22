@@ -19,7 +19,7 @@ import sys
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 # vendor -> env var names tried in order
@@ -144,7 +144,7 @@ def _is_loopback(host: str | None) -> bool:
     return ip.is_loopback
 
 
-def ws_proxy(url: str) -> bool | None:
+def ws_proxy(url: str) -> Literal[True] | None:
     """`proxy=` for websockets' connect: None (direct) for a loopback host, so
     a local server never sends its key and frames through a proxy (as the
     httpx clients and dexter do); True (the system proxy) otherwise."""

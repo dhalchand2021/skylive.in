@@ -88,12 +88,14 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         raise ValueError("pointer command without a frame mapping")
 
     if v == "move":
+        assert mapping is not None  # the pointer-verb check above
         x, y = mapping.to_global(a["x"], a["y"])
         if held.button:  # moving with a held button is a drag
             return [OSEvent("mouse_drag", x, y, button=held.button, flags=f)]
         return [OSEvent("mouse_move", x, y, flags=f)]
 
     if v in {"click", "double"}:
+        assert mapping is not None  # the pointer-verb check above
         x, y = mapping.to_global(a["x"], a["y"])
         button = a.get("button", "left")
         count = 2 if v == "double" else a.get("count", 1)
@@ -104,6 +106,7 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         return evs
 
     if v == "drag":
+        assert mapping is not None  # the pointer-verb check above
         x1, y1 = mapping.to_global(a["x1"], a["y1"])
         x2, y2 = mapping.to_global(a["x2"], a["y2"])
         evs = [OSEvent("mouse_move", x1, y1, flags=f), OSEvent("mouse_down", x1, y1, flags=f), OSEvent("sleep", ms=50)]
@@ -115,6 +118,7 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         return evs
 
     if v == "scroll":
+        assert mapping is not None  # the pointer-verb check above
         x, y = mapping.to_global(a["x"], a["y"])
         # Model gives pixel deltas in screenshot space (positive dy = content moves
         # down the page, i.e. scroll down). CGEvent line units: negative = down.

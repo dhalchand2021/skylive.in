@@ -214,7 +214,7 @@ fmt: tools-python
 	$(TPY)/ruff format .
 	$(CARGO) fmt --manifest-path $(CLIENTS) --all
 
-# Lint: ruff (rules in pyproject.toml), ruff format, cargo fmt; mypy reports only.
+# Lint: ruff (rules in pyproject.toml), ruff format, cargo fmt, mypy.
 ci-lint: ci-style ci-types
 
 ci-style: tools-python venv
@@ -223,8 +223,7 @@ ci-style: tools-python venv
 	$(CARGO) fmt --manifest-path $(CLIENTS) --all --check
 
 ci-types: tools-python venv
-	@n=$$($(TPY)/mypy --python-executable $(PY) 2>&1 | grep -c ': error:' || true); \
-		echo "mypy (report only, not a gate yet): $$n error(s) in src/"
+	$(TPY)/mypy --python-executable $(PY)
 
 # The protocol schema is valid JSON Schema and every example in it validates,
 # and the brain's frames match it (tests/test_protocol_spec.py).

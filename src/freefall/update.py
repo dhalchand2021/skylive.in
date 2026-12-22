@@ -160,10 +160,13 @@ def _open(feed: Feed, url: str, accept: str, timeout: float):
     for _ in range(MAX_REDIRECTS + 1):
         feed.check_url(url)
         parts = urlsplit(url)
+        conn: http.client.HTTPConnection
         if parts.scheme == "https":
-            conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=_tls_context())
+            conn = http.client.HTTPSConnection(
+                parts.hostname or "", parts.port, timeout=timeout, context=_tls_context()
+            )
         else:
-            conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
+            conn = http.client.HTTPConnection(parts.hostname or "", parts.port, timeout=timeout)
         path = parts.path or "/"
         if parts.query:
             path += "?" + parts.query
@@ -395,7 +398,8 @@ def pick_release(releases: list, current: tuple[int, int, int]) -> dict | None:
     for r in releases if isinstance(releases, list) else []:
         if not isinstance(r, dict) or r.get("draft") is not False or r.get("prerelease") is not False:
             continue
-        v = tag_version(r.get("tag_name") if isinstance(r.get("tag_name"), str) else "")
+        tag = r.get("tag_name")
+        v = tag_version(tag if isinstance(tag, str) else "")
         if v is None or v <= best_v:
             continue
         names = {a.get("name") for a in r.get("assets") or [] if isinstance(a, dict)}

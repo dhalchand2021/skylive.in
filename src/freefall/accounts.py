@@ -28,6 +28,7 @@ import subprocess
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Callable
 
 from .providers import chatgpt
@@ -107,7 +108,7 @@ CLIS = (
 _CONFIG_VARS = ("CLAUDE_CONFIG_DIR",)  # where a CLI keeps its own settings; never a key
 
 
-def find(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
+def find(cli: AgentCLI, env: Mapping[str, str] | None = None, home: Path | None = None) -> str | None:
     """Absolute path to a trusted `cli.binary`, or None. Looks only; never installs."""
     if chatgpt.ownership_issue():
         return None
