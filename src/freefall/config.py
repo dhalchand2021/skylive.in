@@ -48,6 +48,10 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "anthropic": "https://api.anthropic.com/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
+    # Live mode's openrouter:<model id> backend (live/openrouter.py): same
+    # host and key as "openrouter" above, but OpenRouter's realtime
+    # WebSocket sits under a different path (currently alpha).
+    "openrouter-realtime": "https://openrouter.ai/api/alpha",
     "deepseek": "https://api.deepseek.com",
     "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",

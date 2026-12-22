@@ -13,13 +13,14 @@ from PIL import Image
 
 from freefall.config import Config
 from freefall.elements import ElementStore
-from freefall.live import Resolver, make_backend, match_ax
+from freefall.live import Resolver, fallbacks, make_backend, match_ax
 from freefall.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
 from freefall.live.base import LiveEvent, Usage, resample_pcm16
 from freefall.live.fake import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend, usage_from
 from freefall.live.openai import OpenAIRealtimeBackend
 from freefall.live.openai import usage_from as oa_usage
+from freefall.live.openrouter import OpenRouterRealtimeBackend
 from freefall.live.qwen import QwenOmniBackend
 from freefall.server.session import Session
 from freefall.types import Frame
@@ -222,6 +223,58 @@ def test_qwen_dispatches_on_arguments_done():
     call = dict(type="response.function_call_arguments.done", call_id="c1", name="say", arguments='{"text":"hi"}')
     b._ws = Mock(recv=AsyncMock(side_effect=[json.dumps(call)]))
     assert asyncio.run(anext(b.events())) == LiveEvent("tool_call", call_id="c1", name="say", args={"text": "hi"})
+
+
+def test_openrouter_realtime_url_has_no_transcription_by_default():
+    b = OpenRouterRealtimeBackend(
+        "google/gemini-live-1", api_key="k", base_url="https://openrouter.ai/api/alpha", transcribe=None
+    )
+    assert b.url() == "wss://openrouter.ai/api/alpha/realtime?model=google%2Fgemini-live-1"
+    s = b.session_update("sys", [])["session"]
+    assert "transcription" not in s["audio"]["input"]
+
+
+def test_make_backend_resolves_openrouter_realtime(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    cfg = Config()
+    b = make_backend("openrouter:google/gemini-live-1", cfg)
+    assert isinstance(b, OpenRouterRealtimeBackend)
+    assert b.model == "google/gemini-live-1"
+    assert b.base_url == "https://openrouter.ai/api/alpha"
+    assert b.transcribe is None
+    # live.state.provider echoes back b.name ("openrouter-realtime:<model>",
+    # OpenAIRealtimeBackend's "<vendor>-realtime:" convention), so that must
+    # also resolve, not just the "openrouter:" spec the user typed (#2613 review).
+    assert make_backend(b.name, cfg).model == "google/gemini-live-1"
+
+
+def test_openrouter_realtime_reports_access_denied_instead_of_falling_back(monkeypatch):
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    from freefall.providers.base import ProviderError
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    cfg = Config()
+    cm = AsyncMock()
+    cm.__aenter__.side_effect = InvalidStatus(Response(403, "Forbidden", {}))
+    connect = Mock(return_value=cm)
+    monkeypatch.setattr("freefall.live.openai.connect", connect)
+
+    async def run():
+        # Through the factory, not the bare class, so this exercises the real
+        # OpenRouter URL and config (no input transcription), not OpenAI's
+        # defaults (#2613 review: the direct-construction version of this
+        # test asserted against wss://api.openai.com/...).
+        b = make_backend("openrouter:google/gemini-live-1", cfg)
+        with pytest.raises(ProviderError, match="alpha"):
+            await b.connect("sys", [])
+
+    asyncio.run(run())
+    assert connect.call_args.args[0] == "wss://openrouter.ai/api/alpha/realtime?model=google%2Fgemini-live-1"
+    # No same-company fallback is configured for openrouter: the caller sees
+    # this error rather than a silent retry on another model.
+    assert fallbacks("openrouter:google/gemini-live-1") == ()
 
 
 @pytest.mark.parametrize(("limit", "expected"), [(1, "FFFFF"), (2, "FCFFC"), (3, "FCCFC")])

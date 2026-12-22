@@ -39,6 +39,12 @@ LIVE_VENDORS = {
     "qwen": "qwen",
     "qwen-omni": "qwen",
     "dashscope": "qwen",
+    "openrouter": "openrouter",
+    # OpenAIRealtimeBackend.name is "<vendor>-realtime:<model>" (see
+    # live/openai.py): this alias lets that name round-trip back through
+    # make_backend, e.g. when live.state.provider echoes it to a caller who
+    # then reconnects with it (public #2613 review).
+    "openrouter-realtime": "openrouter",
     "fake": "fake",
 }
 
