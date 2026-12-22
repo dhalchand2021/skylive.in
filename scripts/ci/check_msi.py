@@ -218,6 +218,18 @@ def problems(tables: dict[str, Table]) -> list[str]:
     ):
         out.append("Environment table: bin\\ is not added to PATH")
 
+    # A second row can overwrite PATH even when the launcher row above is correct.
+    # Freefall.wxs installs per machine and removes its addition on uninstall.
+    for row in tables.get("Environment", []):
+        match = re.fullmatch(r"([=+!*-]*)PATH", row.get("Name", ""), re.IGNORECASE)
+        if not match:
+            continue
+        parts = row.get("Value", "").split(";")
+        if sorted(match[1]) != sorted("=-*"):
+            out.append("Environment table: PATH must be set per machine and cleaned up on uninstall")
+        if len(parts) != 2 or parts.count("[~]") != 1 or not all(parts):
+            out.append("Environment table: extend PATH with [~];entry or entry;[~]")
+
     dialogs = {d["Dialog"] for d in tables.get("Dialog", [])}
     shown = {a["Action"] for a in tables.get("InstallUISequence", [])}
     for name in REQUIRED_DIALOGS:

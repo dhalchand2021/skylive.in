@@ -88,6 +88,30 @@ def v020() -> dict:
     return t
 
 
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("=-*PATH", "[INSTALLFOLDER]bin"),
+        ("!-*PATH", "[~];[INSTALLFOLDER]bin"),
+        ("+-*PATH", "[INSTALLFOLDER]bin"),
+        ("=-PATH", "[~];[INSTALLFOLDER]bin"),
+        ("=*PATH", "[~];[INSTALLFOLDER]bin"),
+        ("=-*PATH", "[INSTALLFOLDER]bin;[~];extra"),
+    ],
+)
+def test_a_valid_path_row_cannot_hide_an_unsafe_one(name, value):
+    tables = good()
+    tables["Environment"].append({"Name": name, "Value": value})
+    assert any("PATH" in problem for problem in check_msi.problems(tables))
+
+
+def test_machine_path_can_be_prepended_with_prefixes_in_any_order():
+    tables = good()
+    tables["Environment"][0].update(Name="*-=Path", Value="[INSTALLFOLDER]bin;[~]")
+    tables["Environment"].append({"Name": "=-*OTHER", "Value": "unrelated"})
+    assert check_msi.problems(tables) == []
+
+
 def test_a_complete_package_passes():
     assert check_msi.problems(good()) == []
     paths = check_msi.install_paths(good())
