@@ -52,7 +52,7 @@ public enum BrainLaunch {
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
         Provider(name: "Mistral", vendor: "mistral", keyAccount: "MISTRAL_API_KEY",
-                 defaultModel: "mistral-medium-latest", keyHint: "console.mistral.ai/api-keys"),
+                 defaultModel: "mistral-5-flash", keyHint: "console.mistral.ai/api-keys"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,

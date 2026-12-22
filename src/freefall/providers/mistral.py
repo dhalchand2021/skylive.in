@@ -1,8 +1,8 @@
 """Mistral La Plateforme Chat Completions (OpenAI format), streamed.
 
 One key (MISTRAL_API_KEY) for every Mistral model, e.g.
-`mistral:mistral-small-latest` (fast, reads images) or
-`mistral:mistral-medium-latest`. Reasoning models stream their thinking as
+`mistral:mistral-5-flash` (the app's default) or
+`mistral:mistral-small-latest`. Reasoning models stream their thinking as
 content parts; the shared client keeps only the text parts."""
 
 from __future__ import annotations

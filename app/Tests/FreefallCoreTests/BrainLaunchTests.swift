@@ -13,7 +13,7 @@ import Testing
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
                                             "DEEPSEEK_API_KEY", "MISTRAL_API_KEY"])
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
-        #expect(BrainLaunch.spec(provider: "Mistral", model: "") == "mistral:mistral-medium-latest")
+        #expect(BrainLaunch.spec(provider: "Mistral", model: "") == "mistral:mistral-5-flash")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
 
