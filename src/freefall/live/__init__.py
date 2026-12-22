@@ -64,4 +64,11 @@ FALLBACKS: dict[tuple[str, str], tuple[str, ...]] = {
 def fallbacks(spec: str | None) -> tuple[str, ...]:
     """Specs to try, in order, after `spec` fails to connect."""
     vendor, model = split_spec(spec or DEFAULT_LIVE)
-    return FALLBACKS.get((LIVE_VENDORS.get(vendor, ""), model), ())
+    backend = LIVE_VENDORS.get(vendor, "")
+    # Match the Gemini factories: fill an omitted model before stripping
+    # the API prefix. An explicit "models/" alone is not the default.
+    if backend == "gemini":
+        model = (model or "gemini-live-1").removeprefix("models/")
+    elif backend == "interactions":
+        model = (model or "gemini-live-duplex-1").removeprefix("models/")
+    return FALLBACKS.get((backend, model), ())

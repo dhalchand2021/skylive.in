@@ -96,6 +96,20 @@ def test_fallbacks_stay_with_the_same_company():
         assert all(a.startswith("gemini-") for a in alts)  # Google only
 
 
+@pytest.mark.parametrize(
+    ("vendor", "default"),
+    [("gemini-live", "gemini-live-1"), ("gemini", "gemini-live-1"), ("gemini-duplex", "gemini-live-duplex-1")],
+)
+def test_fallbacks_match_the_model_the_backend_builds(monkeypatch, vendor, default):
+    monkeypatch.setenv("GEMINI_API_KEY", KEY)
+    for model in (f"models/{default}", ""):
+        spec = f"{vendor}:{model}"
+        name = make_backend(spec, Config()).name
+        assert fallbacks(spec) == fallbacks(name) != ()
+    assert fallbacks(f"{vendor}:models/") == ()
+    assert fallbacks(f"{vendor}:models/custom") == ()
+
+
 def test_make_backend_builds_the_duplex_backend_and_needs_a_key(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", KEY)
     b = make_backend("gemini-duplex:gemini-live-duplex-1", Config(), silence_ms=300)
@@ -382,6 +396,41 @@ def test_live_start_reports_the_first_reason_when_every_model_fails(monkeypatch)
             off = s.emit.await_args
             assert off.kwargs["on"] is False and off.kwargs["provider"] == "fake:primary"
             assert "quota on primary" in off.kwargs["error"]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_prefixed_model_still_needs_permission_for_the_fallback(monkeypatch, allowed):
+    from freefall.live import LiveAgent
+
+    monkeypatch.setenv("GEMINI_API_KEY", KEY)
+    tried = []
+    fallback = "gemini-live:gemini-4-live"
+
+    async def start(self):
+        tried.append(self.backend.name)
+        if self.backend.name != fallback:
+            raise ProviderError("quota on primary")
+
+    monkeypatch.setattr(LiveAgent, "start", start)
+
+    async def run():
+        s = _session(
+            owner=False,
+            live_provider="gemini-live:models/gemini-live-1",
+            allowed_providers=[fallback] if allowed else [],
+        )
+        try:
+            if allowed:
+                await s.live_start()
+                assert tried == [DEFAULT_LIVE, fallback]
+            else:
+                with pytest.raises(ValueError, match="quota on primary"):
+                    await s.live_start()
+                assert tried == [DEFAULT_LIVE]
         finally:
             await s.close()
 
