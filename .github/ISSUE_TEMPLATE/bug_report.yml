@@ -1,0 +1,44 @@
+name: Bug report
+description: Report a bug or unexpected behavior in Freefall
+labels: ["bug"]
+body:
+  - type: checkboxes
+    id: search
+    attributes:
+      label: Before you file
+      options:
+        - label: I searched existing open and closed issues for this problem
+          required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including any error output.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to reproduce the issue.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform and version
+      placeholder: "e.g. macOS 15.3 / Windows 11 / Ubuntu 24.04, Python 3.12, Freefall 0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider and model
+      placeholder: "e.g. openai:gpt-4o, gemini:gemini-2.5-flash, fake:demo"
