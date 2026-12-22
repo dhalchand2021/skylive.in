@@ -346,7 +346,7 @@ cd app && ./scripts/test.sh                # use this rather than plain `swift t
 
 `freefall mcp` serves MCP over stdio. For HTTP, set `FREEFALL_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `freefall mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall`.
 
-Claude Code:
+Claude Code: on a Mac, open Settings → General → Claude Code and click **Connect**. It runs `claude mcp add --scope user freefall -- <this install's freefall> mcp`, so Claude Code (with your Claude plan) can use Freefall in every folder; **Disconnect** removes it. Freefall only runs Claude Code's own `claude mcp` commands and never opens its settings or sign-in files. Or by hand:
 
 ```bash
 claude mcp add freefall -- freefall mcp

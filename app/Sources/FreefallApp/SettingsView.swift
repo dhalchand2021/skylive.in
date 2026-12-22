@@ -112,6 +112,7 @@ struct SettingsView: View {
             startupSection
             safetySection
             brainSection
+            ClaudeCodeSection()
             Section(header: FormHeader("Setup")) {
                 LabeledContent("Onboarding") {
                     Button("Run onboarding again") { state.runOnboarding() }
