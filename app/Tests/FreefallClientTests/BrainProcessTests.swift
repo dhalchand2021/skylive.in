@@ -79,6 +79,95 @@ import Testing
         return fd
     }
 
+    /// Reserve a port on both families, then keep only the listener under test.
+    func loopbackListener(ipv6Only: Bool) throws -> (port: Int, fd: Int32) {
+        for _ in 0..<20 {
+            let ipv4 = socket(AF_INET, SOCK_STREAM, 0)
+            try #require(ipv4 >= 0)
+            var ipv6: Int32 = -1
+            var reserved = false
+            defer { if !reserved { close(ipv4); if ipv6 >= 0 { close(ipv6) } } }
+            ipv6 = socket(AF_INET6, SOCK_STREAM, 0)
+            try #require(ipv6 >= 0)
+            var yes: Int32 = 1
+            try #require(setsockopt(ipv6, IPPROTO_IPV6, IPV6_V6ONLY, &yes,
+                                   socklen_t(MemoryLayout<Int32>.size)) == 0)
+            var v4 = sockaddr_in()
+            v4.sin_family = sa_family_t(AF_INET)
+            v4.sin_addr.s_addr = inet_addr("127.0.0.1")
+            try #require(withUnsafePointer(to: &v4) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(ipv4, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            } == 0)
+            var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+            try #require(withUnsafeMutablePointer(to: &v4) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(ipv4, $0, &size) }
+            } == 0)
+            var v6 = sockaddr_in6()
+            v6.sin6_family = sa_family_t(AF_INET6)
+            v6.sin6_port = v4.sin_port
+            v6.sin6_addr = in6addr_loopback
+            let bound = withUnsafePointer(to: &v6) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(ipv6, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+                }
+            }
+            guard bound == 0 else { continue }
+            let fd = ipv6Only ? ipv6 : ipv4
+            try #require(listen(fd, 4) == 0)
+            // An idle bound socket can make connect wait for the kernel timeout.
+            close(ipv6Only ? ipv4 : ipv6)
+            reserved = true
+            return (Int(UInt16(bigEndian: v4.sin_port)), fd)
+        }
+        throw POSIXError(.EADDRINUSE)
+    }
+
+    @Test func existingIPv6BrainIsReusedWithoutReadingKeys() throws {
+        let b = BrainProcess()
+        b.install = BrainLaunch.Install(python: "/nonexistent/python", root: "/nonexistent")
+        b.bundlePath = "/nonexistent/Freefall.app"
+        b.logURL = scratchLog("ipv6-foreign")
+        let (port, fd) = try loopbackListener(ipv6Only: true)
+        defer { close(fd) }
+        let lock = NSLock()
+        var checked: [String] = []
+        b.isFreefallBrain = { host, checkedPort in
+            lock.withLock { checked.append("\(host):\(checkedPort)") }
+            return host == "::1" && checkedPort == port
+        }
+        #expect(BrainProcess.listening(host: "::1", port: port))
+        #expect(!BrainProcess.listening(host: "127.0.0.1", port: port))
+        var asked = false
+        #expect(ensure(b, url: "ws://[::1]:\(port)/v1/session", spec: "fake:demo",
+                       keys: { asked = true; return [:] }) == .alreadyRunning)
+        #expect(lock.withLock { checked } == ["::1:\(port)"])
+        #expect(!asked, "an existing IPv6 brain is not ours: do not read the Keychain")
+        #expect(!b.running && b.process == nil)
+    }
+
+    @Test func aPlainIPv6ListenerIsNotReusedAsABrain() throws {
+        let b = BrainProcess()
+        b.install = BrainLaunch.Install(python: "/nonexistent/python", root: "/nonexistent")
+        b.bundlePath = "/nonexistent/Freefall.app"
+        b.logURL = scratchLog("ipv6-plain")
+        let (port, fd) = try loopbackListener(ipv6Only: true)
+        defer { close(fd) }
+        #expect(BrainProcess.listening(host: "::1", port: port))
+        #expect(!BrainProcess.probe(host: "::1", port: port))
+        #expect(ensure(b, url: "ws://[::1]:\(port)/v1/session", spec: "fake:demo", keys: { [:] })
+            == .failed(BrainLaunch.notInstalledMessage))
+        #expect(!b.running && b.process == nil)
+    }
+
+    @Test func ipv4ListenerDoesNotCountAsAnIPv6Brain() throws {
+        let (port, fd) = try loopbackListener(ipv6Only: false)
+        defer { close(fd) }
+        #expect(BrainProcess.listening(host: "127.0.0.1", port: port))
+        #expect(!BrainProcess.listening(host: "::1", port: port))
+    }
+
     @Test func notInstalledSaysWhatToRun() {
         let b = BrainProcess()
         b.install = BrainLaunch.Install(python: "/nonexistent/python", root: "/nonexistent")
