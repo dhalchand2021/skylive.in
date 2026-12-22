@@ -644,9 +644,11 @@ final class AppState: ObservableObject {
         return Array(Set(names)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
+    private var suppressCaptureReconnect = false
+
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
-        guard changed, session != nil else { return }
+        guard changed, !suppressCaptureReconnect, session != nil else { return }
         connect()
     }
 
@@ -1023,6 +1025,13 @@ final class AppState: ObservableObject {
             if n.full != n.short { self?.showProblem(n.full) }
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
+        s.events.captureChanged = { [weak self, weak s] mode, target, _ in
+            guard let self, let s, self.session === s else { return }
+            self.suppressCaptureReconnect = true
+            self.captureMode = mode
+            if let target, !target.isEmpty { self.privateApp = target }
+            self.suppressCaptureReconnect = false
+        }
         s.events.log = { NSLog("Freefall: %@", $0) }
     }
 
