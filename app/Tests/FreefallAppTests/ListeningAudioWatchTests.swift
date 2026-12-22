@@ -133,11 +133,11 @@ private func watchState(_ mic: FakeMic) -> AppState {
     let oldChunk = mic.onChunk
     now += 1
     state.stopListening()
-    #expect(state.overlay.model.state == .thinking)
+    #expect(state.overlay.model.state == .idle)
 
     now += 5
     state.checkMicrophoneAudio()
-    #expect(state.overlay.model.state == .thinking, "a stopped short press never warns")
+    #expect(state.overlay.model.state == .idle, "a stopped short press never warns")
 
     state.startListening()
     now += 0.5
@@ -346,4 +346,184 @@ private func runOverlayErrorReset(_ state: AppState) {
     mic.emit(Data(repeating: 0, count: 1920))  // nor does the recovery
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
+}
+
+@MainActor
+@Test func holdToTalkWaitsForReleaseAndKeepsTasksRunning() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let session = try #require(state.session)
+    #expect(!state.companion.continuousListening)
+    #expect(!(try JSONDecoder().decode(CompanionSettings.self, from: Data("{}".utf8))).continuousListening)
+    state.talkKeyDown()
+    state.talkKeyDown()
+    let initial = session.connection.sentEvents
+    mic.emit(PCMChunker.littleEndian(Array(repeating: 2000, count: 960)))
+    for _ in 0..<60 { mic.emit(Data(count: 1920)) }
+    #expect(state.listening && session.connection.sentEvents == initial)
+    state.pendingText = ["queued"]
+    state.talkKeyUp()
+    #expect(state.pendingText.count == 1)
+    #expect(!state.listening && mic.stops == 1)
+    #expect(session.connection.sentEvents == initial + 1)
+    #expect(!session.stopped)
+    state.companion.continuousListening = true
+    #expect(CompanionSettings.load(from: state.defaults).continuousListening)
+    state.toggleListening()
+    state.companion.continuousListening = false
+    #expect(!state.listening && !session.stopped)
+    #expect(state.pendingText.count == 1)
+    state.stop()
+    #expect(session.stopped && state.pendingText.isEmpty)
+}
+
+@MainActor
+@Test func talkShortcutTogglesOnlyOnDistinctPresses() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.companion.continuousListening = true
+    for cycle in 1...2 {
+        state.talkKeyDown()
+        state.talkKeyDown()
+        state.talkKeyUp()
+        #expect(state.listening && mic.starts == cycle)
+        state.talkKeyDown()
+        state.talkKeyDown()
+        state.talkKeyUp()
+        #expect(!state.listening && mic.stops == cycle)
+        #expect(state.session?.stopped == false)
+        #expect(state.overlay.model.state == .idle)
+    }
+}
+
+@MainActor
+@Test func talkShortcutCancelsWhenSessionStops() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.companion.continuousListening = true
+    let session = try #require(state.session)
+    state.wire(session)
+    state.talkKeyDown()
+    state.talkKeyUp()
+    session.userStop()
+    #expect(!state.listening && mic.stops == 1)
+    #expect(state.overlay.model.state != .thinking)
+    state.talkKeyDown()
+    state.talkKeyUp()
+    state.status = .off  // avoid scheduling a reconnect in this test
+    session.events.disconnected("Test disconnect")
+    #expect(!state.listening && mic.stops == 2)
+}
+
+@MainActor @Test func pausesSendSuccessiveRequestsWithoutClosingTheMic() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.companion.continuousListening = true
+    let connection = try #require(state.session?.connection)
+    let voice = PCMChunker.littleEndian(Array(repeating: 2000, count: 960))
+    let quiet = Data(count: 1920)
+    state.startListening()
+    let initial = connection.sentEvents
+    for _ in 0..<160 { mic.emit(quiet) }
+    #expect(connection.sentEvents == initial)
+    #expect(connection.sentFrames == 0)
+    for turn in 1...2 {
+        for _ in 0..<160 { mic.emit(voice) }
+        for _ in 0..<37 { mic.emit(quiet) }
+        mic.emit(voice)
+        for _ in 0..<37 { mic.emit(quiet) }
+        #expect(connection.sentEvents == initial + turn - 1)
+        mic.emit(quiet)
+        #expect(connection.sentEvents == initial + turn)
+        #expect(state.listening && mic.stops == 0)
+    }
+    for _ in 0..<200 { mic.emit(quiet) }
+    state.stopListening()
+    #expect(connection.sentEvents == initial + 2)
+    #expect(!state.listening && mic.stops == 1)
+    state.startListening()
+    mic.emit(voice)
+    state.stopListening()
+    #expect(connection.sentEvents == initial + 3)
+    #expect(state.overlay.model.state == .thinking)
+}
+
+@MainActor @Test func configuredPauseSendsOverBackgroundHumAndRearms() async throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.companion.continuousListening = true
+    let connection = try #require(state.session?.connection)
+    let voice = PCMChunker.littleEndian(Array(repeating: 2000, count: 960))
+    let hum = PCMChunker.littleEndian(Array(repeating: 300, count: 960))
+    state.startListening()
+    let initial = connection.sentEvents
+    state.companion.pauseSeconds = 1
+    #expect(CompanionSettings.load(from: state.defaults).pauseSeconds == 1)
+    for turn in 1...2 {
+        if turn == 2 { state.overlay.model.set(state: .done) }
+        for _ in 0..<20 { mic.emit(voice) }
+        for _ in 0..<24 { mic.emit(hum) }
+        #expect(connection.sentEvents == initial + turn - 1)
+        mic.emit(hum)
+        #expect(connection.sentEvents == initial + turn)
+        let frames = connection.sentFrames
+        for _ in 0..<100 { mic.emit(hum) }
+        #expect(connection.sentFrames == frames)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(state.overlay.model.state == .thinking)
+    }
+    state.stopListening()
+    #expect(connection.sentEvents == initial + 2)
+}
+
+@MainActor @Test func automaticLiveUsesOnlyAvailableOpenAIKeyAndRespectsExplicitChoice() {
+    let state = watchState(FakeMic())
+    state.keyIsSaved = { $0 == "OPENAI_API_KEY" }
+    state.applyBrainSettings = {}
+    #expect(state.liveProvider == LiveProviders.openAI)
+    #expect(!state.keyAccountsForBrain.contains("GEMINI_API_KEY"))
+    #expect(!state.recipients(includeLive: true).contains("Google"))
+    state.chooseLiveProvider(LiveProviders.appDefault)
+    #expect(state.liveProvider == LiveProviders.appDefault)
+    #expect(state.defaults.string(forKey: "liveProvider") == LiveProviders.appDefault)
+    state.chooseLiveProvider(nil)
+    #expect(state.liveProvider == LiveProviders.openAI)
+    #expect(state.defaults.string(forKey: "liveProvider") == nil)
+    state.setLive(true)
+    state.keyIsSaved = { _ in true }
+    #expect(state.liveProvider == LiveProviders.openAI)
+    state.setLive(false)
+    #expect(state.liveProvider == LiveProviders.appDefault)
+}
+
+@MainActor @Test func liveStartupErrorSurvivesMicShutdownAndRetry() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.setLive(true)
+    let failure = try Envelope.decode(#"{"type":"live.state","id":"e1","ts":1,"data":{"on":false,"error":"ProviderError: no Gemini API key (set GEMINI_API_KEY)"}}"#)
+    state.receiveLiveState(try failure.payload(LiveState.self))
+    #expect(!state.live && mic.stops == 1)
+    #expect(state.liveDetail != nil && state.overlay.model.state == .error)
+    #expect(state.answerIsProblem && state.answer?.contains("Gemini API key") == true)
+    state.setLive(true)
+    #expect(state.live && state.liveDetail == "Starting")
+    state.setLive(false)
+}
+
+@MainActor @Test func mutingLiveKeepsTheSessionAndTasksRunning() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let session = try #require(state.session)
+    state.setLive(true)
+    let initial = session.connection.sentEvents
+    state.talkKeyDown()
+    state.talkKeyUp()
+    #expect(state.live && !state.microphoneOpen && mic.stops == 1)
+    #expect(!session.stopped && session.connection.sentEvents == initial)
+    state.toggleListening()
+    #expect(state.live && state.microphoneOpen && mic.starts == 2)
+    state.setLive(false)
+    #expect(!state.live && mic.stops == 2)
 }

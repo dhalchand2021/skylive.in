@@ -65,6 +65,16 @@ struct OverlayRootView: View {
 
     func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - origin.x, y: p.y - origin.y) }
 
+    // Only the display containing the actual cursor owns the pinned bubble.
+    static func pointerBubbleFrame(at point: CGPoint, in size: CGSize) -> CGRect? {
+        guard CGRect(origin: .zero, size: size).contains(point) else { return nil }
+        let width: CGFloat = 264, height: CGFloat = 140
+        let right = point.x + 56  // leave room for the buddy at its resting offset
+        let x = right + width <= size.width ? right : point.x - 20 - width
+        let y = max(0, min(point.y - height / 2, size.height - height))
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
     var body: some View {
         let pose = model.pose
         let tip = local(pose.tip)
@@ -92,6 +102,14 @@ struct OverlayRootView: View {
                     .position(local(r.point))
                     .allowsHitTesting(false)
             }
+            if model.pinTextToPointer, let bubble = model.bubble,
+               let frame = Self.pointerBubbleFrame(at: local(pose.pointer), in: size) {
+                let left = frame.maxX <= local(pose.pointer).x
+                SpeechBubble(bubble: bubble, time: pose.time, tailOnLeft: !left, pinned: true)
+                    .frame(width: frame.width, height: frame.height, alignment: left ? .trailing : .leading)
+                    .position(x: frame.midX, y: frame.midY)
+                    .allowsHitTesting(false)
+            }
             if model.visible && onThisScreen {
                 BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
                           burst: model.burstStart.map { pose.time - $0 })
@@ -99,7 +117,7 @@ struct OverlayRootView: View {
                     .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
                     .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
                     .allowsHitTesting(false)
-                if let b = model.bubble {
+                if !model.pinTextToPointer, let b = model.bubble {
                     let flip = center.x + 24 + 240 > size.width
                     let w: CGFloat = 264, h: CGFloat = 140
                     // Tail tip sits 16 pt from the body centre (bubble edge 24 pt).

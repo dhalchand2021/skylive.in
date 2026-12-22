@@ -20,6 +20,7 @@ struct OnboardingView: View {
     @StateObject var mic = MicrophonePermission()
     @StateObject var speech: SpeechModels
     @ViewState var flow: OnboardingFlow
+    @ViewState var endpointDraft: String?
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyCheck: KeyCheckPhase = .idle
     @ViewState var manualOpen: Bool?
@@ -135,6 +136,7 @@ struct OnboardingView: View {
 
     var primaryEnabled: Bool {
         switch flow.step {
+        case .agent: return !endpointPending
         case .share: return !(state.captureMode == .app && state.sharedApp == nil)
         case .practice: return flow.canFinish(facts)
         default: return true
@@ -393,7 +395,7 @@ struct OnboardingView: View {
         PermissionInfo(icon: "rectangle.dashed.badge.record", name: "Screen Recording",
                        why: "See your screen, so it knows where to click.", pane: "Privacy_ScreenCapture"),
         PermissionInfo(icon: "mic.fill", name: "Microphone",
-                       why: "Hear you while you hold the talk keys.", pane: "Privacy_Microphone"),
+                       why: "Hear you while you hold the talk shortcut or turn on listening.", pane: "Privacy_Microphone"),
     ]
 
     @ViewBuilder var permissionsStep: some View {

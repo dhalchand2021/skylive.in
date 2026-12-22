@@ -141,6 +141,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// the offline fake stay reachable from `freefall-client` for development only.
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-live-1"
+    public static let openAI = "openai-realtime:gpt-realtime-2.1"
     public static let appVendors: Set<String> = ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai"]
 
     /// `spec` when the app may use it, else the default.
@@ -378,6 +379,8 @@ public struct InputTextAppend: Codable, Equatable, Sendable {
     /// The app's on-device transcript of a push to talk the brain could not
     /// transcribe: handled as speech (docs/PROTOCOL.md).
     public var spoken: Bool? = nil
+    public var clip_id: String?
+    public var pointer: ClientState.Point?
     public init(text: String, replay: Bool? = nil, spoken: Bool? = nil) {
         self.text = text
         self.replay = replay
@@ -693,6 +696,7 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
     public var message: String
     /// Push to talk only: the brain could not transcribe the recording, so the
     /// app may transcribe its own copy on device (docs/PROTOCOL.md).
+    public var clip_id: String?
     public var speech_fallback: Bool?
 
     public init(code: String, message: String, speech_fallback: Bool? = nil) {

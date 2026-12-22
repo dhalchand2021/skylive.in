@@ -145,6 +145,52 @@ final class FakeRecognizer: OnDeviceRecognizer {
         #expect(errors().count == 1)
     }
 
+    @Test func fallbackUsesTheSubmittedClipAndLeavesTheNextRequestIntact() async throws {
+        let recognizer = FakeRecognizer()
+        let (s, sent, _) = session(recognizer)
+        s.beginTalk()
+        s.sendAudio(Data([1, 2]), seq: 1)
+        s.endAudio(continuous: true)
+        let end = try #require(sent().last)
+        let id = try #require(end.data["clip_id"]?.string)
+        s.beginTalk()
+        s.sendAudio(Data([3, 4]), seq: 2)
+        s.handle(Envelope(type: EventType.error, ts: 0, data: [
+            "code": .string("audio"), "message": .string("Speech unavailable"),
+            "speech_fallback": .bool(true), "clip_id": .string(id)
+        ]))
+        try await waitFor { sent().last?.type == EventType.inputTextAppend }
+        #expect(recognizer.heard == [Data([1, 2])])
+        #expect(s.talkPCM == Data([3, 4]))
+        #expect(sent().last?.data["clip_id"]?.string == id)
+        #expect(sent().last?.data["pointer"] == end.data["pointer"])
+    }
+
+    @Test func busyClipsDoNotEvictTheFirstAcceptedRecording() async throws {
+        let recognizer = FakeRecognizer()
+        let (s, sent, _) = session(recognizer)
+        var ids = [String]()
+        for i in 1...8 {
+            s.beginTalk()
+            s.sendAudio(Data([UInt8(i), 0]), seq: UInt32(i))
+            s.endAudio(continuous: true)
+            let id = try #require(sent().last?.data["clip_id"]?.string)
+            ids.append(id)
+            if i > 5 {
+                s.handle(Envelope(type: EventType.error, ts: 0, data: [
+                    "code": .string("audio_busy"), "message": .string("Busy"), "clip_id": .string(id)
+                ]))
+            }
+        }
+        s.handle(Envelope(type: EventType.error, ts: 0, data: [
+            "code": .string("audio"), "message": .string("Speech unavailable"),
+            "speech_fallback": .bool(true), "clip_id": .string(ids[0])
+        ]))
+        try await waitFor { sent().last?.type == EventType.inputTextAppend }
+        #expect(recognizer.heard == [Data([1, 0])])
+        #expect(sent().last?.data["clip_id"]?.string == ids[0])
+    }
+
     @Test func eachPushToTalkStartsAFreshCopy() {
         let (s, _, _) = session(FakeRecognizer())
         talk(s)

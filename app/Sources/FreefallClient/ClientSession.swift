@@ -174,6 +174,7 @@ public final class ClientSession {
     /// held, or Live on). The app owns the microphone, so it answers; nil
     /// counts Live alone. Read on the main thread, where brain events land.
     public var microphoneOpen: (() -> Bool)?
+    public var onTalkCancelled: (() -> Void)?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
@@ -255,6 +256,7 @@ public final class ClientSession {
     /// Esc twice still stops everything.
     func escapePressed() {
         stopSpeaking()
+        overlay?.model.bubble = nil
         overlay?.model.clearInk()
         overlay?.drawing.store.clear(byUser: true)
     }
@@ -320,6 +322,7 @@ public final class ClientSession {
 
     public func close() {
         stopped = true
+        talk.cancel()
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -519,16 +522,33 @@ public final class ClientSession {
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
-    /// This push to talk's audio, kept on this Mac only for the on-device
-    /// fallback; replaced by the next push to talk. The microphone's thread
-    /// appends while the main thread starts, ends and takes it: one lock.
+    /// Keep the five accepted clips (one in recognition and four queued)
+    /// plus one awaiting a possible audio_busy rejection. The mic and the
+    /// main thread share this buffer.
     final class TalkAudio: @unchecked Sendable {
         private let lock = NSLock()
         private var pcm = Data()
         private var keeping = false
 
         func begin(keeping on: Bool) { lock.withLock { pcm = Data(); keeping = on } }
-        func end() { lock.withLock { keeping = false } }
+        private var clips: [(String, Data, ClientState.Point)] = []
+        func end(id: String?, pointer: ClientState.Point) {
+            lock.withLock {
+                if let id, keeping, !pcm.isEmpty {
+                    clips.append((id, pcm, pointer))
+                    if clips.count > 6 { clips.removeFirst() }
+                    pcm = Data()
+                }
+                keeping = false
+            }
+        }
+        func takeClip(_ id: String) -> (String, Data, ClientState.Point)? {
+            lock.withLock {
+                guard let index = clips.firstIndex(where: { $0.0 == id }) else { return nil }
+                return clips.remove(at: index)
+            }
+        }
+        func cancel() { lock.withLock { clips.removeAll(); pcm = Data(); keeping = false } }
         func keep(_ chunk: Data) {
             lock.withLock {
                 if keeping, pcm.count + chunk.count <= SpeechFallback.maxBytes { pcm.append(chunk) }
@@ -540,6 +560,9 @@ public final class ClientSession {
     }
 
     let talk = TalkAudio()
+    // An earlier task returning to Listening resets command generation while
+    // recognition for the next request may still be in flight.
+    private var speechGeneration = UUID()
     /// The kept recording (tests).
     var talkPCM: Data { talk.copy }
     var saidOnDeviceNotice = false
@@ -548,7 +571,7 @@ public final class ClientSession {
     /// Apple's on-device speech tries the copy kept on this Mac. The text goes
     /// to the brain like a typed request; when nothing on this Mac can
     /// transcribe it, the brain's message (which says what to set up) shows.
-    func transcribeOnDevice(_ pcm: Data, after e: ErrorEvent) async {
+    func transcribeOnDevice(_ pcm: Data, after e: ErrorEvent, pointer: ClientState.Point? = nil, ticket: UUID) async {
         let recognizer = config.onDeviceSpeech
         let locale = config.speechLocale
         let choice = await SpeechFallback.choose(brainAsked: e.speech_fallback == true, recognizer: recognizer,
@@ -558,10 +581,14 @@ public final class ClientSession {
             text = try? await recognizer.transcribe(pcm, locale: locale)
         }
         let heard = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        await MainActor.run { self.finishOnDevice(heard, after: e) }
+        await MainActor.run {
+            guard self.speechGeneration == ticket else { return }
+            self.finishOnDevice(heard, after: e, pointer: pointer)
+        }
     }
 
-    func finishOnDevice(_ text: String, after e: ErrorEvent) {
+    func finishOnDevice(_ text: String, after e: ErrorEvent, pointer: ClientState.Point? = nil) {
+        guard !stopped else { return }
         guard !text.isEmpty else {
             overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
             events.error(e)
@@ -575,7 +602,10 @@ public final class ClientSession {
             overlay?.model.say(SpeechFallback.notice)
         }
         resumeInput()
-        send(EventType.inputTextAppend, InputTextAppend(text: text, spoken: true))
+        var request = InputTextAppend(text: text, spoken: true)
+        request.clip_id = e.clip_id
+        request.pointer = pointer
+        send(EventType.inputTextAppend, request)
     }
 
     /// Push to talk pressed (not Live, which streams continuously).
@@ -586,10 +616,16 @@ public final class ClientSession {
     /// Push to talk released. Carries the pointer at that moment, so a spoken
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
-    public func endAudio() {
-        talk.end()
+    public func endAudio(continuous: Bool = false) {
+        struct End: Encodable {
+            let pointer: ClientState.Point
+            let clip_id: String?
+        }
         let p = Displays.pointer
-        send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
+        let point = ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())
+        let id = continuous ? UUID().uuidString : nil
+        talk.end(id: id, pointer: point)
+        send(EventType.inputAudioEnd, End(pointer: point, clip_id: id))
     }
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
@@ -972,10 +1008,13 @@ public final class ClientSession {
             if let c = try? env.payload(ClockReport.self) { events.clock(c) }
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
+                if e.code == "audio_busy", let id = e.clip_id { _ = talk.takeClip(id) }
                 if e.code == "audio", e.speech_fallback == true, config.onDeviceSpeech != nil {
-                    let pcm = talk.take()
+                    let clip = e.clip_id.flatMap { talk.takeClip($0) }
+                    let pcm = e.clip_id == nil ? talk.take() : clip?.1 ?? Data()
                     if !pcm.isEmpty {
-                        Task { await self.transcribeOnDevice(pcm, after: e) }
+                        let ticket = speechGeneration
+                        Task { await self.transcribeOnDevice(pcm, after: e, pointer: clip?.2, ticket: ticket) }
                         return
                     }
                 }
@@ -1042,7 +1081,8 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
+        // Avoid feeding a spoken reply back into the next request.
+        if live == nil, !stopped, !microphoneCapturing { speaker?.speak(text) }
         events.say(text)
     }
 
@@ -1370,6 +1410,9 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            speechGeneration = UUID()
+            onTalkCancelled?()
+            talk.cancel()
             voice.flush()
             escapePressed()
         }

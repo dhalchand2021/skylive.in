@@ -4,13 +4,24 @@ import Foundation
 /// value in UserDefaults so a new field never breaks older saved settings.
 /// Launch at login is not stored here: SMAppService is the source of truth.
 public struct CompanionSettings: Codable, Equatable, Sendable {
-    /// Hold to talk.
+    public static let pauseRange = 0.5...10.0
+    public var pauseSeconds = 1.5
+    public var continuousListening = false
     public var talk = Shortcut.defaultTalk
     /// An extra stop shortcut. Esc twice always stops too and cannot be turned off.
     public var stop: Shortcut?
     /// Opens the command box from any app (default ⇧⌘Space; nil = none). It
     /// is how the box opens when the menu-bar icon hides behind the notch.
     public var open: Shortcut? = Shortcut.defaultOpen
+    public var canRestoreTalk: Bool {
+        open != .defaultTalk && stop != .defaultTalk
+    }
+
+    public mutating func restoreTalk() {
+        guard canRestoreTalk else { return }
+        talk = .defaultTalk
+    }
+
     /// Core Audio device UID of the chosen microphone; nil = system default.
     public var microphoneUID: String?
     /// Remember recent tasks and stated preferences (~/.freefall/memory.json).
@@ -51,10 +62,14 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
         if let data = try? JSONEncoder().encode(self) { d.set(data, forKey: Self.defaultsKey) }
     }
 
-    enum CodingKeys: String, CodingKey { case talk, stop, open, microphoneUID, memoryEnabled }
+    enum CodingKeys: String, CodingKey { case continuousListening, pauseSeconds, talk, stop, open, microphoneUID, memoryEnabled }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        continuousListening = (try? c.decode(Bool.self, forKey: .continuousListening)) ?? false
+        if let seconds = try? c.decode(Double.self, forKey: .pauseSeconds), Self.pauseRange.contains(seconds) {
+            pauseSeconds = seconds
+        }
         talk = (try? c.decodeIfPresent(Shortcut.self, forKey: .talk)) ?? Shortcut.defaultTalk
         stop = try? c.decodeIfPresent(Shortcut.self, forKey: .stop)
         // Settings saved before the open shortcut existed get the default;
@@ -70,6 +85,8 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(continuousListening, forKey: .continuousListening)
+        try c.encode(pauseSeconds, forKey: .pauseSeconds)
         try c.encode(talk, forKey: .talk)
         try c.encodeIfPresent(stop, forKey: .stop)
         try c.encode(open, forKey: .open)  // null when turned off, so it is not reset to the default

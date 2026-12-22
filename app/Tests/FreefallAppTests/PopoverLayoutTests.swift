@@ -67,3 +67,42 @@ import Testing
     state.tasks = []
     #expect(try await settle(overflow: false) == idle)
 }
+
+@MainActor
+@Test func minimalViewPersistsAndKeepsOnlyTheCommandInputHeight() async throws {
+    _ = NSApplication.shared
+    let suite = "ai.freefall.minimal-popover-\(UUID())"
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    state.keyIsSaved = { _ in true }
+    state.chatgptSignIn = .missing
+    state.status = .connected
+    state.draft = "My draft"
+    state.answer = "This answer would normally add a card."
+    state.tasks = [TaskRecord(id: "1", title: "Active task", state: "active", started: Date(), mode: "background")]
+    #expect(!state.minimalView)
+    #expect(SettingsView.Pane.allCases.contains(.appearance))
+
+    let limit: CGFloat = 937
+    let host = PopoverView(state: state, maximumHeight: limit).makeController()
+    let window = NSWindow(contentViewController: host)
+    defer { window.orderOut(nil) }
+    func size() -> CGSize {
+        host.view.layoutSubtreeIfNeeded()
+        return host.sizeThatFits(in: CGSize(width: 360, height: limit))
+    }
+    let full = size()
+    #expect(full.height > 60)
+    state.minimalView = true
+    for _ in 0..<100 where size().height != 60 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(size() == CGSize(width: 360, height: 60))
+    #expect(state.draft == "My draft")
+    #expect(AppState(store: store).minimalView)
+    let reopened = PopoverView(state: state).makeController()
+    #expect(reopened.preferredContentSize == CGSize(width: 360, height: 60))
+    state.minimalView = false
+    for _ in 0..<100 where size().height <= 60 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(size().height > 60)
+    #expect(!AppState(store: store).minimalView)
+}

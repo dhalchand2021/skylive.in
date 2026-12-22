@@ -9,6 +9,7 @@ import SwiftUI
 /// 60 Hz by `OverlayController`; views read `pose` and the published fields.
 public final class BuddyModel: ObservableObject {
     public struct Pose: Equatable {
+        public var pointer: CGPoint = .zero
         public var tip: CGPoint = .zero
         public var tilt: Double = 0
         public var scale: Double = 1
@@ -103,6 +104,7 @@ public final class BuddyModel: ObservableObject {
         didSet {}
     }
 
+    @Published public var pinTextToPointer = false
     public var followPointer = true
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
@@ -120,6 +122,7 @@ public final class BuddyModel: ObservableObject {
 
     public init() {
         let p = Displays.pointer
+        pose.pointer = p
         pose.tip = CGPoint(x: p.x + Theme.Buddy.restOffset.width, y: p.y + Theme.Buddy.restOffset.height)
     }
 
@@ -329,6 +332,7 @@ public final class BuddyModel: ObservableObject {
         let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
         lastAdvance = t
         var p = pose
+        p.pointer = pointer
         p.time = t
         // mic level: 40 ms attack, 180 ms release
         let tau = rawLevel > micLevel ? 0.04 : 0.18
@@ -385,7 +389,7 @@ public final class BuddyModel: ObservableObject {
             p.shake = 0
         }
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
-        if let b = bubble, b.expired(at: t) { bubble = nil }
+        if !pinTextToPointer, let b = bubble, b.expired(at: t) { bubble = nil }
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
