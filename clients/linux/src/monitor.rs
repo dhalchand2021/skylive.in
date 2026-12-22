@@ -90,6 +90,70 @@ pub fn app_id(env: Option<String>) -> String {
         .unwrap_or_else(|| DEFAULT_APP_ID.into())
 }
 
+/// Marks a desktop file the client wrote itself, so it may be rewritten when
+/// the binary moves (an AppImage in another folder) and never a file a
+/// package or the user installed.
+pub const GENERATED_KEY: &str = "X-Freefall-Generated=true";
+
+/// Where the client installs its own `<app id>.desktop` when none is found:
+/// `$XDG_DATA_HOME/applications`, else `~/.local/share/applications`.
+pub fn desktop_file_path(data_home: Option<String>, home: Option<String>, app_id: &str) -> Option<std::path::PathBuf> {
+    let base = match data_home.filter(|d| std::path::Path::new(d).is_absolute()) {
+        Some(d) => std::path::PathBuf::from(d),
+        None => std::path::PathBuf::from(home.filter(|h| std::path::Path::new(h).is_absolute())?).join(".local/share"),
+    };
+    Some(base.join("applications").join(format!("{app_id}.desktop")))
+}
+
+/// A hidden desktop entry for the portal's app-id lookup. GLib only accepts
+/// it when `Exec` names a program that exists, so it is this binary's
+/// absolute path, quoted as the Desktop Entry spec says. A path with `%` is
+/// refused: the spec's `%%` is expanded only at launch, and GLib checks that
+/// `Exec` exists before that, so no such entry is ever found.
+pub fn desktop_entry(exe: &str) -> Result<String, String> {
+    if exe.contains('%') {
+        return Err(format!(
+            "this program's path {exe:?} contains '%', which GLib cannot find through a .desktop file: \
+             move freefall-linux to a folder without '%' or set FREEFALL_APP_ID to the id of an installed .desktop file"
+        ));
+    }
+    let mut quoted = String::from("\"");
+    for c in exe.chars() {
+        match c {
+            '"' | '`' | '$' => {
+                // `\\` in the file is one backslash after the string unescape,
+                // which then escapes the reserved character in the quoted argument.
+                quoted.push_str("\\\\");
+                quoted.push(c);
+            }
+            // The backslash itself is escaped twice: `\\\\` in the file.
+            '\\' => quoted.push_str("\\\\\\\\"),
+            _ => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    Ok(format!(
+        "[Desktop Entry]\nType=Application\nName=Freefall\n\
+         Comment=Lets GNOME bind the Freefall stop shortcut (written by freefall-linux; safe to delete)\n\
+         Exec={quoted}\nNoDisplay=true\nTerminal=true\n{GENERATED_KEY}\n"
+    ))
+}
+
+/// Whether to write `entry` at a path whose current contents are `existing`:
+/// only when there is no file yet, or the file is one the client wrote and
+/// it is out of date. A package's or the user's own file is never touched.
+pub fn should_write_desktop_file(existing: Option<&str>, entry: &str) -> bool {
+    match existing {
+        None => true,
+        Some(old) => old != entry && old.lines().any(|l| l.trim() == GENERATED_KEY),
+    }
+}
+
+/// GNOME's answer to Register when no desktop file of that id is installed.
+pub fn is_missing_app_info(err: &str) -> bool {
+    err.contains("App info not found")
+}
+
 /// Registering is best-effort: portals before xdg-desktop-portal 1.19 have
 /// no Registry, and KDE and wlroots bind shortcuts without one. Only when
 /// binding then fails does the registration error matter, so it is added
@@ -199,6 +263,59 @@ mod tests {
             "{e}"
         );
     }
+    #[test]
+    fn the_desktop_file_goes_to_the_users_applications_folder() {
+        let p = |d: Option<&str>, h: Option<&str>| {
+            desktop_file_path(d.map(Into::into), h.map(Into::into), DEFAULT_APP_ID).map(|p| p.display().to_string())
+        };
+        assert_eq!(
+            p(Some("/x/data"), Some("/home/u")).as_deref(),
+            Some("/x/data/applications/ai.freefall.app.desktop")
+        );
+        assert_eq!(
+            p(None, Some("/home/u")).as_deref(),
+            Some("/home/u/.local/share/applications/ai.freefall.app.desktop")
+        );
+        // The spec ignores a relative XDG_DATA_HOME; no home at all: nowhere to write.
+        assert_eq!(
+            p(Some("rel"), Some("/home/u")).as_deref(),
+            Some("/home/u/.local/share/applications/ai.freefall.app.desktop")
+        );
+        assert_eq!(p(None, None), None);
+    }
+
+    #[test]
+    fn the_desktop_entry_runs_this_binary_and_stays_hidden() {
+        let e = desktop_entry("/opt/Free Fall/freefall-linux").unwrap();
+        assert!(e.starts_with("[Desktop Entry]\n"), "{e}");
+        assert!(e.contains("\nExec=\"/opt/Free Fall/freefall-linux\"\n"), "{e}");
+        assert!(e.contains("\nNoDisplay=true\n") && e.contains(GENERATED_KEY), "{e}");
+        // Reserved characters inside the quotes; a backslash is four in the file.
+        let e = desktop_entry("/a\"b$c`d\\e").unwrap();
+        assert!(e.contains("Exec=\"/a\\\\\"b\\\\$c\\\\`d\\\\\\\\e\"\n"), "{e}");
+        // GLib looks for `100%%` on disk, so a path with `%` gets no file.
+        let err = desktop_entry("/opt/100% Complete/freefall-linux").unwrap_err();
+        assert!(err.contains("'%'") && err.contains("FREEFALL_APP_ID"), "{err}");
+    }
+
+    #[test]
+    fn only_a_missing_or_own_stale_desktop_file_is_written() {
+        let entry = desktop_entry("/new/freefall-linux").unwrap();
+        assert!(should_write_desktop_file(None, &entry));
+        assert!(!should_write_desktop_file(Some(&entry), &entry), "up to date");
+        let ours_old = desktop_entry("/old/freefall-linux").unwrap();
+        assert!(should_write_desktop_file(Some(&ours_old), &entry), "the binary moved");
+        let packaged = "[Desktop Entry]\nType=Application\nName=Freefall\nExec=freefall\n";
+        assert!(
+            !should_write_desktop_file(Some(packaged), &entry),
+            "never a package's file"
+        );
+        assert!(is_missing_app_info(
+            "portal: org.freedesktop.portal.Error.Failed: Could not register app ID: App info not found for 'ai.freefall.app'"
+        ));
+        assert!(!is_missing_app_info("An app id is required"));
+    }
+
     use freefall_client_core::safety::{Decision, InputArbiter};
 
     #[test]

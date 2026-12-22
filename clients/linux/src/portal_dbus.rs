@@ -470,16 +470,9 @@ impl Input for RemoteInput {
 
 // ------------------------------------------------------------------ stop shortcut
 
-/// Bind the stop shortcut through the GlobalShortcuts portal and report its
-/// activations from a thread. Fails when the portal backend lacks it.
-pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
-    const GS: &str = "org.freedesktop.portal.GlobalShortcuts";
-    let mut p = Portal::connect()?;
-    // An unsandboxed client must name an app id on the bus before it can bind
-    // GlobalShortcuts; GNOME refuses with "An app id is required" (public
-    // #906). Registering must be the connection's first portal call, and it
-    // is best-effort: older portals have no Registry (monitor::bind_error).
-    let app_id = monitor::app_id(std::env::var("FREEFALL_APP_ID").ok());
+/// A new portal connection whose first call registers `app_id`, and how that went.
+fn register(app_id: &str) -> Result<(Portal, Result<(), String>), String> {
+    let p = Portal::connect()?;
     let registered = p
         .conn
         .call_method(
@@ -487,11 +480,69 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
             OBJECT,
             Some("org.freedesktop.host.portal.Registry"),
             "Register",
-            &(app_id.as_str(), Options::new()),
+            &(app_id, Options::new()),
         )
         .map(|_| ())
         .map_err(e);
-    let session = p.create_session(GS)?;
+    Ok((p, registered))
+}
+
+/// Write `<app_id>.desktop` for this binary (monitor::desktop_entry) when
+/// none is there, or when the one there is ours and out of date. True when
+/// a file was written; a file the user or a package installed is left alone.
+fn install_desktop_file(app_id: &str) -> Result<bool, String> {
+    let exe = std::env::current_exe().map_err(|err| format!("this program's path: {err}"))?;
+    // An AppImage runs from a temporary mount; its own file is the one to name.
+    let exe = std::env::var("APPIMAGE")
+        .ok()
+        .filter(|p| std::path::Path::new(p).is_absolute())
+        .map(std::path::PathBuf::from)
+        .unwrap_or(exe);
+    let Some(path) =
+        monitor::desktop_file_path(std::env::var("XDG_DATA_HOME").ok(), std::env::var("HOME").ok(), app_id)
+    else {
+        return Ok(false);
+    };
+    let entry = monitor::desktop_entry(&exe.to_string_lossy())?;
+    let existing = std::fs::read_to_string(&path).ok();
+    if !monitor::should_write_desktop_file(existing.as_deref(), &entry) {
+        return Ok(false);
+    }
+    let dir = path.parent().ok_or("no applications folder")?;
+    std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    std::fs::write(&path, entry).map_err(|err| format!("{}: {err}", path.display()))?;
+    eprintln!(
+        "Installed {} so GNOME can bind the stop shortcut (delete it to undo).",
+        path.display()
+    );
+    Ok(true)
+}
+
+/// Bind the stop shortcut through the GlobalShortcuts portal and report its
+/// activations from a thread. Fails when the portal backend lacks it.
+pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
+    const GS: &str = "org.freedesktop.portal.GlobalShortcuts";
+    // An unsandboxed client must name an app id on the bus before it can bind
+    // GlobalShortcuts; GNOME refuses with "An app id is required" (public
+    // #906, #820). Registering must be the connection's first portal call, and
+    // it is best-effort: older portals have no Registry (monitor::bind_error).
+    let env_id = std::env::var("FREEFALL_APP_ID").ok();
+    let app_id = monitor::app_id(env_id.clone());
+    let (mut p, mut registered) = register(&app_id)?;
+    // The portal accepts the id only when `<id>.desktop` is installed and its
+    // Exec names a program that exists. Nothing installs one for a plain
+    // build or the AppImage, so the client writes its own (once, hidden) and
+    // registers again on a new connection. Never for an id the user chose.
+    if env_id.is_none()
+        && let Err(why) = &registered
+        && monitor::is_missing_app_info(why)
+        && install_desktop_file(&app_id)?
+    {
+        (p, registered) = register(&app_id)?;
+    }
+    let session = p
+        .create_session(GS)
+        .map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
     let token = p.token();
     let mut o = Options::new();
     o.insert("handle_token", Value::from(token.as_str()));
