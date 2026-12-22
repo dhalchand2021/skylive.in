@@ -36,10 +36,12 @@ class OpenAIRealtime:
         """Supply a finite async iterable of PCM chunks via audio to stream an utterance."""
         self.timing = StreamTiming()
         key = self.api_key or os.environ["OPENAI_API_KEY"]
-        url = self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
+        base = self.base_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+        url = base + "/realtime?" + urlencode({"model": self.model})
+        ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None
         async with connect(
             url,
-            ssl=ssl.create_default_context(cafile=certifi.where()),
+            ssl=ssl_ctx,
             additional_headers={"Authorization": f"Bearer {key}"},
             proxy=ws_proxy(url),
         ) as ws:
