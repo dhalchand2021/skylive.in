@@ -615,7 +615,9 @@ class Session:
             try:
                 if not early_enabled(self.cfg):
                     return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                # A cloud service bills every run: one early, then the full recording.
+                max_runs = None if voice_stays_local(self.cfg) else 1
+                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000, max_runs=max_runs)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)

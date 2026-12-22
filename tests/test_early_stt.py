@@ -335,3 +335,44 @@ def test_a_dropped_recording_never_uses_its_early_transcript(monkeypatch):
             assert not s.tasks.list()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "stt_spec,early_runs",
+    [("openai:gpt-4o-mini-transcribe", 1), ("whisper-local", 5)],
+    ids=["cloud", "local"],
+)
+def test_push_to_talk_with_many_pauses_calls_a_cloud_service_twice_at_most(monkeypatch, stt_spec, early_runs):
+    """`stt_early = "on"` promises that a cloud service may be called twice for
+    one request: one early run and the full recording, however often the
+    speaker pauses. Speech that stays on this computer keeps re-running."""
+    stt = CountingSTT()
+    monkeypatch.setattr("freefall.server.session.make_stt", lambda *a, **kw: stt)
+
+    async def run():
+        async with client() as (ws, s):
+            s.cfg.stt, s.cfg.stt_early = stt_spec, "on"
+            seq, total = 1, 0
+
+            async def talk(chunk):
+                nonlocal seq, total
+                for i in range(0, len(chunk), 960):
+                    await ws.send(HEADER.pack(2, 0, seq) + chunk[i : i + 960])
+                    seq += 1
+                total += len(chunk)
+                async with asyncio.timeout(3):
+                    while len(s.audio) < total:
+                        await asyncio.sleep(0.005)
+                    # Let an early run finish, so the next pause could start another.
+                    while s.early is not None and s.early._task is not None and not s.early._task.done():
+                        await asyncio.sleep(0.005)
+
+            for _ in range(5):
+                await talk(voiced(400) + quiet(400))
+            assert len(stt.calls) == early_runs, stt.calls  # while the keys are still held
+            await talk(voiced(400))
+            await send(ws, "input.audio.end")
+            await until(ws, "task.updated", title="search for jev")
+            assert len(stt.calls) == early_runs + 1 and stt.calls[-1] == total, stt.calls
+
+    asyncio.run(run())

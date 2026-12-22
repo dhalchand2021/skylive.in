@@ -89,6 +89,7 @@ class EarlyTranscriber:
     min_db: float = -45.0  # absolute floor for voice
     after_margin_db: float = 6.0  # quiet is at most this far above the floor ...
     after_min_db: float = SILENCE_DBFS + 3.0  # ... or at most this loud
+    max_runs: int | None = None  # most early transcriptions for this recording; None: no limit
     noise_db: float = -60.0
     stats: EarlyStats = field(default_factory=EarlyStats)
     _heard: bool = False
@@ -139,6 +140,7 @@ class EarlyTranscriber:
             self._heard
             and self._silent * 1000 >= self.pause_ms * self.rate
             and not self._valid
+            and (self.max_runs is None or self.stats.started < self.max_runs)
             and (self._task is None or self._task.done())
         ):
             self._start(audio() if callable(audio) else bytes(audio))
