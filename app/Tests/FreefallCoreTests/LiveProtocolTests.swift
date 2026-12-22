@@ -52,6 +52,35 @@ import Testing
             == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
     }
 
+    @Test func mistralPlannerRunsLiveWithItsOwnKey() {
+        let planner = "mistral:mistral-medium-latest"
+        let live = "mistral:mistral-5-flash"  // Live has its own model, whatever the planner's
+        #expect(LiveProviders.forApp(nil, planner: planner) == live)
+        #expect(LiveProviders.forApp(nil, planner: "Mistral:mistral-small-latest") == live)
+        #expect(LiveProviders.forApp("gemini-live:gemini-4-live", planner: planner) == "gemini-live:gemini-4-live")
+        #expect(LiveProviders.forApp("mistral:mistral-medium-latest", planner: planner) == "mistral:mistral-medium-latest")
+        #expect(LiveProviders.forApp("qwen:x", planner: planner) == live)
+        #expect(LiveProviders.forApp(nil, planner: "openrouter:google/gemini-3.1-flash-lite") == LiveProviders.appDefault)
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Mistral", liveProvider: live) == ["MISTRAL_API_KEY", "OPENAI_API_KEY"])
+        let r = Disclosure.recipients(provider: "Mistral", model: "mistral-medium-latest", liveProvider: live,
+                                      openAIKey: false, localBaseURL: "")
+        #expect(r == ["Mistral"])
+    }
+
+    @Test func mistralLiveRunsWhileTheVoiceStaysOnTheMac() {
+        // The cascade transcribes with the brain's speech-to-text: with a speech
+        // model on this Mac, Mistral gets the text, never the voice.
+        #expect(LiveProviders.hearsThroughSpeechToText("mistral:mistral-5-flash"))
+        #expect(LiveProviders.hearsThroughSpeechToText("Mistral:mistral-large-latest"))
+        #expect(!LiveProviders.hearsThroughSpeechToText("gemini-live:gemini-live-1"))
+        #expect(!LiveProviders.hearsThroughSpeechToText("openai-realtime:gpt-realtime"))
+        #expect(!LiveProviders.hearsThroughSpeechToText(""))
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: "mistral:mistral-5-flash", openAIKey: false,
+                                      voiceLocal: true) == ["Anthropic", "Mistral"])
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: "gemini-live:gemini-4-live", openAIKey: false,
+                                      voiceLocal: true) == ["Anthropic"])
+    }
+
     @Test func readsTheSpeechModelTool() {
         let s = LocalSpeechModel.status(line: "whisper:turbo missing")
         #expect(s?.id == "whisper:turbo" && s?.state == .missing)

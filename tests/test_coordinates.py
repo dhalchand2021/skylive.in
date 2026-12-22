@@ -11,6 +11,7 @@ import asyncio
 import pytest
 
 from freefall.brain import Brain, BrainConfig, system_prompt
+from freefall.brain.prompt import build_context
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.act.executor import Executor
@@ -31,7 +32,7 @@ from freefall.providers import get_provider
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
-from freefall.types import Frame
+from freefall.types import DisplayGeometry, Frame
 from brain_host import as_brain_host
 
 
@@ -204,6 +205,24 @@ def test_qwen_coordinate_space_follows_the_model(spec, space):
     assert coordinate_space(provider, "pixels") == PIXELS
 
 
+@pytest.mark.parametrize(
+    "spec,space,frame_size",
+    [
+        ("mistral:mistral-5-flash", NORM1000, False),
+        ("mistral:mistral-5-nano", NORM1000, False),
+        ("mistral:mistral-large-latest", NORM1000, True),
+        ("mistral:mistral-medium-latest", PIXELS, True),
+        ("mistral:mistral-small-latest", PIXELS, True),
+    ],
+)
+def test_mistral_coordinate_space_follows_the_model(spec, space, frame_size):
+    provider = get_provider(spec, Config())
+    assert coordinate_space(provider, "auto") == space
+    assert provider.frame_size_in_prompt == frame_size
+    # Only Mistral 5 is told to ask which file is meant: Medium asks too much with it.
+    assert ("do not pick one" in provider.prompt_note) == ("mistral-5" in spec)
+
+
 def test_prompt_names_the_grid_only_for_grid_models():
     assert "0-1000 grid" in system_prompt(NORM1000)
     assert "pixels in the attached screenshot" in system_prompt(PIXELS)
@@ -222,12 +241,14 @@ def test_prompt_uses_menus_by_keyboard_and_its_keys_parse(monkeypatch):
 
 
 # -------------------------------------------------------------- end to end
-def run_brain(w, h, scripts):
+def run_brain(w, h, scripts, **traits):
     clock = SessionClock()
     ring = FrameRing()
     ring.push(Frame(b"\xff\xd8jpeg", w, h, clock.now()))
     provider = FakeProvider(script=scripts, chunk=5)
     provider.coordinate_space = NORM1000  # a grid model
+    for name, value in traits.items():
+        setattr(provider, name, value)
     decider = FakeDecider({"risk": 0, "step_done": 0.9})
     ks = KillSwitch()
     brain = Brain(
@@ -242,6 +263,35 @@ def run_brain(w, h, scripts):
         printer=lambda m: None,
     )
     return brain, provider, asyncio.run(brain.run("search for Jev"))
+
+
+@pytest.mark.parametrize("space,told", [(NORM1000, False), (PIXELS, True)])
+def test_frame_size_is_left_out_only_on_the_grid(space, told):
+    # Mistral 5 converts its grid points again when it reads the size in pixels.
+    display = DisplayGeometry(display_id=7, x=0, y=0, width_pt=1512, height_pt=982)
+    frame = Frame(b"", 1280, 831, 0.0, display=display)
+    parts = dict(task="t", frame=frame, turn=1, max_turns=2, held="none", confirmed=[], feedback=[], space=space)
+    ctx = build_context(**parts, frame_size=False)
+    assert ("1280x831" in ctx) == told and ("1512x982" in ctx) == told
+    assert "of display 7" in ctx
+    # Every other provider still names the size, on the grid too.
+    assert "Screenshot: 1280x831 px of display 7 (1512x982" in build_context(**parts)
+
+
+def test_a_providers_own_rule_reaches_its_planner_prompt():
+    script = ["click 414 384 left\n", 'done "ok"\n']
+    rule = "Ask which one is meant."
+    assert rule in run_brain(872, 576, script, prompt_note=rule)[1].calls[0]["messages"][0].content
+    assert system_prompt(note=rule).replace(f"\n{rule}\n", "") == system_prompt()
+    assert system_prompt(guide=True, note=rule) == system_prompt(guide=True)  # the user does the steps there
+
+
+def test_brain_leaves_the_size_out_for_a_provider_it_misleads():
+    script = ["click 414 384 left\n", 'done "ok"\n']
+    told = run_brain(872, 576, script)[1].calls[0]["messages"][1].content
+    untold = run_brain(872, 576, script, frame_size_in_prompt=False)[1].calls[0]["messages"][1].content
+    assert "Screenshot: 872x576 px" in told
+    assert "872x576" not in untold and "write every X Y on the 0-1000 grid" in untold
 
 
 @pytest.mark.parametrize(

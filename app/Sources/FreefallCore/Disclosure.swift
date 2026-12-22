@@ -15,6 +15,7 @@ public enum Disclosure {
         case "anthropic", "claude": return "Anthropic"
         case "gemini", "google", "gemini-live", "gemini-duplex", "gemini-computer-use": return "Google"
         case "deepseek": return "DeepSeek"
+        case "mistral", "mistralai": return "Mistral"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
         case "vercel": return "Vercel"
         case "groq": return "Groq"  // speech-to-text
@@ -113,7 +114,10 @@ public enum Disclosure {
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
-        if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
+        // Live is refused while the voice stays local, except a cascade
+        // (Mistral), which then gets the text of what you say.
+        if let live = liveProvider, let vendor = live.split(separator: ":").first,
+           !voiceLocal || LiveProviders.hearsThroughSpeechToText(live) {
             add(company(vendor: String(vendor)))
         }
         add(deciderCompany(decider))

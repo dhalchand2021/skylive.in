@@ -25,6 +25,7 @@ __all__ = [
     "match_ax",
     "make_backend",
     "fallbacks",
+    "hears_through_stt",
     "DEFAULT_LIVE",
 ]
 
@@ -39,8 +40,19 @@ LIVE_VENDORS = {
     "qwen": "qwen",
     "qwen-omni": "qwen",
     "dashscope": "qwen",
+    "mistral": "mistral",
     "fake": "fake",
 }
+
+
+# Live backends that hear through Freefall's own speech-to-text, a cascade:
+# with a speech model on this Mac they get the text, never the voice.
+HEARS_THROUGH_STT = {"mistral"}
+
+
+def hears_through_stt(spec: str | None) -> bool:
+    vendor, _ = split_spec(spec or DEFAULT_LIVE)
+    return LIVE_VENDORS.get(vendor) in HEARS_THROUGH_STT
 
 
 def make_backend(spec: str | None, config, **kw) -> LiveBackend:

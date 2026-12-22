@@ -52,6 +52,23 @@ import Testing
         #expect(!said.full.contains("turn off") && !said.full.contains("choose Cloud"))
     }
 
+    /// Live on Mistral transcribes with the picked speech model, so the voice
+    /// stays here and Live goes on to ask for consent instead of being refused.
+    @Test func aSpeechModelDoesNotKeepMistralLiveOff() {
+        for (model, voiceLocal) in [("whisper:small", false), ("", true), ("parakeet:v3", true)] {
+            let state = onboardingState()
+            state.liveProvider = "mistral:mistral-5-flash"
+            state.speechModel = model
+            state.voiceLocal = voiceLocal
+            state.brainReportsVoiceLocal = true
+            #expect(!state.liveKeptOffForVoice)
+            state.setLive(true)
+            #expect(state.wantsLive && state.needsDisclosure)  // Mistral gets the text: asked first
+            #expect(!state.overlay.model.labelText.contains("Live is off"))
+            #expect(state.recipients(includeLive: true).contains("Mistral"))
+        }
+    }
+
     @Test func onboardingSaysASpeechModelKeepsLiveOff() {
         let state = onboardingState()
         #expect(!OnboardingView(state: state, flow: .walked(to: .voice)).speechNote.contains("Live"))

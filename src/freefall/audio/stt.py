@@ -8,6 +8,8 @@
   openai-compatible:<model> a local or self-hosted server; the key is optional
   deepseek:asr            DeepSeek /v1/tools/asr (one model, up to 120 s per request;
                           only when DeepSeek is the model, see cli.serve_notes)
+  mistral:<model>         Mistral Voxtral /v1/audio/transcriptions (e.g. voxtral-small-transcribe-3-1;
+                          picked by itself only when Mistral is the model, see cli.serve_notes)
   parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
                           a speech model on this computer, no key (audio/local_speech.py)
   fake:<text>             returns fixed text (tests)
@@ -79,7 +81,7 @@ def language_name(code: str | None) -> str:
     return LANGUAGES.get(base, base)
 
 
-VENDOR_LABELS = {"openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini"}
+VENDOR_LABELS = {"openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini", "mistral": "Mistral"}
 
 
 class MissingSTTKey(RuntimeError):
@@ -145,19 +147,54 @@ class OpenAITranscription:
         if self.key_missing:
             raise MissingSTTKey(self.name)
         t0 = time.perf_counter()
+        return self._text(await self._post(pcm, rate), t0)
+
+    def _text(self, resp: httpx.Response, t0: float) -> str:
+        self.last_ms = (time.perf_counter() - t0) * 1000
+        if resp.status_code >= 400:
+            raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
+        return (resp.json().get("text") or "").strip()
+
+    async def _post(self, pcm: bytes, rate: int) -> httpx.Response:
         data = self.form()
         self.last_request = data
-        resp = await client(self.base_url).post(
+        return await client(self.base_url).post(
             f"{self.base_url}/audio/transcriptions",
             headers={"authorization": f"Bearer {self._key}"} if self._key else {},
             data=data,
             files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
             timeout=httpx.Timeout(30.0),
         )
-        self.last_ms = (time.perf_counter() - t0) * 1000
-        if resp.status_code >= 400:
-            raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        return (resp.json().get("text") or "").strip()
+
+
+class MistralTranscription(OpenAITranscription):
+    """Voxtral Transcribe 3.1 takes 54 languages, Polish among them. An older
+    Voxtral the user names (voxtral-mini-latest takes 13) answers HTTP 400
+    for a language it lacks: after that refusal, speech goes to `LANGUAGES`,
+    told the language. Transcribing through chat instead had voxtral-small
+    answer short words: "Kalkulator" came back as "I cannot see or hear
+    what you say", in Polish."""
+
+    LANGUAGES = "voxtral-small-transcribe-3-1"
+
+    def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
+        super().__init__(model, api_key, base_url, "mistral", language)
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        if self.key_missing:
+            raise MissingSTTKey(self.name)
+        t0 = time.perf_counter()
+        resp = await self._post(pcm, rate)
+        if (
+            resp.status_code == 400
+            and self.language
+            and self.model != self.LANGUAGES
+            and b"language" in resp.content.lower()
+        ):
+            self.model = self.LANGUAGES
+            self.name = f"{self.vendor}:{self.model}"
+            resp = await self._post(pcm, rate)
+        return self._text(resp, t0)
 
 
 class GeminiTranscription:
@@ -412,7 +449,8 @@ class FakeSTT:
 def voice_stays_local(config: Config) -> bool:
     """True when speech-to-text is the loopback Whisper server or a speech
     model the brain runs itself ("Voice stays on this Mac"). Live mode, which
-    streams the mic to its model, is refused then."""
+    streams the mic to its model, is refused then, except a cascade that
+    transcribes with it (live.hears_through_stt)."""
     return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
 
 
@@ -425,6 +463,8 @@ def make_stt(spec: str, config: Config) -> STT:
         return OffSTT()
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
+    if vendor == "mistral":
+        return MistralTranscription(model, config.api_key(vendor), config.base_url(vendor), language)
     if vendor in {"openai", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
     if vendor == "deepseek":
