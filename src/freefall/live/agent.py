@@ -156,24 +156,36 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
     return math.sqrt(sum(x * x for x in a[::4]) / len(a[::4])) / 32768 > threshold
 
 
+def _thumbnail(img: Image.Image) -> Image.Image:
+    return img.convert("L").resize((160, max(1, round(img.height * 160 / img.width))))
+
+
 def diff_box(
     prev: Image.Image | None, cur: Image.Image, threshold: int = 24
 ) -> tuple[float, tuple[int, int, int, int] | None]:
     """(changed fraction 0..1, bounding box in `cur` pixels) between frames."""
     if prev is None or prev.size != cur.size:
         return 1.0, (0, 0, cur.width, cur.height)
-    w = 160
-    h = max(1, round(cur.height * w / cur.width))
-    a = prev.convert("L").resize((w, h))
-    b = cur.convert("L").resize((w, h))
+    return _diff_thumbs(_thumbnail(prev), _thumbnail(cur), cur.size, threshold)
+
+
+def _diff_thumbs(a: Image.Image, b: Image.Image, size: tuple[int, int], threshold: int = 24):
+    w, h = b.size
     d = ImageChops.difference(a, b).point(lambda v: 255 if v > threshold else 0)
     box = d.getbbox()
     if box is None:
         return 0.0, None
-    sx, sy = cur.width / w, cur.height / h
+    sx, sy = size[0] / w, size[1] / h
     full = (int(box[0] * sx), int(box[1] * sy), int(box[2] * sx) + 1, int(box[3] * sy) + 1)
     frac = (box[2] - box[0]) * (box[3] - box[1]) / (w * h)
     return frac, full
+
+
+@dataclass
+class _SentScreen:
+    jpeg: bytes
+    view: tuple
+    thumb: Image.Image
 
 
 QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
@@ -387,40 +399,66 @@ class LiveAgent:
         last_seq, last_sent, prev = 0, -1e9, None
         while True:
             f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
-            if f is None:
-                f = ring.newest()
-                idle = getattr(self.backend, "idle_s", 0.0)
-                # While the client holds frames the newest one may be stale:
-                # never resend it as if it were the screen now.
-                held = getattr(self.s, "frames_held", None) is not None or (f is not None and self.frame_held(f))
-                if f is not None and prev is not None and idle > self.keepalive_s and not held:
-                    await self.backend.send_frame(f)  # keeps the 120 s idle timer away
+            if f is None and (prev is None or getattr(self.backend, "idle_s", 0.0) <= self.keepalive_s):
                 continue
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
                 await asyncio.sleep(min(wait, 0.1))
             f = ring.newest()
+            if f is None:
+                continue
             last_seq = f.seq
             if self.frame_held(f):
                 self.metrics.frames_skipped += 1
                 continue
+            # A steady stream of identical captures can keep wait_for from ever
+            # timing out even while the backend has received nothing for a minute.
+            keepalive = prev is not None and getattr(self.backend, "idle_s", 0.0) > self.keepalive_s
             try:
-                with Image.open(BytesIO(f.jpeg)) as im:
-                    img = im.convert("RGB")
-            except Exception:
+                update = self._frame_update(f, prev, keepalive)
+            except (OSError, ValueError, Image.DecompressionBombError):
                 continue
-            frac, box = diff_box(prev, img)
-            if box is None:
+            if update is None:
                 self.metrics.frames_skipped += 1
                 continue
-            send, note = f, ""
-            if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
-                send, note = self._crop(f, img, box)
-                self.metrics.crops_sent += 1
+            send, note, screen = update
             if await self.backend.send_frame(send, note):
                 self.metrics.frames_sent += 1
+                if send is not f:
+                    self.metrics.crops_sent += 1
                 last_sent = time.monotonic()
-                prev = img
+                prev = screen  # the full source of an accepted crop, never a rejected or gated frame
+
+    def _frame_update(
+        self, f: Frame, prev: _SentScreen | None, keepalive: bool
+    ) -> tuple[Frame, str, _SentScreen] | None:
+        # Sequence and capture times advance even for identical pixels. A new
+        # display, coordinate space or connection needs a fresh full screen.
+        view = (
+            f.width,
+            f.height,
+            f.display,
+            f.meta.get("display"),
+            f.meta.get("region"),
+            f.meta.get("scale"),
+            getattr(self.backend, "reconnects", 0),
+        )
+        if prev is not None and prev.view != view:
+            prev = None
+        if prev is not None and f.jpeg == prev.jpeg:
+            return (f, "", prev) if keepalive else None
+
+        with Image.open(BytesIO(f.jpeg)) as im:
+            img = im if im.mode == "RGB" else im.convert("RGB")
+            screen = _SentScreen(f.jpeg, view, _thumbnail(img))
+            if prev is not None and not keepalive:
+                frac, box = _diff_thumbs(prev.thumb, screen.thumb, img.size)
+                if box is None:
+                    return None
+                if self.backend.prefers_crops and frac < self.crop_below:
+                    crop, note = self._crop(f, img, box)
+                    return crop, note, screen
+            return f, "", screen
 
     def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box
