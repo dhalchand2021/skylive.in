@@ -501,6 +501,9 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
 ROUTING_VENDORS = frozenset({"openrouter", "vercel"})
 # Specs that wrap another spec: "structured:<provider spec>", "jev:openrouter:<model>".
 WRAPPING_VENDORS = {"structured": "structured", "jev": "jev", "typesafe": "jev"}
+# Vendor names that reach the same service as another name (providers VENDORS):
+# a config file naming claude or google names the anthropic or gemini service.
+VENDOR_ALIASES = {"claude": "anthropic", "google": "gemini"}
 
 
 def _service(spec: str) -> tuple[str, ...]:
@@ -508,6 +511,7 @@ def _service(spec: str) -> tuple[str, ...]:
     reach the same company. A self-hosted server (ollama, lmstudio, vllm,
     openai-compatible) or a direct vendor (openai, anthropic) is its vendor."""
     vendor, rest = split_spec(spec)
+    vendor = VENDOR_ALIASES.get(vendor, vendor)
     if vendor in WRAPPING_VENDORS:
         inner = _service(rest) if ":" in rest else ()
         return (WRAPPING_VENDORS[vendor], *inner)
