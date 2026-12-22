@@ -217,6 +217,10 @@ pub struct FrameMeta {
     /// When the pixels were captured (session clock, never after the frame's
     /// ts). The brain counts a frame captured after a command's `at` as
     /// showing it, even when the frame arrives before the acknowledgement.
+    /// Buffered backends report frame production time when the OS gives it
+    /// (Windows); Wayland PipeWire reports when its process callback received
+    /// the buffer, so a frame produced before a command but delivered to the
+    /// callback after it is still stamped late.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub captured: Option<f64>,
 }

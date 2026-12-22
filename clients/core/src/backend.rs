@@ -1,6 +1,8 @@
 //! The OS seams. Each client implements these for its platform; `fakes`
 //! implements them for tests on any OS.
 
+use std::time::Instant;
+
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -14,6 +16,12 @@ pub struct Frame {
     /// The process the pixels came from: Some(binding) for a Private-mode
     /// frame built only from that process's windows, None for full screen.
     pub owner: Option<TargetBinding>,
+    /// When the pixels were acquired (monotonic clock). Buffered backends keep
+    /// the time the frame was produced, not the time `grab` returned it (#1733).
+    /// Wayland PipeWire uses the time its process callback received the buffer,
+    /// so a frame produced before an input but delivered to that callback after
+    /// it is still stamped late; only buffering after the callback is covered.
+    pub captured: Instant,
 }
 
 pub trait Capture {

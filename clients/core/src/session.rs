@@ -308,9 +308,13 @@ impl<T: Transport> Client<T> {
                 return Ok(false);
             }
         };
-        // Commands run in this same loop, so every input acknowledged so far
-        // was posted before this instant and none during the grab.
-        let captured = self.now();
+        // Backends stamp the pixels when they were acquired. Buffered
+        // backends (Windows.Graphics.Capture, Wayland PipeWire) can return a
+        // frame that predates the commands above; keep that earlier time so
+        // the brain does not count it as showing them (#1733). On PipeWire the
+        // time is when its process callback received the buffer, so a frame
+        // produced before a command but delivered to the callback after it is
+        // not distinguished; only buffering after the callback is covered.
         let frame = self.b.capture.grab(display, &plan)?;
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log
@@ -320,8 +324,14 @@ impl<T: Transport> Client<T> {
         self.seq += 1;
         let seq = self.seq;
         let size = [frame.width, frame.height];
+        let sent = self.now();
+        let captured = frame
+            .captured
+            .saturating_duration_since(self.started)
+            .as_secs_f64()
+            .min(sent);
         self.t
-            .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
+            .send_binary(media::encode(MediaKind::ScreenFrame, sent, seq, &frame.jpeg))?;
         let private = plan.keep.is_some();
         let meta = FrameMeta {
             seq,

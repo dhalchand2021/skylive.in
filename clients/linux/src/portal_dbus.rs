@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Capture, Frame, Input};
 use freefall_client_core::plan::PlannedEvent;
@@ -304,6 +304,11 @@ pub struct RawFrame {
     pub stride: usize,
     pub format: PixelFormat,
     pub data: Vec<u8>,
+    /// When PipeWire's process callback received this buffer, not when `grab`
+    /// read it (#1733). Only buffering after the callback is covered: a frame
+    /// the compositor produced before a click but delivered to the callback
+    /// after it still carries the later callback time.
+    pub captured: Instant,
 }
 
 pub trait FrameSource {
@@ -397,6 +402,7 @@ impl Capture for PortalCapture {
             width: canvas.width,
             height: canvas.height,
             owner,
+            captured: f.captured,
         })
     }
 }

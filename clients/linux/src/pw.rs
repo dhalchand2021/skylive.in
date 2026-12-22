@@ -10,11 +10,21 @@
 //! cannot read them as rows of pixels. If no format matches, the stream's
 //! error stops capture at once.
 //!
+//! Capture time is the moment the process callback receives a buffer
+//! (#1733). That covers buffering after the callback: the newest frame waits
+//! here until `grab` copies it, so a frame the callback received before a
+//! click keeps that earlier time. It does not cover a frame the compositor
+//! produced before a click and PipeWire delivered to the callback after it;
+//! that frame carries the callback's later time. PipeWire's buffer timestamp
+//! is not read: it may be unset, and its clock domain need not match the
+//! process clock.
+//!
 //! Building this feature requires libpipewire-0.3 and clang.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -295,6 +305,10 @@ impl PipeWireFrames {
                         }
                     })
                     .process(move |stream, n| {
+                        // When the callback received the buffer, not when the
+                        // compositor produced it: frames buffered before this
+                        // callback are not covered (#1733).
+                        let captured = Instant::now();
                         let Some(format) = n.format else { return };
                         let Some(mut buffer) = stream.dequeue_buffer() else {
                             return;
@@ -332,6 +346,7 @@ impl PipeWireFrames {
                             stride,
                             format,
                             data,
+                            captured,
                         };
                         publish_frame(&shared, frame, &first_frame);
                     })

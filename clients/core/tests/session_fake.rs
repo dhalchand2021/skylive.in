@@ -115,6 +115,82 @@ fn frames_say_they_were_captured_after_the_inputs_before_them() {
 }
 
 #[test]
+fn a_pre_click_buffered_frame_is_not_reported_as_captured_after_the_click() {
+    // Public #1733: a buffered backend can hand over a frame acquired before
+    // the click when `grab` is called after it. The frame must keep its own
+    // capture time so the brain does not accept it as proof of the click.
+    use freefall_client_core::backend::{Capture, Frame};
+    use freefall_client_core::privacy::{CapturePlan, WindowInfo};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Buffered {
+        inner: fakes::FakeCapture,
+        /// The acquisition time of the next buffered frame.
+        queued: Rc<RefCell<Option<Instant>>>,
+    }
+
+    impl Capture for Buffered {
+        fn refresh(&mut self) {
+            self.inner.refresh();
+        }
+        fn displays(&self) -> Vec<DisplayInfo> {
+            self.inner.displays()
+        }
+        fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+            self.inner.display_bounds(display)
+        }
+        fn windows(&self) -> Vec<WindowInfo> {
+            self.inner.windows()
+        }
+        fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+            let mut frame = self.inner.grab(display, plan)?;
+            if let Some(captured) = self.queued.borrow_mut().take() {
+                frame.captured = captured;
+            }
+            Ok(frame)
+        }
+    }
+
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let queued = Rc::new(RefCell::new(None));
+    let (mut backends, _h) = fakes::backends(None);
+    backends.capture = Box::new(Buffered {
+        inner: fakes::FakeCapture::new(),
+        queued: queued.clone(),
+    });
+    let mut c = Client::new(ClientConfig::new("freefall-test/0.1"), client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+
+    // Frame A.
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+
+    // Frame B is acquired now (before the click) but is only handed over by
+    // `grab` after the click, as a buffered platform backend can do.
+    *queued.borrow_mut() = Some(Instant::now());
+    let results = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    let at = results[0]["at"].as_f64().unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+    assert!(c.capture_once().unwrap());
+    let ts = brain.expect("media")["ts"].as_f64().unwrap();
+    let captured = brain.expect("media.frame.meta")["captured"].as_f64().unwrap();
+    assert!(
+        captured <= at,
+        "buffered pre-click frame must not look captured after the click: {captured} <= {at}"
+    );
+    assert!(captured <= ts, "{captured} <= {ts}");
+}
+
+#[test]
 fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());

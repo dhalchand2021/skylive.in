@@ -202,7 +202,9 @@ pub struct FrameMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows: Option<u32>,
     /// When the pixels were captured, on the client clock of `ts` and a
-    /// command result's `at` (never later than `ts`).
+    /// command result's `at` (never later than `ts`). Wayland PipeWire reports
+    /// when its process callback received the buffer, not when the compositor
+    /// produced it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured: Option<f64>,
 }

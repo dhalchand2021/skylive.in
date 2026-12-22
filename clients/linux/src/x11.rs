@@ -571,6 +571,7 @@ impl Capture for X11Capture {
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        let captured = Instant::now();
         let (canvas, owner) = self.grab_canvas(display, plan)?;
         let canvas = canvas.fit_width(pixels::frame_width());
         Ok(Frame {
@@ -578,6 +579,7 @@ impl Capture for X11Capture {
             width: canvas.width,
             height: canvas.height,
             owner,
+            captured,
         })
     }
 }
