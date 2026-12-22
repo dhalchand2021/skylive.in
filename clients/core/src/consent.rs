@@ -173,6 +173,34 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Drive mode's own yes: real mouse and keyboard on the whole desktop.
+/// Only "drive" typed back allows it; no terminal means no.
+pub fn ask_drive() -> bool {
+    ask_terminal(
+        "DRIVE MODE: Freefall will move your real mouse and type on your desktop.\n\
+         Esc twice, or touching the mouse or keyboard, stops it. Sends, deletes and payments ask you first.\n\
+         Type drive and Enter to allow, anything else to stop: ",
+    )
+    .as_deref()
+    .is_some_and(drive_allowed)
+}
+
+fn drive_allowed(answer: &str) -> bool {
+    answer.trim().eq_ignore_ascii_case("drive")
+}
+
+/// One safety-gate confirmation (a send, a delete, a payment) asked in the
+/// terminal. No terminal, end of input or anything but y is no.
+pub fn ask_confirm(summary: &str) -> bool {
+    ask_terminal(&format!("Freefall wants to: {summary}\nAllow? y/N: "))
+        .as_deref()
+        .is_some_and(confirmed)
+}
+
+fn confirmed(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
 /// The question on stderr, the answer from stdin; None when stdin is not a
 /// terminal (a menu entry, a pipe) or at end of input.
 fn ask_terminal(question: &str) -> Option<String> {
@@ -216,6 +244,18 @@ mod tests {
             answers.pop().flatten()
         });
         (Gate::new(Some(path.to_path_buf()), yes, ask), asked)
+    }
+
+    #[test]
+    fn drive_needs_the_word_and_a_confirmation_needs_y() {
+        assert!(drive_allowed("drive\n") && drive_allowed(" DRIVE "));
+        for no in ["", "\n", "y", "yes", "drive mode"] {
+            assert!(!drive_allowed(no), "{no:?}");
+        }
+        assert!(confirmed("y\n") && confirmed("Yes"));
+        for no in ["", "\n", "n", "no", "yy", "sure"] {
+            assert!(!confirmed(no), "{no:?}");
+        }
     }
 
     #[test]
