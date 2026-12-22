@@ -1,0 +1,4 @@
+# The desktop explicitly selects the planner, speech service and local decider.
+confirmations = true
+log_sessions = false
+grounder = ""

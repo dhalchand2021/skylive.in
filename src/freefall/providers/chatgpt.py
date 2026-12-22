@@ -9,7 +9,8 @@ What Freefall does and does not do here:
 - It finds `codex` in the usual install folders, then absolute PATH folders
   (never empty, relative or current-folder entries), or takes an absolute
   `codex_bin` / FREEFALL_CODEX_BIN. The file and its folder must be owned by
-  root or the user and not writable by others. It never installs or downloads
+  root or the user and not writable by others on POSIX. Windows checks the
+  OpenAI signature and native ACLs of codex.exe. It never installs or downloads
   it, and every Codex command runs with that one path, a trimmed environment
   (no API keys) and the home or an empty folder as working folder.
 - It never reads, copies or forwards the user's Codex credentials. It only
@@ -41,6 +42,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -54,8 +56,8 @@ MAX_LINES_PER_CALL = 24
 MAX_LINE_CHARS = 2000
 
 TOOL_DESCRIPTION = (
-    "Hand Freefall the next command lines to run on the user's Mac. Each string is one command in the "
-    'Freefall grammar from your instructions (for example: press cmd+t, click 412 230, type "hello", '
+    "Hand Freefall the next command lines to run on the user's computer. Each string is one command in the "
+    'Freefall grammar from your instructions (for example: click 412 230, type "hello", '
     'done "summary"). Freefall checks every line with its safety gate before anything happens.'
 )
 TOOL_SPEC: dict[str, Any] = {
@@ -166,6 +168,7 @@ def codex_error(prefix: str, err: Any, model: str | None) -> str:
 # to is as trusted as a root-owned one. Homebrew's /opt/homebrew/bin is admin-writable.
 _TRUSTED_GIDS = {0, 80}  # wheel, admin
 _SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+_WINDOWS = sys.platform == "win32"
 
 
 def _candidate_dirs(home: Path) -> list[str]:
@@ -185,8 +188,8 @@ def _candidate_dirs(home: Path) -> list[str]:
 
 
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
+    """Codex has a separate native signature and permissions check on Windows."""
+    if not _WINDOWS and not hasattr(os, "getuid"):
         return (
             "Freefall could not find a trusted Codex CLI because file ownership checks "
             "are unavailable on this platform. Choose another provider."
@@ -196,7 +199,7 @@ def ownership_issue() -> str | None:
 
 def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
-    if ownership_issue():
+    if not hasattr(os, "getuid"):
         return False
     try:
         st = path.stat()
@@ -252,6 +255,10 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         return None
     env = os.environ if env is None else env
     explicit = (getattr(config, "codex_bin", "") or env.get("FREEFALL_CODEX_BIN") or "").strip()
+    if _WINDOWS:
+        from .windows_codex import find
+
+        return find(explicit, home or Path.home(), env.get("PATH", ""))
     if explicit:
         p = os.path.expanduser(explicit)
         return trusted_executable(p) if os.path.isabs(p) else None
@@ -297,6 +304,15 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
     out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    if _WINDOWS:
+        from .windows_codex import system_directory
+
+        system = system_directory()
+        for k in ("USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "USERNAME", "HOMEDRIVE", "HOMEPATH"):
+            if k in env:
+                out[k] = env[k]
+        out.update(SYSTEMROOT=str(system.parent), WINDIR=str(system.parent), PATH=str(system))
+        return out
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),
@@ -319,6 +335,9 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
             argv,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=subprocess.CREATE_NO_WINDOW if _WINDOWS else 0,
             timeout=timeout,
             stdin=subprocess.DEVNULL,
             env=child_env(argv[0]),
@@ -391,6 +410,8 @@ def launch_argv(codex: str, run: Callable[..., Any] = _run) -> list[str]:
     if names is None:
         raise ProviderError(MCP_LIST_FAILED)
     argv = [codex, "app-server", *flags, "-c", 'web_search="disabled"']
+    if _WINDOWS:
+        argv += ["-c", 'model_provider="openai"']
     for name in names:  # every server, also those already off: the override is what we can prove
         if not _BARE_KEY.match(name):
             raise ProviderError(
@@ -490,6 +511,7 @@ class ProcessTransport(Transport):
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                creationflags=subprocess.CREATE_NO_WINDOW if _WINDOWS else 0,
                 limit=32 * 1024 * 1024,
             )
         except OSError as exc:
@@ -503,7 +525,8 @@ class ProcessTransport(Transport):
             self._err.append(line.decode("utf-8", "replace").rstrip())
 
     def stderr_tail(self) -> str:
-        return " | ".join(list(self._err)[-3:])[-400:]
+        # Windows displays provider failures in the panel and optional task history.
+        return "" if _WINDOWS else " | ".join(list(self._err)[-3:])[-400:]
 
     async def send(self, msg: dict) -> None:
         if not self.proc or not self.proc.stdin or self.proc.stdin.is_closing():
@@ -692,6 +715,9 @@ async def shared_client(
             # one to see it (public #1533).
             await client.close()
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
+        if _WINDOWS and (not isinstance(client.account, dict) or client.account.get("type") != "chatgpt"):
+            await client.close()
+            raise ProviderError("ChatGPT plan requires a ChatGPT sign-in. Open Models and sign in with ChatGPT.")
         _CLIENTS[key] = client
         return client
 

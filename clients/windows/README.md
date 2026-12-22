@@ -1,8 +1,13 @@
 # Freefall for Windows
 
-The Windows client: the shared Rust core (`../core`) plus real Windows
-backends. One binary, `freefall-windows`, talks to the brain over the loopback
-WebSocket like the macOS app does.
+The [Windows desktop preview](desktop/README.md) adds a tray panel, setup,
+Settings and History. It shares the Rust client core and Windows backends
+with the command-line client. The existing MSI still starts the terminal.
+
+## Command-line client
+
+`freefall-windows` talks to the brain over the loopback WebSocket like
+the macOS app does.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]

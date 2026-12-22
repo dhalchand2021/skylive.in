@@ -5,6 +5,8 @@
 //! capture unless the user picks Private mode, confirmations denied by a
 //! client without UI, Esc twice stops everything.
 
+pub mod desktop;
+
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 

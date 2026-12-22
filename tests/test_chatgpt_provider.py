@@ -31,9 +31,7 @@ from freefall.types import Frame
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
-# Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
-# trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions and executable script fixture")
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +49,7 @@ def codex(tmp_path, monkeypatch):
     Codex a trimmed environment, so the stub's settings travel in a file the
     wrapper loads, not in environment variables."""
     if sys.platform == "win32":
-        pytest.skip("no Codex is trusted on Windows yet")
+        pytest.skip("POSIX executable script fixture")
     exe = tmp_path / "bin" / "codex"
     exe.parent.mkdir()
     settings = tmp_path / "stub-settings.json"
@@ -119,7 +117,8 @@ def unexpected_status(_):
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    """Fail closed when neither Windows trust checks nor getuid are available."""
+    monkeypatch.setattr(chatgpt, "_WINDOWS", False)
     exe = make_exe(tmp_path / "bin/codex")
     monkeypatch.delattr(os, "getuid", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -221,6 +220,7 @@ def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
     exe.chmod(0o755)
     monkeypatch.chdir(work)
     monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda home: [])  # exercise only PATH
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     expected = "lookup skipped" if chatgpt.ownership_issue() else "not found"
     for path in [".", ""]:
         monkeypatch.setenv("PATH", path)
