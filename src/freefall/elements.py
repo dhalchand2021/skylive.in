@@ -180,6 +180,11 @@ def parse_table(data: dict) -> ElementTable:
             el["enabled"] = False
         if e.get("layer") in LAYERS:
             el["layer"] = e["layer"]
+        source = e.get("source")
+        if source is not None:
+            if source not in ("ax", "text"):
+                raise ValueError("invalid element source")
+            el["source"] = source
         out[n] = el
         if len(out) >= MAX_ELEMENTS:
             break

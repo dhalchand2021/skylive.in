@@ -192,6 +192,14 @@ final class AppState: ObservableObject {
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
+    /// On-device text recognition adds visible labels when an app exposes few
+    /// accessibility controls. Off: only the Accessibility tree is listed.
+    @Published var textRecognitionEnabled: Bool {
+        didSet {
+            defaults.set(textRecognitionEnabled, forKey: "textRecognition")
+            captureChanged(oldValue != textRecognitionEnabled)
+        }
+    }
     /// Drawings (Settings > General): the model may draw on screen, sees its
     /// own drawings in the frames (on by default, so it can check them), and
     /// the companion glides at this speed.
@@ -499,6 +507,7 @@ final class AppState: ObservableObject {
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
+        textRecognitionEnabled = d.object(forKey: "textRecognition") as? Bool ?? true
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
         drawingsVisible = d.object(forKey: "drawingsVisible") as? Bool ?? true
         cursorSpeed = Theme.Buddy.Speed(rawValue: d.string(forKey: "cursorSpeed") ?? "") ?? .normal
@@ -920,6 +929,7 @@ final class AppState: ObservableObject {
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
+        cfg.textRecognitionEnabled = textRecognitionEnabled
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.drawingsVisible = drawingsVisible
         overlay.drawing.setVisibleToModel(drawingsVisible)

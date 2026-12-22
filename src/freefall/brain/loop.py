@@ -37,6 +37,7 @@ from ..commands import (
     coordinate_space,
     element_name,
     element_describe,
+    is_ocr,
     parse_line,
     quote,
 )
@@ -851,7 +852,10 @@ class Brain:
             self.feedback.append(line)
 
     def _hit(self, x: int, y: int) -> dict | None:
-        """The smallest element of this turn's table under a point, or None."""
+        """The smallest element of this turn's table under a point, or None.
+        Real accessibility elements win over recognized-text rows: a text box
+        read inside a button is smaller and must not hide the button's role,
+        name or dialog from the safety gate."""
         table = self.table
         if table is None:
             return None
@@ -860,7 +864,10 @@ class Brain:
             for n, el in table.elements.items()
             if el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"]
         ]
-        return min(hits, key=lambda h: (h[0], h[1]))[2] if hits else None
+        if not hits:
+            return None
+        ax = [h for h in hits if not is_ocr(h[2])]
+        return min(ax or hits, key=lambda h: (h[0], h[1]))[2]
 
     def _under(self, cmd: Command) -> str:
         """For a pixel click, the smallest element of this turn's table under
@@ -922,6 +929,13 @@ class Brain:
             out.append(self._hit(a["x"], a["y"]))
         elif v == "drag":
             out.append(self._hit(a["x2"], a["y2"]))
+        elif v in ("el_press", "el_type", "el_focus") and is_ocr(a.get("element")):
+            # Pressing a recognized-text row clicks its box centre: also
+            # name the AX control under that centre so the gate checks it.
+            el = a["element"]
+            ax = self._hit(el["x"] + el["w"] // 2, el["y"] + el["h"] // 2)
+            if ax is not None and not is_ocr(ax):
+                out.append(ax)
         elif (
             v in ("hold", "release")
             and (a.get("key") == "mouse" or (a.get("key") == "all" and "mouse" in self._planned_held))

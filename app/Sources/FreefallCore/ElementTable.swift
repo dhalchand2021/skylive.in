@@ -72,7 +72,8 @@ public enum ElementOrdering {
     /// whether any were cut.
     public static func numbered<Ref>(_ items: [ElementEntry<Ref>], limit: Int = defaultLimit) -> ([ElementEntry<Ref>], Bool) {
         func group(_ e: ElementEntry<Ref>) -> Int {
-            (e.info.layer == nil ? 3 : 0) + (e.actionable ? (e.snapshot.enabled ? 0 : 1) : 2)
+            if e.info.source == "text" { return 6 }  // recognized text rows stay after the AX table
+            return (e.info.layer == nil ? 3 : 0) + (e.actionable ? (e.snapshot.enabled ? 0 : 1) : 2)
         }
         let sorted = items.enumerated().sorted { a, b in
             let ka = (group(a.element), a.element.info.y / 8, a.element.info.x, a.offset)

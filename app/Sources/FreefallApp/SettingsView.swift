@@ -270,6 +270,8 @@ struct SettingsView: View {
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
+                Toggle("Read text on screen when an app has few controls", isOn: $state.textRecognitionEnabled)
+                Text("On-device text recognition adds visible labels to the element list. Password fields are skipped; nothing leaves this Mac.").font(T.callout).foregroundStyle(P.ink2)
             }
             memorySection
             appNotesSection

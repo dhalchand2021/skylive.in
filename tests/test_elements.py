@@ -130,6 +130,93 @@ def test_table_privacy_and_validation():
     assert len(many) == 150 and many.truncated
 
 
+def test_text_recognition_rows_keep_text_source_and_reach_the_gate():
+    send = dict(n=1, role="text", label="Send", x=4, y=60, w=30, h=16, source="text")
+    note = dict(n=2, role="text", label="Export", x=4, y=4, w=50, h=14, source="text")
+    t = table(send, note)
+    assert t.get(1)["source"] == "text" and t.get(2)["source"] == "text"
+    assert t.lines()[0] == '#1 text "Send" @19,68'
+    assert t.lines()[1] == '#2 text "Export" @29,11'
+    assert 'text "Send"' in t.state_text()
+    with pytest.raises(ValueError):
+        table(dict(send, source="ocr"))
+
+    async def run():
+        verdict = await SafetyGate(None).check(parse_line("press #1", elements=t), None, "Task: tidy the form")
+        assert verdict.action == "confirm"  # recognized "Send" gets the same check as an AX button
+
+    asyncio.run(run())
+
+
+def test_ocr_rows_never_take_the_fast_path(monkeypatch):
+    from brain_host import as_brain_host
+    from freefall.decide.fake import FakeDecider
+
+    as_brain_host(monkeypatch, "macos")
+    field = dict(n=1, role="AXTextField", label="Search", x=4, y=10, w=80, h=16, source="text")
+    t = table(field)
+    gate = SafetyGate(FakeDecider({"risk": 0}), platform="macos")
+    assert not gate.fast_field(t.get(1))
+    verdict = asyncio.run(gate.check(parse_line('type #1 "x"', elements=t), None, "Task: search"))
+    assert not verdict.fast and verdict.backend != "fast path"
+
+
+def test_hit_prefers_ax_element_over_a_text_row_inside_it(monkeypatch):
+    from brain_host import as_brain_host
+    from test_brain import make
+
+    as_brain_host(monkeypatch, "macos")
+
+    ok = dict(n=5, role="AXButton", title="OK", x=40, y=50, w=24, h=8, dialog="Delete report?")
+    ocr = dict(n=6, role="text", label="OK", x=42, y=51, w=12, h=6, source="text")
+    t = table(ok, ocr)
+    brain, _, _, _ = make('done "x"\n', platform="macos")
+    brain.table = t
+    assert brain._hit(46, 54)["role"] == "AXButton"
+    assert brain._under(parse_line("click 46 54")) == 'button "OK"'
+    # A text row alone is still found.
+    brain.table = table(dict(ocr, x=4, y=4, w=30, h=10))
+    assert brain._under(parse_line("click 10 10")) == 'text "OK"'
+
+
+def test_click_and_press_on_text_row_inside_risky_dialog_ask(monkeypatch):
+    from test_gate_floor import replay
+
+    dialog = "Delete “Report 12”? This cannot be undone."
+    report = dict(n=2, role="AXLink", title="Report 12", x=2, y=14, w=50, h=8)
+    ok = dict(n=5, role="AXButton", title="OK", x=40, y=50, w=24, h=8, dialog=dialog)
+    ocr = dict(n=6, role="text", label="OK", x=42, y=51, w=12, h=6, source="text")
+    for line in ("click 46 54", "press #5", "press #6"):
+        ran, asked = asyncio.run(
+            replay(monkeypatch, [report, ok, ocr], f'{line}\ndone "deleted"\n', "Delete the report.", risk=0.02)
+        )
+        # The pixel click finds the AX button (not the smaller text box);
+        # pressing the text row adds the AX control under its centre.
+        assert len(asked) == 1, (line, asked)
+        assert "OK" in asked[0] and dialog in asked[0], (line, asked)
+        assert not any(r.startswith(line) for r in ran), (line, ran)
+
+
+def test_risk_question_names_the_ax_control_a_text_row_sits_on(monkeypatch):
+    from brain_host import as_brain_host
+    from freefall.decide.fake import FakeDecider
+    from test_brain import make
+
+    as_brain_host(monkeypatch, "macos")
+    dialog = "Delete “Report 12”? This cannot be undone."
+    ok = dict(n=5, role="AXButton", title="OK", x=40, y=50, w=24, h=8, dialog=dialog)
+    ocr = dict(n=6, role="text", label="OK", x=42, y=51, w=12, h=6, source="text")
+    t = table(ok, ocr)
+    brain, _, _, _ = make('done "x"\n', platform="macos")
+    brain.table = t
+    cmd = parse_line("press #6", elements=t)
+    d = FakeDecider({"risk": 0})
+    verdict = asyncio.run(SafetyGate(d, platform="macos").assess(cmd, None, "Task: x", **brain._plan(cmd)))
+    assert verdict.action == "confirm"
+    text = d.calls[0]["text"]
+    assert 'text "OK" over button "OK"' in text and dialog in text
+
+
 def test_prompt_lists_elements_in_the_models_space():
     t = table(FIELD, SEARCH, RESULT, dict(SEND, enabled=False))
     lines = t.lines()

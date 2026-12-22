@@ -313,6 +313,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             id: n.id.clone(),
             value: n.value.clone(),
             enabled: (!n.enabled).then_some(false),
+            source: None,
             dialog,
             x: n.rect[0],
             y: n.rect[1],

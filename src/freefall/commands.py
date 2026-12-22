@@ -177,6 +177,11 @@ def command_element(cmd: "Command") -> dict | None:
     return cmd.args.get("element") if cmd.verb in ELEMENT_REF_VERBS else None
 
 
+def is_ocr(el: object) -> bool:
+    """True for a recognized-text row (`source: "text"`): its role and name are a guess."""
+    return isinstance(el, dict) and el.get("source") == "text"
+
+
 def element_text(cmd: "Command") -> str:
     """What an element id stands for: `button "Send"` (name capped at 80
     characters), or "" for other commands. Role and name come from the

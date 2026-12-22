@@ -271,15 +271,20 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var dialog: String?
     /// The open menu, popover, sheet or dialog it sits in (`ElementContext.layer`), on top of the app.
     public var layer: String?
+    /// Where the row came from: nil/"ax" for the accessibility tree,
+    /// "text" for on-device text recognition of the frame.
+    public var source: String?
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
                 x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
-                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil) {
+                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil,
+                source: String? = nil) {
         self.n = n
         self.layer = layer
         self.enabled = enabled
         self.help = help
         self.ancestor = ancestor
         self.dialog = dialog
+        self.source = source
         self.role = role
         self.title = title
         self.label = label

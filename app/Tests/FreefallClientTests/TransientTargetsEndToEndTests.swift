@@ -48,8 +48,8 @@ import Testing
     }
 
     /// Read the table until `ready` holds (the app builds its tree a moment after it opens something).
-    func table(_ app: NSRunningApplication, until ready: ([ElementEntry<AXNode>]) -> Bool) async throws -> [ElementEntry<AXNode>] {
-        var entries: [ElementEntry<AXNode>] = []
+    func table(_ app: NSRunningApplication, until ready: ([ElementEntry<ElementTarget>]) -> Bool) async throws -> [ElementEntry<ElementTarget>] {
+        var entries: [ElementEntry<ElementTarget>] = []
         for _ in 0..<40 {
             entries = ElementReader.table(of: app, mapping: mapping).entries
             if ready(entries) { break }
@@ -58,7 +58,7 @@ import Testing
         return entries
     }
 
-    func check(_ entries: [ElementEntry<AXNode>], app: NSRunningApplication, layer: String, first ids: [String]) throws {
+    func check(_ entries: [ElementEntry<ElementTarget>], app: NSRunningApplication, layer: String, first ids: [String]) throws {
         let listed = entries.map { "#\($0.info.n ?? 0) \($0.info.id ?? $0.info.title ?? $0.info.role) \($0.info.layer ?? "-")" }
         // What is open is listed first, in its layer.
         let top = entries.prefix(while: { $0.info.layer != nil })

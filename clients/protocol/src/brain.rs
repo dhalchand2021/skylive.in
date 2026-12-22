@@ -247,6 +247,10 @@ pub struct AxElement {
     /// of the app ("menu", "popover", "sheet" or "dialog"); listed first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
+    /// Where the row came from: nil/"ax" for the accessibility tree,
+    /// "text" for on-device text recognition of the frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub x: i64,
     pub y: i64,
     pub w: i64,

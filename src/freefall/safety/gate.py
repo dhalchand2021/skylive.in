@@ -70,6 +70,7 @@ from ..commands import (
     element_dialog,
     element_name,
     element_names,
+    is_ocr,
     quote,
 )
 from ..decide import base as q
@@ -2040,7 +2041,13 @@ class SafetyGate:
     @staticmethod
     def _elements(cmd: Command, targets: Sequence[dict]) -> list[dict]:
         el = command_element(cmd)
-        return [el] if el else list(targets)
+        if el:
+            # A recognized-text row is only a guess at the screen: check the
+            # real AX control under it too when the brain found one.
+            if is_ocr(el):
+                return [el] + [t for t in targets if not is_ocr(t)]
+            return [el]
+        return list(targets)
 
     @staticmethod
     def _describe(cmd: Command, under: str, targets: Sequence[dict]) -> str:
@@ -2050,8 +2057,13 @@ class SafetyGate:
         if not els:
             return under
         el = els[0]
+        desc = element_describe(el)
         dialog = element_dialog(el)
-        return element_describe(el) + (f" in dialog {quote(dialog[:200])}" if dialog else "")
+        if is_ocr(el) and len(els) > 1:
+            desc += f" over {element_describe(els[1])}"
+            if not dialog:
+                dialog = element_dialog(els[1])
+        return desc + (f" in dialog {quote(dialog[:200])}" if dialog else "")
 
     @staticmethod
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
@@ -2076,6 +2088,8 @@ class SafetyGate:
         """An ordinary named text field the fast path may act on."""
         if not isinstance(el, dict):
             return False
+        if is_ocr(el):
+            return False  # recognized text: its role and name are a guess
         role = str(el.get("role") or "")
         if role not in FAST_INPUT_ROLES or "secure" in f"{role} {el.get('subrole') or ''}".lower():
             return False
