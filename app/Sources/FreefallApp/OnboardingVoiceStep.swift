@@ -127,7 +127,7 @@ extension OnboardingView {
         case .missing, .failed:
             Button(s == .missing ? "Download" : "Try again") { download(m) }
                 .buttonStyle(OBSecondaryButton())
-                .disabled(speech.working != nil || speech.needsRuntime || !speech.available)
+                .disabled(speech.checkingStatus || speech.working != nil || speech.needsRuntime || !speech.available)
                 .obControl("Download \(m.name)", hint: "Downloads \(m.size) once from Hugging Face, checks every file, then keeps your voice on this Mac")
         case .downloading:
             Button("Cancel") { speech.cancel() }

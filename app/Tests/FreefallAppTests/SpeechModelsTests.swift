@@ -36,19 +36,47 @@ import Testing
         esac
         """)
         m.refresh()
-        await wait(m) { m.state("whisper:small") == .ready }
+        #expect(m.checkingStatus)
+        await wait(m) { !m.checkingStatus }
+        #expect(m.state("whisper:small") == .ready)
         #expect(m.state("parakeet:v3") == .missing)
         var picked: String?
-        // The status run may still be finishing: one tool at a time, so retry until it is accepted.
-        for _ in 0..<250 where m.working == nil && picked == nil {
-            m.install("parakeet:v3") { picked = "parakeet:v3" }
-            if m.working == nil { try? await Task.sleep(nanoseconds: 20_000_000) }
-        }
-        #expect(m.working == "parakeet:v3" || picked == "parakeet:v3")
+        m.install("parakeet:v3") { picked = "parakeet:v3" }
+        #expect(m.working == "parakeet:v3")
         await wait(m) { picked != nil }
         #expect(picked == "parakeet:v3")
         #expect(m.state("parakeet:v3") == .ready)
         #expect(m.working == nil)
+    }
+
+    @Test func aCachedRowWaitsForTheStatusCommandBeforeRemoval() async throws {
+        let m = try models("""
+        case "$2" in
+          status) echo "whisper:small ready";;
+          remove) echo missing;;
+        esac
+        """)
+        m.refresh()
+        await wait(m) { !m.checkingStatus }
+        #expect(m.state("whisper:small") == .ready)
+
+        m.refresh()
+        // The cached row is ready, but the status command still owns the tool.
+        #expect(m.state("whisper:small") == .ready)
+        #expect(m.checkingStatus)
+        await wait(m) { !m.checkingStatus }
+        m.remove("whisper:small")
+        #expect(m.removing == "whisper:small")
+        await wait(m) { m.working == nil }
+        #expect(m.state("whisper:small") == .missing)
+    }
+
+    @Test func anUnavailableToolDoesNotLeaveStatusChecking() {
+        let m = SpeechModels()
+        m.tool = { _ in throw CocoaError(.fileNoSuchFile) }
+        m.refresh()
+        #expect(!m.available)
+        #expect(!m.checkingStatus)
     }
 
     @Test func aRejectedHashIsShownAndNothingIsSelected() async throws {

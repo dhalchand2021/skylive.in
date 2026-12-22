@@ -11,6 +11,8 @@ final class SpeechModels: ObservableObject {
     @Published private(set) var flow = SpeechInstall()
     @Published var available = true
     @Published var needsRuntime = false  // this brain has no local-stt extra: nothing to download into
+    /// Rows can appear before the status command releases the tool for Download or Remove.
+    @Published private(set) var checkingStatus = false
     @Published private(set) var removing: String?  // the model being removed
     @Published private(set) var removalErrors: [String: String] = [:]  // why the last remove failed, by model
     private var process: Process?
@@ -29,12 +31,14 @@ final class SpeechModels: ObservableObject {
     var working: String? { flow.working ?? removing }
 
     func refresh() {
+        guard process == nil else { return }
+        checkingStatus = true
         needsRuntime = false
         run(["status"]) { [weak self] line in
             if line == "unavailable" { self?.available = false }
             if line == "needs-runtime" { self?.needsRuntime = true }
             if LocalSpeechModel.status(line: line) != nil { self?.available = true; self?.flow.status(line: line) }
-        } end: { _ in }
+        } end: { [weak self] _ in self?.checkingStatus = false }
     }
 
     /// Downloads one model (only when the user picked it); `done` gets it once ready.
@@ -69,6 +73,7 @@ final class SpeechModels: ObservableObject {
         process?.terminate()
         process = nil
         removing = nil
+        checkingStatus = false
         flow.cancel()
     }
 
@@ -136,6 +141,7 @@ struct SpeechRecognitionSection: View {
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
                 ForEach(LocalSpeechModel.all) { row($0) }
+                    .disabled(models.checkingStatus)
             } else {
                 Text("On-device speech needs Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app")
                     .font(T.callout).foregroundStyle(P.ink2)
