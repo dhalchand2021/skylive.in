@@ -307,7 +307,10 @@ pub struct RawFrame {
 }
 
 pub trait FrameSource {
-    fn latest(&self) -> Option<RawFrame>;
+    /// Pin one frame for the display bounds, private window and pixels of
+    /// this capture cycle. A resize must not change the plan mid-grab.
+    fn refresh(&mut self);
+    fn current(&self) -> Option<&RawFrame>;
 }
 
 /// Capture over a portal stream.
@@ -328,7 +331,7 @@ impl PortalCapture {
     }
 
     fn frame_size(&self) -> Option<[u32; 2]> {
-        self.frames.latest().map(|f| [f.width, f.height])
+        self.frames.current().map(|f| [f.width, f.height])
     }
 
     fn bounds(&self) -> Option<[f64; 4]> {
@@ -343,6 +346,10 @@ impl PortalCapture {
 }
 
 impl Capture for PortalCapture {
+    fn refresh(&mut self) {
+        self.frames.refresh();
+    }
+
     fn displays(&self) -> Vec<DisplayInfo> {
         let Some(b) = self.bounds() else { return Vec::new() };
         let scale = self.frame_size().map(|f| f[0] as f64 / b[2]).unwrap_or(1.0);
@@ -367,7 +374,7 @@ impl Capture for PortalCapture {
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let f = self.frames.latest().ok_or("no frame from the compositor yet")?;
+        let f = self.frames.current().ok_or("no frame from the compositor yet")?;
         let bounds = self.bounds().ok_or("unknown stream size")?;
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {
