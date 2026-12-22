@@ -1575,7 +1575,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
-    mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    mcp.add_argument("--http", metavar="127.0.0.1:8766", type=_mcp_http)
     mcp.set_defaults(func=cmd_mcp)
     from .update import add_parser as add_update_parser
 
@@ -1928,10 +1928,39 @@ def cmd_speech_model(args):
     return 0
 
 
+def _mcp_http(value: str) -> str:
+    """`HOST:PORT` for the MCP HTTP listener, checked before anything binds.
+
+    mcp.run() already refuses a host that is not loopback and lets bind() find
+    an out-of-range port, but both arrive after the CLI has handed over, so
+    every one of these ended in a traceback: `localhost` (no colon),
+    `127.0.0.1:abc`, `127.0.0.1:99999`, `0.0.0.0:8799`, `:8799` and
+    `127.0.0.1:8799:1`. They are argument errors, so they read like one and
+    exit 2. The value is returned unchanged: mcp.run() parses it again for
+    callers that are not the CLI.
+    """
+    if value.count(":") != 1:
+        raise argparse.ArgumentTypeError("use HOST:PORT, e.g. 127.0.0.1:8766")
+    host, _, port = value.partition(":")
+    if host != "127.0.0.1":
+        raise argparse.ArgumentTypeError("the host must be 127.0.0.1")
+    try:
+        number = int(port)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole port: {port!r}") from None
+    if not 0 <= number <= 65535:
+        raise argparse.ArgumentTypeError(f"the port must be 0-65535, not {number}")
+    return value
+
+
 def cmd_mcp(args):
     from .mcp import run
 
-    run(args.http)
+    try:
+        run(args.http)
+    except ValueError as exc:  # a bad address or a missing token, before anything binds
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 def main(argv: list[str] | None = None) -> int:
