@@ -24,7 +24,18 @@ def click_for(spec: str, line: str = "click 500 500") -> tuple[str, dict]:
 
 @pytest.mark.parametrize(
     "spec",
-    ["ollama:qwen3.5:4b", "ollama:qwen3.5:9b-q4_K_M", "lmstudio:Qwen/Qwen3.5-9B", "vllm:qwen3.5"],
+    [
+        "ollama:qwen3.5:4b",
+        "ollama:qwen3.5:9b-q4_K_M",
+        "ollama:qwen3.6:35b-a3b",
+        "ollama:qwen3.7-plus",
+        "ollama:qwen3.8:27b",
+        "ollama:qwen4:35b-a3b",
+        "lmstudio:Qwen/Qwen3.5-9B",
+        "vllm:Qwen/Qwen4-35B-A3B",
+        "openai-compatible:qwen4-35b-a3b",
+        "vllm:qwen3.5",
+    ],
 )
 def test_qwen35_points_on_the_grid_and_lands_in_frame_pixels(spec):
     space, args = click_for(spec)
@@ -58,3 +69,10 @@ def test_pixel_models_are_unchanged(spec):
 def test_config_override_still_wins():
     provider = get_provider("ollama:qwen3.5:4b", Config())
     assert coordinate_space(provider, "pixels") == PIXELS
+
+
+@pytest.mark.parametrize("spec", ["openai-compatible:qwen/qwen3.8-omni-flash", "ollama:qwen2.5-vl:7b"])
+def test_omni_and_qwen25_vl_stay_in_pixels(spec):
+    space, args = click_for(spec, "click 500 440")
+    assert space == "pixels"
+    assert (args["x"], args["y"]) == (500, 440)
