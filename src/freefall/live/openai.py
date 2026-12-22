@@ -82,6 +82,13 @@ class OpenAIRealtimeBackend:
         self.frames_sent = 0
         self.reconnects = 0
         self._last_audio = 0
+        # Realtime refuses a second response.create while a response is
+        # active: track the conversation's state, coalesce follow-ups.
+        self._response_active = False
+        self._pending_create = False
+        # True after we send response.create until the server accepts or
+        # rejects it. A rejection with no completion must not leave us busy.
+        self._awaiting_created = False
 
     def url(self) -> str:
         return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
@@ -125,6 +132,8 @@ class OpenAIRealtimeBackend:
         self._images.clear()
         self._crops_since_full = 0
         self.prefers_crops = False  # no full screen in the new conversation yet
+        # A fresh conversation has nothing active and no create in flight.
+        self._response_active = self._pending_create = self._awaiting_created = False
 
     async def _send(self, payload: dict) -> None:
         if self._ws is None:
@@ -170,6 +179,44 @@ class OpenAIRealtimeBackend:
         self.frames_sent += 1
         return True
 
+    async def _create_response(self) -> None:
+        """Ask for a response, deferring the create while one is in flight.
+
+        Realtime rejects a second `response.create` with
+        `conversation_already_has_active_response`: a fast tool result (or a
+        second text) can land before `response.done`. One deferred create is
+        enough — several queued requests collapse into the same next turn.
+        """
+        if self._response_active:
+            self._pending_create = True
+            return
+        await self._send_create()
+
+    async def _send_create(self) -> None:
+        # Set before sending so a second caller in the send -> response.created
+        # gap queues instead of racing the server too.
+        self._response_active = True
+        self._awaiting_created = True
+        try:
+            await self._send({"type": "response.create"})
+        except Exception:
+            # The create never left: do not keep the conversation looking busy,
+            # or the next text would queue a follow-up that never flushes.
+            self._response_active = False
+            self._awaiting_created = False
+            raise
+
+    async def _flush_pending_create(self) -> None:
+        """Send the one queued follow-up, restoring it if the send fails."""
+        if not self._pending_create:
+            return
+        self._pending_create = False
+        try:
+            await self._create_response()
+        except Exception:
+            self._pending_create = True
+            raise
+
     async def send_text(self, text: str) -> None:
         await self._send(
             {
@@ -177,7 +224,7 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
             }
         )
-        await self._send({"type": "response.create"})
+        await self._create_response()
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
         await self._send(
@@ -186,7 +233,7 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(result)},
             }
         )
-        await self._send({"type": "response.create"})
+        await self._create_response()
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
@@ -220,16 +267,40 @@ class OpenAIRealtimeBackend:
                 except ValueError:
                     args = {"_raw": ev.get("arguments")}
                 yield LiveEvent("tool_call", call_id=ev.get("call_id", ""), name=ev.get("name", ""), args=args)
-            elif kind == "response.done":
-                resp = ev.get("response") or {}
-                if resp.get("status") == "cancelled":
-                    yield LiveEvent("interrupted")
-                if resp.get("usage"):
-                    yield LiveEvent("usage", usage=usage_from(resp["usage"]))
-                yield LiveEvent("turn_complete")
+            elif kind == "response.created":
+                self._response_active = True
+                self._awaiting_created = False
+            elif kind in ("response.done", "response.cancelled"):
+                self._response_active = False
+                self._awaiting_created = False
+                # A tool result or text queued while this response ran.
+                await self._flush_pending_create()
+                if kind == "response.done":
+                    resp = ev.get("response") or {}
+                    if resp.get("status") == "cancelled":
+                        yield LiveEvent("interrupted")
+                    if resp.get("usage"):
+                        yield LiveEvent("usage", usage=usage_from(resp["usage"]))
+                    yield LiveEvent("turn_complete")
             elif kind == "error":
                 err = ev.get("error") or {}
-                yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
+                code = str(err.get("code") or err.get("message") or "error")
+                if code == "conversation_already_has_active_response":
+                    # Our create raced the response already in flight (the
+                    # server makes its own on VAD too): keep it as the queued
+                    # follow-up instead of reporting an error we just handled.
+                    self._response_active = True
+                    self._pending_create = True
+                    self._awaiting_created = False
+                    continue
+                if self._awaiting_created:
+                    # The create was rejected and no response.created/done
+                    # will follow. Clear the busy flag so the next text can
+                    # start a response; flush a follow-up queued meanwhile.
+                    self._awaiting_created = False
+                    self._response_active = False
+                    await self._flush_pending_create()
+                yield LiveEvent("error", text=code)
 
     async def close(self) -> None:
         cm, self._cm, self._ws = self._cm, None, None

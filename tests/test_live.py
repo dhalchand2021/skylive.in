@@ -190,6 +190,11 @@ def test_openai_session_update_has_tools_and_vad():
     assert b.prefers_crops and b.max_fps <= 1
 
 
+def openai_sent_types(backend: OpenAIRealtimeBackend) -> list[str]:
+    """Event types written to the fake Realtime socket, in send order."""
+    return [json.loads(call.args[0])["type"] for call in backend._ws.send.await_args_list]
+
+
 def test_openai_dispatches_only_completed_function_calls():
     def call(call_id, status):
         fields = dict(call_id=call_id, name="say", arguments='{"text":"hello"}')
@@ -213,6 +218,135 @@ def test_openai_dispatches_only_completed_function_calls():
         assert await anext(events) == LiveEvent("turn_complete")
         assert await anext(events) == LiveEvent("tool_call", call_id="c3", name="say", args={"text": "hello"})
         assert await anext(events) == LiveEvent("turn_complete")
+
+    asyncio.run(run())
+
+
+def test_openai_defers_response_create_while_a_response_is_active():
+    """#1634: a fast tool result used to send response.create over the
+    response that asked for it -> conversation_already_has_active_response."""
+    from freefall.live.base import LiveEvent
+
+    async def run():
+        b = OpenAIRealtimeBackend(api_key="k")
+        b._ws = AsyncMock()
+        b._response_active = True  # the agent's events loop saw response.created
+        b._ws.recv = AsyncMock(
+            side_effect=map(json.dumps, [dict(type="response.done", response=dict(status="completed"))])
+        )
+        await b.send_tool_result("c1", "say", {"ok": True})
+        # While the response was active only the item went out, no create.
+        assert openai_sent_types(b) == ["conversation.item.create"]
+        events = b.events()
+        assert await anext(events) == LiveEvent("turn_complete")
+        await events.aclose()
+        # response.done flushed the queued create for the follow-up turn.
+        assert openai_sent_types(b) == ["conversation.item.create", "response.create"]
+
+    asyncio.run(run())
+
+
+def test_openai_a_rejected_create_becomes_the_queued_follow_up():
+    """#1634: a create racing a server-started response was reported as an
+    error and the follow-up turn dropped; it retries after response.done."""
+    from freefall.live.base import LiveEvent
+
+    async def run():
+        b = OpenAIRealtimeBackend(api_key="k")
+        b._ws = AsyncMock()
+        b._ws.recv = AsyncMock(
+            side_effect=map(
+                json.dumps,
+                [
+                    dict(type="error", error=dict(code="conversation_already_has_active_response")),
+                    dict(type="response.done", response=dict(status="completed")),
+                ],
+            )
+        )
+        await b.send_text("hi")  # optimistic: the server had already started one
+        assert openai_sent_types(b).count("response.create") == 1  # the racing create
+        events = b.events()
+        assert await anext(events) == LiveEvent("turn_complete")  # the race is not an error
+        await events.aclose()
+        assert openai_sent_types(b).count("response.create") == 2  # the retried follow-up
+
+    asyncio.run(run())
+
+
+def test_openai_two_requests_while_active_still_send_one_follow_up():
+    """#1634: several queued creates collapse into one deferred request."""
+    from freefall.live.base import LiveEvent
+
+    async def run():
+        b = OpenAIRealtimeBackend(api_key="k")
+        b._ws = AsyncMock()
+        b._response_active = True
+        b._ws.recv = AsyncMock(
+            side_effect=map(json.dumps, [dict(type="response.done", response=dict(status="completed"))])
+        )
+        await b.send_text("one")
+        await b.send_tool_result("c1", "act", {"ok": True})
+        await b.send_text("two")
+        assert "response.create" not in openai_sent_types(b)
+        events = b.events()
+        assert await anext(events) == LiveEvent("turn_complete")
+        await events.aclose()
+        assert openai_sent_types(b).count("response.create") == 1
+
+    asyncio.run(run())
+
+
+def test_openai_next_text_starts_a_response_after_a_create_that_never_completes():
+    """A create that never left, or was rejected with no completion, must not
+    leave the client thinking a response is still active. A genuine in-flight
+    response still keeps its follow-up queued until response.done."""
+    from freefall.live.base import LiveEvent
+
+    async def run():
+        creates = {"n": 0}
+
+        async def flaky_send(payload):
+            if json.loads(payload)["type"] == "response.create":
+                creates["n"] += 1
+                if creates["n"] == 1:
+                    raise OSError("send failed")
+
+        failed = OpenAIRealtimeBackend(api_key="k")
+        failed._ws = AsyncMock()
+        failed._ws.send = AsyncMock(side_effect=flaky_send)
+        with pytest.raises(OSError, match="send failed"):
+            await failed.send_text("first")
+        await failed.send_text("second")
+        # The failed create did not stick: the next text started a response.
+        assert openai_sent_types(failed).count("response.create") == 2
+
+        rejected = OpenAIRealtimeBackend(api_key="k")
+        rejected._ws = AsyncMock()
+        rejected._ws.recv = AsyncMock(
+            side_effect=map(
+                json.dumps,
+                [
+                    dict(type="error", error=dict(code="invalid_request_error")),
+                    dict(type="response.created"),
+                    dict(type="response.output_text.delta", delta="ok"),
+                    dict(type="response.done", response=dict(status="completed")),
+                ],
+            )
+        )
+        await rejected.send_text("hi")
+        assert openai_sent_types(rejected).count("response.create") == 1
+        events = rejected.events()
+        assert await anext(events) == LiveEvent("error", text="invalid_request_error")
+        await rejected.send_text("again")
+        # The rejection produced no completion, so this text starts a response.
+        assert openai_sent_types(rejected).count("response.create") == 2
+        assert await anext(events) == LiveEvent("transcript_out", text="ok")
+        await rejected.send_text("follow-up")
+        # A genuine active response still queues the follow-up.
+        assert openai_sent_types(rejected).count("response.create") == 2
+        assert await anext(events) == LiveEvent("turn_complete")
+        await events.aclose()
+        assert openai_sent_types(rejected).count("response.create") == 3
 
     asyncio.run(run())
 
