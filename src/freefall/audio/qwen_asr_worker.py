@@ -471,6 +471,19 @@ def main() -> int:
                             model.max_new_tokens = req_max_tokens
                         except Exception:
                             changed_max_tokens = False
+                    gen_cfg = getattr(getattr(model, "model", None), "generation_config", None)
+                    prev_gen_max = getattr(gen_cfg, "max_new_tokens", None) if gen_cfg is not None else None
+                    changed_gen_max = (
+                        req_max_tokens is not None
+                        and gen_cfg is not None
+                        and isinstance(prev_gen_max, int)
+                        and prev_gen_max != req_max_tokens
+                    )
+                    if changed_gen_max:
+                        try:
+                            gen_cfg.max_new_tokens = req_max_tokens
+                        except Exception:
+                            changed_gen_max = False
                     try:
                         with infer_ctx:
                             try:
@@ -484,6 +497,11 @@ def main() -> int:
                                 else:
                                     raise
                     finally:
+                        if changed_gen_max:
+                            try:
+                                gen_cfg.max_new_tokens = prev_gen_max
+                            except Exception:
+                                pass
                         if changed_max_tokens:
                             try:
                                 model.max_new_tokens = prev_max_tokens

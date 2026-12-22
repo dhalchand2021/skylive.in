@@ -3,6 +3,7 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
+import re
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
@@ -19,12 +20,13 @@ OLLAMA_PORT = 11434
 # whichever this Ollama version reads takes effect.
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
 _HYBRID_QWEN_VENDORS = frozenset({"qwen", "openai-compatible", "vllm", "lmstudio"})
+_HYBRID_QWEN_NAME = re.compile(r"^qwen[34](?:$|[:._-]|vl|omni)")
 
 
 def _is_hybrid_qwen(model: str) -> bool:
     """True for hybrid Qwen3/Qwen4 models that emit slow hidden thinking by default."""
     name = model.strip().lower().rsplit("/", 1)[-1].strip()
-    return name.startswith(("qwen3", "qwen4"))
+    return bool(_HYBRID_QWEN_NAME.match(name))
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -70,6 +72,8 @@ class OpenAICompatibleProvider:
         # DeepSeek and Vercel subclasses build their own and never send it.
         self.reasoning_effort = reasoning_effort.strip()
         self._drop_reasoning = False
+        self._drop_reasoning_effort = False
+        self._drop_enable_thinking = False
         self.model = model
         self.name = f"{self.vendor}:{model}"
         self._key = api_key
@@ -91,23 +95,33 @@ class OpenAICompatibleProvider:
         # otherwise Ollama think-off wins over the instance config effort
         # (unchanged); otherwise the configured effort goes out.
         if not self._drop_reasoning:
-            hybrid_qwen = self.vendor in _HYBRID_QWEN_VENDORS and _is_hybrid_qwen(self.model)
+            hybrid_qwen = (
+                not self._drop_enable_thinking and self.vendor in _HYBRID_QWEN_VENDORS and _is_hybrid_qwen(self.model)
+            )
             if reasoning_effort is not None:
                 effort = reasoning_effort.strip()
                 if effort:
-                    p["reasoning_effort"] = effort
+                    if not self._drop_reasoning_effort:
+                        p["reasoning_effort"] = effort
                     if self.think_off:
                         p["think"] = effort != "none"
                     elif hybrid_qwen and effort.lower() == "none":
                         p["enable_thinking"] = False
                 elif self.think_off:
-                    p.update(OLLAMA_THINK_OFF)
+                    if not self._drop_reasoning_effort:
+                        p.update(OLLAMA_THINK_OFF)
+                    else:
+                        p["think"] = False
                 elif hybrid_qwen:
                     p["enable_thinking"] = False
             elif self.think_off:
-                p.update(OLLAMA_THINK_OFF)
+                if not self._drop_reasoning_effort:
+                    p.update(OLLAMA_THINK_OFF)
+                else:
+                    p["think"] = False
             elif self.reasoning_effort:
-                p["reasoning_effort"] = self.reasoning_effort
+                if not self._drop_reasoning_effort:
+                    p["reasoning_effort"] = self.reasoning_effort
                 if hybrid_qwen and self.reasoning_effort.lower() == "none":
                     p["enable_thinking"] = False
             elif hybrid_qwen:
@@ -151,7 +165,7 @@ class OpenAICompatibleProvider:
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
-        for attempt in range(2):
+        for attempt in range(3):
             self.timing = StreamTiming()
             body = self.payload(messages, images, max_tokens, reasoning_effort)
             yielded = False
@@ -186,14 +200,23 @@ class OpenAICompatibleProvider:
                 return
             except ProviderError as exc:
                 if (
-                    attempt == 0
+                    attempt < 2
                     and not yielded
                     and self._has_reasoning_fields(body)
                     and self._is_reasoning_rejection(exc)
                 ):
-                    # Gateway rejected reasoning/thinking parameters before any tokens
-                    # arrived: remember for this provider instance and retry once cleanly.
-                    self._drop_reasoning = True
+                    # Drop only the specifically rejected reasoning field when both
+                    # `reasoning_effort` and `enable_thinking` were sent, so e.g. DashScope
+                    # rejecting `reasoning_effort` still keeps `enable_thinking=False`.
+                    low = str(exc).lower()
+                    has_effort = "reasoning_effort" in body
+                    has_enable = "enable_thinking" in body
+                    if has_effort and has_enable and "enable_thinking" in low and "reasoning" not in low:
+                        self._drop_enable_thinking = True
+                    elif has_effort and has_enable and "reasoning" in low and "enable_thinking" not in low:
+                        self._drop_reasoning_effort = True
+                    else:
+                        self._drop_reasoning = True
                     continue
                 raise
 

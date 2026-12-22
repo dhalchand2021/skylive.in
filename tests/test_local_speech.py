@@ -1598,9 +1598,22 @@ def test_qwen_context_echo_filter_blocks_hotword_dump_and_preserves_normal_speec
         "新窗口, 地址栏, 百度, 搜索, 打开, 关闭, 输入, 换行, 回车, 保存, 不保存, 确认, 取消, 停止, 设置, 任务管理器, 文件资源管理器。"
     )
     assert local_speech.is_qwen_context_echo(echo, ctx, audio_s=0.78, speech_dbfs=-39.7) is True
+    # Truncated echo (after max_new_tokens cap) is still caught by exact-token & contiguous-run checks.
+    truncated_echo = "记事本, 浏览器, 谷歌浏览器, Edge, Chrome, WPS, 微信, 钉钉"
+    assert local_speech.is_qwen_context_echo(truncated_echo, ctx, audio_s=1.2, speech_dbfs=-30.0) is True
     # Quiet noise burst emitting 40 chars in 0.8s without hotwords is also rejected.
     assert local_speech.is_qwen_context_echo("我" * 40, "", audio_s=0.8, speech_dbfs=-42.0) is True
-    # Normal spoken desktop commands using several hotwords pass cleanly.
+    # Normal spoken desktop commands using MANY overlapping hotwords MUST NOT be falsely rejected!
+    assert (
+        local_speech.is_qwen_context_echo("打开谷歌浏览器新建标签页搜索百度", ctx, audio_s=2.4, speech_dbfs=-26.0)
+        is False
+    )
+    assert (
+        local_speech.is_qwen_context_echo(
+            "打开记事本，然后新建标签页，输入我爱你，关闭记事本", ctx, audio_s=3.5, speech_dbfs=-25.0
+        )
+        is False
+    )
     assert local_speech.is_qwen_context_echo("打开记事本和浏览器", ctx, audio_s=1.8, speech_dbfs=-28.0) is False
     assert local_speech.is_qwen_context_echo("打开WPS新建一个Word文档", ctx, audio_s=2.1, speech_dbfs=-27.0) is False
     assert local_speech.is_qwen_context_echo("输入一二三。", ctx, audio_s=1.2, speech_dbfs=-29.0) is False

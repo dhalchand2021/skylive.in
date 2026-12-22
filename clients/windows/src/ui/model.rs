@@ -1233,6 +1233,29 @@ pub fn mode_note(m: Mode) -> &'static str {
 
 pub const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Drive, Mode::Guide];
 
+/// Whether Drive mode may restore foreground focus from Freefall's hidden
+/// popover back to `target_app`. In Private (`CaptureMode::App`) mode, only
+/// windows belonging to the bound `private_app` may be brought forward so
+/// another unshared app is never activated.
+pub fn should_restore_drive_target(
+    effective_mode: Mode,
+    capture_mode: crate::ui::store::CaptureMode,
+    private_app: &str,
+    target_app: Option<&str>,
+) -> bool {
+    if effective_mode != Mode::Drive {
+        return false;
+    }
+    if capture_mode != crate::ui::store::CaptureMode::App {
+        return true;
+    }
+    let want = private_app.trim();
+    let Some(got) = target_app.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    !want.is_empty() && got.eq_ignore_ascii_case(want)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1989,5 +2012,60 @@ mod tests {
         );
         assert_eq!(m.flight_target, None);
         assert_eq!(m.click_ripple_at, None);
+    }
+
+    #[test]
+    fn restore_drive_target_respects_mode_and_private_isolation() {
+        use crate::ui::store::CaptureMode;
+        assert!(should_restore_drive_target(
+            Mode::Drive,
+            CaptureMode::Screen,
+            "",
+            Some("WPS")
+        ));
+        assert!(should_restore_drive_target(Mode::Drive, CaptureMode::Screen, "", None));
+        assert!(!should_restore_drive_target(
+            Mode::Background,
+            CaptureMode::Screen,
+            "",
+            Some("WPS")
+        ));
+        assert!(!should_restore_drive_target(
+            Mode::DryRun,
+            CaptureMode::Screen,
+            "",
+            Some("WPS")
+        ));
+        assert!(!should_restore_drive_target(
+            Mode::Guide,
+            CaptureMode::Screen,
+            "",
+            Some("WPS")
+        ));
+        // Private mode fails closed: only restores focus to the bound private_app.
+        assert!(should_restore_drive_target(
+            Mode::Drive,
+            CaptureMode::App,
+            "Notepad",
+            Some("notepad")
+        ));
+        assert!(!should_restore_drive_target(
+            Mode::Drive,
+            CaptureMode::App,
+            "Notepad",
+            Some("Chrome")
+        ));
+        assert!(!should_restore_drive_target(
+            Mode::Drive,
+            CaptureMode::App,
+            "Notepad",
+            None
+        ));
+        assert!(!should_restore_drive_target(
+            Mode::Drive,
+            CaptureMode::App,
+            "",
+            Some("Notepad")
+        ));
     }
 }

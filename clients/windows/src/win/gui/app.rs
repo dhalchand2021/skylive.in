@@ -40,7 +40,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus, VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, IsWindowEnabled, SetFocus, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::Shell::{
     DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     NOTIFYICONIDENTIFIER, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconGetRect, Shell_NotifyIconW,
@@ -1112,7 +1112,7 @@ impl App {
     /// Return foreground focus to the app the user was editing when Freefall's
     /// own popover currently holds focus during a Drive task. Prevents `SendInput`
     /// typing and Enter from landing in Freefall's hidden Ask field instead of
-    /// WPS/Word/Notepad.
+    /// WPS/Word/Notepad, while preserving Private mode app isolation.
     pub(super) fn restore_drive_foreground(&self, effective_mode: Mode) {
         if effective_mode != Mode::Drive {
             return;
@@ -1121,15 +1121,30 @@ impl App {
         if target == 0 {
             return;
         }
+        let target_app = app_name(target);
+        if !crate::ui::model::should_restore_drive_target(
+            effective_mode,
+            self.settings.capture_mode,
+            &self.settings.private_app,
+            target_app.as_deref(),
+        ) {
+            return;
+        }
         let target_hwnd = HWND(target as *mut _);
-        // SAFETY: querying foreground state and restoring focus to a live visible
-        // non-minimized window while our own popover holds foreground focus.
+        // SAFETY: querying foreground state, process id, and window flags before
+        // restoring focus to a live enabled non-minimized non-Freefall window.
         unsafe {
             if GetForegroundWindow() != self.popover {
                 return;
             }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(target_hwnd, Some(&mut pid));
+            if pid == 0 || pid == std::process::id() {
+                return;
+            }
             if IsWindow(Some(target_hwnd)).as_bool()
                 && IsWindowVisible(target_hwnd).as_bool()
+                && IsWindowEnabled(target_hwnd).as_bool()
                 && !IsIconic(target_hwnd).as_bool()
             {
                 let _ = SetForegroundWindow(target_hwnd);

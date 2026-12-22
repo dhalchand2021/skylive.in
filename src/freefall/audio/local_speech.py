@@ -108,24 +108,38 @@ _QWEN_ASR_CONTEXT_MIN_SPEECH_DBFS = -36.0
 _QWEN_ASR_CONTEXT_MIN_VOICED_RATIO = 0.25
 
 
+_ECHO_SPLIT = re.compile(r"[\s,，、。！!？?;；:：]+")
+
+
 def is_qwen_context_echo(text: str, context: str, *, audio_s: float = 0.0, speech_dbfs: float = 0.0) -> bool:
     """True when Qwen3-ASR hallucinated by echoing its hotword `context` prompt or
-    emitting an implausible character burst on very quiet audio."""
+    emitting an implausible character burst on very quiet audio.
+
+    Uses exact comma/space token overlap and contiguous context-order runs rather
+    than raw substring counting so natural multi-word commands (such as
+    "打开谷歌浏览器新建标签页搜索百度") are never falsely rejected.
+    """
     clean = " ".join((text or "").split()).strip()
     if not clean:
         return False
     if context:
-        terms = [t.strip() for t in context.split(",") if len(t.strip()) >= 2]
+        terms = [t.strip().casefold() for t in context.split(",") if len(t.strip()) >= 2]
         if terms:
-            low = clean.casefold()
-            hits = sum(1 for t in terms if t.casefold() in low)
-            # Echoing >= 5 distinct hotwords AND >= 25% of the hotword list (or an
-            # impossible speaking rate > 18 chars/sec with >= 4 hotwords) is always a prompt echo.
-            if hits >= 5 and hits / len(terms) >= 0.25:
-                return True
-            if hits >= 4 and audio_s > 0 and len(clean) / max(0.3, audio_s) > 18.0:
-                return True
-    if speech_dbfs < -38.0 and audio_s > 0 and len(clean) > max(20, int(audio_s * 20)):
+            term_set = set(terms)
+            tokens = [tok for tok in _ECHO_SPLIT.split(clean.casefold()) if tok]
+            if len(tokens) >= 5:
+                exact_hits = sum(1 for tok in tokens if tok in term_set)
+                if exact_hits >= 5 and exact_hits / len(tokens) >= 0.6:
+                    return True
+            # Detect verbatim contiguous runs of >= 4 consecutive context hotwords
+            # (catches both full dumps and max_new_tokens-truncated prompt echoes).
+            compact_text = "".join(tokens)
+            if len(terms) >= 4 and len(compact_text) >= 8:
+                for i in range(len(terms) - 3):
+                    run = "".join(t.replace(" ", "") for t in terms[i : i + 4])
+                    if len(run) >= 8 and run in compact_text:
+                        return True
+    if speech_dbfs < -38.0 and audio_s > 0 and len(clean) > max(24, int(audio_s * 20)):
         return True
     return False
 
@@ -2027,7 +2041,7 @@ class Qwen3ASRModelRunner:
             raise LocalSpeechError(f"Qwen3-ASR transcription failed: {resp.get('error', 'unknown error')}")
         text = str(resp.get("text") or "").strip()
         dropped_echo = False
-        if text and is_qwen_context_echo(text, ctx, audio_s=trimmed_s, speech_dbfs=report.speech_rms_db):
+        if text and is_qwen_context_echo(text, use_ctx, audio_s=trimmed_s, speech_dbfs=report.speech_rms_db):
             text = ""
             dropped_echo = True
         wall_ms = (time.perf_counter() - t0) * 1000.0

@@ -202,9 +202,66 @@ def test_groq_stt_defaults_and_qwen_planner_think_off(monkeypatch):
     assert none_body["enable_thinking"] is False and none_body["reasoning_effort"] == "none"
     high_body = custom.payload([Message("user", "hi")], [], 200, reasoning_effort="medium")
     assert high_body["reasoning_effort"] == "medium" and "enable_thinking" not in high_body
-    # Non-Qwen custom models stay untouched.
-    other = get_provider("openai-compatible:gpt-5", Config())
-    assert "enable_thinking" not in other.payload([Message("user", "hi")], [], 200)
+    # Non-Qwen custom models and bogus qwen30b/qwen40b prefixes stay untouched.
+    for spec in ("openai-compatible:gpt-5", "openai-compatible:qwen30b", "openai-compatible:qwen40b"):
+        other = get_provider(spec, Config())
+        assert "enable_thinking" not in other.payload([Message("user", "hi")], [], 200), spec
+
+    # Selective fallback: if a gateway rejects `reasoning_effort`, retry keeps `enable_thinking=False`;
+    # if it rejects `enable_thinking`, retry keeps `reasoning_effort="none"`.
+    import httpx
+    from freefall.providers import _http
+
+    async def verify_selective_fallback():
+        seen_a: list[dict] = []
+
+        def handler_reject_effort(req: httpx.Request) -> httpx.Response:
+            body = json.loads(req.content)
+            seen_a.append(body)
+            if "reasoning_effort" in body:
+                return httpx.Response(400, json={"error": {"message": "Unknown parameter: reasoning_effort"}})
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=b'data: {"choices":[{"delta":{"content":"done \\"ok\\"\\n"}}]}\n\ndata: [DONE]\n\n',
+            )
+
+        monkeypatch.setattr(
+            _http, "client", lambda _url: httpx.AsyncClient(transport=httpx.MockTransport(handler_reject_effort))
+        )
+        p1 = get_provider("openai-compatible:qwen3.8-max", Config(reasoning_effort="none"))
+        p1.base_url = "http://127.0.0.1:8000/v1"
+        out1 = "".join([c async for c in p1.stream([Message("user", "hi")])])
+        assert 'done "ok"' in out1
+        assert len(seen_a) == 2
+        assert seen_a[0]["reasoning_effort"] == "none" and seen_a[0]["enable_thinking"] is False
+        assert "reasoning_effort" not in seen_a[1] and seen_a[1]["enable_thinking"] is False
+
+        seen_b: list[dict] = []
+
+        def handler_reject_enable(req: httpx.Request) -> httpx.Response:
+            body = json.loads(req.content)
+            seen_b.append(body)
+            if "enable_thinking" in body:
+                return httpx.Response(400, json={"error": {"message": "Unknown field: enable_thinking"}})
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=b'data: {"choices":[{"delta":{"content":"done \\"ok\\"\\n"}}]}\n\ndata: [DONE]\n\n',
+            )
+
+        monkeypatch.setattr(
+            _http, "client", lambda _url: httpx.AsyncClient(transport=httpx.MockTransport(handler_reject_enable))
+        )
+        p2 = get_provider("openai-compatible:qwen3.8-max", Config(reasoning_effort="none"))
+        p2.base_url = "http://127.0.0.1:8000/v1"
+        out2 = "".join([c async for c in p2.stream([Message("user", "hi")])])
+        assert 'done "ok"' in out2
+        assert len(seen_b) == 2
+        assert seen_b[0]["reasoning_effort"] == "none" and seen_b[0]["enable_thinking"] is False
+        assert seen_b[1]["reasoning_effort"] == "none" and "enable_thinking" not in seen_b[1]
+
+    asyncio.run(verify_selective_fallback())
 
 
 def test_custom_openapi_key_env_priority_and_redaction(monkeypatch):

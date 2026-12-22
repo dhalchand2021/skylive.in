@@ -669,18 +669,31 @@ def test_mandarin_editor_shortcuts_and_single_clause_instant_typing():
 
     # Single-clause Chinese dictation maps directly to instant `type`.
     assert instant.match("输入一二三。", platform="windows") == instant.Intent("type", text="一二三")
+    assert instant.match("输入，一二三。", platform="windows") == instant.Intent("type", text="一二三")
+    assert instant.match("输入一下一二三。", platform="windows") == instant.Intent("type", text="一二三")
     assert instant.match("输入“我爱你”。", platform="windows") == instant.Intent("type", text="我爱你")
     assert instant.match("写入中国，我爱你。", platform="windows") == instant.Intent("type", text="中国，我爱你")
+    assert instant.match("输入明天再见。", platform="windows") == instant.Intent("type", text="明天再见")
     assert instant.match("帮我输入：Hello World。", platform="windows") == instant.Intent("type", text="Hello World")
 
-    # Multi-step, question, or placeholder phrases stay on the visual planner.
+    # Multi-step, question, IME/noun, or placeholder phrases stay on the visual planner.
     for phrase in (
+        "输入法",
+        "输入法切换",
+        "打字机",
         "输入一二三然后换行",
+        "输入一二三再点确定",
+        "输入一二三并退格",
+        "输入一二三全选",
         "输入百度搜索天气",
         "输入百度，执行呢？",
         "输入一个名字",
         "输入密码",
         "输入内容",
+        "输入文件名",
+        "输入到搜索框",
+        "写入文档",
+        "写入文件",
         "换行，输入一二三。",
         "在记事本里输入我爱你",
     ):
