@@ -72,4 +72,44 @@ import Testing
         #expect(!picked)
         #expect(m.state("whisper:turbo") == .missing)
     }
+
+    @Test func readyOutputWaitsForTheHelperToExit() async throws {
+        let m = try models("""
+        echo ready
+        exec 1>&-
+        while [ ! -f "$0.release" ]; do sleep 0.02; done
+        """)
+        let release = dir.appendingPathComponent("tool.release")
+        defer { m.cancel() }
+        var picked = false
+        m.install("whisper:small") { picked = true }
+        await wait(m) { m.state("whisper:small") == .ready }
+        #expect(m.state("whisper:small") == .ready)
+        #expect(!picked)
+        #expect(m.working == "whisper:small")
+        try Data().write(to: release)
+        await wait(m) { picked }
+        #expect(picked)
+        #expect(m.working == nil)
+    }
+
+    @Test func cancelBeforeTheFirstProgressLineAllowsAnImmediateRetry() async throws {
+        let m = try models("""
+        if [ "$3" = "parakeet:v3" ]; then
+            sleep 1
+            touch "$0.completed"
+        fi
+        echo ready
+        """)
+        var picked: [String] = []
+        m.install("parakeet:v3") { picked.append("parakeet:v3") }
+        m.cancel()
+        m.install("whisper:small") { picked.append("whisper:small") }
+        await wait(m) { m.working == nil }
+        #expect(picked == ["whisper:small"])
+        #expect(m.state("parakeet:v3") == .missing)
+        #expect(m.state("whisper:small") == .ready)
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("tool.completed").path))
+    }
 }
