@@ -713,15 +713,57 @@ def _windows_caret_reading(text: str) -> str:
     return re.sub(r"`(?=[A-Za-z0-9_.-])", "", out)
 
 
+# PowerShell's call operator runs a command built from quoted string pieces:
+# `& ('Remove'+'-Item') x`, `& ("re"+"gi") save ...`. The raw pattern sees the
+# first quote as a command separator, so it cannot match the joined name.
+# Join those pieces and check the result as a command at the start of the line.
+_PS_CONCAT_CALL = re.compile(
+    r"""&\s*\(\s*((?:'(?:[^']|'')*'|"(?:[^"`]|`.)*")(?:\s*\+\s*(?:'(?:[^']|'')*'|"(?:[^"`]|`.)*"))+)\s*\)"""
+)
+_PS_CONCAT_STRING = re.compile("'[^']*'|'(?:[^']|'')*'|\"(?:[^\"`]|`.)*\"")
+
+
+def _ps_quoted_value(token: str) -> str:
+    if token[0] == "'":
+        return token[1:-1].replace("''", "'")
+    return re.sub(r"`(.)", r"\1", token[1:-1], flags=re.S)
+
+
+def _ps_concat_commands(text: str) -> list[str]:
+    joined = []
+    for match in _PS_CONCAT_CALL.finditer(text):
+        pieces = _PS_CONCAT_STRING.findall(match.group(1))
+        value = "".join(_ps_quoted_value(piece) for piece in pieces)
+        if value:
+            joined.append(value)
+    return joined
+
+
+def _ps_concat_denied(text: str) -> bool:
+    """PowerShell concatenated call-operator command names denied by the Windows pattern."""
+    for t in (text, _MARKS.sub("", text)) if _MARKS.search(text) else (text,):
+        if any(WINDOWS_DENY_TEXT.search(command) for command in _ps_concat_commands(t)):
+            return True
+        if "^" in t and any(
+            WINDOWS_DENY_TEXT.search(command)
+            for command in _ps_concat_commands(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", t)))
+        ):
+            return True
+    return False
+
+
 def windows_deny(text: str) -> bool:
     """WINDOWS_DENY_TEXT on the raw text, and again without cmd.exe's ^
     escapes, as the Unix check drops a backslash before a letter, and the
     same without invisible marks (_windows_search); or main's start-anywhere
-    reading (WINDOWS_DENY_TEXT_ANYWHERE) unless start sits in prose. Then
+    reading (WINDOWS_DENY_TEXT_ANYWHERE) unless start sits in prose. Also
+    joins PowerShell string concatenation passed to the call operator. Then
     WINDOWS_DENY_TEXT on _windows_caret_reading, and WINDOWS_DENY_COMMAND and
     WINDOWS_DENY_LAUNCH on windows_deny_texts: these only add denies."""
-    if _windows_search(WINDOWS_DENY_TEXT, text) or (
-        _windows_search(WINDOWS_DENY_TEXT_ANYWHERE, text) and not prose_start(text)
+    if (
+        _windows_search(WINDOWS_DENY_TEXT, text)
+        or _ps_concat_denied(text)
+        or (_windows_search(WINDOWS_DENY_TEXT_ANYWHERE, text) and not prose_start(text))
     ):
         return True
     # A caret reading equal to the text, or to the text without ^ escapes,
