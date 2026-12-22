@@ -7,18 +7,29 @@ import os
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import Settings
 from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from ..config import load_config
 from ..server import Session, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
+
+
+def _task_id(value: object) -> int:
+    # Validate before FastMCP turns True, 1.0 or "+1" into task 1.
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        digits = value.lstrip("0")
+        if 0 < len(digits) <= 19:
+            value = int(digits)
+    if type(value) is not int or not 0 < value < 2**63:
+        raise ValueError("expected a positive task id returned by freefall_run_task")
+    return value
 
 
 class LocalHTTP(FastMCP):
@@ -154,7 +165,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
 
     @m.tool()
-    async def freefall_task_status(id: int) -> dict:
+    async def freefall_task_status(id: Annotated[int, BeforeValidator(_task_id)]) -> dict:
         """Look up one task by the numeric task_id freefall_run_task returned, as `id`: its state,
         notes and outcome ("needs_input" when it ended on a question for the user,
         "completed", "stopped", or null while running). Treat the id as an opaque number. After a reconnect, a brain restart

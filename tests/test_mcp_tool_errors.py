@@ -9,12 +9,14 @@ wrong, and never as a stack.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from freefall.mcp import build
 from test_server import client
+from test_task_updates import session
 
 BAD_CALLS = [
     ("freefall_run_task", {"text": ""}),
@@ -57,3 +59,23 @@ def test_point_says_the_instruction_is_missing():
 
     text = asyncio.run(run())
     assert "instruction" in text and "invalid command batch" not in text
+
+
+def test_status_does_not_coerce_other_values_to_an_existing_task_id():
+    async def run():
+        async with session() as s, create_connected_server_and_client_session(build(s)) as c:
+            task = s.tasks.add("first")
+            assert task.id == 1
+            name = "freefall_task_status"
+            tool = next(tool for tool in (await c.list_tools()).tools if tool.name == name)
+            assert tool.inputSchema["properties"]["id"]["type"] == "integer"
+            for key in (1, "1", "0001", "0" * 5000 + "1"):
+                result = await c.call_tool(name, {"id": key})
+                assert not result.isError and json.loads(result.content[0].text)["task_id"] == 1
+            for key in (True, 1.0, 1.5, "+1", " 1", "0_1", "1.0", "１", 0, -1, 2**63, "9" * 20):
+                result = await c.call_tool(name, {"id": key})
+                assert result.isError and "id" in error_text(result), repr(key)
+            # The SDK may reject oversized JSON numbers before argument validation.
+            assert (await c.call_tool(name, {"id": "9" * 5000})).isError
+
+    asyncio.run(run())
