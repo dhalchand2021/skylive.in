@@ -534,6 +534,10 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
 
+**How do I use a third-party API in the Mac app?** Choose **Configure manually → Custom API** during setup or **Settings → Models → Custom API** later. Enter the base URL (for example, `https://api.example.com/v1`), a vision model ID and the provider's API key. Use a trusted server that supports OpenAI-compatible Chat Completions. It receives your prompts and screenshots. HTTP is allowed only for loopback servers.
+
+**Check and save** requests `/models` without sending a screenshot. A gateway without this route can show an unverified key. Run a dry run to check image support. Freefall stores one custom endpoint and model in app preferences and its key separately in the login Keychain. Changing the endpoint requires entering a key again. These settings apply to the brain launched by the app.
+
 **My Ollama-compatible endpoint requires a Bearer key.** Set `OLLAMA_API_KEY` in the environment of the process that starts the brain, and the gateway's URL in the brain's config (`~/.config/freefall/config.toml`):
 
 ```toml

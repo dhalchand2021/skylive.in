@@ -152,6 +152,9 @@ final class AppState: ObservableObject {
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
+    var customBase: String { defaults.string(forKey: "customAPIBase") ?? "" }
+    var customModel: String { defaults.string(forKey: "customAPIModel") ?? "" }
+
     @Published var provider: String {
         didSet {
             defaults.set(provider, forKey: "provider")
@@ -610,7 +613,8 @@ final class AppState: ObservableObject {
     /// its config file); nil for the company's own API. The onboarding key
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
-        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        if vendor == "openai-compatible", provider == "Custom API", !customBase.isEmpty { return customBase }
+        return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
@@ -812,8 +816,18 @@ final class AppState: ObservableObject {
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
         let accounts = self.brainAccounts
         let read = self.brainKeys
+        let custom = !self.firstLook && self.provider == "Custom API"
+        let base = custom ? KeyCheck.customEndpoint(self.customBase) : nil
+        if custom && (base == nil || self.model.isEmpty) {
+            done(.failed("Save the Custom API base URL, model and key first."))
+            return
+        }
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          keys: {
+                              var env = read(accounts)
+                              if let base { env["FREEFALL_OPENAI_COMPATIBLE_BASE_URL"] = base }
+                              return env
+                          }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -871,7 +885,7 @@ final class AppState: ObservableObject {
             useDemoModel()
         } else {
             provider = name
-            model = ModelChoice.preselectedModel(provider: name)
+            model = name == "Custom API" ? customModel : ModelChoice.preselectedModel(provider: name)
         }
         applyBrainSettings()
     }

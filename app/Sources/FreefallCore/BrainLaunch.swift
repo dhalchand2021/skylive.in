@@ -51,6 +51,8 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        Provider(name: "Custom API", vendor: "openai-compatible", keyAccount: "OPENAI_COMPATIBLE_API_KEY",
+                 defaultModel: "", keyHint: "Your OpenAI-compatible provider"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -103,7 +105,7 @@ public enum BrainLaunch {
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
         if let ownerToken { env[ownerTokenEnv] = ownerToken }
-        env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
+        env["FREEFALL_APP_KEYS"] = given.keys.filter { $0 != "FREEFALL_OPENAI_COMPATIBLE_BASE_URL" }.sorted().joined(separator: ",")
         env["FREEFALL_EXIT_WITH_APP"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         return env

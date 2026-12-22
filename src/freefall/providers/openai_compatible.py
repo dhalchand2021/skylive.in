@@ -3,6 +3,7 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
+import re
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
@@ -77,6 +78,11 @@ class OpenAICompatibleProvider:
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = build_payload(self.model, messages, images, max_tokens)
+        # Modern GPT gateways reject the legacy token limit and may require default sampling.
+        model = self.model.lower().removeprefix("openai/")
+        if self.vendor == "openai-compatible" and re.match(r"gpt-[56](?:[.-]|$)", model):
+            p["max_completion_tokens"] = p.pop("max_tokens")
+            p.pop("temperature")
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:

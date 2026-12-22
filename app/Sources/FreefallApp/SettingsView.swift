@@ -175,16 +175,22 @@ struct SettingsView: View {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
                         state.provider = name
-                        state.model = ModelChoice.preselectedModel(provider: name)
+                        state.model = name == "Custom API" ? state.customModel : ModelChoice.preselectedModel(provider: name)
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    if state.provider != "Custom API" {
+                        TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                            .onSubmit { state.brainSettingsChanged() }
+                    }
                 }
             }
-            ModelPicksNote(provider: state.provider, model: state.model)
+            if state.provider == "Custom API" {
+                CustomAPIForm(state: state)
+            } else {
+                ModelPicksNote(provider: state.provider, model: state.model)
+            }
             ChatGPTPlanRow(state: state)
         }
     }
@@ -212,7 +218,7 @@ struct SettingsView: View {
             brainSection
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
-                    ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
+                    ForEach(BrainLaunch.keyAccounts.filter { $0 != "OPENAI_COMPATIBLE_API_KEY" }, id: \.self) { Text($0).font(T.mono) }
                 }
                 .onChange(of: keyAccount) { _, _ in
                     keyDraft = KeychainDraft()

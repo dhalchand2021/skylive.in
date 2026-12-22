@@ -92,6 +92,18 @@ def test_gemini_stream(mock, monkeypatch):
     assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
 
 
+def test_custom_gpt_completion_limit(mock, monkeypatch):
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "ok"}}]}]))
+    cfg = cfg_with(monkeypatch, OPENAI_COMPATIBLE_API_KEY="fixture")
+    for model in ("gpt-6-luna", "openai/gpt-5.1", "llava"):
+        assert collect(get_provider(f"openai-compatible:{model}", cfg)) == ["ok"]
+    modern, routed, legacy = [json.loads(r.content) for r in seen]
+    for body in (modern, routed):
+        assert body["max_completion_tokens"] == legacy["max_tokens"]
+        assert "max_tokens" not in body and "temperature" not in body
+    assert "max_completion_tokens" not in legacy and legacy["temperature"] == 0.2
+
+
 def test_openrouter_and_compatible(mock, monkeypatch):
     seen = mock(
         lambda r: sse(

@@ -9,6 +9,16 @@ import Testing
 @Suite struct KeyCheckTests {
     @Test func everyKeyProviderHasAFreeCheckWithTheKeyInAHeader() throws {
         for p in BrainLaunch.providers where p.keyAccount != nil {
+            if p.name == "Custom API" {
+                #expect(KeyCheck.request(provider: p.name, key: "test") == nil)
+                guard case .send(let req, true) = KeyCheck.plan(provider: p.name, key: "test", baseURL: "https://example.org/v1/") else {
+                    Issue.record("Missing custom request")
+                    return
+                }
+                #expect(req.url?.absoluteString == "https://example.org/v1/models")
+                #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer test")
+                continue
+            }
             let r = try #require(KeyCheck.request(provider: p.name, key: " sk-test \n"), "\(p.name) has no check")
             #expect(r.httpMethod == "GET")
             #expect(r.url?.scheme == "https")
@@ -110,4 +120,17 @@ import Testing
         #expect(Disclosure.baseURL(vendor: "openai", env: [:], configText: "base_urls.openai = \"https://dot.example\"")
             == "https://dot.example")
     }
+}
+
+@Test func customAPIEndpointAndRouting() {
+    for url in ["", "http://example.org", "https://host/v1?key=x", "https://host/v1#x",
+                "https://host/v1/chat/completions", "https://user@host/v1"] {
+        #expect(KeyCheck.customEndpoint(url) == nil)
+    }
+    #expect(KeyCheck.customEndpoint(" http://localhost:8000/v1/ ") == "http://localhost:8000/v1")
+    #expect(BrainLaunch.spec(provider: "Custom API", model: "org/vision") == "openai-compatible:org/vision")
+    let env = BrainLaunch.childEnvironment(base: [:], keys: [
+        "FREEFALL_OPENAI_COMPATIBLE_BASE_URL": "https://example.org/v1", "OPENAI_COMPATIBLE_API_KEY": "test"])
+    #expect(env["FREEFALL_APP_KEYS"] == "OPENAI_COMPATIBLE_API_KEY")
+    #expect(env["FREEFALL_OPENAI_COMPATIBLE_BASE_URL"] == "https://example.org/v1")
 }

@@ -378,6 +378,7 @@ def _local_up(local: list[tuple[str, str]]) -> set[str]:
 
 
 KEY_ENV_FOR = {
+    "openai-compatible": "OPENAI_COMPATIBLE_API_KEY",
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY",
@@ -391,6 +392,7 @@ KEY_ENV_FOR = {
 # only the brain the app starts, as that process's environment.
 APP_ID = "ai.freefall.app"
 APP_PROVIDERS = {
+    "custom api": "openai-compatible",
     "openrouter": "openrouter",
     "openai": "openai",
     "anthropic": "anthropic",

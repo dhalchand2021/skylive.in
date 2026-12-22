@@ -48,6 +48,7 @@ public enum KeyCheck {
     static func route(_ provider: String) -> Route? {
         let bearer: (String) -> [String: String] = { ["Authorization": "Bearer \($0)"] }
         switch provider {
+        case "Custom API": return Route(vendor: "openai-compatible", base: "", path: "/models", headers: bearer)
         case "OpenAI": return Route(vendor: "openai", base: "https://api.openai.com/v1", path: "/models", headers: bearer)
         case "Anthropic":
             return Route(vendor: "anthropic", base: "https://api.anthropic.com/v1", path: "/models",
@@ -68,6 +69,16 @@ public enum KeyCheck {
     /// `check_base_url` in src/freefall/config.py: http or https with a
     /// host, no credentials in the URL, and cleartext http only to this Mac
     /// (or with FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1).
+    public static func customEndpoint(_ raw: String) -> String? {
+        var base = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        guard !base.contains("\\"), !base.contains(where: { $0.isWhitespace }),
+              brainAllows(baseURL: base), let parts = URLComponents(string: base),
+              parts.query == nil, parts.fragment == nil, !parts.path.hasSuffix("/chat/completions"),
+              (1...65535).contains(parts.port ?? 443) else { return nil }
+        return base
+    }
+
     public static func brainAllows(baseURL: String, allowCleartext: Bool = false) -> Bool {
         guard let c = URLComponents(string: baseURL), let scheme = c.scheme?.lowercased(),
               let host = c.host, !host.isEmpty, c.user == nil, c.password == nil,
@@ -97,6 +108,7 @@ public enum KeyCheck {
         guard !k.isEmpty, let r = route(provider) else { return .none }
         let custom = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        if provider == "Custom API" && customEndpoint(custom) == nil { return .none }
         let isCustom = !custom.isEmpty && custom != r.base
         if isCustom && !brainAllows(baseURL: custom, allowCleartext: allowCleartext) { return .saveUnchecked }
         guard let url = URL(string: (isCustom ? custom : r.base) + r.path) else { return .saveUnchecked }
