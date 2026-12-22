@@ -43,8 +43,9 @@ import re
 import subprocess
 from collections import deque
 from glob import glob
+from itertools import chain
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Sequence
+from typing import Any, AsyncIterator, Callable, Iterator, Sequence
 
 from .. import __version__
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
@@ -225,18 +226,16 @@ def trusted_executable(path: str | Path) -> str | None:
     return None
 
 
-def _path_dirs(env: dict[str, str]) -> list[str]:
+def _path_dirs(env: dict[str, str]) -> Iterator[str]:
     """PATH folders that may be searched: absolute only, never empty, relative or the current folder."""
     try:
         cwd = os.path.realpath(os.getcwd())
     except OSError:
         cwd = None
-    out = []
     for entry in env.get("PATH", "").split(os.pathsep):
         if not entry or not os.path.isabs(entry) or os.path.realpath(entry) == cwd:
             continue
-        out.append(entry)
-    return out
+        yield entry
 
 
 def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
@@ -256,7 +255,8 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         p = os.path.expanduser(explicit)
         return trusted_executable(p) if os.path.isabs(p) else None
     seen: set[str] = set()
-    for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
+    # Resolve fallback paths only until a trusted executable is found.
+    for folder in chain(_candidate_dirs(home or Path.home()), _path_dirs(env)):
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
