@@ -381,6 +381,8 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+If the app connects during a local dry run, `freefall_tasks` lists the local session while it is busy. Poll `freefall_task_status` with the original ID to read the outcome. Once the run finishes, a new successful app list or lookup of a different app task can close the idle local session. A reply to an older query leaves newer local results available.
+
 ## Use any model
 
 | Provider string | Uses |
