@@ -26,6 +26,17 @@ class KillSwitch:
             self.reason = reason
             self._stopped.set()
 
+    def reset(self) -> None:
+        """Clear the stop so the next task starts fresh.
+
+        The kill switch is session-scoped: the executor hands the same
+        instance to every task, so once it was triggered every later task in
+        that session stopped at once — and reported the *previous* task's
+        reason. A task that starts must not inherit an earlier task's brake.
+        """
+        self._stopped.clear()
+        self.reason = None
+
     @property
     def stopped(self) -> bool:
         return self._stopped.is_set()

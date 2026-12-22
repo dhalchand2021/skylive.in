@@ -16,12 +16,12 @@ from freefall.types import DisplayGeometry, Frame
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
 
 
-def make(script, decider=None, delay=0.0, **cfg):
+def make(script, decider=None, delay=0.0, killswitch=None, **cfg):
     clock = SessionClock()
     ring = FrameRing()
     ring.push(Frame(b"\xff\xd8jpeg", 1280, 831, clock.now(), display=DISPLAY))
     backend = DryRunBackend()
-    ks = KillSwitch()
+    ks = killswitch or KillSwitch()
     provider = FakeProvider(script=script, chunk=5, delay_s=delay)
     decider = decider or FakeDecider({"risk": 0, "step_done": 0.9})
     brain = Brain(
@@ -545,3 +545,20 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_a_new_task_does_not_inherit_an_earlier_stops_killswitch():
+    """A task that starts must not inherit an earlier task's brake.
+
+    The kill switch is session-scoped: the executor hands the same instance
+    to every task, so one refused task used to leave it engaged. Every later
+    task in that session then stopped at once and reported the earlier task's
+    reason, as if it had been refused too.
+    """
+    ks = KillSwitch()
+    ks.trigger("an earlier task was refused")
+
+    brain, provider, _, _ = make(['done "ok"\n'], killswitch=ks)
+    result = asyncio.run(brain.run("a harmless task"))
+    assert result.status == "done", result
+    assert len(provider.calls) == 1
