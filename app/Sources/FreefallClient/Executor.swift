@@ -86,11 +86,16 @@ public final class Executor {
     /// target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
         guard let name = self.targetApp, let pid = Apps.find(name)?.processIdentifier else { return nil }
+        return Self.windowStack(for: pid)
+    }
+
+    static func windowStack(for pid: pid_t) -> [StackedWindow] {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
         let own = OwnWindows.snapshot()
-        return Self.clickStack(info, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
+        return clickStack(info, target: pid, own: ProcessInfo.processInfo.processIdentifier,
+                          ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
     }
 
     /// The windows a HID click can land on, front to back, from

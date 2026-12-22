@@ -5,11 +5,12 @@ import SwiftUI
 /// Settings: 700 x 520, sidebar + grouped forms.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
+        case general = "General", voice = "Voice", gaze = "Eye tracking", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
             case .general: return ("gearshape.fill", .gray)
+            case .gaze: return ("eye.fill", P.sky)
             case .voice: return ("mic.fill", P.canopy)
             case .models: return ("cpu", P.sky)
             case .safety: return ("shield.fill", P.hold)
@@ -52,6 +53,7 @@ struct SettingsView: View {
                 case .privacy: privacy
                 case .shortcuts: shortcuts
                 case .voice: voice
+                case .gaze: eyeTracking
                 case .about: about
                 }
             }
@@ -240,6 +242,52 @@ struct SettingsView: View {
 
     var safety: some View { Form { safetySection } }
 
+    var eyeTracking: some View {
+        Form {
+            Section(header: FormHeader("Eye tracker")) {
+                Toggle("Share gaze with models", isOn: $state.gazeEnabled)
+                Text("Freefall sends your gaze position in the shared area to the brain. The planner and Live models see a ring in the image. Camera video stays with your tracker.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                Picker("Eye tracking provider", selection: $state.gazeSource) {
+                    ForEach(GazeSource.allCases.filter { $0 != .off }, id: \.self) { source in
+                        Text(source.title).tag(source)
+                    }
+                }
+                if state.gazeEnabled && state.status == .connected && !state.gazeStatus.isEmpty {
+                    Label(state.gazeStatus, systemImage: "eye").font(T.callout).textSelection(.enabled)
+                } else {
+                    Text(state.gazeSource.setup)
+                        .font(T.callout).foregroundStyle(P.ink2).textSelection(.enabled)
+                }
+            }
+            Section(header: FormHeader("Focus circle")) {
+                Toggle("Show circle on my screen", isOn: $state.showGazeCircle)
+                HStack(spacing: 18) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Circle diameter")
+                            Spacer()
+                            Text("\(state.gazeRadius * 2) px").font(T.mono).foregroundStyle(P.ink2)
+                        }
+                        Slider(value: Binding(get: { Double(state.gazeRadius) }, set: { state.gazeRadius = Int($0) }),
+                               in: 8...64, step: 2)
+                            .labelsHidden()
+                            .accessibilityLabel("Circle diameter")
+                            .accessibilityValue("\(state.gazeRadius * 2) pixels")
+                        Text("This size applies to model images even when the circle is hidden on your screen.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                    let diameter = CGFloat(state.gazeRadius * 2)
+                    GazeRing(radius: state.gazeRadius)
+                        .frame(width: diameter, height: diameter)
+                        .frame(width: 136, height: 136)
+                        .background(P.surfaceSunken, in: RoundedRectangle(cornerRadius: Theme.Radius.card))
+                }
+            }
+            .disabled(!state.gazeEnabled)
+        }
+    }
+
     var privacy: some View {
         Form {
             Section(header: FormHeader("What leaves your Mac")) {
@@ -268,6 +316,9 @@ struct SettingsView: View {
                 }
             }
             Section(header: FormHeader("What the model sees")) {
+                LabeledContent("Eye tracking") {
+                    Button(state.gazeEnabled ? "Gaze sharing on" : "Gaze sharing off") { pane = .gaze }
+                }
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }

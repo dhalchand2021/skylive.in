@@ -60,6 +60,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
+from .gaze import Gaze, mark_gaze
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
@@ -394,6 +395,7 @@ class Brain:
         config: BrainConfig | None = None,
         printer: Printer | Callable[[str], None] | None = None,
         cursor: Callable[[], tuple[float, float]] | None = None,
+        gaze: Gaze | None = None,
         ax_chain: Callable[[float, float], list] | None = None,
         user_idle: Callable[[], float] | None = None,
         pointer=None,
@@ -464,6 +466,7 @@ class Brain:
         self.cfg = config or BrainConfig()
         self.print = printer or Printer(clock)
         self.cursor = cursor
+        self.gaze = gaze
         self.ax_chain = ax_chain
         self.user_idle = user_idle
         self.confirmed: list[str] = []
@@ -472,6 +475,7 @@ class Brain:
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).
         self.private_hints: list[str] = []
+        self.cursor_hint: str | None = None
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
@@ -611,15 +615,15 @@ class Brain:
         return answers
 
     # --------------------------------------------------------------- grounding
-    async def ground_target(self, utterance: str, frame: Frame) -> None:
+    async def ground_target(self, utterance: str, frame: Frame) -> str | None:
         """Resolve 'this/that' to an AX element near the cursor via `target`."""
         if not DEICTIC.search(utterance) or not self.ax_chain or not self.cursor or frame.display is None:
-            return
+            return None
         try:
             gx, gy = self.cursor()
             chain = self.ax_chain(gx, gy)
         except Exception:
-            return
+            return None
         labels, seen = [], set()
         for el in chain:
             lbl = el.label()
@@ -627,22 +631,20 @@ class Brain:
                 seen.add(lbl)
                 labels.append((lbl, el))
         if len(labels) < 2:
-            if labels:
-                self.hints.append(f"Element under the cursor: {labels[0][0]}")
-            return
+            return f"Element under the cursor: {labels[0][0]}" if labels else None
         answers = await self._decide(
             [dq.target([l for l, _ in labels])], text=f"User said: {utterance}", images=[frame]
         )
         if not answers or answers[0].choice is None:
-            return
+            return None
         el = dict(labels)[answers[0].choice]
         m = Mapping.for_frame(frame)
         center = m.to_shot(el.x + el.w / 2, el.y + el.h / 2) if el.w else None
         if center and self.space == NORM1000:
             center = (round(center[0] * 1000 / frame.width), round(center[1] * 1000 / frame.height))
         where = f" at {center[0]} {center[1]}" if center else ""
-        self.hints.append(f"User most likely means: {answers[0].choice}{where}")
         self.print(f"target -> {answers[0].choice}{where}")
+        return f"User most likely means: {answers[0].choice}{where}"
 
     # ---------------------------------------------------------------- dispatch
     def refuses(self, cmd: Command) -> bool:
@@ -1756,6 +1758,11 @@ class Brain:
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
         cursor_px = self._cursor_px(frame)
+        point = self.gaze(frame) if self.gaze else None
+        # Don't tell the planner the user likely means a different item under the mouse.
+        hints = self.hints
+        if point is None and self.cursor_hint:
+            hints = [*hints, self.cursor_hint]
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
@@ -1769,7 +1776,7 @@ class Brain:
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
-            hints=self.hints,
+            hints=hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=table.lines(self.space) if table else None,
@@ -1794,8 +1801,13 @@ class Brain:
             language=self.cfg.language,
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
+            gaze=point is not None,
             draw_visible=self.cfg.draw_visible,
         )
+        # Only the current screen has a current gaze. Older frames and
+        # inspect crops have their own geometry and stay unmarked.
+        if point is not None:
+            images[len(frames) - 1] = mark_gaze(frame, point)
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
@@ -2363,7 +2375,7 @@ class Brain:
                 error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
             )
         utterance = self.transcript[-1] if self.transcript else task
-        await self.ground_target(utterance, self.ring.newest() or first)
+        self.cursor_hint = await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)

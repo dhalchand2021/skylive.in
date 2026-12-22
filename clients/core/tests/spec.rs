@@ -118,6 +118,7 @@ fn client_payloads_fit_the_spec() {
             display: 1,
             scale: 1.0,
             changed_rect: Some(vec![]),
+            gaze: Some(vec![1, 2, 16]),
             region: Some([0.0; 4]),
             windows: Some(1),
             captured: Some(0.5),

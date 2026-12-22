@@ -198,6 +198,8 @@ pub struct FrameMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_rect: Option<Vec<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gaze: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<[f64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows: Option<u32>,

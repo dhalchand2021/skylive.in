@@ -30,6 +30,14 @@ enum Connect {
         cfg.capture.maxFPS = Double(args.options["fps"] ?? "4") ?? 4
         cfg.capture.cropToTarget = !args.flags.contains("full-display")
         cfg.captureEnabled = !args.flags.contains("no-capture")
+        guard let gaze = GazeSource(rawValue: args.options["gaze"] ?? "off"), !args.flags.contains("gaze") else {
+            fail("--gaze takes off, beam, fovea or udp")
+        }
+        cfg.gazeSource = gaze
+        guard let radius = Int(args.options["gaze-radius"] ?? "16"), GazeRing.radii.contains(radius),
+              !args.flags.contains("gaze-radius") else { fail("--gaze-radius takes 8 to 64 screenshot pixels") }
+        cfg.gazeRadius = radius
+        cfg.showGazeCircle = args.flags.contains("show-gaze")
         if let c = args.options["confirm"] { cfg.autoConfirm = (c == "yes") }
         cfg.flyToTargets = args.flags.contains("overlay")
         if let i = args.options["interrupt-on-input"] { cfg.interruptOnUserInput = (i == "yes") }
@@ -59,6 +67,10 @@ enum Connect {
         var frames = 0
         s.events.log = log
         if cfg.captureEnabled {
+            if gaze != .off {
+                log("gaze: sharing the gaze position with the brain for planner and Live images")
+                s.events.gazeStatus = log
+            }
             log(capture == .screen
                 ? "capture: the whole screen (every window) goes to the brain and its models; --capture app --target-app NAME sends one app only"
                 : "capture: Private mode, only \(args.app ?? "?")'s windows")

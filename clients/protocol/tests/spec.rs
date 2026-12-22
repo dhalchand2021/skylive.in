@@ -56,7 +56,7 @@ fn resolve<'a>(spec: &'a Value, schema: &'a Value) -> &'a Value {
 }
 
 /// A value with every property of `schema` set: the first enum value, the
-/// first non-null type, arrays at their minimum length (at least one item).
+/// first non-null type, tuples in full and other arrays with at least one item.
 fn full(spec: &Value, schema: &Value) -> Value {
     let s = resolve(spec, schema);
     if let Some(e) = s.get("enum").and_then(Value::as_array) {
@@ -79,6 +79,9 @@ fn full(spec: &Value, schema: &Value) -> Value {
         "number" => json!(1.0),
         "boolean" => json!(true),
         "array" => {
+            if let Some(prefix) = s["prefixItems"].as_array() {
+                return Value::Array(prefix.iter().map(|item| full(spec, item)).collect());
+            }
             let n = s.get("minItems").and_then(Value::as_u64).unwrap_or(1).max(1);
             Value::Array((0..n).map(|_| full(spec, &s["items"])).collect())
         }

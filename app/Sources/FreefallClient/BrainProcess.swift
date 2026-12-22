@@ -58,6 +58,16 @@ public final class BrainProcess {
     }
 
     public static func readInstall() -> BrainLaunch.Install? {
+        #if DEBUG
+        // A development build and its tracker helper need the same version
+        // of the brain, even with a separate installation in /Applications.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().path
+        if Bundle.main.executableURL?.path.hasPrefix(root + "/app/build/") == true,
+           FileManager.default.isExecutableFile(atPath: root + "/.venv/bin/python") {
+            return BrainLaunch.Install(python: root + "/.venv/bin/python", root: root)
+        }
+        #endif
         guard let d = try? Data(contentsOf: installURL) else { return nil }
         return try? JSONDecoder().decode(BrainLaunch.Install.self, from: d)
     }

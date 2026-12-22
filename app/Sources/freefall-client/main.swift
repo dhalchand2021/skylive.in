@@ -6,7 +6,7 @@ import FreefallCore
 //
 //   freefall-client connect [--brain URL] [--mode background|dry-run|drive|guide] [--target-app NAME] [--capture screen|app]
 //               [--confirmations on|off] [--fps 4] [--text "task"] [--overlay] [--drive-consent] [--once SECONDS]
-//               [--tts system|openai|off]
+//               [--tts system|openai|off] [--gaze off|beam|fovea|udp] [--gaze-radius PX] [--show-gaze]
 //               [--live [--live-provider gemini-live:gemini-4-live] [--speak]]
 //   freefall-client act [--mode ...] [--target-app NAME] LINE...      run lines locally (no brain)
 //   freefall-client ax --app NAME [--depth N]                         print the AX tree
@@ -25,7 +25,7 @@ struct Args {
 
     init(_ argv: [String]) {
         var i = 0
-        let flagNames: Set<String> = ["overlay", "drive-consent", "json", "no-capture", "help", "no-ax", "sheet", "in-app-frame", "full-display", "live", "speak", "rect"]
+        let flagNames: Set<String> = ["overlay", "show-gaze", "drive-consent", "json", "no-capture", "help", "no-ax", "sheet", "in-app-frame", "full-display", "live", "speak", "rect"]
         while i < argv.count {
             let a = argv[i]
             if a.hasPrefix("--") {
@@ -58,7 +58,7 @@ struct Args {
 
 let usage = """
 usage: freefall-client <command> [options]
-  connect       stream to a brain and execute its commands
+  connect       stream to a brain and execute its commands [--gaze off|beam|fovea|udp] [--gaze-radius PX] [--show-gaze]
   act           run command lines locally, no brain
   ax            print an app's accessibility tree
   locate        print an element's center in frame pixels

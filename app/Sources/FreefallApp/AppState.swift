@@ -213,6 +213,31 @@ final class AppState: ObservableObject {
     /// mode, only `privateApp`'s windows.
     @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
     @Published var privateApp: String { didSet { defaults.set(privateApp, forKey: "privateApp"); captureChanged(oldValue != privateApp && captureMode == .app) } }
+    @Published var gazeEnabled: Bool {
+        didSet {
+            defaults.set(gazeEnabled, forKey: "gazeEnabled")
+            captureChanged(oldValue != gazeEnabled)
+        }
+    }
+    @Published var gazeSource: GazeSource {
+        didSet {
+            defaults.set(gazeSource.rawValue, forKey: "gazeSource")
+            captureChanged(gazeEnabled && oldValue != gazeSource)
+        }
+    }
+    @Published var showGazeCircle: Bool {
+        didSet {
+            defaults.set(showGazeCircle, forKey: "showGazeCircle")
+            session?.setGazeCircle(show: showGazeCircle, radius: gazeRadius)
+        }
+    }
+    @Published var gazeRadius: Int {
+        didSet {
+            defaults.set(gazeRadius, forKey: "gazeRadius")
+            session?.setGazeCircle(show: showGazeCircle, radius: gazeRadius)
+        }
+    }
+    @Published var gazeStatus = ""
     /// The companies the user accepted in the disclosure (what Freefall
     /// sends, and to whom). Stored as a set, so turning Live on or switching
     /// the model to a company not in it asks again before any frame or audio
@@ -505,6 +530,11 @@ final class AppState: ObservableObject {
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
+        gazeEnabled = d.bool(forKey: "gazeEnabled")
+        let source = GazeSource(rawValue: d.string(forKey: "gazeSource") ?? "") ?? .beam
+        gazeSource = source == .off ? .beam : source
+        showGazeCircle = d.bool(forKey: "showGazeCircle")
+        gazeRadius = GazeRing.clamp(d.object(forKey: "gazeRadius") as? Int ?? 16)
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
@@ -620,6 +650,7 @@ final class AppState: ObservableObject {
 
     var disclosureText: String {
         Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+            + (gazeEnabled ? " Shared images can include your gaze." : "")
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -633,6 +664,7 @@ final class AppState: ObservableObject {
     var sendingText: String {
         Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
                              active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
+            + (gazeEnabled ? " · Gaze enabled" : "")
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Freefall.
@@ -918,6 +950,10 @@ final class AppState: ObservableObject {
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
+        cfg.gazeSource = gazeEnabled ? gazeSource : .off
+        cfg.gazeRadius = gazeRadius
+        cfg.showGazeCircle = showGazeCircle
+        gazeStatus = ""
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
@@ -943,6 +979,10 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        s.events.gazeStatus = { [weak self, weak s] status in
+            guard let self, let s, self.session === s else { return }
+            self.gazeStatus = status
+        }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected

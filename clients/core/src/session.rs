@@ -330,6 +330,7 @@ impl<T: Transport> Client<T> {
             display,
             scale: frame.width as f64 / plan.region[2],
             changed_rect: None,
+            gaze: None,
             region: private.then_some(plan.region),
             windows: plan.windows,
             captured: Some(captured),
