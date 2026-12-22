@@ -448,19 +448,16 @@ impl X11Capture {
             return Err("no Composite or Damage".into());
         }
         let keep = plan.keep.as_deref().ok_or("Private mode without a window list")?;
-        let owned = self.owned();
+        let mut owned = self.owned();
         self.track_target(&owned, target)?;
         self.pump()?;
+        // An unpainted window must not consume a painted one's identical clip.
+        owned.retain(|o| self.paint.borrow().painted(o.win.frame));
         let sources = windows::private_sources(&owned, target, keep, display)?;
         let size = [plan.region[2].round() as u32, plan.region[3].round() as u32];
         let mut canvas = Canvas::black(size[0], size[1]);
         let mut reads = Vec::new();
         for w in &sources {
-            // Not yet repainted since its pixmap was (re)made: its pixels may
-            // be another window's. Leave it black.
-            if !self.paint.borrow().painted(w.frame) {
-                continue;
-            }
             let visual = self
                 .x
                 .conn
@@ -485,14 +482,10 @@ impl X11Capture {
                 .image(pixmap, visual, w.offset[0] as i16, w.offset[1] as i16, cw, ch);
             let _ = self.x.conn.free_pixmap(pixmap);
             let rgb = rgb?;
-            let clip = keep
-                .iter()
-                .map(|k| pixels::to_canvas(*k, plan.region, size))
-                .find(|c| {
-                    let r = pixels::to_canvas(w.rect.map(|v| v as f64), plan.region, size);
-                    c[0] >= r[0] && c[1] >= r[1] && c[0] + c[2] <= r[0] + r[2] && c[1] + c[3] <= r[1] + r[3]
-                })
-                .ok_or("window outside the plan")?;
+            // private_sources matched this exact intersection. Another
+            // window's smaller clip may also fit inside this one.
+            let rect = w.display_rect(display).ok_or("window outside the plan")?;
+            let clip = pixels::to_canvas(rect, plan.region, size);
             let dx = (w.rect[0] as f64 - plan.region[0]).round() as i64;
             let dy = (w.rect[1] as f64 - plan.region[1]).round() as i64;
             reads.push((w.frame, (rgb, cw, ch, dx, dy, clip)));
