@@ -31,6 +31,32 @@ def test_replay_instant_commands_without_their_arguments(tmp_path, monkeypatch, 
     assert "done: type" in output and "stopped: scroll" in output and "disp" in output
 
 
+def test_replay_error_falls_back_to_run_done_error(tmp_path, capsys):
+    path = tmp_path / "failed.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "type": "run_done",
+                "t": 1.0,
+                "status": "error",
+                "summary": "",
+                "error": "HTTP 503 from example.org",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert main(["replay", str(path)]) == 0
+    assert "error: HTTP 503 from example.org" in capsys.readouterr().out
+
+    path.write_text(
+        json.dumps({"type": "run_done", "t": 2.0, "status": "stopped", "summary": "", "error": None}) + "\n",
+        encoding="utf-8",
+    )
+    assert main(["replay", str(path)]) == 0
+    assert "stopped: \n" in capsys.readouterr().out
+
+
 def test_replay_selects_latest_app_session_by_modification_time(tmp_path, capsys):
     old = tmp_path / "z-older.jsonl"
     new = tmp_path / "a-newer.jsonl"
