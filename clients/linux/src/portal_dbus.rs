@@ -15,7 +15,7 @@ use freefall_client_core::backend::{Capture, Frame, Input};
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
-use zbus::blocking::Connection;
+use zbus::blocking::{Connection, MessageIterator};
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value};
 
@@ -470,10 +470,82 @@ impl Input for RemoteInput {
 
 // ------------------------------------------------------------------ stop shortcut
 
+const GS: &str = "org.freedesktop.portal.GlobalShortcuts";
+const SESSION: &str = "org.freedesktop.portal.Session";
+const BUS: &str = "org.freedesktop.DBus";
+
+/// The shortcut monitor has its own bus connection. Queue the signals before
+/// BindShortcuts so an immediate activation or revocation cannot be missed.
+fn shortcut_signals(conn: &Connection, session: &OwnedObjectPath) -> zbus::Result<(MessageIterator, String)> {
+    use zbus::{MatchRule, message::Type};
+    let messages = MessageIterator::from(conn);
+    let bus = zbus::blocking::fdo::DBusProxy::new(conn)?;
+    let signal = || MatchRule::builder().msg_type(Type::Signal);
+    bus.add_match_rule(
+        signal()
+            .sender(BUS)?
+            .interface(BUS)?
+            .member("NameOwnerChanged")?
+            .add_arg(DESTINATION)?
+            .build(),
+    )?;
+    let owner = bus.get_name_owner(DESTINATION.try_into()?)?.to_string();
+    bus.add_match_rule(signal().sender(owner.as_str())?.path(OBJECT)?.interface(GS)?.build())?;
+    bus.add_match_rule(
+        signal()
+            .sender(owner.as_str())?
+            .path(session.as_str())?
+            .interface(SESSION)?
+            .member("Closed")?
+            .build(),
+    )?;
+    Ok((messages, owner))
+}
+
+fn shortcut_stop(msg: &zbus::Message, owner: &str, session: &OwnedObjectPath) -> bool {
+    if msg.message_type() != zbus::message::Type::Signal {
+        return false;
+    }
+    let h = msg.header();
+    let sender = h.sender().map(|s| s.as_str());
+    let interface = h.interface().map(|i| i.as_str());
+    let member = h.member().map(|m| m.as_str());
+    let path = h.path().map(|p| p.as_str());
+    if (sender, interface, member) == (Some(BUS), Some(BUS), Some("NameOwnerChanged")) {
+        return msg
+            .body()
+            .deserialize::<(&str, &str, &str)>()
+            .is_ok_and(|(name, old, _)| name == DESTINATION && old == owner);
+    }
+    if sender != Some(owner) {
+        return false;
+    }
+    match (interface, member, path) {
+        (Some(SESSION), Some("Closed"), Some(p)) => p == session.as_str(),
+        (Some(GS), Some("Activated"), Some(OBJECT)) => msg
+            .body()
+            .deserialize::<(OwnedObjectPath, String, u64, HashMap<String, OwnedValue>)>()
+            .is_ok_and(|(handle, id, _, _)| handle == *session && monitor::shortcut_activated(&id).is_some()),
+        (Some(GS), Some("ShortcutsChanged"), Some(OBJECT)) => {
+            type Shortcuts = Vec<(String, HashMap<String, OwnedValue>)>;
+            let Ok((handle, shortcuts)) = msg.body().deserialize::<(OwnedObjectPath, Shortcuts)>() else {
+                return true;
+            };
+            handle == *session
+                && !shortcuts.iter().any(|(id, props)| {
+                    id == monitor::STOP_SHORTCUT_ID
+                        && props
+                            .get("trigger_description")
+                            .is_some_and(|v| matches!(&**v, Value::Str(s) if !s.as_str().trim().is_empty()))
+                })
+        }
+        _ => false,
+    }
+}
+
 /// Bind the stop shortcut through the GlobalShortcuts portal and report its
 /// activations from a thread. Fails when the portal backend lacks it.
 pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
-    const GS: &str = "org.freedesktop.portal.GlobalShortcuts";
     let mut p = Portal::connect()?;
     // An unsandboxed client must name an app id on the bus before it can bind
     // GlobalShortcuts; GNOME refuses with "An app id is required" (public
@@ -492,6 +564,7 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
         .map(|_| ())
         .map_err(e);
     let session = p.create_session(GS)?;
+    let (messages, owner) = shortcut_signals(&p.conn, &session).map_err(e)?;
     let token = p.token();
     let mut o = Options::new();
     o.insert("handle_token", Value::from(token.as_str()));
@@ -499,56 +572,118 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     props.insert("description", Value::from("Stop Freefall (everything it is doing)"));
     props.insert("preferred_trigger", Value::from(monitor::STOP_SHORTCUT_TRIGGER));
     let shortcuts = vec![(monitor::STOP_SHORTCUT_ID, props)];
-    let results = p
+    // Drain the bounded message queue while the dialog is open. The
+    // iterator keeps this dedicated connection alive after binding.
+    let watched = session.clone();
+    std::thread::Builder::new()
+        .name("freefall-stop-shortcut".into())
+        .spawn(move || {
+            for message in messages {
+                let Ok(msg) = message else { break };
+                if shortcut_stop(&msg, &owner, &watched) {
+                    break;
+                }
+            }
+            // ChannelMonitor reports the disconnected sender as one stop,
+            // including when the bus itself disappears.
+            drop(tx);
+        })
+        .map_err(|err| format!("shortcut thread: {err}"))?;
+    let bound = p
         .request(
             GS,
             "BindShortcuts",
             &token,
             &(ObjectPath::from(&session), shortcuts, "", o),
         )
-        .map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
-    // Only a shortcut the compositor bound to real keys can stop the agent.
-    let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
-    monitor::bound_trigger(&bound).map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
-    let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&p.conn)
-        .destination(DESTINATION)
-        .map_err(e)?
-        .path(OBJECT)
-        .map_err(e)?
-        .interface(GS)
-        .map_err(e)?
-        .cache_properties(CacheProperties::No)
-        .build()
-        .map_err(e)?;
-    let activated = proxy.receive_signal("Activated").map_err(e)?;
-    std::thread::Builder::new()
-        .name("freefall-stop-shortcut".into())
-        .spawn(move || {
-            let _keep = (p, session.clone());
-            for msg in activated {
-                let Ok((handle, id, _ts, _o)) = msg
-                    .body()
-                    .deserialize::<(OwnedObjectPath, String, u64, HashMap<String, OwnedValue>)>()
-                else {
-                    continue;
-                };
-                if handle != session {
-                    continue;
-                }
-                if let Some(ev) = monitor::shortcut_activated(&id)
-                    && tx.send(ev).is_err()
-                {
-                    return;
-                }
-            }
-        })
-        .map_err(|err| format!("shortcut thread: {err}"))?;
+        .and_then(|results| {
+            let keys = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
+            monitor::bound_trigger(&keys)
+        });
+    if let Err(err) = bound {
+        // Do not leave a blocked signal reader behind after cancellation.
+        let _ = p.conn.close();
+        return Err(monitor::bind_error(err, &app_id, &registered));
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zbus::Message;
+
+    const OWNER: &str = ":1.42";
+    const HERE: &str = "/org/freedesktop/portal/desktop/session/test/here";
+    const OTHER: &str = "/org/freedesktop/portal/desktop/session/test/other";
+
+    fn stops(msg: Message) -> bool {
+        shortcut_stop(&msg, OWNER, &OwnedObjectPath::try_from(HERE).unwrap())
+    }
+
+    #[test]
+    fn changes_must_leave_a_bound_stop_shortcut() {
+        let changed = |path: &str, trigger: Option<&str>| {
+            let mut shortcuts = Vec::new();
+            if let Some(t) = trigger {
+                let props = HashMap::from([("trigger_description", Value::from(t))]);
+                shortcuts.push((monitor::STOP_SHORTCUT_ID, props));
+            }
+            Message::signal(OBJECT, GS, "ShortcutsChanged")
+                .unwrap()
+                .sender(OWNER)
+                .unwrap()
+                .build(&(ObjectPath::try_from(path).unwrap(), shortcuts))
+                .unwrap()
+        };
+        assert!(stops(changed(HERE, None)));
+        assert!(stops(changed(HERE, Some(" "))));
+        assert!(!stops(changed(HERE, Some("Ctrl+Alt+X"))));
+        assert!(!stops(changed(OTHER, None)));
+    }
+
+    #[test]
+    fn stop_only_for_our_shortcut_and_session() {
+        let activated = |path: &str, id: &str| {
+            Message::signal(OBJECT, GS, "Activated")
+                .unwrap()
+                .sender(OWNER)
+                .unwrap()
+                .build(&(ObjectPath::try_from(path).unwrap(), id, 1u64, Options::new()))
+                .unwrap()
+        };
+        assert!(stops(activated(HERE, monitor::STOP_SHORTCUT_ID)));
+        assert!(!stops(activated(HERE, "other")));
+        assert!(!stops(activated(OTHER, monitor::STOP_SHORTCUT_ID)));
+
+        let closed = |path: &str, sender: &str| {
+            Message::signal(path, SESSION, "Closed")
+                .unwrap()
+                .sender(sender)
+                .unwrap()
+                .build(&Options::new())
+                .unwrap()
+        };
+        assert!(stops(closed(HERE, OWNER)));
+        assert!(!stops(closed(OTHER, OWNER)));
+        assert!(!stops(closed(HERE, ":1.77")));
+    }
+
+    #[test]
+    fn portal_exit_or_replacement_ends_the_session() {
+        let change = |name: &str, old: &str, new: &str| {
+            Message::signal("/org/freedesktop/DBus", BUS, "NameOwnerChanged")
+                .unwrap()
+                .sender(BUS)
+                .unwrap()
+                .build(&(name, old, new))
+                .unwrap()
+        };
+        assert!(stops(change(DESTINATION, OWNER, "")));
+        assert!(stops(change(DESTINATION, OWNER, ":1.12")));
+        assert!(!stops(change(DESTINATION, "", OWNER)));
+        assert!(!stops(change("org.example.Other", OWNER, "")));
+    }
 
     fn streams(props: HashMap<&'static str, Value<'static>>) -> Vec<Stream> {
         parse_streams(&Value::Value(Box::new(Value::from(vec![(99u32, props)]))))

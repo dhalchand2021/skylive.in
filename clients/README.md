@@ -62,6 +62,9 @@ names this flag.
 
 Background mode needs a working stop monitor: without one (no XInput2, or a
 stop shortcut the compositor did not bind) only dry-run and guide run.
+If the Wayland stop shortcut is removed or loses its keys, the shortcut
+session closes, or the portal restarts, the monitor stops the run. Rebinding
+the shortcut to another key combination keeps the session alive.
 Portal calls time out (10 s for a call, 120 s for a dialog answer).
 After the Wayland portal opens the stream, Freefall waits up to 5 seconds
 for the first usable PipeWire frame. If the portal omits the stream size
