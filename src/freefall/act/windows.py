@@ -7,6 +7,7 @@ tell agent input from real user input, like kCGEventSourceUserData on macOS.
 from __future__ import annotations
 
 import ctypes
+import math
 import time
 from ctypes import wintypes
 
@@ -95,13 +96,18 @@ def _key_input(vk: int = 0, scan: int = 0, flags: int = 0) -> INPUT:
 
 
 def normalize_absolute(x: float, y: float, left: int, top: int, width: int, height: int) -> tuple[int, int]:
-    """Virtual-screen pixel -> SendInput ABSOLUTE 0..65535 coordinates."""
+    """Virtual-screen point -> SendInput ABSOLUTE 0..65535 coordinates.
+
+    Windows reads an absolute value n as pixel origin + n * span // 65536, so
+    aim at the centre of the pixel that holds the point (the Rust client's
+    rule). Points beyond the virtual desktop clamp to its edge pixel.
+    """
 
     def axis(value: float, origin: int, span: int) -> int:
-        if span <= 1:
+        if span <= 0:
             return 0
-        scaled = round((value - origin) * 65535 / (span - 1))
-        return max(0, min(65535, int(scaled)))
+        pixel = max(0, min(span - 1, math.floor(value) - origin))
+        return max(0, min(65535, math.ceil((pixel + 0.5) * 65536 / span - 0.5)))
 
     return axis(x, left, width), axis(y, top, height)
 
