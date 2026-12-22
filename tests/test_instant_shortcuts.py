@@ -1,5 +1,5 @@
 """Local shortcuts (find bar, back, forward, reload, new tab, undo), English
-and Spanish: one key chord each, matched without a model, and still decided
+Spanish, and Bangla: one key chord each, matched without a model, and still decided
 by the safety gate like any line a model writes. No TCP, model or real input."""
 
 import asyncio
@@ -58,6 +58,21 @@ PHRASES = [
     ("Undo that, please", "undo"),
     ("Deshacer", "undo"),
     ("¡Deshaz eso!", None),  # imperative "deshaz" is not in the list: the model decides
+    # Bangla and Roman Bangla ("Banglish")
+    ("এই পেজে খোঁজো", "find"),
+    ("পেজে খুঁজুন", "find"),
+    ("ei page e khujo", "find"),
+    ("পিছনে যাও", "back"),
+    ("আগের পেজে যাও", "back"),
+    ("pichone jao", "back"),
+    ("সামনে যাও", "forward"),
+    ("samne jao", "forward"),
+    ("রিলোড করো", "reload"),
+    ("reload koro", "reload"),
+    ("নতুন ট্যাব খোলো", "new_tab"),
+    ("notun tab", "new_tab"),
+    ("আনডু করো", "undo"),
+    ("undo koro", "undo"),
 ]
 
 
@@ -72,6 +87,37 @@ def test_shortcut_phrases_map_to_one_chord_per_platform(text, name):
     assert mac is not None and mac.kind == "press" and mac.keys == MAC[name], text
     assert win is not None and win.kind == "press" and win.keys == OTHER[name], text
     assert instant.match(text, platform="linux", app="Firefox").keys == OTHER[name]
+
+
+@pytest.mark.parametrize(
+    "text, dy",
+    [
+        ("নিচে স্ক্রল করো", 1),
+        ("উপরে স্ক্রল করো", -1),
+        ("niche scroll koro", 1),
+        ("upore scroll koro", -1),
+        ("scroll niche", 1),
+    ],
+)
+def test_bangla_scroll_phrases(text, dy):
+    intent = instant.match(text)
+    assert intent is not None and intent.kind == "scroll"
+    assert (intent.dy > 0) == (dy > 0)
+
+
+@pytest.mark.parametrize(
+    "text, count, button",
+    [
+        ("ক্লিক করো", 1, "left"),
+        ("ডাবল ক্লিক", 2, "left"),
+        ("রাইট ক্লিক", 1, "right"),
+        ("click koro", 1, "left"),
+    ],
+)
+def test_bangla_click_phrases(text, count, button):
+    intent = instant.match(text)
+    assert intent is not None and intent.kind == "click"
+    assert intent.count == count and intent.button == button
 
 
 @pytest.mark.parametrize(
@@ -91,6 +137,9 @@ def test_shortcut_phrases_map_to_one_chord_per_platform(text, name):
         "“go back”",
         "¿Puedes volver atrás?",
         "busca Jev en esta página",
+        "এই পেজে জেভকে খোঁজো",
+        "পিছনে গিয়ে ইনবক্স খোলো",
+        "notun tab e gmail kholo",
     ],
 )
 def test_ambiguous_quoted_or_longer_requests_go_to_the_model(text):

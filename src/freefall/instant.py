@@ -1,18 +1,18 @@
 """Instant commands: a small English grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
-    scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
+    scroll up|down [N] | নিচে/উপরে স্ক্রল করো | niche/upore scroll koro         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     scroll down a [full] page | page down | scroll up 2 pages | half a page
                                -> scroll X Y 0 DY   (a page is 85% of the frame height)
     next tab | previous tab    -> press control+tab | press control+shift+tab
     zoom in | zoom out         -> press cmd+= | press cmd+-   (ctrl on Windows and Linux)
     find | open the find bar | go back | go forward | reload | new tab | undo
-    (and Spanish: buscar en esta página, atrás, adelante, recargar, nueva pestaña, deshacer)
+    (and Spanish: buscar en esta página, atrás, adelante, recargar, nueva pestaña, deshacer; Bangla: এই পেজে খোঁজো, পিছনে যাও, সামনে যাও, রিলোড করো, নতুন ট্যাব, আনডু করো)
                                -> press cmd+f | cmd+[ | cmd+] | cmd+r | cmd+t | cmd+z
                                   (ctrl+f, alt+left, alt+right, ctrl+r, ctrl+t, ctrl+z off macOS)
                                   all but undo only in a known browser (is_browser)
     press <key chord>          -> press <chord>
-    click | double click | right click   -> at the pointer
+    click | double click | right click | ক্লিক করো | ডাবল/রাইট ক্লিক   -> at the pointer
     type <text>                -> type "<text>"
     again | a little more      -> within 15 s of a scroll: the same scroll
                                   (a little more: half of it)
@@ -61,6 +61,12 @@ _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
 )
+_SCROLL_BN = re.compile(
+    r"^(নিচে|উপরে|niche|upore)\s+(?:স্ক্রল|scroll)(?:\s+(?:করো|করুন|koro|korun))?$"
+    r"|^(?:স্ক্রল|scroll)\s+(নিচে|উপরে|niche|upore)(?:\s+(?:করো|করুন|koro|korun))?$",
+    re.I,
+)
+
 _NUM = {"a": 1, "one": 1, "1": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 _PAGE_SCROLL = re.compile(
     r"^(?:scroll|go|move)\s+(up|down)\s+(?:by\s+)?"
@@ -72,24 +78,27 @@ _PAGE_KEY = re.compile(r"^page\s+(up|down)$", re.I)
 _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$", re.I)
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
-_CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
-# Common app shortcuts, English and Spanish, by exact phrasing only: anything
+_CLICK = re.compile(
+    r"^(?:(double|right|ডাবল|রাইট)[\s-]+)?(?:click|ক্লিক)(?:\s+(?:here|there|it|that|করো|করুন|koro|korun))?$",
+    re.I,
+)
+# Common app shortcuts, English, Spanish and Bangla (incl. Roman Bangla), by exact phrasing only: anything
 # longer ("find Jev on this page", "go back to the inbox") goes to the model.
 # Each is one key chord, so nothing is typed and no text field is involved.
 _SHORTCUT_PHRASES = {
     "find": (
         r"find|find\s+(?:on|in)\s+(?:this\s+|the\s+)?page|(?:open|show)\s+(?:the\s+)?find(?:\s+bar)?"
         r"|search\s+(?:on\s+)?(?:this|the)\s+page"
-        r"|abr[ea]\s+(?:la\s+)?barra\s+de\s+b[uú]squeda|buscar\s+en\s+(?:la|esta)\s+p[aá]gina"
+        r"|abr[ea]\s+(?:la\s+)?barra\s+de\s+b[uú]squeda|buscar\s+en\s+(?:la|esta)\s+p[aá]gina|(?:এই\s+)?পেজে\s+(?:খোঁজো|খুঁজুন|খুঁজো)|খোঁজার\s+বার\s+(?:খোলো|খুলুন)|(?:ei\s+)?page\s+e\s+(?:khujo|khujun)"
     ),
-    "back": r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar",
-    "forward": r"go\s+forward|(?:ir\s+)?adelante|avanzar",  # a bare "forward" could mean an email
+    "back": r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar|(?:পিছনে|পেছনে|আগের\s+পেজে)\s+যাও|(?:pichone|pichhone|ager\s+page\s+e)\s+jao",
+    "forward": r"go\s+forward|(?:ir\s+)?adelante|avanzar|(?:সামনে|পরের\s+পেজে)\s+যাও|(?:samne|porer\s+page\s+e)\s+jao",  # a bare "forward" could mean an email
     "reload": (
         r"(?:reload|refresh)(?:\s+(?:the|this)\s+page)?"
-        r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?"
+        r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?|(?:পেজ\s+)?রিলোড\s+(?:করো|করুন)|(?:page\s+)?reload\s+(?:koro|korun)"
     ),
-    "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
-    "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a|নতুন\s+ট্যাব(?:\s+(?:খোলো|খুলুন))?|notun\s+tab(?:\s+(?:kholo|khulun))?",
+    "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?|আনডু\s+(?:করো|করুন)|undo\s+(?:koro|korun)",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
@@ -304,6 +313,10 @@ def match(
             notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
         return Intent("scroll", dy=sign * notches * NOTCH_PX)
 
+    m = _SCROLL_BN.match(low)
+    if m:
+        sign = 1 if (m.group(1) or m.group(2)) in {"নিচে", "niche"} else -1
+        return Intent("scroll", dy=sign * DEFAULT_NOTCHES * NOTCH_PX)
     m = _PAGE_SCROLL.match(low)
     if m:
         sign = 1 if m.group(1) == "down" else -1
@@ -351,9 +364,9 @@ def match(
     m = _CLICK.match(low)
     if m:
         modifier = m.group(1)
-        if modifier == "double":
+        if modifier in {"double", "ডাবল"}:
             return Intent("click", count=2)
-        if modifier == "right":
+        if modifier in {"right", "রাইট"}:
             return Intent("click", button="right")
         return Intent("click")
 
