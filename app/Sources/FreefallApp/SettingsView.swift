@@ -206,6 +206,8 @@ struct SettingsView: View {
 
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyAccount = "OPENAI_API_KEY"
+    @ViewState var confirmOllamaRemoval = false
+    @ViewState var ollamaRemovalFailed = false
 
     var models: some View {
         Form {
@@ -216,10 +218,34 @@ struct SettingsView: View {
                 }
                 .onChange(of: keyAccount) { _, _ in
                     keyDraft = KeychainDraft()
+                    ollamaRemovalFailed = false
+                }
+                if keyAccount == BrainLaunch.ollamaKeyAccount {
+                    Text("Optional for Local. Save a key only if your configured Ollama gateway requires one. Remove it before changing gateways.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                 }
                 if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
                     LabeledContent("Saved in Keychain") {
-                        Button("Replace") { keyDraft.beginReplacement() }
+                        HStack {
+                            Button("Replace") {
+                                ollamaRemovalFailed = false
+                                keyDraft.beginReplacement()
+                            }
+                            if keyAccount == BrainLaunch.ollamaKeyAccount {
+                                Button("Remove") { confirmOllamaRemoval = true }
+                                    .confirmationDialog("Remove the Ollama key from Keychain?",
+                                                        isPresented: $confirmOllamaRemoval, titleVisibility: .visible) {
+                                        Button("Remove key", role: .destructive) {
+                                            ollamaRemovalFailed = !KeychainStore.delete(account: BrainLaunch.ollamaKeyAccount)
+                                            if !ollamaRemovalFailed {
+                                                AppState.keyPresence.clear()
+                                                state.brainSettingsChanged()
+                                            }
+                                        }
+                                        Button("Cancel", role: .cancel) {}
+                                    }
+                            }
+                        }
                     }
                 } else {
                     HStack {
@@ -231,6 +257,7 @@ struct SettingsView: View {
                         }.disabled(!keyDraft.canSave)
                     }
                 }
+                if ollamaRemovalFailed { Text("Could not remove the Ollama key. Try again.").foregroundStyle(.red) }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
                 Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)

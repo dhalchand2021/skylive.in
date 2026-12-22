@@ -688,7 +688,7 @@ final class AppState: ObservableObject {
 
     /// What to say when the app uses a brain it did not start.
     var externalBrainNote: String {
-        let account = BrainLaunch.provider(named: provider).keyAccount
+        let account = BrainLaunch.provider(named: provider).keychainAccount
         return BrainLaunch.externalBrainNote(brainURL: brainURL, provider: provider,
                                              keySaved: account.map { KeychainStore.has(account: $0) } ?? false)
     }
@@ -714,8 +714,7 @@ final class AppState: ObservableObject {
 
     /// Writes the status file `freefall-client doctor` reads (no keys, no text).
     func recordStatus(_ permissions: InputReadiness.Permissions? = nil) {
-        let account = BrainLaunch.provider(named: provider).keyAccount
-        let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
+        let key = BrainLaunch.provider(named: provider).keyStatus(keySaved: keyIsSaved)
         recordReadiness(InputReadiness.Status(checkedAt: Date(), appPath: Bundle.main.bundlePath,
                                               permissions: permissions ?? currentPermissions(), provider: provider,
                                               modelKey: key, talkShortcutProblem: shortcutNote))

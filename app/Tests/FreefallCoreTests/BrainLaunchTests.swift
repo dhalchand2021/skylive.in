@@ -11,7 +11,7 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                            "DEEPSEEK_API_KEY"])
+                                            "DEEPSEEK_API_KEY", "OLLAMA_API_KEY"])
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
@@ -23,6 +23,39 @@ import Testing
             == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
         #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x") == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
+    }
+
+    @Test func localGatewayKeyIsOptionalAndOnlyGoesToTheSelectedBrain() {
+        let local = BrainLaunch.provider(named: "Local")
+        let account = "OLLAMA_API_KEY"
+        #expect(local.keyAccount == nil)
+        #expect(!ModelChoice.needsRealModel(provider: "Local", keySaved: { _ in false }))
+        #expect(local.keyStatus(keySaved: { _ in false }) == "not-needed")
+        #expect(local.keyStatus(keySaved: { $0 == account }) == "saved")
+        #expect(BrainLaunch.provider(named: "OpenAI").keyStatus(keySaved: { _ in false }) == "missing")
+        #expect(BrainLaunch.provider(named: "Demo").keyStatus(keySaved: { _ in true }) == "not-needed")
+
+        func launch(_ provider: String, saved: [String: String]) -> [String: String] {
+            let accounts = BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: "gemini-live:x")
+            return BrainLaunch.childEnvironment(base: [account: "inherited"],
+                                                 keys: saved.filter { accounts.contains($0.key) })
+        }
+        let saved = [account: Self.fake, "OPENROUTER_API_KEY": "unrelated"]
+        #expect(launch("Local", saved: [:])[account] == nil)
+        let env = launch("Local", saved: saved)
+        #expect(env[account] == Self.fake)
+        #expect(env["FREEFALL_APP_KEYS"] == account)
+        for provider in BrainLaunch.providers where provider.vendor != "ollama" {
+            #expect(launch(provider.name, saved: saved)[account] == nil)
+        }
+        let known = BrainLaunch.everyKeyAccount(stored: [])
+        #expect(known.contains(account))
+        let marker = "synthetic-gateway-value"
+        let report = BrainLaunch.redact("error: " + marker, secrets: known.compactMap { $0 == account ? marker : nil })
+        #expect(!report.contains(marker))
+        #expect(ModelChoice.providerAfterSavingKey(current: "Demo", account: account) == nil)
+        let note = BrainLaunch.externalBrainNote(brainURL: "ws://localhost", provider: "Local", keySaved: true)
+        #expect(note.contains(account) && !note.contains(Self.fake))
     }
 
     @Test func childEnvironmentCarriesKeychainKeysAndStripsInheritedOnes() {

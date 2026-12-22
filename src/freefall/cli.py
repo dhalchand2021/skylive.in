@@ -401,6 +401,8 @@ APP_PROVIDERS = {
     "local": "ollama",
     "demo": "fake",
 }
+# The app can store an Ollama gateway key without requiring one for Local.
+APP_KEY_ACCOUNTS = {**KEY_ENV_FOR, "ollama": "OLLAMA_API_KEY"}
 # Set by Freefall.app on the brain it starts: the key env var names it supplied
 # from the Keychain (names only, never values). Present = the app started us.
 APP_KEYS_ENV = "FREEFALL_APP_KEYS"
@@ -429,18 +431,26 @@ def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
     if r is None or r.returncode != 0 or not r.stdout.strip():
         return None, None
     name = r.stdout.strip()
-    account = KEY_ENV_FOR.get(APP_PROVIDERS.get(name.lower(), ""))
+    account = APP_KEY_ACCOUNTS.get(APP_PROVIDERS.get(name.lower(), ""))
     if account is None:
         return name, None
     k = run(["/usr/bin/security", "find-generic-password", "-s", app_keychain_service(), "-a", account])
-    return name, (None if k is None else k.returncode == 0)
+    # security returns errSecItemNotFound (-25300) as exit status 44.
+    # Other failures do not tell us whether the key is saved.
+    if k is None or k.returncode not in (0, 44):
+        return name, None
+    return name, k.returncode == 0
 
 
 def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bool | None) -> list[str]:
     """Plain words: the selected model, and whether its key is available. Never a key value."""
     lines = []
     key_vendor = _key_vendor(cfg.provider)
-    if key_vendor is None:
+    if split_spec(cfg.provider)[0] == "ollama":
+        src = cfg.api_key_source("ollama")
+        status = f"available here (from ${src})" if src else "not set in this terminal"
+        lines.append(f"Selected model: {cfg.provider}. The optional Ollama gateway key is {status}.")
+    elif key_vendor is None:
         lines.append(f"Selected model: {cfg.provider} (needs no key)")
     else:
         env = " or ".join(cfg.key_envs.get(key_vendor, [])) or f"a {key_vendor} key"
@@ -452,8 +462,12 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
             "request to a brain started here fails."
         )
     if app_provider:
-        account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
-        if account is None:
+        vendor = APP_PROVIDERS.get(app_provider.lower(), "")
+        account = APP_KEY_ACCOUNTS.get(vendor)
+        if vendor == "ollama":
+            states = {True: "saved in the Keychain", False: "not saved", None: "unknown (could not check the Keychain)"}
+            lines.append(f"Freefall.app uses {app_provider}. Its optional {account} is {states[app_key_saved]}.")
+        elif account is None:
             lines.append(f"Freefall.app uses {app_provider}, which needs no key.")
         elif app_key_saved:
             lines.append(

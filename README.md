@@ -534,14 +534,19 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
 
-**My Ollama-compatible endpoint requires a Bearer key.** Set `OLLAMA_API_KEY` in the environment of the process that starts the brain, and the gateway's URL in the brain's config (`~/.config/freefall/config.toml`):
+**My Ollama-compatible endpoint requires a Bearer key.** Set the gateway URL in `~/.config/freefall/config.toml`. Use HTTPS for a gateway on another host.
 
 ```toml
 [base_urls]
 ollama = "http://127.0.0.1:12345/v1"
 ```
 
-Replace the example URL with your gateway URL; for a gateway on another host, use HTTPS. The key goes only to that address, and `openai-compatible:<model>` keeps its own `OPENAI_COMPATIBLE_API_KEY`. To read the key from another variable, name it under `[keys]`, for example `ollama = "OPENAI_COMPATIBLE_API_KEY"`. The brain Freefall.app starts gets only the keys saved in the app, which has no Ollama key field yet: use a brain you start yourself and turn off "Start the brain automatically" in Settings > Brain.
+- **Freefall.app** — Choose **Local** in Settings > Models. Under **API keys**, select `OLLAMA_API_KEY` and save the gateway key in Keychain. Remove it before changing gateways.
+- **Terminal** — Set `OLLAMA_API_KEY` in the environment of the process that starts the brain. A brain started outside the app does not read the app's Keychain.
+
+Stock Ollama needs no key. For a gateway, the brain sends the key only to the configured Ollama address. The `openai-compatible:<model>` provider keeps its own `OPENAI_COMPATIBLE_API_KEY`.
+
+To use another variable, set `ollama = "MY_GATEWAY_KEY"` under `[keys]`. If that variable has a value in the brain's environment, it takes priority over `OLLAMA_API_KEY`. Remove the mapping to use the app's saved key consistently.
 
 **What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
 

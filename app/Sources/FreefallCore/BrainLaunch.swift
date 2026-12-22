@@ -9,9 +9,17 @@ public enum BrainLaunch {
     public struct Provider: Equatable, Sendable {
         public let name: String  // shown in the UI and stored in UserDefaults
         public let vendor: String  // brain spec prefix
-        public let keyAccount: String?  // Keychain account = env var name
+        public let keyAccount: String?  // Required for onboarding and readiness
         public let defaultModel: String
         public let keyHint: String  // where to get a key, plain words
+        /// A local gateway may accept a key even though stock Ollama needs none.
+        public var keychainAccount: String? { vendor == "ollama" ? BrainLaunch.ollamaKeyAccount : keyAccount }
+
+        public func keyStatus(keySaved: (String) -> Bool) -> String {
+            if let account = keychainAccount, keySaved(account) { return "saved" }
+            return keyAccount == nil ? "not-needed" : "missing"
+        }
+
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
     }
@@ -52,15 +60,17 @@ public enum BrainLaunch {
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
-                 defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
+                 defaultModel: "qwen3-vl:4b-instruct", keyHint: "Ollama needs no key. For a gateway, add an optional key in Settings > Models."),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
 
+    public static let ollamaKeyAccount = "OLLAMA_API_KEY"
+
     /// Every Keychain account the app can store (Settings > Models > API keys).
-    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
+    public static var keyAccounts: [String] { providers.compactMap(\.keychainAccount) }
 
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the
@@ -73,7 +83,7 @@ public enum BrainLaunch {
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
                        "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        for a in [provider(named: name).keychainAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
             out.append(a)
         }
         return out
@@ -183,7 +193,7 @@ public enum BrainLaunch {
     public static func externalBrainNote(brainURL: String, provider name: String, keySaved: Bool) -> String {
         let p = provider(named: name)
         var note = "Using the brain already running at \(brainURL)."
-        if let account = p.keyAccount, keySaved {
+        if let account = p.keychainAccount, keySaved {
             note += " Your \(p.name) key is saved in Freefall, but this brain was started outside the app and uses its own environment (\(account))."
         }
         return note
@@ -266,7 +276,7 @@ public enum BrainLaunch {
     /// another provider than the one selected now.
     public static func everyKeyAccount(stored: [String]) -> [String] {
         var out: [String] = []
-        let known = providers.compactMap(\.keyAccount) + ["GEMINI_API_KEY", "OPENAI_API_KEY"]
+        let known = keyAccounts + ["GEMINI_API_KEY", "OPENAI_API_KEY"]
         for a in known + stored where !a.isEmpty && !out.contains(a) { out.append(a) }
         return out
     }
