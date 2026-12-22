@@ -11,7 +11,7 @@ from ..clock import SessionClock
 from ..commands import ELEMENT_VERBS, Command
 from ..safety.killswitch import KillSwitch
 from ..types import Frame
-from .events import HeldState, OSEvent, plan_events, release_all
+from .events import TYPE_CHUNK, HeldState, OSEvent, plan_events, release_all
 from .mapping import Mapping
 
 INPUT_VERBS = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait"}
@@ -83,7 +83,8 @@ class Executor:
                 return res
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
-            res.events = plan_events(cmd, mapping, deepcopy(self.held))
+            type_chunk = getattr(self.backend, "type_chunk", TYPE_CHUNK)
+            res.events = plan_events(cmd, mapping, deepcopy(self.held), type_chunk)
         except Exception as exc:
             res.error = str(exc)
             return res
@@ -102,6 +103,7 @@ class Executor:
         prev: OSEvent | None = None
         count = self.user_event_count if self.live and res.command.verb == "type" else None
         before = count() if count is not None else 0
+        pace_type = getattr(self.backend, "pace_type", None)
         posted = 0
         for index, ev in enumerate(res.events, 1):
             if self.killswitch.stopped:
@@ -117,6 +119,10 @@ class Executor:
                 break
             self.backend.post(ev)
             posted = index
+            if ev.kind == "unicode" and pace_type is not None:
+                # Pace before yielding to queued input so a takeover that lands
+                # during the pause is seen before the next key or Enter posts.
+                pace_type(index == len(res.events))
             if self.live and ev.kind == "unicode":
                 # Backends pace each chunk synchronously. Let queued stops run
                 # before the next chunk or a following command such as Enter.

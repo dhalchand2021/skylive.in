@@ -79,7 +79,7 @@ SCROLL_PX_PER_LINE = 40
 TYPE_CHUNK = 20  # CGEventKeyboardSetUnicodeString handles up to 20 UTF-16 units
 
 
-def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[OSEvent]:
+def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState, type_chunk: int = TYPE_CHUNK) -> list[OSEvent]:
     """Translate one command. Mutates `held` for hold/release."""
     a = cmd.args
     f = held.flags
@@ -129,8 +129,29 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
     if v == "type":
         text = a["text"]
         evs = []
-        for i in range(0, len(text), TYPE_CHUNK):
-            evs.append(OSEvent("unicode", text=text[i : i + TYPE_CHUNK], flags=f))
+        chunk = ""
+        units = 0
+        i = 0
+        while i < len(text):
+            if text[i] == "\r" and i + 1 < len(text) and text[i + 1] == "\n":
+                unit = "\r\n"
+                i += 2
+            else:
+                unit = text[i]
+                i += 1
+            width = len(unit.encode("utf-16-le")) // 2
+            if chunk and units + width > type_chunk:
+                evs.append(OSEvent("unicode", text=chunk, flags=f))
+                chunk = ""
+                units = 0
+            chunk += unit
+            units += width
+            if units >= type_chunk:
+                evs.append(OSEvent("unicode", text=chunk, flags=f))
+                chunk = ""
+                units = 0
+        if chunk:
+            evs.append(OSEvent("unicode", text=chunk, flags=f))
         return evs
 
     if v == "press":

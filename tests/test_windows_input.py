@@ -346,6 +346,61 @@ def test_backend_factory_selects_by_platform():
     assert isinstance(make_input_backend(True), WindowsBackend)
 
 
+def test_executor_windows_paces_each_logical_input(monkeypatch):
+    import asyncio
+
+    from freefall.act import windows as W
+    from freefall.act.executor import Executor
+    from freefall.clock import SessionClock
+    from freefall.commands import Command
+
+    log: list = []
+    b = W.WindowsBackend.__new__(W.WindowsBackend)
+    b._user32 = SimpleNamespace(MapVirtualKeyW=lambda vk, mode: 0x1C)
+    b._dispatch = lambda inputs: log.append(("send", list(inputs)))
+    monkeypatch.setattr(W.time, "sleep", lambda s: log.append(("sleep", s)))
+
+    executor = Executor(b, SessionClock())
+    res = asyncio.run(executor.execute(Command("type", {"text": "abc"}, 'type "abc"', 0), None))
+
+    assert res.error is None
+    assert [x for kind, x in log if kind == "sleep"] == [W.TYPE_GAP_S, W.TYPE_GAP_S, 0.004]
+    sends = [x for kind, x in log if kind == "send"]
+    assert [call[0].ki.wScan for call in sends] == [ord("a"), ord("b"), ord("c")]
+
+
+def test_executor_windows_types_crlf_as_one_return_with_pacing(monkeypatch):
+    import asyncio
+
+    from freefall.act import windows as W
+    from freefall.act.executor import Executor
+    from freefall.clock import SessionClock
+    from freefall.commands import Command
+
+    log: list = []
+    b = W.WindowsBackend.__new__(W.WindowsBackend)
+    b._user32 = SimpleNamespace(MapVirtualKeyW=lambda vk, mode: 0x1C)
+    b._dispatch = lambda inputs: log.append(("send", list(inputs)))
+    monkeypatch.setattr(W.time, "sleep", lambda s: log.append(("sleep", s)))
+
+    executor = Executor(b, SessionClock())
+    res = asyncio.run(executor.execute(Command("type", {"text": "a\r\nb"}, 'type "a\\r\\nb"', 0), None))
+
+    assert res.error is None
+    assert [(e.kind, e.text) for e in res.events] == [
+        ("unicode", "a"),
+        ("unicode", "\r\n"),
+        ("unicode", "b"),
+    ]
+    assert [x for kind, x in log if kind == "sleep"] == [W.TYPE_GAP_S, W.TYPE_GAP_S, 0.004]
+    sends = [x for kind, x in log if kind == "send"]
+    assert len(sends) == 3
+    assert sends[0][0].ki.wScan == ord("a")
+    assert [inp.ki.wVk for inp in sends[1]] == [W.VK_NAMES["return"]] * 2
+    assert [inp.ki.dwFlags for inp in sends[1]] == [0, W.KEYEVENTF_KEYUP]
+    assert sends[2][0].ki.wScan == ord("b")
+
+
 def test_unicode_newlines_and_tabs_use_virtual_keys(monkeypatch):
     from freefall.act import windows as W
     from freefall.act.events import OSEvent

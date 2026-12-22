@@ -188,6 +188,13 @@ class WindowsBackend:
     # 1,000 characters about 15 s, the Windows client's limit
     # (server/dispatch.py WINDOWS_DRIVE_TYPE_CHARS). Executor refuses longer.
     max_type_chars = 1_000
+    # One unicode event per character so the executor checks the kill switch
+    # and user takeovers between paced SendInput calls.
+    type_chunk = 1
+
+    def pace_type(self, last: bool) -> None:
+        """Pause after one typed input: 15 ms between inputs, 4 ms after the last."""
+        time.sleep(0.004 if last else TYPE_GAP_S)
 
     def __init__(self) -> None:
         ensure_dpi_aware()
@@ -285,7 +292,8 @@ class WindowsBackend:
                         inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
                         inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
                 self._dispatch(inputs)
-            if text:
+            if len(text) > 1:
+                # A single logical input is paced by the executor between events.
                 time.sleep(0.004)
             return
         raise ValueError(f"unknown event kind {e.kind}")
