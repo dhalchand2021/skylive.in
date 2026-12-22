@@ -40,7 +40,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .audio.sources import resample
-from .config import Config
+from .config import Config, split_spec
 from .console import pad
 
 # A person pauses between the two instructions; `say` needs the pause spelled out.
@@ -630,6 +630,11 @@ def _fmt(v, nd=0):
 
 
 async def bench_live(args, cfg: Config) -> int:
+    # This comparison prices realtime tool calls. An Ark turn is a WAV
+    # followed by the planner, with neither realtime usage nor tool events.
+    if split_spec(getattr(args, "live_provider", "") or "")[0] == "ark" and "live" in args.modes:
+        print("bench live requires a realtime tool backend. Use Doubao Live in the macOS app.")
+        return 2
     root = Path(__file__).resolve().parents[2]
     freefall = Path(args.freefall or root / "app/build/freefall-client")
     fixture = Path(args.fixture or root / "app/build/FixtureApp.app")

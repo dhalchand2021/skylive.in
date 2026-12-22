@@ -142,6 +142,8 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-live-1"
     public static let appVendors: Set<String> = ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai"]
+    /// Selected separately, only when this exact planner is already in use.
+    public static let doubao = BrainLaunch.spec(provider: "Doubao", model: "")
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {

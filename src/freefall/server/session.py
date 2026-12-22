@@ -27,12 +27,13 @@ from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
-from ..config import split_spec
+from ..config import ARK_SEED, split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
+from ..live.ark import ArkConversation
 from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
@@ -318,6 +319,9 @@ class Session:
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
+        # A mode change on the control connection can stop a Doubao turn
+        # while the app is already requesting a new one over its WebSocket.
+        self._mode_change = asyncio.Lock()
         # Live start attempts so far: a late stop of an older Live reports its
         # end only when no newer attempt came since (live_stop, public #1374).
         self.live_starts = 0
@@ -393,6 +397,8 @@ class Session:
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
     async def emit(self, kind, **data):
+        if kind == "say" and isinstance(self.live, ArkConversation):
+            self.live.spoken(data["text"])
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -528,7 +534,7 @@ class Session:
             raise ValueError("invalid timestamp")
         payload = msg[HEADER.size :]
         if kind == 2 and self.live is not None:
-            if len(payload) % 2:
+            if len(payload) % 2 and not isinstance(self.live, ArkConversation):
                 raise ValueError("invalid PCM16")
             self.live.feed_audio(payload)
             return
@@ -1447,9 +1453,12 @@ class Session:
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
 
-        if self.live is not None or self.guard_tripped():
-            return
-        self.live_starts += 1  # before any await or refusal: this attempt reports for itself
+        # Finish the mode change, including the previous off acknowledgement,
+        # before counting a new attempt. Release the lock before connecting.
+        async with self._mode_change:
+            if self.live is not None or self.guard_tripped():
+                return
+            self.live_starts += 1
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
@@ -1464,6 +1473,11 @@ class Session:
                 await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
                 raise LiveStartError(str(exc)) from None
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+            if spec == ARK_SEED:
+                why = f"{cfg.stt} is in use on this Mac" if is_local(cfg.stt) else '"Voice stays on this Mac" is on'
+                error = f"{why}. Doubao Live would send a voice clip to Volcengine Ark after you pause."
+                await self.emit("live.state", on=False, provider=spec, error=error)
+                raise LiveStartError("Doubao Live is off while voice stays on this Mac")
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
             # A speech model the brain runs itself does too, with that switch
@@ -1491,6 +1505,9 @@ class Session:
         for n, candidate in enumerate(candidates):
             backend = None
             try:
+                if split_spec(candidate)[0] == "ark":
+                    agent = ArkConversation(self, candidate, speak=speak)
+                    break
                 backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
                 grounder = None
                 if cfg.grounder:
@@ -1519,12 +1536,18 @@ class Session:
                 name = redact(spec)
                 await self.emit("live.state", on=False, provider=name, error=first_reason)
                 raise LiveStartError(first_reason) from None
-        if n:
+        if n and backend is not None:
             log(f"Live: {redact(spec)} did not connect; using {backend.name} (same company)")
         self.live = agent
         self.drop_audio()
         self.audio_overflow = False
-        await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+        await self.emit(
+            "live.state",
+            on=True,
+            provider=agent.backend.name,
+            fps=backend.max_fps if backend else None,
+            audio_rate=24000,
+        )
         # Listening tells clients to drop pending commands and release held input.
         if not self.turn_busy():
             await self.label("Listening")
@@ -1543,6 +1566,8 @@ class Session:
             if notify and self.live is None and self.live_starts == starts:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+                if isinstance(agent, ArkConversation) and not self.turn_busy() and self.status == "Thinking":
+                    await self.label("Listening")
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -1760,10 +1785,18 @@ class Session:
                     raise ValueError("unknown task: not started in this app session")
                 return self.describe_mcp(t)
             case "set_mode":
-                self.idle()
-                self.validate_mode(args["mode"])
-                self.mode = args["mode"]
-                return dict(mode=self.mode)
+                async with self._mode_change:
+                    mode = args["mode"]
+                    self.idle()
+                    self.validate_mode(mode)
+                    if mode != self.mode and isinstance(self.live, ArkConversation):
+                        await self.live_stop()
+                        # Another task can start or Drive consent can be
+                        # withdrawn while the cancelled transcription drains.
+                        self.idle()
+                        self.validate_mode(mode)
+                    self.mode = mode
+                    return dict(mode=self.mode)
             case "stop":
                 await self.stop()
                 return dict(stopped=True)

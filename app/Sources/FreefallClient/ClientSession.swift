@@ -170,6 +170,10 @@ public final class ClientSession {
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
+    // The brain processes these controls in order. Each stopped Doubao
+    // request ends with one off, even when startup itself was refused.
+    private var doubaoRequested = false
+    private var pendingDoubaoStops = 0
     /// Whether the app's microphone is capturing right now (push to talk
     /// held, or Live on). The app owns the microphone, so it answers; nil
     /// counts Live alone. Read on the main thread, where brain events land.
@@ -196,6 +200,12 @@ public final class ClientSession {
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
+
+    /// Only a local voice can produce an echo during Doubao Live. Check the
+    /// actual engine because a missing cloud key falls back to system speech.
+    public var speaksDoubaoReplies: Bool {
+        speakLive && speaker != nil && !(speaker is OpenAISpeech)
+    }
 
     /// For a drawing at a point: the window under it (the drawing follows it)
     /// and the password fields of the app to check (frames only). Tests
@@ -632,15 +642,24 @@ public final class ClientSession {
         return "off_target_app: Private mode inserts only into \(app); switch to it and try again"
     }
 
-    /// Start the always-on live session (voice + screen). Audio then goes to
-    /// the live model continuously via `sendAudio`; no `endAudio` needed.
+    /// Start Live. Send audio to the brain with `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
         stopped = false
         tap?.resetKillSwitch()
-        send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
+        if provider == LiveProviders.doubao && mayTalk { doubaoRequested = true }
+        let speak = provider == LiveProviders.doubao ? speaksDoubaoReplies : speakLive
+        send(EventType.liveStart, LiveStart(provider: provider, speak: speak))
     }
 
     public func stopLive() {
+        if doubaoRequested {
+            doubaoRequested = false
+            pendingDoubaoStops += 1
+        }
+        if live?.provider == LiveProviders.doubao {
+            stopSpeaking()
+            live = nil
+        }
         send(EventType.liveStop, [String: String]())
         voice.flush()
     }
@@ -951,6 +970,16 @@ public final class ClientSession {
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
+                if l.provider == LiveProviders.doubao {
+                    // A quick restart can precede the old on/off pair. Neither
+                    // reply may enable audio for the new run or close its mic.
+                    if pendingDoubaoStops > 0 {
+                        if !l.on { pendingDoubaoStops -= 1 }
+                        return
+                    }
+                    if !l.on { doubaoRequested = false }
+                }
+                if !l.on && live?.provider == LiveProviders.doubao { stopSpeaking() }
                 live = l.on ? l : nil
                 if !l.on { voice.flush() }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
@@ -964,6 +993,8 @@ public final class ClientSession {
             }
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
+                // Doubao uses the on-device speaker for replies, separate from streamed PCM.
+                if a.interrupted == true, live?.provider == LiveProviders.doubao { stopSpeaking() }
                 if a.interrupted == true { voice.flush() }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
@@ -1042,7 +1073,10 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
+        // A late Doubao line must not reach a new voice while we wait for off.
+        let ordinary = live == nil && !doubaoRequested && pendingDoubaoStops == 0
+        let localReply = live?.provider == LiveProviders.doubao && speaksDoubaoReplies
+        if !stopped && (ordinary || localReply) { speaker?.speak(text) }
         events.say(text)
     }
 

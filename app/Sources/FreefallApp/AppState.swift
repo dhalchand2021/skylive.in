@@ -140,6 +140,7 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
+            if mode != oldValue { endDoubaoLive() }
             if mode != oldValue, let active = session {
                 active.close()
                 session = nil
@@ -153,12 +154,14 @@ final class AppState: ObservableObject {
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String {
+        willSet { if provider != newValue { endDoubaoLive(next: BrainLaunch.spec(provider: newValue, model: model)) } }
         didSet {
             defaults.set(provider, forKey: "provider")
             if !pickingFirstModel { providerPickedForMe = false }  // the user chose: never picked again
         }
     }
     @Published var model: String {
+        willSet { if model != newValue { endDoubaoLive(next: BrainLaunch.spec(provider: provider, model: newValue)) } }
         didSet {
             defaults.set(model, forKey: "model")
             if !pickingFirstModel { providerPickedForMe = false }  // a typed model is kept at the next launch too
@@ -256,7 +259,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    // Spoken replies (Settings > Voice). Applied to the next session.
+    // Spoken replies (Settings > Voice).
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
@@ -270,10 +273,16 @@ final class AppState: ObservableObject {
         SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
     }
 
-    /// The running session keeps its engine; swap it for the new settings.
+    /// The brain learns whether to filter Doubao playback echoes at Live startup.
     func speechChanged() {
-        session?.speakLive = liveVoice
-        session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        guard let session else { return }
+        let wasSpeaking = session.speaksDoubaoReplies
+        session.speakLive = liveVoice
+        session.setSpeech(speechSettings, key: session.config.speechKey)
+        if live && usesDoubaoLive && wasSpeaking != session.speaksDoubaoReplies {
+            endDoubaoLive()
+            overlay.model.say("Spoken replies changed. Turn Doubao Live back on when ready.")
+        }
     }
 
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
@@ -347,6 +356,10 @@ final class AppState: ObservableObject {
         }
     }
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    /// Keep the previous realtime choice when leaving the Doubao planner.
+    @Published var doubaoLive: Bool { didSet { defaults.set(doubaoLive, forKey: "doubaoLive") } }
+    var usesDoubaoLive: Bool { doubaoLive && providerSpec == LiveProviders.doubao }
+    var selectedLiveProvider: String { usesDoubaoLive ? LiveProviders.doubao : LiveProviders.forApp(liveProvider) }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
@@ -433,6 +446,9 @@ final class AppState: ObservableObject {
     private var audioWatch = MicrophoneAudioWatch()
     private let audioWatchLock = NSLock()
     private var stopAudioWatch: (() -> Void)?
+    /// Set only by a fresh Live acknowledgement for the current capture.
+    /// The mic callback reads it under audioWatchLock.
+    private weak var doubaoAudioSession: ClientSession?
     private var audioGeneration = 0
     private var audioWarningShowing = false
     static let noAudioWarning = "No microphone audio"
@@ -508,6 +524,7 @@ final class AppState: ObservableObject {
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
+        doubaoLive = d.bool(forKey: "doubaoLive")
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
@@ -548,13 +565,15 @@ final class AppState: ObservableObject {
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
-    /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
+    /// model downloaded in Settings > Voice. Live sends audio to its model, so it stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
     var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
     @Published var brainReportsVoiceLocal: Bool?
+    /// A same-service override can change the planner without changing the disclosure.
+    private var reportedPlanner: String?
     /// The planner, safety check and speech-to-text the connected brain
     /// reported (`session.created`; speech-to-text only when it leaves the
     /// Mac). A brain the app did not start can use other companies than the
@@ -566,8 +585,7 @@ final class AppState: ObservableObject {
     /// company from the recipients. The setting alone never counts.
     var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
 
-    /// "Voice stays on this Mac" turned on or off: Live streams the microphone
-    /// to its model, so turning it on ends Live; then restart our brain.
+    /// Turning on local speech ends Live before we restart our brain.
     func setVoiceLocal(_ on: Bool) {
         voiceLocal = on
         if on && live { endLive(notify: true) }
@@ -580,7 +598,7 @@ final class AppState: ObservableObject {
     /// Live is on), OpenAI when its key is saved (speech-to-text and the
     /// safety check), and whoever the connected brain reported it uses.
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? selectedLiveProvider : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
@@ -646,7 +664,9 @@ final class AppState: ObservableObject {
 
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
-        guard changed, session != nil else { return }
+        guard changed else { return }
+        endDoubaoLive()
+        guard session != nil else { return }
         connect()
     }
 
@@ -683,7 +703,7 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: selectedLiveProvider)
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -743,6 +763,7 @@ final class AppState: ObservableObject {
         connectionAttempt = attempt
         session?.close()
         session = nil
+        reportedPlanner = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
         brainReportsSpecs = []
         brainReportsDecider = nil
@@ -947,6 +968,7 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.status = .connected
             self.brainSession = created.session
+            self.reportedPlanner = created.provider
             self.brainReportsVoiceLocal = created.voice_local
             self.brainReportsDecider = created.decider
             // An older brain reports its planner and checker but not `stt`:
@@ -978,9 +1000,12 @@ final class AppState: ObservableObject {
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
             }
-            // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
-                s.startLive(provider: LiveProviders.forApp(self.liveProvider))
+            // Recheck the model and speech settings reported by a replacement brain.
+            if self.live, let refusal = self.doubaoLiveRefusal {
+                self.endLive(notify: false)
+                self.notify(refusal, state: .error)
+            } else if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
+                s.startLive(provider: self.selectedLiveProvider)
             } else if self.live {
                 self.endLive(notify: false)
             }
@@ -999,8 +1024,23 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
-            if !l.on && self.live { self.endLive(notify: false) }
+            if self.live && self.usesDoubaoLive {
+                self.audioWatchLock.lock()
+                self.doubaoAudioSession = l.on && l.provider == LiveProviders.doubao ? s : nil
+                self.audioWatchLock.unlock()
+            }
+            if l.on && l.provider == LiveProviders.doubao {
+                self.liveDetail = "Doubao · speak, then pause"
+            } else {
+                self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            }
+            if !l.on && self.live {
+                self.endLive(notify: false)
+                // endLive clears the overlay. Keep Doubao's refusal visible.
+                if self.usesDoubaoLive, l.provider == LiveProviders.doubao, let reason = l.error, !reason.isEmpty {
+                    self.notify(CompanionNotice(short: "Doubao Live is off", full: reason), state: .error)
+                }
+            }
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
@@ -1191,10 +1231,12 @@ final class AppState: ObservableObject {
     /// Starts the watchdog for one capture run and wires the mic callbacks to
     /// that run's generation, so a late callback from an earlier run is ignored.
     private func beginAudioCapture(requiresLive: Bool) {
+        let waitForDoubao = requiresLive && usesDoubaoLive
         audioWarningShowing = false
         audioWatchLock.lock()
         audioGeneration &+= 1
         let gen = audioGeneration
+        doubaoAudioSession = nil
         audioWatch.start(now: audioClock())
         audioWatchLock.unlock()
         mic.onLevel = { [weak self] lv in
@@ -1207,8 +1249,22 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.audioWatchLock.lock()
             let current = self.audioGeneration
+            let accepted = self.doubaoAudioSession
             self.audioWatchLock.unlock()
             guard current == gen else { return }
+            if waitForDoubao {
+                // Local PCM proves the mic is working even before Live is ready.
+                // Never queue pre-ack audio for a later run or for push to talk.
+                self.noteAudio(gen, at: self.audioClock())
+                guard let accepted else { return }
+                DispatchQueue.main.async { [weak self, weak accepted] in
+                    guard let self, let accepted, self.live, self.audioGeneration == gen,
+                          self.session === accepted, self.doubaoAudioSession === accepted else { return }
+                    self.audioSeq &+= 1
+                    accepted.sendAudio(c, seq: self.audioSeq)
+                }
+                return
+            }
             if requiresLive && !self.live { return }
             self.audioSeq &+= 1
             self.session?.sendAudio(c, seq: self.audioSeq)
@@ -1224,6 +1280,7 @@ final class AppState: ObservableObject {
         audioWarningShowing = false
         audioWatchLock.lock()
         audioGeneration &+= 1
+        doubaoAudioSession = nil
         audioWatch.stop()
         audioWatchLock.unlock()
     }
@@ -1296,13 +1353,55 @@ final class AppState: ObservableObject {
 
     // MARK: - Live
 
-    /// Live on: the mic streams continuously to the live model, which watches
+    var liveAudioNote: String {
+        usesDoubaoLive
+            ? "Doubao Live would send a voice clip to Volcengine Ark after you pause."
+            : "Live would stream your voice to its model."
+    }
+
+    /// Check the connected brain too. It may use a different Ark endpoint
+    /// or keep speech local even when both app settings are off.
+    var doubaoLiveRefusal: CompanionNotice? {
+        guard usesDoubaoLive else { return nil }
+        if status == .connected, let reportedPlanner, reportedPlanner != LiveProviders.doubao {
+            return CompanionNotice(short: "Doubao Live is off",
+                                   full: "The connected brain uses a different model. Doubao Live needs Seed 2.2 Turbo for both planning and voice. Check provider in config.toml or FREEFALL_PROVIDER.")
+        }
+        guard voiceKeptLocal || voiceStaysLocal else { return nil }
+        let short: String
+        let action: String
+        if voiceKeptLocal {
+            let name = LocalSpeechModel.named(speechModel)?.name
+            short = name.map { "\($0) keeps Live off" } ?? "Voice stays on this Mac. Live is off"
+            var changes: [String] = []
+            if !speechModel.isEmpty { changes.append("choose Cloud for Speech recognition") }
+            if voiceLocal { changes.append("turn off Voice stays on this Mac") }
+            action = "To use Live, \(changes.joined(separator: " and ")) in Settings > Voice."
+        } else {
+            short = "The brain keeps voice local. Live is off"
+            action = "To use Live, select cloud speech with --stt or set stt in the brain's config.toml."
+        }
+        return CompanionNotice(short: short, full: "\(action) \(liveAudioNote)")
+    }
+
+    private func endDoubaoLive(next: String? = nil) {
+        // Never switch an open mic into or out of the clip route on a settings change.
+        guard usesDoubaoLive || (doubaoLive && next == LiveProviders.doubao) else { return }
+        wantsLive = false
+        if live { endLive(notify: true) }
+    }
+
+    /// Live on: the mic streams continuously to the brain, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
-        // Live streams the mic to its model: refused while the voice stays on
-        // this Mac (the brain refuses it too), before asking for any consent.
+        // Both streams and clips send audio off this Mac. Refuse before consent.
+        if let refusal = doubaoLiveRefusal {
+            wantsLive = false
+            notify(refusal, state: .error)
+            return
+        }
         if voiceKeptLocal || voiceStaysLocal {
             wantsLive = false
             notify(.liveRefused(model: LocalSpeechModel.named(speechModel), whisperServer: voiceLocal), state: .error)
@@ -1326,7 +1425,7 @@ final class AppState: ObservableObject {
         }
         live = true
         liveDetail = "Starting"
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
+        if let session, status == .connected { session.startLive(provider: selectedLiveProvider) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
 

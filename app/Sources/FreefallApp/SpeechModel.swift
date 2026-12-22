@@ -126,7 +126,7 @@ struct SpeechRecognitionSection: View {
                     Text($0.name + " (on this Mac)").tag($0.id)
                 }
             }
-            Text(note).font(T.callout).foregroundStyle(P.ink2)
+            Text(SpeechRecognitionNotice(state: state).text).font(T.callout).foregroundStyle(P.ink2)
         }
         .onAppear { models.refresh() }
         Section(header: FormHeader("Models on this Mac")) {
@@ -172,6 +172,14 @@ struct SpeechRecognitionSection: View {
             if let why = models.removalErrors[m.id] { Text(why).font(T.callout).foregroundStyle(.red) }
         }
     }
+}
+
+/// Keep the displayed message independent of the model download view.
+@MainActor
+struct SpeechRecognitionNotice {
+    let state: AppState
+
+    var text: String { state.doubaoLiveRefusal?.full ?? note }
 
     var note: String {
         state.speechModel.isEmpty

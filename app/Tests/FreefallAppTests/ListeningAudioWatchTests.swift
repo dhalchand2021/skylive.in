@@ -1,5 +1,5 @@
 import Foundation
-import FreefallClient
+@testable import FreefallClient
 import FreefallCore
 import Testing
 @testable import FreefallApp
@@ -346,4 +346,111 @@ private func runOverlayErrorReset(_ state: AppState) {
     mic.emit(Data(repeating: 0, count: 1920))  // nor does the recovery
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
+}
+
+@MainActor @Test(arguments: [false, true])
+func doubaoVoiceChangesRequireAnExplicitRestart(initiallyOn: Bool) throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.provider = "Doubao"
+    state.model = BrainLaunch.provider(named: "Doubao").defaultModel
+    state.doubaoLive = true
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+    let session = try #require(state.session)
+    state.wire(session)
+    state.voiceOn = initiallyOn
+    state.setLive(true)
+    defer { state.setLive(false) }
+    try #require(state.live && mic.starts == 1)
+    state.voiceRate = 0.7
+    #expect(state.live && mic.stops == 0)
+    state.voiceOn.toggle()
+    #expect(!state.live && !state.wantsLive)
+    #expect(mic.starts == 1 && mic.stops == 1)
+    #expect(session.connection.sentEvents == 2)
+    #expect(state.overlay.model.bubble?.text.contains("Doubao Live") == true)
+}
+
+@MainActor @Test(arguments: [false, true])
+func doubaoStopsWhenTheEffectiveVoiceChanges(hasCloudVoice: Bool) throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.provider = "Doubao"
+    state.model = BrainLaunch.provider(named: "Doubao").defaultModel
+    state.doubaoLive = true
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+    var config = SessionConfig()
+    config.speechKey = { hasCloudVoice ? "fixture" : nil }
+    let session = ClientSession(config: config)
+    state.session = session
+    state.wire(session)
+    state.voiceEngine = .system
+    state.setLive(true)
+    defer { state.setLive(false) }
+    try #require(state.live && session.speaksDoubaoReplies)
+    state.voiceEngine = .openai
+    // Without a key the system voice remains active and the mic stays open.
+    #expect(session.speaksDoubaoReplies == !hasCloudVoice)
+    #expect(state.live == !hasCloudVoice)
+    #expect(mic.starts == 1 && mic.stops == (hasCloudVoice ? 1 : 0))
+    if hasCloudVoice {
+        state.setLive(true)
+        try #require(state.live && mic.starts == 2)
+        state.voiceEngine = .system
+        #expect(!state.live && mic.stops == 2)
+    }
+}
+
+/// The brain answers starts and stops in order, but the user can toggle
+/// Live again before the first run's acknowledgement or stop comes back.
+@MainActor @Test(arguments: [false, true])
+func doubaoWaitsForThisRunsAcknowledgement(firstReady: Bool) async throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.provider = "Doubao"
+    state.model = BrainLaunch.provider(named: "Doubao").defaultModel
+    state.doubaoLive = true
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+    let session = try #require(state.session)
+    state.wire(session)
+    var now: TimeInterval = 0
+    state.audioClock = { now }
+
+    func report(_ on: Bool) {
+        session.handle(Envelope(type: EventType.liveState, ts: now, data: [
+            "on": .bool(on), "provider": .string(LiveProviders.doubao)
+        ]))
+    }
+    func drain() async {
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+    }
+
+    state.setLive(true)
+    defer { state.setLive(false) }
+    try #require(state.live && state.usesDoubaoLive)
+    if firstReady { report(true) }
+    let oldCallback = mic.onChunk
+    mic.emit() // even a queued chunk must not cross the restart
+    state.setLive(false)
+    state.setLive(true)
+
+    if !firstReady { report(true) } // previous start
+    for _ in 0..<13 {
+        now += 1
+        mic.emit()
+        state.checkMicrophoneAudio()
+    }
+    await drain()
+    #expect(state.live && state.overlay.model.state == .listening)
+    #expect(session.connection.sentFrames == 0)
+    report(false) // previous stop
+    #expect(state.live)
+    mic.emit() // just before the current start is acknowledged
+    report(true)
+    oldCallback?(Data([0, 0]))
+    await drain()
+    #expect(session.connection.sentFrames == 0)
+    mic.emit()
+    await drain()
+    #expect(session.connection.sentFrames == 1)
 }
