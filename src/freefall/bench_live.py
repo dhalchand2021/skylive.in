@@ -300,19 +300,23 @@ class Bench:
     async def stream_audio(self, s, pcm: bytes, rate: int, *, tail_s: float, stop: asyncio.Event) -> None:
         """Send the WAV in 40 ms chunks at real-time pace, then silence."""
         step = int(rate * CHUNK_S) * 2
-        seq = 0
         t0 = time.monotonic()
         silence = b"\0" * step
         n_tail = int(tail_s / CHUNK_S)
         chunks = [pcm[i : i + step] for i in range(0, len(pcm), step)] + [silence] * n_tail
-        for i, c in enumerate(chunks):
-            if stop.is_set() and i * step >= len(pcm):
+        end_byte = 0
+        for seq, chunk in enumerate(chunks, 1):
+            in_tail = end_byte >= len(pcm)
+            if in_tail and stop.is_set():
                 return
-            seq += 1
-            s.media(HEADER.pack(2, s.clock.now(), seq) + c)
-            delay = t0 + (i + 1) * CHUNK_S - time.monotonic()
+            # A mic can deliver a packet only after its last sample, even for a short final packet.
+            end_byte += len(chunk)
+            delay = t0 + end_byte / (2 * rate) - time.monotonic()
             if delay > 0:
                 await asyncio.sleep(delay)
+                if in_tail and stop.is_set():
+                    return
+            s.media(HEADER.pack(2, s.clock.now(), seq) + chunk)
 
     async def run_one(
         self,

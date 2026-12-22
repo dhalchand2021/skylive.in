@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -42,6 +43,36 @@ def test_read_wav_preserves_speech_timing_at_wire_rate(tmp_path, source_rate):
     assert bench_live.voiced_span(pcm, rate) == pytest.approx((0.5, 1.0))
     if source_rate == 24_000:
         assert pcm == source
+
+
+@pytest.mark.parametrize("tail_s", [0, 0.08])
+def test_stream_audio_paces_packets_by_sample_count(monkeypatch, tmp_path, tail_s):
+    pcm = b"\x00\x10" * 1560  # 65 ms at 24 kHz: one full packet and a 25 ms remainder
+    now = 0.0
+    stop = asyncio.Event()
+    sent = []
+
+    async def sleep(delay):
+        nonlocal now
+        now += delay
+        if len(sent) == 3:
+            stop.set()  # Stop while waiting for the second packet of silence.
+
+    def media(packet):
+        nonlocal now
+        sent.append((now, packet[bench_live.HEADER.size :]))
+        if len(sent) == 1:
+            now += 0.003  # Processing time must not shift the next deadline.
+
+    monkeypatch.setattr(bench_live, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(bench_live.asyncio, "sleep", sleep)
+    session = SimpleNamespace(clock=SimpleNamespace(now=lambda: now), media=media)
+    asyncio.run(make_bench(tmp_path).stream_audio(session, pcm, 24_000, tail_s=tail_s, stop=stop))
+
+    assert [t for t, _ in sent] == pytest.approx([0.040, 0.065, 0.105] if tail_s else [0.040, 0.065])
+    assert b"".join(chunk for _, chunk in sent) == pcm + (bytes(1920) if tail_s else b"")
+    if not tail_s:
+        assert now == pytest.approx(0.065)
 
 
 def test_calibration_uses_target_crop_only_for_scripts(monkeypatch, tmp_path):
