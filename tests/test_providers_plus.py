@@ -506,6 +506,38 @@ def test_reasoning_effort_is_never_sent_to_hosted_routers():
         assert "reasoning_effort" not in body, spec
 
 
+def test_a_rejected_reasoning_effort_is_dropped_and_the_turn_still_plans(server, monkeypatch):
+    # synthetic.new: some models cannot turn thinking off and answer 400 to "none".
+    calls = []
+
+    def chat(body):
+        calls.append(body)
+        if "reasoning_effort" in body or "chat_template_kwargs" in body:
+            err = {"error": {"message": "chat_template_kwargs is not supported by this model"}}
+            return 400, "application/json", json.dumps(err).encode()
+        return sse({"choices": [{"delta": {"content": "press return\n"}}]})
+
+    server.routes[("POST", "/v1/chat/completions")] = chat
+    monkeypatch.setenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", server.url + "/v1")
+    p = get_provider("openai-compatible:hf:zai-org/GLM-5.3-Flash", Config(reasoning_effort="none"))
+    assert collect(p) == "press return\n"
+    assert collect(p) == "press return\n"
+    assert [("reasoning_effort" in b) for b in calls] == [True, False, False]  # dropped for good
+
+
+def test_other_errors_are_not_retried(server, monkeypatch):
+    server.routes[("POST", "/v1/chat/completions")] = lambda body: (
+        400,
+        "application/json",
+        b'{"error":{"message":"image too large"}}',
+    )
+    monkeypatch.setenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", server.url + "/v1")
+    p = get_provider("openai-compatible:m", Config(reasoning_effort="none"))
+    with pytest.raises(ProviderError, match="image too large"):
+        collect(p)
+    assert len(server.requests) == 1 and p.reasoning_effort == "none"
+
+
 def test_ollama_thinking_off_wins_over_reasoning_effort():
     body = get_provider("ollama:qwen3-vl:8b", Config(reasoning_effort="high")).payload([Message("user", "hi")], [], 10)
     assert body["reasoning_effort"] == "none" and body["think"] is False
@@ -531,3 +563,17 @@ def test_a_cloned_repo_config_cannot_set_reasoning_effort(tmp_path, monkeypatch,
     assert config.load_config(repo / "freefall.toml").reasoning_effort == "high"
     monkeypatch.setenv("FREEFALL_REASONING_EFFORT", "none")
     assert config.load_config().reasoning_effort == "none"
+
+
+def test_the_app_thinking_setting_decides_for_ollama_too(monkeypatch):
+    # The app's Custom provider pointed at Ollama: Low and Server default are
+    # the user's choice, not the Ollama thinking-off default.
+    from freefall.config import load_config
+
+    monkeypatch.setenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", "http://127.0.0.1:11434/v1")
+    for effort, think_off in (("low", False), ("", False), ("none", True)):
+        monkeypatch.setenv("FREEFALL_REASONING_EFFORT", effort)
+        p = get_provider("openai-compatible:qwen3-vl", load_config(None))
+        assert p.think_off is think_off, effort
+    monkeypatch.delenv("FREEFALL_REASONING_EFFORT")
+    assert get_provider("openai-compatible:qwen3-vl", load_config(None)).think_off is True
