@@ -545,3 +545,16 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_a_changed_rect_that_is_not_four_numbers_is_not_small():
+    # The client's frame meta is copied in unvalidated (server/session.py only
+    # checks "display"), and this function multiplies two of its values: a rect
+    # of strings was a TypeError inside the turn loop, not a "not small".
+    brain, *_ = make(['done "x"\n'])
+    f = Frame(b"", 1000, 500, 0.0)
+    for rect in (["0", "0", "50", "50"], [0, 0, 50], [0, 0, 50, "50"], [0, 0, 50, None]):
+        f.meta["changed_rect"] = rect
+        assert not brain._small_change(f)
+    f.meta["changed_rect"] = [0, 0, 50.0, 50]
+    assert brain._small_change(f)

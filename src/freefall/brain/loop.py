@@ -2145,7 +2145,10 @@ class Brain:
             return False
         if not rect:
             return True
-        if len(rect) != 4:
+        # Four numbers, as the client's frame meta promises and as
+        # `_already_changing` checks for the same field: a rect of strings is
+        # a TypeError on the multiplication below, inside the turn loop.
+        if len(rect) != 4 or not all(isinstance(v, (int, float)) for v in rect):
             return False
         return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
 
