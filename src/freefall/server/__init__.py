@@ -87,7 +87,8 @@ def _task_id_start() -> int:
 
 
 class Hub:
-    def __init__(self, cfg, owner_token=None):
+    def __init__(self, cfg, owner_token=None, *, guide_preferences=None):
+        self.guide_preferences = guide_preferences
         self.cfg = cfg
         self.sessions = set()
         # A session that proves this token in session.create is the app that
@@ -131,6 +132,7 @@ class Hub:
             await ws.close(1008, "expected /v1/session")
             return
         s = Session(self.cfg, ws, task_ids=self.task_ids)
+        s.guide_preferences = self.guide_preferences
         try:
             async with asyncio.timeout(10):
                 raw = await ws.recv()
@@ -285,8 +287,8 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
-    hub = Hub(cfg, owner_token=take_owner_token())
+async def serve(host, port, cfg, *, guide_preferences=None):
+    hub = Hub(cfg, owner_token=take_owner_token(), guide_preferences=guide_preferences)
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":

@@ -199,6 +199,40 @@ freefall run --live --text "search for Jev in the browser" \
   --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
+For a text-only conversation, run `freefall chat` with the configured planner or choose one with `freefall chat --provider ollama:your-model`. Enter a question, then follow up on the answer. The command sends your current question and up to eight previous exchanges (24,000 characters of history) to that provider. It prints replies as text, with no screen capture or desktop actions.
+
+To use an external Chat Completions service, run `freefall chat --api-profile provider.json`. The UTF-8 file contains connection details only. For example:
+
+```json
+{"type": "openai-compatible", "name": "My gateway", "base_url": "https://example.org/v1", "model": "vendor/model"}
+```
+
+Review the destination before entering the API key at the hidden prompt. Freefall tests the stream with a single sample question, then starts the chat. Use HTTPS for remote endpoints. With `--memory` on Windows the profile also depends on the JSON file path. Use a separate file or memory name for each account.
+
+Use `/new Travel` to start a topic, `/topics` to list them and `/switch 1` to return. Each of up to 12 topics has its own history. `/rename Title` changes the current title and `/close` discards that topic. By default all topics expire on exit.
+
+Pin a short fact for the current topic with `/remember project = Cedar`. The pin survives the eight-exchange window. Reuse its name to update it, list pins with `/pins`, or remove one with `/unpin project`. Up to 12 pins (240 characters each) accompany normal questions as quoted user data. Removing a pin keeps recent exchanges in the conversation. When they leave the window, statements that matched the removed pin stay out of long-term recall. Other facts in the same message remain eligible. `/clear` removes both pins and exchanges. Pins follow the lifetime of the topic.
+
+On Windows, `freefall chat --memory work` saves all topics in a local profile under `data_dir/chat`, encrypted for the Windows account. Use the same name, provider, model and endpoint to resume it. `/once question` bypasses the profile for that request. If another window changes the profile, use `/reload` to read it before continuing. A write conflict discards the local change. Repeat the question if its reply could not be saved.
+
+With `/recall on`, the current topic keeps up to 96 short statements from your earlier prompts as they leave the eight-turn window. A follow-up includes up to three matching notes as quoted user data. Use `/recall your question` to preview the matches, `/notes` to inspect them, `/drop 2` to remove one and `/recall off` to pause extraction and lookup. `/once` bypasses recall. Encrypted profiles also preserve notes and the recall setting.
+
+While recall is off, normal chat still uses the recent exchanges. A statement made while paused cannot become an earlier note when recall resumes, even after a reload. A direct correction such as “We moved the meeting to Friday” invalidates the old “Our meeting is Monday” note even during a pause. Name the field when correcting it. For example, “产品例会改到周五” updates “产品例会定在周一”. The change takes effect after a complete reply. Check `/notes` if the wording is ambiguous. Use `/once` for a question that should leave both kinds of history untouched. Older profiles retain their recent exchanges without retroactively extracting notes from them.
+
+For database and budget questions that name a subject, recall checks for matching subject terms before ranking notes. An explicit name helps distinguish, for example, a travel budget from a design budget. Use `/recall your question` to check ambiguous matches.
+
+Ask for the specific location you need. For example, “地点是哪里？” looks for a general location. “会议地点在哪里？” looks for the meeting location. Removing a general location pin leaves the meeting note available for a specific question.
+
+Keyword matching works offline. For local Chinese semantic search on Python 3.12 or 3.13, install `pip install ".[recall]"` from the source checkout. Put the BGE small Chinese v1.5 tokenizer and quantized ONNX export in a directory as `tokenizer.json` and `model_quantized.onnx`. Start `freefall chat --recall-model DIR`, then enable recall in the topic. If the local model cannot load, chat reports this and uses keyword matching.
+
+Use `/app Mail` to open an isolated app conversation inside the topic. `/remember style = short subject lines` sets a preference for Mail. `/app` lists apps, `/app-off` returns to the topic and `/app-drop Mail` removes that app's history and preferences. Each app keeps up to six exchanges in memory. Only explicit app preferences survive a profile reload. From the main topic, `/purge text` also removes matching notes and app records.
+
+With Windows profile `work`, topic 1 and the same configured provider, `freefall serve --guide-memory work 1 Mail` makes Mail preferences available to user-started private Guide requests targeting Mail. This option requires a loopback server and enabled app notes. Guide reads the matching preferences again before each request. Other chat messages and earlier notes stay in chat.
+
+`/purge text` immediately removes matching pins, titles and whole question/answer pairs in the active topic. Matching uses case-insensitive substrings. `/clear` resets that topic's pins and exchanges.
+
+Use `/context` to preview the exchanges the next question will send. `/context 2` limits follow-ups to the last two pairs in this topic. `/once question` sends just that question and leaves history untouched. Use `/history` to see retained exchanges, `/undo` to remove the last pair, `/clear` to start over, and `/exit` to quit. Start a literal slash with `//`. Failed, empty and incomplete replies stay out of the next request.
+
 Talk instead of typing:
 
 ```bash

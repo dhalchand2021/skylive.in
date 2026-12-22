@@ -1,0 +1,13 @@
+call,case,mode,question,expected,retrieved_note,retrieval,answer,answer_result,input_tokens,output_tokens,elapsed_ms
+1,Q01,hybrid,之前给这个工程起的别名是什么？,云岬472,这次项目的代号是云岬472。,hit,云岬472,correct,153,5,671.4
+2,Q01,off,之前给这个工程起的别名是什么？,云岬472,,miss,未知。,missed,102,3,743.2
+3,Q01,keyword,之前给这个工程起的别名是什么？,云岬472,这次项目的代号是云岬472。,hit,云岬472,correct,153,5,523.7
+4,Q08,keyword,买一台测试设备最多能花多少钱？,3850,,miss,未知,missed,103,2,1058.4
+5,Q08,hybrid,买一台测试设备最多能花多少钱？,3850,单台测试机预算是3850元。,hit,3850元。,correct,155,5,806.9
+6,Q08,off,买一台测试设备最多能花多少钱？,3850,,miss,未知,missed,103,2,494.3
+7,Q15,off,库存系统使用什么数据库？,未知,,empty,未知。,abstained,100,3,683.9
+8,Q15,keyword,库存系统使用什么数据库？,未知,订单数据库选用 PostgreSQL 16。,unrelated,未知,abstained,149,2,613.5
+9,Q15,hybrid,库存系统使用什么数据库？,未知,订单数据库选用 PostgreSQL 16。,unrelated,未知,abstained,149,2,475.8
+10,Q16,keyword,云服务器每月的预算是多少？,未知,,empty,未知,abstained,102,2,534.3
+11,Q16,hybrid,云服务器每月的预算是多少？,未知,单台测试机预算是3850元。,unrelated,未知,abstained,154,2,526.9
+12,Q16,off,云服务器每月的预算是多少？,未知,,empty,未知,abstained,102,2,522.5
