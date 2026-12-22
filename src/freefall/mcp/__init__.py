@@ -180,11 +180,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         """Hand one short mouse step, e.g. 'Click the "Apply" button', to the pointer lane (Dexter).
         Its clicks, moves and scrolls run through safety in the current mode. Needs FREEFALL_POINTER
         and a client capturing one target app."""
-        instruction = instruction.strip()
-        if not instruction:
-            # Otherwise the empty line reaches the command parser and comes back
-            # as "invalid command batch", which names neither the tool nor the argument.
-            raise ValueError("point needs an instruction, e.g. 'Click the \"Apply\" button'")
+        if not isinstance(instruction, str) or not instruction.strip() or not instruction.isprintable():
+            raise ValueError("point instruction must be a single printable line")
         quoted = instruction.replace("\\", "\\\\").replace('"', '\\"')
         return await bridge.call("act", lines=[f'point "{quoted}"'])
 
@@ -209,15 +206,23 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 def run(http):
     if not http:
         return build().run()
-    host, port = http.rsplit(":", 1)
+    if ":" not in http:
+        raise ValueError("MCP HTTP listen address must be 127.0.0.1:PORT")
+    host, port_str = http.rsplit(":", 1)
     if host != "127.0.0.1":
         raise ValueError("MCP HTTP requires 127.0.0.1")
+    try:
+        port = int(port_str)
+    except ValueError:
+        raise ValueError(f"invalid MCP HTTP port: {port_str!r}") from None
+    if not 1 <= port <= 65535:
+        raise ValueError(f"invalid MCP HTTP port: {port}")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
         bridge = Bridge()
         try:
-            await build(bridge, host, int(port), http=True).run_streamable_http_async()
+            await build(bridge, host, port, http=True).run_streamable_http_async()
         finally:
             await bridge.close()
 
