@@ -38,13 +38,22 @@ pub fn request_path(unique_name: &str, token: &str) -> String {
     format!("{OBJECT}/request/{sender}/{token}")
 }
 
+/// Request.Response code 1: the user cancelled the portal dialog.
+pub const CANCELLED: &str = "the user cancelled the portal dialog";
+
 /// Request.Response codes.
 pub fn response(code: u32) -> Result<(), String> {
     match code {
         0 => Ok(()),
-        1 => Err("the user cancelled the portal dialog".into()),
+        1 => Err(CANCELLED.into()),
         _ => Err("the portal request failed".into()),
     }
+}
+
+/// Whether a SelectSources error means the user said no and must not open
+/// the dialog again. Other errors may only mean an option is unsupported.
+pub fn retry_select_sources(error: &str) -> bool {
+    error != CANCELLED
 }
 
 /// One PipeWire stream the portal started.
@@ -379,8 +388,10 @@ mod tests {
             "/org/freedesktop/portal/desktop/request/1_42/ff_1"
         );
         assert!(response(0).is_ok());
-        assert!(response(1).unwrap_err().contains("cancelled"));
+        assert_eq!(response(1).unwrap_err(), CANCELLED);
         assert!(response(2).is_err());
+        assert!(!retry_select_sources(CANCELLED), "cancel must not retry");
+        assert!(retry_select_sources("the portal request failed"));
         assert_eq!(source_type(true), SOURCE_WINDOW);
         let monitor = Stream {
             node: 40,
