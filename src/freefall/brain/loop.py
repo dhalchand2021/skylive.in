@@ -517,7 +517,13 @@ class Brain:
         # turn that acted, and how many turns in a row repeated them.
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
+        self._turn_action_verbs: list[str] = []
+        self._prev_action_verbs: list[str] = []
+        self._turn_action_targets: list[tuple[str, str, str, str] | None] = []
+        self._prev_action_targets: list[tuple[str, str, str, str] | None] = []
         self._repeat_streak = 0
+        self._repeat_reason = ""  # why the next repeat skip happened, when it is more specific than the streak
+        self._duplicate_type_note = False  # one identical type was skipped in this turn
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
@@ -1097,7 +1103,12 @@ class Brain:
             self.gate.held.clear()
             self.gate.held.update(held)
         if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
-            self._turn_actions.pop()  # _repeats recorded a line that never ran
+            # _repeats recorded a line that never ran.
+            self._turn_actions.pop()
+            if self._turn_action_verbs:
+                self._turn_action_verbs.pop()
+            if self._turn_action_targets:
+                self._turn_action_targets.pop()
         if cmd.verb in draw.ALL_DRAW_VERBS:
             self.draw_budget.release(cmd)
         if cmd.verb == "hold" and cmd.args.get("key") == "mouse":
@@ -1344,8 +1355,11 @@ class Brain:
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
             timing.extra["repeat_skipped"] = True
-            self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
-            self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
+            reason = self._repeat_reason or "the same action already ran in the last two turns"
+            self._repeat_reason = ""
+            redacted = "type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written
+            self._repeat_blocked.append(redacted)
+            self.confirmed.append(f"{redacted} (skipped: {reason})")
             self.print(f"  SKIPPED {cmd.raw}: repeated")
             self._log("repeat_skipped", line=cmd.raw)
             self._finish_timing(timing)
@@ -2013,11 +2027,74 @@ class Brain:
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
+    def _target_evidence(self, cmd: Command) -> tuple[str, str, str, str] | None:
+        """What a click/double/focus line targets, when the AX table names it.
+
+        The coordinates alone are not enough: the same spot can hold a new
+        field after a page changes. Role, name, dialog context and id let the
+        repeat guard require the same target across turns when evidence exists.
+        """
+        el = None
+        if cmd.verb in ("click", "double") and "x" in cmd.args:
+            el = self._hit(cmd.args["x"], cmd.args["y"])
+        elif cmd.verb == "el_focus":
+            el = cmd.args.get("element")
+        if not isinstance(el, dict):
+            app = self.frontmost_app()
+            return ("", f"app:{app}", "", "") if app else None
+        return (
+            str(el.get("role") or ""),
+            element_describe(el),
+            str(el.get("dialog") or ""),
+            str(el.get("id") or ""),
+        )
+
+    def _same_pointer_target_before_type(self, prefix: list[str]) -> bool:
+        """Whether `prefix` is one click/double/focus plus this type, matching
+        the last acting turn on the same target.
+
+        A Tab, select-all/delete or any other earlier action is not evidence
+        that focus stayed on the same field: those can move to or clear the
+        next field, where typing the same text again is real progress.
+        """
+        if len(prefix) != 2 or self._prev_actions[:2] != prefix:
+            return False
+        if len(self._turn_action_verbs) != 1 or not self._prev_action_verbs:
+            return False
+        focus_verb = self._turn_action_verbs[0]
+        if focus_verb not in ("click", "double", "el_focus") or self._prev_action_verbs[0] != focus_verb:
+            return False
+        cur = self._turn_action_targets[0] if self._turn_action_targets else None
+        prev = self._prev_action_targets[0] if self._prev_action_targets else None
+        if cur is not None or prev is not None:
+            return cur is not None and prev is not None and cur == prev
+        # No AX table (for example a full-screen session): the identical
+        # click/focus line is the only available target evidence.
+        return True
+
     def _repeats(self, cmd: Command) -> bool:
-        """Record an action line; True when it should not run: the last two
-        turns ran these same actions and this turn is starting a third copy."""
+        """Record an action line; True when it should not run.
+
+        An identical type after the same single click/double/focus target is
+        skipped even when the previous type changed the screen: typing the
+        same text into the same field again is a duplicate, not progress.
+        Navigation and clearing prefixes (Tab, select-all/delete) are never
+        suppressed, and other repeated actions still need two unchanged turns
+        in a row, so a wizard Next or a scroll can continue.
+        """
+        target = self._target_evidence(cmd)
+        prefix = [*self._turn_actions, cmd.as_written]
+        if cmd.verb in ("type", "el_type") and self._same_pointer_target_before_type(prefix):
+            self._turn_actions.append(cmd.as_written)
+            self._turn_action_verbs.append(cmd.verb)
+            self._turn_action_targets.append(target)
+            self._repeat_reason = "the same text was already typed in this task"
+            self._duplicate_type_note = True
+            return True
         i = len(self._turn_actions)
         self._turn_actions.append(cmd.as_written)
+        self._turn_action_verbs.append(cmd.verb)
+        self._turn_action_targets.append(target)
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
@@ -2040,6 +2117,12 @@ class Brain:
                     return True
             return False  # a turn without actions (say, wait) neither repeats nor resets
         self._refused_streak = 0
+        if self._duplicate_type_note:
+            self.feedback.append(
+                "Skipped an identical type line: that text was already typed in this task. "
+                "Check the screen; do not type it again. If the task is finished, write done."
+            )
+            self._duplicate_type_note = False
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
@@ -2048,6 +2131,8 @@ class Brain:
         else:
             self._repeat_streak = 0
         self._prev_actions = list(acts)
+        self._prev_action_verbs = list(self._turn_action_verbs)
+        self._prev_action_targets = list(self._turn_action_targets)
         if len(self._repeat_blocked) == len(acts):
             result.status = "stuck"
             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
@@ -2349,6 +2434,8 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._repeat_reason = ""
+        self._duplicate_type_note = False
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -2410,6 +2497,7 @@ class Brain:
             self._stroke_capped = False
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], []
+            self._turn_action_verbs, self._turn_action_targets = [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0
