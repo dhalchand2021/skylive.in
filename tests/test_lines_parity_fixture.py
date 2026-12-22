@@ -16,6 +16,7 @@ import json
 import sys
 import types
 import unicodedata
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 
@@ -186,6 +187,26 @@ def _jsonable(v):
     return json.loads(json.dumps(v, ensure_ascii=False))
 
 
+def _expected_table(case: dict) -> dict:
+    # Unicode 16 assigned the Cyrillic Tje pair. Python 3.13 treated both as
+    # unassigned and collapsed them to one space. Keep the cached fixture intact.
+    expected = case["out"]
+    match case["in"]["d"]:
+        case {"elements": [{"role": "AX\u1c89\u1c8aB"}, *_]} if (
+            fixture()["unidata"] == "15.1.0"
+            and unicodedata.category("\u1c89") == "Lu"
+            and unicodedata.category("\u1c8a") == "Ll"
+        ):
+            expected = deepcopy(expected)
+            assert expected["els"][0][1]["role"] == "AX B"
+            expected["els"][0][1]["role"] = "AX\u1c89\u1c8aB"
+            for key in ("lines", "grid", "few"):
+                old, sep, xy = expected[key][0].partition(" @")
+                assert (old, sep) == ("#1  b", " @")
+                expected[key][0] = f"#1 \u1c8a\u1c8ab @{xy}"
+    return expected
+
+
 def test_element_tables_and_stores_are_the_same():
     from freefall.elements import ElementStore, parse_table
 
@@ -196,7 +217,7 @@ def test_element_tables_and_stores_are_the_same():
             got = _table_out(parse_table(case["in"]["d"]))
         except ValueError as e:
             got = {"error": str(e)}
-        assert _jsonable(got) == case["out"], case["in"]
+        assert _jsonable(got) == _expected_table(case), case["in"]
     for case in act["stores"]:
         s, got = ElementStore(), []
         for op in case["in"]["ops"]:
