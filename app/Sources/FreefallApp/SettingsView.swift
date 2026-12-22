@@ -24,9 +24,11 @@ struct SettingsView: View {
     @ViewState var pane: Pane? = .general
     @StateObject var mic = MicrophonePermission()
     @StateObject var appNotes = AppNotesModel()
+    @StateObject var displays = DisplaysModel()
     @ViewState var reportNote: String?
     @ViewState var noteApp = ""
     @ViewState var noteText = ""
+    @ViewState var everywhereText = ""
     /// The app whose notes Remove is about to delete (asks first).
     @ViewState var removeNotesApp: String?
 
@@ -271,7 +273,9 @@ struct SettingsView: View {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
+            displaysSection
             memorySection
+            everywhereNotesSection
             appNotesSection
             Section(header: FormHeader("Permissions")) {
                 let granted = state.currentPermissions()
@@ -491,6 +495,93 @@ struct SettingsView: View {
             .disabled(memoryContents.isEmpty)
         }
         .onAppear { memoryContents = state.memory.load() }
+    }
+
+    /// Displays (#2620): which screen the model sees, drawn to scale.
+    var displaysSection: some View {
+        Section(header: FormHeader("Displays")) {
+            let screens = displays.screens
+            let pinned = state.pinnedDisplay
+            let pinnedHere = screens.contains { $0.key == pinned }
+            if screens.count > 1 {
+                DisplayMapView(screens: screens, watched: pinnedHere ? pinned : nil) { state.pinnedDisplay = $0 }
+                    .frame(height: 150)
+                    .padding(.vertical, 4)
+                Toggle("Follow the pointer", isOn: Binding(
+                    get: { pinned.isEmpty },
+                    set: { state.pinnedDisplay = $0 ? "" : (displays.pointerKey ?? "") }))
+                Text(pinned.isEmpty
+                    ? "Freefall watches the display your pointer is on when a request starts. Click a display to always watch that one."
+                    : "Freefall always watches the highlighted display. If a window opens on another one, the model is told, so it does not open it again.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                if !pinned.isEmpty && !pinnedHere {
+                    Text("The chosen display is not connected, so Freefall follows the pointer until it is.")
+                        .font(T.callout).foregroundStyle(P.ink3)
+                }
+            } else {
+                Text("One display connected: Freefall watches it. With more, choose here which one it sees.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            if state.captureMode == .app {
+                Text("Private mode: Freefall sees only the shared app's windows, on whichever display they are.")
+                    .font(T.callout).foregroundStyle(P.ink3)
+            }
+        }
+    }
+
+    /// Notes for every app (#2620): what holds for every task. Same store,
+    /// caps and switch as per-app notes; an app's own notes win over these.
+    var everywhereNotesSection: some View {
+        Section(header: FormHeader("Notes for every app")) {
+            Text("What Freefall should always know, such as your default browser or the language to answer in. Sent with every request; a note for the app in front wins. They never turn confirmations off.")
+                .font(T.callout).foregroundStyle(P.ink2)
+            let notes = appNotes.answer.everywhere
+            ForEach(Array(notes.enumerated()), id: \.offset) { n, line in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(n + 1).").font(T.callout.monospacedDigit()).foregroundStyle(P.ink3)
+                    Text(line).font(T.callout).lineLimit(2).textSelection(.enabled)
+                    Spacer(minLength: 8)
+                    Button {
+                        appNotes.removeEverywhere(number: n + 1)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(P.ink3)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(appNotes.working)
+                    .help("Remove this note")
+                    .accessibilityLabel("Remove note \(n + 1)")
+                }
+            }
+            if notes.count < 5 {
+                if notes.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(AppNotes.everywhereSuggestions, id: \.self) { start in
+                                Button(start.trimmingCharacters(in: .whitespaces) + (start.hasSuffix(" ") ? "…" : "")) {
+                                    everywhereText = start
+                                }
+                                .buttonStyle(.bordered).controlSize(.small)
+                            }
+                        }
+                    }
+                }
+                HStack {
+                    TextField("Note for every app", text: $everywhereText, prompt: Text("One line, up to 200 characters"))
+                        .onSubmit(addEverywhere)
+                    Button("Add", action: addEverywhere)
+                        .disabled(appNotes.working || everywhereText.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                Text("\(everywhereText.count)/200 · \(notes.count) of 5 notes")
+                    .font(T.callout.monospacedDigit())
+                    .foregroundStyle(everywhereText.count > 200 ? .red : P.ink3)
+            }
+        }
+    }
+
+    func addEverywhere() {
+        let text = everywhereText.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty, !appNotes.working else { return }
+        appNotes.addEverywhere(note: text) { ok in if ok { everywhereText = "" } }
     }
 
     /// Per-app notes (#143): the brain keeps them and sends an app's notes

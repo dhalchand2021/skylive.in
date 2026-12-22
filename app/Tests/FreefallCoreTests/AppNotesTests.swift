@@ -21,6 +21,19 @@ import Testing
         #expect(AppNotes.choices(running: [], own: nil).isEmpty)
     }
 
+    @Test func readsTheNotesForEveryAppAndAnOlderBrainsAnswerWithoutThem() throws {
+        let new = Data(#"{"ok":true,"error":null,"app":null,"apps":{},"everywhere":["Use Firefox"],"enabled":true}"#.utf8)
+        #expect(AppNotes.parse(new)?.everywhere == ["Use Firefox"])
+        let old = Data(#"{"ok":true,"error":null,"app":null,"apps":{"Mail":["x"]},"enabled":true}"#.utf8)
+        let got = try #require(AppNotes.parse(old))
+        #expect(got.everywhere.isEmpty && got.apps == ["Mail": ["x"]])
+        #expect(AppNotes.addEverywhereArguments(note: "-Use Firefox")
+            == ["-m", "freefall.cli", "notes", "--json", "add", "--everywhere", "--", "-Use Firefox"])
+        #expect(AppNotes.removeEverywhereArguments(number: 2)
+            == ["-m", "freefall.cli", "notes", "--json", "remove", "--everywhere", "2"])
+        #expect(AppNotes.everywhereSuggestions.allSatisfy { !$0.isEmpty && $0.count < 200 })
+    }
+
     @Test func runsTheBrainsNotesCommandWithTheChosenName() {
         #expect(AppNotes.listArguments == ["-m", "freefall.cli", "notes", "--json", "list"])
         #expect(AppNotes.addArguments(app: "Courrier", note: "Signe « Sam »")

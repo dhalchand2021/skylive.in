@@ -11,14 +11,31 @@ public enum AppNotes {
         public var error: String?
         public var app: String?
         public var apps: [String: [String]]
+        /// Notes for every app (#2620), in the order the model sees them.
+        /// Absent from an older brain's answer: none.
+        public var everywhere: [String]
         public var enabled: Bool
 
-        public init(ok: Bool, error: String?, app: String?, apps: [String: [String]], enabled: Bool) {
+        public init(ok: Bool, error: String?, app: String?, apps: [String: [String]], everywhere: [String] = [],
+                    enabled: Bool) {
             self.ok = ok
             self.error = error
             self.app = app
             self.apps = apps
+            self.everywhere = everywhere
             self.enabled = enabled
+        }
+
+        private enum CodingKeys: String, CodingKey { case ok, error, app, apps, everywhere, enabled }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ok = try c.decode(Bool.self, forKey: .ok)
+            error = try c.decodeIfPresent(String.self, forKey: .error)
+            app = try c.decodeIfPresent(String.self, forKey: .app)
+            apps = try c.decode([String: [String]].self, forKey: .apps)
+            everywhere = try c.decodeIfPresent([String].self, forKey: .everywhere) ?? []
+            enabled = try c.decode(Bool.self, forKey: .enabled)
         }
 
         /// App names in the order Settings shows them.
@@ -41,6 +58,20 @@ public enum AppNotes {
     // still read as the app or the note, never as an option.
     public static func addArguments(app: String, note: String) -> [String] { module + ["add", "--", app, note] }
     public static func removeArguments(app: String) -> [String] { module + ["remove", "--", app] }
+    public static func addEverywhereArguments(note: String) -> [String] { module + ["add", "--everywhere", "--", note] }
+    /// `number` counts from 1, as Settings lists the notes.
+    public static func removeEverywhereArguments(number: Int) -> [String] {
+        module + ["remove", "--everywhere", String(number)]
+    }
+
+    /// Ready-made starts for a note for every app: tapping one fills the
+    /// field, never saves it, so the user finishes it in their own words.
+    public static let everywhereSuggestions = [
+        "My default browser is ",
+        "Answer me in ",
+        "I have more than one display; ",
+        "Prefer keyboard shortcuts over clicking",
+    ]
 
     /// The apps Settings offers: the names of the running apps exactly as
     /// macOS reports them, which is also the name the client reports as the

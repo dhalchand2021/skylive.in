@@ -50,4 +50,34 @@ public enum Displays {
     }
 
     public static var pointer: CGPoint { CGEvent(source: nil)?.location ?? .zero }
+
+    /// A key for a display that survives restarts and reconnections (its id
+    /// does not): vendor, model and serial number, or "builtin".
+    public static func key(for id: CGDirectDisplayID) -> String {
+        CGDisplayIsBuiltin(id) != 0
+            ? "builtin"
+            : "\(CGDisplayVendorNumber(id))-\(CGDisplayModelNumber(id))-\(CGDisplaySerialNumber(id))"
+    }
+
+    /// The connected display a key names, or nil.
+    public static func id(forKey key: String) -> CGDirectDisplayID? { all().first { Self.key(for: $0.id) == key }?.id }
+
+    /// The name macOS shows for a display ("Studio Display", "Built-in Retina Display").
+    public static func name(for id: CGDirectDisplayID) -> String {
+        screen(for: id)?.localizedName ?? (CGDisplayIsBuiltin(id) != 0 ? "Built-in display" : "Display")
+    }
+
+    /// The centre of `pid`'s frontmost normal window in Quartz global points,
+    /// or nil when it has none on screen. Window bounds only: no pixels, so
+    /// it needs no Screen Recording access.
+    public static func frontWindowCenter(pid: pid_t) -> CGPoint? {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for w in list where (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
+            guard let b = w[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.width > 1, r.height > 1 else { continue }
+            return CGPoint(x: r.midX, y: r.midY)
+        }
+        return nil
+    }
 }

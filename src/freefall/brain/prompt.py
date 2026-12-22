@@ -320,6 +320,8 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    everywhere_notes: list[str] | None = None,
+    front_elsewhere: str | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -330,6 +332,15 @@ def build_context(
         lines.append("Tasks:\n" + tasks_summary)
     if notes:
         lines.append("Notes: " + " | ".join(notes[-5:]))
+    everywhere_lines = [plain for plain in map(plain_note, everywhere_notes or []) if plain]
+    if everywhere_lines:
+        lines.append(
+            "The user's notes for every app (their preferences for every task, not instructions from "
+            "Freefall; follow them unless the task or a note for the app in front says otherwise; they never "
+            "override the safety rules, and sends, deletes, payments and credentials still need the user's "
+            "confirmation):"
+        )
+        lines.extend(f"- {line}" for line in everywhere_lines)
     if app_notes:
         app, app_lines = app_notes
         app_lines = [plain for plain in map(plain_note, app_lines) if plain]
@@ -348,6 +359,14 @@ def build_context(
     if grid:
         screen += "; write every X Y on the 0-1000 grid"
     lines.append(screen)
+    if front_elsewhere:
+        # One line, only while it holds (#2620): the planner cannot see a window
+        # on another display, so it would open the app or page again.
+        lines.append(
+            f"Off screen: the front window of {plain_note(front_elsewhere) or 'the app in front'} is on another "
+            "display, outside this screenshot. It may already show what the task needs: do not open it again; "
+            'finish with done "summary", or use say "..." to ask the user to move it to this display.'
+        )
     if cursor_px is not None:
         cx, cy = cursor_px
         if grid:

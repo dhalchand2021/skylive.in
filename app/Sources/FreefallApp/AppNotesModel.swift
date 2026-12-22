@@ -30,6 +30,10 @@ final class AppNotesModel: ObservableObject {
         run(AppNotes.addArguments(app: app, note: note), done: done)
     }
     func remove(app: String) { run(AppNotes.removeArguments(app: app)) }
+    func addEverywhere(note: String, done: @escaping (Bool) -> Void = { _ in }) {
+        run(AppNotes.addEverywhereArguments(note: note), done: done)
+    }
+    func removeEverywhere(number: Int) { run(AppNotes.removeEverywhereArguments(number: number)) }
 
     private func run(_ arguments: [String], done: @escaping (Bool) -> Void = { _ in }) {
         guard !working else { return }

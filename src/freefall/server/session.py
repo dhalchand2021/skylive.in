@@ -826,6 +826,9 @@ class Session:
                 # The same for the front app's bundle id: a report without
                 # it (another app in front in Private mode) is unknown.
                 self.state.pop("frontmost_bundle", None)
+                # And for where the front window is: absent means on the
+                # captured display, or unknown.
+                self.state.pop("front_off_display", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:

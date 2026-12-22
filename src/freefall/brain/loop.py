@@ -1776,11 +1776,18 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            everywhere_notes=self.app_notes.everywhere() if self.app_notes else None,
+            front_elsewhere=(self.frontmost_app() or "the app in front") if self.front_off_display() else None,
         )
         context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+        # Private hints (the user's memory) and the user's notes reach the model but never the run log.
         logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            **{
+                **parts,
+                "hints": [h for h in self.hints if h not in self.private_hints],
+                "app_notes": None,
+                "everywhere_notes": None,
+            }
         )
         self.feedback = []
         images = list(frames) + self.extra_images
@@ -2238,6 +2245,11 @@ class Brain:
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
         return None
+
+    def front_off_display(self) -> bool:
+        """The front app's front window is on a display the frames do not
+        show, as the client reports it (False: on it, or unknown)."""
+        return False
 
     def clicks_keep_app(self) -> bool:
         """A click cannot move where keys go (`keeps_app`). Never here: the

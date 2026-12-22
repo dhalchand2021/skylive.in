@@ -6,6 +6,12 @@ in any other app. Notes are the user's own words, kept in one owner-only JSON
 file in the data folder (~/.freefall/app-notes.json). They are capped so they
 cannot crowd the prompt, and they never change the safety rules: the prompt
 says so, and the gate, confirmations and modes do not read them at all.
+
+Notes for every app (#2620) live in the same file, under "everywhere": things
+that hold for every task ("My default browser is Firefox; use Safari only when
+I say so"). They reach the model on every turn, under the same caps, the same
+wording about safety and the same `app_notes` switch. The file always keeps
+its "apps" table, so a version that does not know "everywhere" still reads it.
 """
 
 from __future__ import annotations
@@ -34,6 +40,7 @@ SHARING_RETRY_S = (0.001, 0.004, 0.016, 0.032, 0.064)
 FILE_NAME = "app-notes.json"
 MAX_APPS = 10
 MAX_LINES = 5  # per app
+MAX_EVERYWHERE = 5  # notes for every app
 MAX_CHARS = 200  # per line
 MAX_APP_NAME = 256
 
@@ -125,11 +132,16 @@ class AppNotes:
 
     # ------------------------------------------------------------------ read
     def _read(self) -> dict[str, list[str]]:
-        """The stored notes; raises AppNotesError when the file is unreadable."""
+        """The stored per-app notes; raises AppNotesError when the file is unreadable."""
+        return self._read_both()[0]
+
+    def _read_both(self) -> tuple[dict[str, list[str]], list[str]]:
+        """(per-app notes, notes for every app); raises AppNotesError when the
+        file is unreadable."""
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return {}
+            return {}, []
         except (OSError, ValueError) as exc:
             raise AppNotesError(f"cannot read {self.path}: {exc}") from exc
         apps = raw.get("apps") if isinstance(raw, dict) else None
@@ -155,10 +167,27 @@ class AppNotes:
                     continue
             if kept:
                 out[name] = kept[:MAX_LINES]
-        return out
+        everywhere: list[str] = []
+        lines = raw.get("everywhere", [])
+        for line in lines if isinstance(lines, list) else []:
+            try:
+                line = _check_line(line)
+            except AppNotesError:
+                continue
+            if line not in everywhere:
+                everywhere.append(line)
+        return out, everywhere[:MAX_EVERYWHERE]
 
     def all(self) -> dict[str, list[str]]:
         return self._read()
+
+    def everywhere(self) -> list[str]:
+        """The notes for every app, or [] when there are none. Never raises: a
+        broken file means no notes, not a failed task."""
+        try:
+            return self._read_both()[1]
+        except AppNotesError:
+            return []
 
     def for_app(self, name: str | None) -> tuple[str, list[str]] | None:
         """(stored app name, its notes) for `name`, or None. Never raises: a
@@ -202,16 +231,19 @@ class AppNotes:
         finally:
             os.close(fd)  # closing releases a flock
 
-    def _write(self, notes: dict[str, list[str]]) -> None:
+    def _write(self, notes: dict[str, list[str]], everywhere: list[str]) -> None:
         """Replace the file atomically. Call with the lock held."""
-        if not notes:
+        if not notes and not everywhere:
             self._unlink()
             return
         # A unique temp name in the same folder: two writers never share one.
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:  # mkstemp makes it 0600
-                json.dump({"version": 1, "apps": notes}, fh, ensure_ascii=False, indent=2)
+                body: dict = {"version": 1, "apps": notes}  # "apps" always: older versions require it
+                if everywhere:
+                    body["everywhere"] = everywhere
+                json.dump(body, fh, ensure_ascii=False, indent=2)
             _while_shared(lambda: os.replace(tmp, self.path))
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
@@ -228,7 +260,7 @@ class AppNotes:
         added, so "mail.app" adds to "Mail") and its notes."""
         app, line = _check_app(app), _check_line(line)
         with self._locked():
-            notes = self._read()
+            notes, everywhere = self._read_both()
             stored = next((a for a in notes if app_key(a) == app_key(app)), None)
             if stored is None:
                 if len(notes) >= MAX_APPS:
@@ -241,7 +273,7 @@ class AppNotes:
             if len(notes[stored]) >= MAX_LINES:
                 raise AppNotesError(f"{stored} already has {MAX_LINES} notes; remove some first")
             notes[stored].append(line)
-            self._write(notes)
+            self._write(notes, everywhere)
         return stored, notes[stored]
 
     def remove(self, app: str) -> str | None:
@@ -250,15 +282,44 @@ class AppNotes:
         if not app_key(app):
             return None
         with self._locked():
-            notes = self._read()
+            notes, everywhere = self._read_both()
             stored = next((a for a in notes if app_key(a) == app_key(app)), None)
             if stored is None:
                 return None
             del notes[stored]
-            self._write(notes)
+            self._write(notes, everywhere)
         return stored
 
     def clear(self) -> None:
-        """Delete the notes file (all apps)."""
+        """Delete the notes file (all apps, and the notes for every app)."""
         with self._locked():
             self._unlink()
+
+    def add_everywhere(self, line: str) -> list[str]:
+        """Append one note for every app; returns all of them."""
+        line = _check_line(line)
+        with self._locked():
+            notes, everywhere = self._read_both()
+            if line in everywhere:
+                raise AppNotesError("that note for every app is already there")
+            if len(everywhere) >= MAX_EVERYWHERE:
+                raise AppNotesError(f"there are already {MAX_EVERYWHERE} notes for every app; remove some first")
+            everywhere.append(line)
+            self._write(notes, everywhere)
+        return everywhere
+
+    def remove_everywhere(self, number: int | None = None) -> list[str]:
+        """Forget note `number` for every app (1 = the first, as listed), or
+        all of them when `number` is None; returns what was removed ([] when
+        there was nothing to remove)."""
+        with self._locked():
+            notes, everywhere = self._read_both()
+            if number is None:
+                removed, everywhere = everywhere, []
+            elif 1 <= number <= len(everywhere):
+                removed = [everywhere.pop(number - 1)]
+            else:
+                return []
+            if removed:
+                self._write(notes, everywhere)
+        return removed

@@ -429,6 +429,12 @@ class SessionBrain(Brain):
         name = self.executor.s.state.get("frontmost_app")
         return name if isinstance(name, str) else None
 
+    def front_off_display(self):
+        """client.state front_off_display: only without a target app (frames
+        then follow the target's own windows), and only while reported."""
+        s = self.executor.s
+        return s.state.get("front_off_display") is True and not s.target_app
+
     def notes_app(self):
         """The target app when the session has one (input goes only there),
         else the app the client reports in front."""

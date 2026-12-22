@@ -24,6 +24,10 @@ public struct SessionConfig {
     /// picks this shorter one. 10 matches the old hard cap.
     public var confirmCountdown: Double = 10
     public var capture = CaptureOptions()
+    /// Screen mode: the display Freefall watches (`Displays.key(for:)`), or
+    /// nil to follow the pointer. A pinned display that is not connected
+    /// falls back to the pointer's.
+    public var pinnedDisplay: String?
     /// Private mode with a target app: frames, element tables, AX answers and
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
@@ -138,6 +142,8 @@ public final class ClientSession {
             (planning || busy || !executor.held.isEmpty)
     }
     var capturer: ScreenCapturer?
+    /// The last off-display reading: (front app, when, result).
+    private var offDisplayCache: (pid: pid_t, t: TimeInterval, off: Bool?)?
     var tap: UserInputTap?
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
@@ -489,9 +495,33 @@ public final class ClientSession {
         var o = config.capture
         if o.targetApp == nil { o.targetApp = config.targetApp }
         o.mode = config.captureMode
-        // Screen mode: the display the user is working on (the pointer's).
-        if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
+        // Screen mode: the display the user pinned in Settings, else the one
+        // they are working on (the pointer's).
+        if o.mode == .screen {
+            if let key = config.pinnedDisplay, let id = Displays.id(forKey: key) {
+                o.displayID = id
+            } else if let d = Displays.containing(Displays.pointer) {
+                o.displayID = d.id
+            }
+        }
         return o
+    }
+
+    /// client.state front_off_display (#2620): Screen mode without a target
+    /// app only. One window-list read per front app, at most once a second
+    /// (the state timer asks twice a second); nothing at all with one display.
+    func frontOffDisplay(pid: pid_t?) -> Bool? {
+        guard config.captureMode == .screen, config.targetApp == nil, !config.isPrivate,
+              let pid, let captured = capturer?.display else { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let c = offDisplayCache, c.pid == pid, now - c.t < 1 { return c.off }
+        let displays = Displays.all()
+        var off: Bool?
+        if displays.count > 1, let c = Displays.frontWindowCenter(pid: pid) {
+            off = DisplayMap.offDisplay(center: (c.x, c.y), captured: captured, displays: displays) == true ? true : nil
+        }
+        offDisplayCache = (pid, now, off)
+        return off
     }
 
     // MARK: - Outgoing
@@ -874,6 +904,7 @@ public final class ClientSession {
             frontPID: front?.processIdentifier, keysPID: executor.targetPID(at: nil))
         s.frames_held = framesHeld?.why.rawValue
         s.frames_held_since = framesHeld?.since
+        s.front_off_display = frontOffDisplay(pid: front?.processIdentifier)
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)

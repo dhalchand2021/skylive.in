@@ -234,6 +234,15 @@ freefall notes                                                         # list th
 freefall notes remove Mail                                             # or: freefall notes clear
 ```
 
+Notes for every app hold for every task, such as your default browser or the language to answer in. They are sent with every request, under the same `app_notes` switch, and a note for the app in front wins. Up to 5, in the same file; in the app: Settings > Privacy > Notes for every app, with ready-made starts to fill in:
+
+```bash
+freefall notes add --everywhere "My default browser is Firefox; use Safari only when I say so"
+freefall notes remove --everywhere 1                                   # or every one: freefall notes remove --everywhere
+```
+
+With more than one display, Settings > Privacy > Displays draws them to scale: click one to always watch it, or keep Follow the pointer (the default, the display under the pointer when a request starts). When the front window is on a display the screenshot does not show, the planner gets one line saying so, so it does not open the app or page again; nothing is added when there is one display or the window is on screen.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.

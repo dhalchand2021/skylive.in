@@ -38,6 +38,7 @@ struct PopoverView: View {
             }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
+            watchedDisplay
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
             }
@@ -190,6 +191,24 @@ struct PopoverView: View {
 
     /// The talk shortcut, in words, right under the field (users asked for a
     /// shortcut that already existed), plus the instant commands.
+    /// Which display the model sees, only when there is a choice (#2620).
+    /// Reads the display list only while the popover draws.
+    @ViewBuilder var watchedDisplay: some View {
+        if state.captureMode == .screen, Displays.all().count > 1 {
+            let id = state.pinnedDisplay.isEmpty ? nil : Displays.id(forKey: state.pinnedDisplay)
+            HStack(spacing: 5) {
+                Image(systemName: id == nil ? "cursorarrow.rays" : "display")
+                Text(id.map { "Watching \(Displays.name(for: $0))" } ?? "Watching the display under the pointer")
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .font(T.caption)
+            .foregroundStyle(P.ink3)
+            .help("Choose the display in Settings, under Displays")
+            .padding(.horizontal, 14).padding(.top, 4)
+        }
+    }
+
     var talkHint: some View {
         HStack(spacing: 6) {
             Text("Hold").font(T.caption).foregroundStyle(P.ink2)

@@ -1581,17 +1581,27 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_update_parser(sub)  # freefall update check|download (design: src/freefall/update.py)
 
-    notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
+    notes = sub.add_parser(
+        "notes", help="your notes: instructions the model follows in one app, or in every app (--everywhere)"
+    )
     notes.add_argument("--config", help="TOML config path")
     notes.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
     nsub = notes.add_subparsers(dest="notes_cmd")
-    nsub.add_parser("list", help="show every app's notes (the default)")
-    na = nsub.add_parser("add", help='add a note for an app: freefall notes add Mail "Sign emails with Best, Sam"')
-    na.add_argument("app")
+    nsub.add_parser("list", help="show every note (the default)")
+    na = nsub.add_parser(
+        "add",
+        help='add a note for an app: freefall notes add Mail "Sign emails with Best, Sam"; '
+        'or for every app: freefall notes add --everywhere "Use Firefox, not Safari"',
+    )
+    na.add_argument("app", nargs="?", help="the app (leave out with --everywhere)")
     na.add_argument("text")
-    nr = nsub.add_parser("remove", help="forget every note for an app")
-    nr.add_argument("app")
-    nsub.add_parser("clear", help="forget all notes for all apps")
+    na.add_argument("--everywhere", action="store_true", help="a note for every app and every task")
+    nr = nsub.add_parser(
+        "remove", help="forget every note for an app; with --everywhere, the notes for every app (or note N)"
+    )
+    nr.add_argument("app", nargs="?", help="the app; with --everywhere, the number of one note (as listed)")
+    nr.add_argument("--everywhere", action="store_true", help="remove notes for every app instead")
+    nsub.add_parser("clear", help="forget every note: all apps and the notes for every app")
     notes.set_defaults(func=cmd_notes)
     return p
 
@@ -1614,7 +1624,15 @@ def _running_apps() -> list[tuple[str, str]]:
 
 
 def cmd_notes(args) -> int:
-    from .app_notes import MAX_APPS, MAX_CHARS, MAX_LINES, AppNotes, AppNotesError, shown_name_hint
+    from .app_notes import (
+        MAX_APPS,
+        MAX_CHARS,
+        MAX_EVERYWHERE,
+        MAX_LINES,
+        AppNotes,
+        AppNotesError,
+        shown_name_hint,
+    )
 
     try:
         cfg = _config_from_args(args)
@@ -1623,13 +1641,24 @@ def cmd_notes(args) -> int:
             raise
         # Freefall.app shows this line in Settings instead of a silent failure.
         message = f"The brain's config file has an error, so notes cannot be read or changed until it is fixed: {exc}"
-        print(json.dumps({"ok": False, "error": message, "app": None, "apps": {}, "enabled": True}))
+        print(json.dumps({"ok": False, "error": message, "app": None, "apps": {}, "everywhere": [], "enabled": True}))
         return 2
     store = AppNotes.in_data_dir(cfg.data_dir)
     if getattr(args, "json", False):
         return _notes_json(args, cfg, store)
     try:
-        match args.notes_cmd or "list":
+        cmd = args.notes_cmd or "list"
+        _check_everywhere_args(args, cmd)
+        match cmd:
+            case "add" if args.everywhere:
+                lines = store.add_everywhere(args.text)
+                print(f"every app: {len(lines)} of {MAX_EVERYWHERE} notes")
+            case "remove" if args.everywhere:
+                removed = store.remove_everywhere(_everywhere_number(args.app))
+                if not removed:
+                    print("no such note for every app" if args.app else "no notes for every app")
+                    return 1
+                print(f"removed {len(removed)} note{'s' if len(removed) != 1 else ''} for every app")
             case "add":
                 app, lines = store.add(args.app, args.text)
                 print(f"{app}: {len(lines)} of {MAX_LINES} notes")
@@ -1647,18 +1676,26 @@ def cmd_notes(args) -> int:
                 print(f"removed the notes for {app}")
             case "clear":
                 store.clear()
-                print("removed all app notes")
+                print("removed all notes")
             case _:
                 notes = store.all()
-                if not notes:
-                    print('no app notes yet: freefall notes add <App> "<note>"')
+                everywhere = store.everywhere()
+                if everywhere:
+                    print("Every app:")
+                    for n, line in enumerate(everywhere, 1):
+                        print(f"  {n}. {line}")
+                if not notes and not everywhere:
+                    print(
+                        'no app notes yet: freefall notes add <App> "<note>", '
+                        'or for every app: freefall notes add --everywhere "<note>"'
+                    )
                 for app, lines in notes.items():
                     print(f"{app}:")
                     for line in lines:
                         print(f"  - {line}")
                 print(
-                    f"(up to {MAX_APPS} apps, {MAX_LINES} notes each, {MAX_CHARS} characters per note; "
-                    f"stored in {store.path})"
+                    f"(up to {MAX_EVERYWHERE} notes for every app, and {MAX_APPS} apps with {MAX_LINES} notes each; "
+                    f"{MAX_CHARS} characters per note; stored in {store.path})"
                 )
                 if not cfg.app_notes:
                     print("note: app_notes is off in the config, so these are not sent to the model")
@@ -1668,6 +1705,35 @@ def cmd_notes(args) -> int:
     return 0
 
 
+def _check_everywhere_args(args, cmd: str) -> None:
+    """`add` and `remove` take an app or --everywhere, never neither. Raises
+    AppNotesError, which both outputs already report in plain words."""
+    from .app_notes import AppNotesError
+
+    if cmd not in ("add", "remove"):
+        return
+    if cmd == "add" and args.everywhere and args.app is not None:
+        raise AppNotesError('a note for every app names no app: freefall notes add --everywhere "<note>"')
+    if not args.everywhere and args.app is None:
+        raise AppNotesError("name the app, or use --everywhere for a note for every app")
+
+
+def _everywhere_number(text: str | None) -> int | None:
+    """`freefall notes remove --everywhere 2`: the note's number as listed, or
+    None for all of them."""
+    from .app_notes import AppNotesError
+
+    if text is None:
+        return None
+    try:
+        number = int(text.strip())
+    except ValueError:
+        raise AppNotesError("with --everywhere, name a note by its number (freefall notes lists them)") from None
+    if number < 1:
+        raise AppNotesError("note numbers start at 1")
+    return number
+
+
 def _notes_json(args, cfg, store) -> int:
     """One JSON object for Freefall.app (Settings > Privacy): the outcome, the
     app name the notes are stored under, every app's notes, and whether notes
@@ -1675,9 +1741,16 @@ def _notes_json(args, cfg, store) -> int:
     which Swift decodes): the output survives any locale's stdout encoding."""
     from .app_notes import AppNotesError
 
-    out = {"ok": True, "error": None, "app": None, "apps": {}, "enabled": bool(cfg.app_notes)}
+    out = {"ok": True, "error": None, "app": None, "apps": {}, "everywhere": [], "enabled": bool(cfg.app_notes)}
     try:
-        match args.notes_cmd or "list":
+        cmd = args.notes_cmd or "list"
+        _check_everywhere_args(args, cmd)
+        match cmd:
+            case "add" if args.everywhere:
+                store.add_everywhere(args.text)
+            case "remove" if args.everywhere:
+                if not store.remove_everywhere(_everywhere_number(args.app)):
+                    out.update(ok=False, error="no such note for every app" if args.app else "no notes for every app")
             case "add":
                 out["app"], _ = store.add(args.app, args.text)
             case "remove":
@@ -1690,6 +1763,7 @@ def _notes_json(args, cfg, store) -> int:
         out.update(ok=False, error=str(exc))
     try:
         out["apps"] = store.all()  # what is stored now, also after a refused change
+        out["everywhere"] = store.everywhere()
     except AppNotesError as exc:
         out.update(ok=False, error=out["error"] or str(exc))
     print(json.dumps(out, ensure_ascii=True))
