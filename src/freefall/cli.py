@@ -788,6 +788,7 @@ def cmd_doctor(args) -> int:
         print(f"  cursor at ({cx:.0f},{cy:.0f})")
     except Exception as exc:
         print(f"\nDisplays: error {exc}")
+    print(f"Capture backend: {_capture_line(args, cfg)}")
     print()
     print_report("Provider keys (env var names only, values never printed):")
     for vendor in (
@@ -1227,6 +1228,26 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
         raise
+
+
+def _capture_line(args, cfg) -> str:
+    """What `--capture-backend` and `--exclude-app` would give this machine.
+
+    doctor took both flags and answered neither: it listed every display and
+    said nothing about the backend, so `freefall doctor --capture-backend mss`
+    read like it had checked something. Constructing a backend only imports
+    its library (no grab, no permission prompt), so doctor can answer here.
+    """
+    from .capture.backends import make_backend
+
+    chosen = getattr(args, "capture_backend", "auto")
+    hidden = len(cfg.exclude_bundle_ids)
+    tail = f", {hidden} app(s) hidden from capture" if hidden else ""
+    try:
+        backend = make_backend(chosen, cfg.exclude_bundle_ids)
+    except Exception as exc:
+        return f"{chosen} is unavailable: {exc}"
+    return f"{backend.name} ({'chosen' if chosen != 'auto' else 'auto'}){tail}"
 
 
 def cmd_run(args) -> int:
