@@ -119,13 +119,21 @@ _FETCH = r"\b(?:curl|wget)\b"
 _INTERP = r"(?:python[0-9.]*|perl[0-9.]*|ruby|node(?:js)?|php[0-9.]*|osascript)\b"
 _PS = r"(?:pwsh|powershell)(?:\.exe)?\b"
 _STDIN = r"(?:-|/dev/stdin|/dev/fd/0|/proc/self/fd/0)(?=\s|$|[;&|)])"
+# A shell redirection that makes the interpreter read the piped fetch as its
+# program: `< /dev/stdin`, `0<&0`, or a process substitution that reads stdin.
+_STDIN_REDIR = (
+    r"(?:[0-9]?<\s*(?:/dev/stdin|/dev/fd/0|/proc/self/fd/0)(?=\s|$|[;&|)])"
+    r"|[0-9]?<&\s*0(?=\s|$|[;&|)])"
+    r"|<\s*\(\s*cat\s*\)"
+    r"|<\s*<\s*\(\s*cat\s*\))"
+)
 _END = r"(?=\s*+(?:[;&|)#\r\n]|[0-9]*+>(?!=)|$))"
 _STDIN_INTERP = (
     rf"{_INTERP}(?:\s++(?:-(?![a-z0-9]*[cemrp])[a-z0-9]++|--(?!eval|print|command)[\w-]++))*+"
-    rf"(?:(?:\s++--)?\s++{_STDIN}|{_END})"
+    rf"(?:(?:\s++--)?\s++(?:{_STDIN}|{_STDIN_REDIR})|{_END})"
     rf"|{_PS}(?:\s++-(?!(?:c|command|commandwithargs|cwa|e|ec|encodedcommand|f|file)\b)\w++"
     r"(?:\s++(?!-)[^\s;&|()<>]++)?)*+"
-    rf"(?:\s++(?:-(?:c|command|f|file)\s++)?{_STDIN}|{_END})"
+    rf"(?:\s++(?:-(?:c|command|f|file)\s++)?(?:{_STDIN}|{_STDIN_REDIR})|{_END})"
 )
 # Programs that run the command after them: `| env -i sh`, `| xargs -0 sh -c`,
 # `| arch -arm64 sh`, `| flock /tmp/l sh`.
