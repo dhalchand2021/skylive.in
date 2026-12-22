@@ -901,6 +901,122 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
 
+type SpokenSession = (
+    Client<MemTransport>,
+    Brain,
+    std::rc::Rc<std::cell::RefCell<Vec<freefall_client_core::fakes::SpeechCall>>>,
+    std::rc::Rc<std::cell::Cell<bool>>,
+);
+
+fn spoken_session() -> SpokenSession {
+    use freefall_client_core::fakes::FakeSpeech;
+    let (client_end, brain_end) = mem_pair();
+    let (backends, _handles) = fakes::backends(None);
+    let voice = FakeSpeech::default();
+    let calls = voice.calls.clone();
+    let playing = voice.playing.clone();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Guide;
+    let mut c = Client::new(cfg, client_end, backends).with_speech(Some(Box::new(voice)));
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    (c, brain, calls, playing)
+}
+
+#[test]
+fn say_replies_queue_in_order_and_are_still_recorded() {
+    use freefall_client_core::fakes::SpeechCall;
+    let (mut c, mut brain, calls, _playing) = spoken_session();
+    brain.say("say", json!({"text": "It is the blue button."}));
+    c.pump(T).unwrap();
+    brain.say("say", json!({"text": "Top right, next to Save."}));
+    c.pump(T).unwrap();
+    brain.say("say", json!({"text": "   "}));
+    c.pump(T).unwrap();
+    assert_eq!(
+        *calls.borrow(),
+        [
+            SpeechCall::Speak("It is the blue button.".into()),
+            SpeechCall::Speak("Top right, next to Save.".into()),
+        ],
+        "queued in order, blank line skipped"
+    );
+    assert_eq!(c.said.len(), 3, "every reply is recorded for printing");
+}
+
+#[test]
+fn no_voice_attached_keeps_replies_print_only() {
+    let (mut c, mut brain, _h) = session(Mode::Guide, false);
+    brain.say("say", json!({"text": "silent please"}));
+    c.pump(T).unwrap();
+    assert_eq!(c.said, ["silent please"]);
+}
+
+#[test]
+fn esc_twice_and_a_new_request_stop_speech_at_once() {
+    use freefall_client_core::fakes::SpeechCall;
+    let (mut c, mut brain, calls, _playing) = spoken_session();
+    brain.say("say", json!({"text": "a long reply still speaking"}));
+    c.pump(T).unwrap();
+
+    // A new request discards replies queued for the old one.
+    c.send_text("another question").unwrap();
+    brain.expect("input.text.append");
+    assert_eq!(calls.borrow().last(), Some(&SpeechCall::Stop));
+
+    // Esc twice stops speech immediately, and nothing speaks after it.
+    brain.say("say", json!({"text": "speaking again"}));
+    c.pump(T).unwrap();
+    assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
+    brain.expect("computer.input.nack");
+    assert_eq!(calls.borrow().last(), Some(&SpeechCall::Stop));
+    brain.say("say", json!({"text": "must not speak"}));
+    c.pump(T).unwrap();
+    assert_eq!(
+        calls
+            .borrow()
+            .iter()
+            .filter(|call| matches!(call, SpeechCall::Speak(_)))
+            .count(),
+        2
+    );
+    assert_eq!(c.said.len(), 3, "the reply is still recorded");
+}
+
+#[test]
+fn a_stopped_task_silences_its_queued_replies() {
+    use freefall_client_core::fakes::SpeechCall;
+    let (mut c, mut brain, calls, _playing) = spoken_session();
+    brain.say(
+        "task.updated",
+        json!({"task_id": 1, "state": "active", "title": "test"}),
+    );
+    c.pump(T).unwrap();
+    brain.say("say", json!({"text": "working on it"}));
+    c.pump(T).unwrap();
+    brain.say(
+        "task.updated",
+        json!({"task_id": 1, "state": "stopped", "title": "test"}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(calls.borrow().last(), Some(&SpeechCall::Stop));
+    brain.say("say", json!({"text": "late line for a stopped task"}));
+    c.pump(T).unwrap();
+    assert_eq!(
+        calls
+            .borrow()
+            .iter()
+            .filter(|call| matches!(call, SpeechCall::Speak(_)))
+            .count(),
+        1,
+        "recorded, not spoken"
+    );
+    assert_eq!(c.said.len(), 2);
+}
+
 /// Accept a move between refusals. Leave input classification to the session.
 struct OffTargetInput {
     inner: Box<dyn Input>,
@@ -1041,4 +1157,36 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+#[test]
+fn binary_frame_does_not_run_queued_command_unlike_idle_poll() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    let ids = |v: Value| -> Vec<Value> {
+        let results = v["results"].as_array().unwrap();
+        results.iter().map(|r| r["cmd_id"].clone()).collect()
+    };
+    let line = |id: &str, line: &str| json!({"cmd_id": id, "line": line});
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [line("c1", "say \"a\""), line("c2", "wait 30"), line("c3", "say \"b\"")]}),
+    );
+    assert!(c.pump(T).unwrap().is_some());
+    assert_eq!(ids(brain.expect("computer.command.results")), ["c1"]);
+
+    // Wait past the deadline so c3 is ready to run on an idle poll.
+    std::thread::sleep(Duration::from_millis(45));
+
+    // A binary frame returns Ok(None) without draining the queued command.
+    brain.0.send_binary(vec![0u8, 1, 2]).unwrap();
+    assert!(c.pump(T).unwrap().is_none());
+    assert!(brain.idle(), "binary frame must not run the queue");
+
+    // An idle poll (no message) runs the queued command.
+    assert!(c.pump(Duration::from_millis(10)).unwrap().is_none());
+    assert_eq!(
+        ids(brain.expect("computer.command.results")),
+        ["c2", "c3"],
+        "idle poll must run the queue"
+    );
 }

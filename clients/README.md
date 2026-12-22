@@ -40,7 +40,7 @@ headless binaries refuse it).
 
 ```
 freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
-               [--max-width N]
+               [--tts system|off] [--max-width N]
 ```
 
 Screenshots are scaled down by a whole factor to at most 1920 px wide.
@@ -59,6 +59,18 @@ names this flag.
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
 | Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
+
+Spoken replies: `say` lines queue in order through speech-dispatcher
+(`spd-say`), or `espeak-ng` when that is what is installed, and always
+print as well; the client waits for the queue to finish after the task
+ends. Spoken replies are off by default, as on the Mac: pass
+`--tts system` to turn them on (`--tts off` is the explicit silent
+form); with neither engine installed they print only.
+Esc twice (or a new request) stops playback and discards the queue. The
+text goes to the local speech service only. The voice attaches through
+the shared core `Speech` seam (`core/src/backend.rs`,
+`runner::run_with_speech`); the Windows client prints replies until its
+native backend attaches the same way.
 
 Background mode needs a working stop monitor: without one (no XInput2, or a
 stop shortcut the compositor did not bind) only dry-run and guide run.

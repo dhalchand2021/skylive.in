@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, Speech};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
@@ -64,6 +64,12 @@ const OWNER_ONLY_REASON: &str = "serves only the app that started it";
 pub const ANOTHER_FREEFALL: &str = "another Freefall is running, and its brain serves only the Freefall that started it, \
      so this run sent nothing. Close that Freefall first (on Windows, the \"Freefall brain\" window on the taskbar), \
      then start Freefall again";
+
+enum Poll {
+    Idle,
+    Binary,
+    Text(String),
+}
 
 fn closed(reason: Option<String>) -> String {
     match reason {
@@ -144,6 +150,16 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Optional local voice for `say` replies, attached with `with_speech`.
+    speech: Option<Box<dyn Speech>>,
+    /// A line was queued and playback has not been seen to drain yet.
+    speech_pending: bool,
+    /// The task the brain last reported active, so its stop (and a new
+    /// task replacing it) can silence speech queued for it.
+    active_task: Option<Value>,
+    /// The current task was stopped by the brain: later `say` lines for it
+    /// are recorded but not spoken.
+    task_stopped: bool,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -175,12 +191,23 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            speech: None,
+            speech_pending: false,
+            active_task: None,
+            task_stopped: false,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
             refusals: Vec::new(),
         }
+    }
+
+    /// Attach the local voice that speaks `say` replies, if this platform
+    /// has one. `None` (the default) keeps replies print-only.
+    pub fn with_speech(mut self, speech: Option<Box<dyn Speech>>) -> Self {
+        self.speech = speech;
+        self
     }
 
     pub fn now(&self) -> f64 {
@@ -286,7 +313,54 @@ impl<T: Transport> Client<T> {
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
+        // A new request supersedes replies still queued for the old one.
+        self.stop_speech();
+        self.active_task = None;
+        self.task_stopped = false;
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Interrupt playback and discard queued replies, if any are pending.
+    fn stop_speech(&mut self) {
+        if self.speech_pending {
+            if let Some(voice) = &mut self.speech {
+                voice.stop();
+            }
+            self.speech_pending = false;
+        }
+    }
+
+    /// Whether queued replies are still playing. Refreshes the pending
+    /// flag, so a drained queue stops counting (and a later stop is a
+    /// no-op rather than a spurious interrupt).
+    pub(crate) fn speaking(&mut self) -> bool {
+        self.speech_pending = self.speech_pending && self.speech.as_ref().is_some_and(|voice| voice.speaking());
+        self.speech_pending
+    }
+
+    /// Whether a task update belongs to the request being waited on: the
+    /// active task once known, else an instant command matched by title.
+    pub(crate) fn current_task(&self, task: &TaskUpdated, request: Option<&str>) -> bool {
+        match &self.active_task {
+            Some(id) => *id == task.task_id,
+            None => request == Some(task.title.as_str()),
+        }
+    }
+
+    /// Queue one `say` reply on the attached voice. The reply is always
+    /// recorded (and printed by the runner) either way; a voice that
+    /// cannot start is logged, never fatal.
+    fn speak(&mut self, text: &str) {
+        let text = text.trim();
+        if self.stopped || self.task_stopped || text.is_empty() {
+            return;
+        }
+        if let Some(voice) = &mut self.speech {
+            match voice.speak(text) {
+                Ok(()) => self.speech_pending = true,
+                Err(_) => self.log.push("speech unavailable".into()),
+            }
+        }
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -395,16 +469,42 @@ impl<T: Transport> Client<T> {
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
-        let text = match self.t.recv(timeout)? {
-            // Only when nothing has arrived: a stop already sent comes first.
-            None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
-            Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
-            Some(Incoming::Text(t)) => t,
+        let text = match self.receive(timeout)? {
+            Poll::Idle => return self.run_queue().map(|_| None),
+            Poll::Binary => return Ok(None), // agent voice: not in this skeleton
+            Poll::Text(t) => t,
         };
         let event = BrainEvent::parse(&text)?;
         self.handle(&event)?;
         Ok(Some(event))
+    }
+
+    /// While the last replies play out after the task ended, keep listening
+    /// for a task stop (which silences them) without running new commands.
+    pub(crate) fn poll_speech(&mut self, timeout: Duration) -> Result<(), String> {
+        if let Poll::Text(text) = self.receive(timeout)? {
+            let event = BrainEvent::parse(&text)?;
+            if matches!(event, BrainEvent::TaskUpdated(_)) {
+                self.handle(&event)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self, timeout: Duration) -> Result<Poll, String> {
+        match self.t.recv(timeout) {
+            Ok(None) => Ok(Poll::Idle),
+            Ok(Some(Incoming::Binary(_))) => Ok(Poll::Binary),
+            Ok(Some(Incoming::Closed)) => {
+                self.stop_speech();
+                Err(closed(self.t.close_reason()))
+            }
+            Ok(Some(Incoming::Text(text))) => Ok(Poll::Text(text)),
+            Err(e) => {
+                self.stop_speech();
+                Err(e)
+            }
+        }
     }
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
@@ -420,7 +520,10 @@ impl<T: Transport> Client<T> {
                 }
                 self.labels.push(l.label.clone());
             }
-            BrainEvent::Say(s) => self.said.push(s.text.clone()),
+            BrainEvent::Say(s) => {
+                self.said.push(s.text.clone());
+                self.speak(&s.text);
+            }
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
@@ -459,6 +562,22 @@ impl<T: Transport> Client<T> {
                         frame,
                     },
                 )?;
+            }
+            BrainEvent::TaskUpdated(task) if task.state == "active" => {
+                // The brain republishes its whole task list; only a task
+                // replacing the one being spoken for silences the queue.
+                if self.active_task.is_some() && !self.current_task(task, None) {
+                    self.stop_speech();
+                }
+                self.active_task = Some(task.task_id.clone());
+                self.task_stopped = false;
+            }
+            BrainEvent::TaskUpdated(task)
+                if task.state == "stopped"
+                    && (self.current_task(task, None) || (self.active_task.is_none() && self.speech_pending)) =>
+            {
+                self.task_stopped = true;
+                self.stop_speech();
             }
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
         }
@@ -735,6 +854,8 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        // Takeover and Esc twice both silence queued replies at once.
+        self.stop_speech();
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
@@ -779,9 +900,11 @@ impl<T: Transport> Client<T> {
     }
 }
 
-/// Exit, an error or a panic: never leave a key or button down.
+/// Exit, an error or a panic: never leave a key or button down, and never
+/// leave a reply still speaking.
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
+        self.stop_speech();
         let _ = self.release_input();
     }
 }

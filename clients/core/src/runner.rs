@@ -3,24 +3,36 @@
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
 //!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//!                  [--tts system|off]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A headless client denies every confirmation.
+//! exist. Spoken `say` replies are off by default, as on the Mac: only
+//! `--tts system` turns them on. A headless client denies every
+//! confirmation.
 
 use std::time::{Duration, Instant};
 
-use crate::backend::Backends;
+use crate::backend::{Backends, Speech};
 use crate::consent;
 use crate::disclosure;
 use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
+use crate::safety::{UserEvent, UserEventKind};
 use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
+
+/// `--tts`: speak `say` replies through the system voice, or stay silent.
+/// Unset means silent; only `--tts system` speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tts {
+    System,
+    Off,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
@@ -30,6 +42,7 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    pub tts: Option<Tts>,
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
@@ -43,6 +56,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         private: None,
         fake: false,
         seconds: 30,
+        tts: None,
         yes: false,
     };
     let mut it = args.iter();
@@ -55,6 +69,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
+            "--tts" => {
+                a.tts = Some(match value()?.as_str() {
+                    "system" => Tts::System,
+                    "off" => Tts::Off,
+                    _ => return Err("tts is system or off".into()),
+                })
+            }
             "--yes" => a.yes = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -82,7 +103,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+impl Args {
+    /// Whether this run should attach the system voice: spoken replies
+    /// are off by default (as on the Mac); only `--tts system` turns
+    /// them on, and `--tts off`/unset stay silent.
+    pub fn system_speech(&self) -> bool {
+        self.tts == Some(Tts::System)
+    }
+}
+
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--tts system|off] [--yes]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -198,12 +228,31 @@ pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks
 }
 
 /// [`run_with`] that hands each line to `output` as it comes, so command
-/// results and replies stay visible even when the task fails.
+/// results and replies stay visible even when the task fails. No voice is
+/// attached; platforms with one use [`run_with_speech`].
 pub fn run_with_output(
     client_name: &str,
     a: &Args,
     backends: Backends,
+    hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_with_speech(client_name, a, backends, hooks, || None, |_| 0, output)
+}
+
+/// [`run_with_output`] with the platform voice. `system_speech` is called
+/// only when this run should speak (a request was given and `--tts` allows
+/// it); returning `None` means no engine is available and replies print
+/// only. `poll_escape` reports console Esc presses during fake playback,
+/// where there is no OS user monitor; real runs get Esc through `hooks`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_speech(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
     mut hooks: RunHooks,
+    system_speech: impl FnOnce() -> Option<Box<dyn Speech>>,
+    mut poll_escape: impl FnMut(bool) -> usize,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
@@ -234,8 +283,13 @@ pub fn run_with_output(
             name: name.clone(),
         };
     }
+    let speech = (a.text.is_some() && a.system_speech()).then(system_speech).flatten();
+    // Console Esc only matters while a fake run is playing speech back;
+    // a real run's monitor already delivers it.
+    let console = a.fake && speech.is_some();
+    let mut presses = |playing: bool| if console { poll_escape(playing) } else { 0 };
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
-    let mut c = Client::new(cfg, t, backends);
+    let mut c = Client::new(cfg, t, backends).with_speech(speech);
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
@@ -271,7 +325,13 @@ pub fn run_with_output(
     }
     c.send_text(text)?;
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let outcome = wait_for_task(
+        &mut c,
+        text,
+        Duration::from_secs(a.seconds),
+        || start.elapsed(),
+        &mut presses,
+    );
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -285,6 +345,11 @@ pub fn run_with_output(
     }
     for s in &c.said {
         output(format!("say: {s}"));
+    }
+    // Let queued replies finish after the results are visible, unless the
+    // task failed or the user already stopped everything.
+    if outcome.is_ok() && !c.stopped() {
+        finish_playback(&mut c, &mut presses);
     }
     if c.stopped() {
         output("stopped: Esc pressed twice".into());
@@ -302,6 +367,48 @@ pub fn run_with_output(
         output(line);
     }
     outcome
+}
+
+/// Feed console Esc presses into the session's kill switch.
+fn escapes(c: &mut Client<impl Transport>, presses: usize) -> Result<(), String> {
+    for _ in 0..presses {
+        c.on_user_event(UserEvent {
+            kind: UserEventKind::KeyDown { escape: true },
+            tag: 0,
+            t: c.now(),
+        })?;
+        if c.stopped() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Poll the user monitor and any console Esc presses; both phases of a run
+/// (waiting for the task, draining playback) stay stoppable the same way.
+fn poll_controls(
+    c: &mut Client<impl Transport>,
+    presses: &mut impl FnMut(bool) -> usize,
+    playing: bool,
+) -> Result<(), String> {
+    c.poll_user()?;
+    if !c.stopped() {
+        escapes(c, presses(playing))?;
+    }
+    Ok(())
+}
+
+/// Wait for queued replies to finish speaking, at most two minutes so a
+/// stalled audio device cannot hold a one-shot CLI open forever. Esc twice
+/// (or a task stop from the brain) cuts playback short.
+fn finish_playback(c: &mut Client<impl Transport>, presses: &mut impl FnMut(bool) -> usize) {
+    let started = Instant::now();
+    while c.speaking() && started.elapsed() < Duration::from_secs(120) {
+        if poll_controls(c, presses, true).is_err() || c.stopped() || c.poll_speech(Duration::from_millis(10)).is_err()
+        {
+            break;
+        }
+    }
 }
 
 /// Session log lines for the terminal, each with `prefix`. A run whose
@@ -326,11 +433,15 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
 /// Answer the brain until the task ends. `Ok` when it is done or the user
 /// pressed Esc twice (their own stop, reported as a line); an error when the
 /// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
-/// huge `--seconds` never overflows an `Instant`.
+/// huge `--seconds` never overflows an `Instant`. While replies are playing
+/// the poll shortens so Esc and playback state stay responsive; queued
+/// speech does not extend the task budget.
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
+    request: &str,
     budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    presses: &mut impl FnMut(bool) -> usize,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     loop {
@@ -338,16 +449,22 @@ fn wait_for_task<T: Transport>(
         if remaining.is_zero() {
             break;
         }
-        c.poll_user()?;
+        let playing = c.speaking();
+        poll_controls(c, presses, playing)?;
         if c.stopped() {
             return Ok(());
         }
-        let event = c.pump(remaining.min(Duration::from_millis(100)))?;
+        let poll = if playing {
+            Duration::from_millis(10)
+        } else {
+            Duration::from_millis(100)
+        };
+        let event = c.pump(remaining.min(poll))?;
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
         match event {
-            Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
+            Some(BrainEvent::TaskUpdated(task)) if c.current_task(&task, Some(request)) => match task.state.as_str() {
                 "done" => return Ok(()),
                 "stopped" => return Err("task stopped".into()),
                 _ => {}
@@ -541,7 +658,8 @@ mod tests {
                         let reply = match kind.as_str() {
                             ev::SESSION_CREATE => Some(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created)),
                             ev::INPUT_TEXT_APPEND => {
-                                let task = serde_json::json!({"task_id": 1, "state": "done", "title": "t"});
+                                let title = v["data"]["text"].as_str().unwrap_or("t");
+                                let task = serde_json::json!({"task_id": 1, "state": "done", "title": title});
                                 Some(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, 2, &task))
                             }
                             _ => None,
@@ -709,7 +827,7 @@ mod tests {
             // loop waits out the whole budget and says "timed out".
             let budget = Duration::from_secs(30);
             let mut clock = [0, 0, 0, 0].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, "test", budget, || clock.next().unwrap_or(budget), &mut |_| 0);
             assert_eq!(outcome, Err(message.to_string()), "{client} {code}");
         }
     }
@@ -745,7 +863,7 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, "test", budget, || clock.next().unwrap_or(budget), &mut |_| 0);
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
@@ -776,6 +894,16 @@ mod tests {
         }
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
+        // Spoken replies are off by default; only --tts system speaks.
+        assert_eq!(a.tts, None);
+        assert!(!a.system_speech(), "--fake stays silent unless asked");
+        assert!(!parse_args(&s(&["--text", "hi"])).unwrap().system_speech());
+        assert_eq!(parse_args(&s(&["--tts", "off"])).unwrap().tts, Some(Tts::Off));
+        assert!(!parse_args(&s(&["--tts", "off"])).unwrap().system_speech());
+        assert_eq!(parse_args(&s(&["--tts", "system"])).unwrap().tts, Some(Tts::System));
+        assert!(parse_args(&s(&["--fake", "--tts", "system"])).unwrap().system_speech());
+        assert!(parse_args(&s(&["--tts", "loud"])).is_err());
+        assert!(parse_args(&s(&["--tts"])).is_err());
         assert_eq!(
             parse_args(&s(&["--mode", "background", "--private", "FixtureApp"]))
                 .unwrap()
