@@ -109,6 +109,23 @@ let expectedLabels: [OnboardingStep: [String]] = [
 }
 
 @MainActor
+@Test func localWhisperFallbackMatchesTheVoicePickerAndLaunchArguments() async {
+    let state = onboardingState()
+    state.voiceLocal = true
+    let labels = await spoken(.voice, state).map(\.label)
+    #expect(labels.contains("Local Whisper server: in use"))
+    #expect(!labels.contains("Cloud speech to text: in use"))
+    #expect(SpeechRecognitionSection(state: state).note.contains("separate Whisper server"))
+    #expect(state.brainArguments.prefix(2).elementsEqual(["--stt", "whisper-local"]))
+
+    state.speechModel = "whisper:small"
+    let options = await spoken(.voice, state)
+    #expect(options.contains { $0.control && $0.label == "Use local Whisper server" })
+    #expect(!SpeechRecognitionSection(state: state).note.contains("separate Whisper server"))
+    #expect(state.brainArguments.prefix(2).elementsEqual(["--stt", "whisper:small"]))
+}
+
+@MainActor
 @Test func skipIsNeverOfferedOnTheDisclosureOrPermissions() async {
     let state = onboardingState()
     for step in OnboardingStep.allCases {

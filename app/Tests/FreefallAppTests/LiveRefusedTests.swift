@@ -36,11 +36,11 @@ import Testing
         #expect(said.full.contains("turn off Voice stays on this Mac") && !said.full.contains("Speech recognition"))
     }
 
-    /// Changing only one of them would leave Live refused.
+    /// Cloud only appears in the picker after the local server switch is off.
     @Test func bothAreNamedWhenBothAreOn() {
         let said = refused(model: "parakeet:v3", voiceLocal: true)
         #expect(said.short == "Parakeet v3 is picked: Live is off")
-        #expect(said.full.contains("Cloud") && said.full.contains("turn off Voice stays on this Mac"))
+        #expect(said.full.contains("turn off Voice stays on this Mac, then choose Cloud"))
     }
 
     /// Both settings are off and the connected brain keeps the voice here by

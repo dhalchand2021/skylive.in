@@ -113,6 +113,17 @@ final class SpeechModels: ObservableObject {
     }
 }
 
+/// The empty model ID means the configured fallback, including when a downloaded
+/// model currently takes precedence. This describes settings, not a connected brain.
+struct SpeechFallback {
+    let local: Bool
+    var name: String { local ? "Local Whisper server" : "Cloud" }
+    var detail: String {
+        local ? "Requires a separate Whisper server on this Mac. No model download here is needed."
+              : "No download. Your voice goes with your request, to the companies you agreed to."
+    }
+}
+
 /// Settings > Voice: who turns speech into text.
 struct SpeechRecognitionSection: View {
     @ObservedObject var state: AppState
@@ -121,7 +132,7 @@ struct SpeechRecognitionSection: View {
     var body: some View {
         Section(header: FormHeader("Speech recognition")) {
             Picker("Understand speech with", selection: $state.speechModel) {
-                Text("Cloud").tag("")
+                Text(SpeechFallback(local: state.voiceLocal).name).tag("")
                 ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
                     Text($0.name + " (on this Mac)").tag($0.id)
                 }
@@ -174,8 +185,12 @@ struct SpeechRecognitionSection: View {
     }
 
     var note: String {
-        state.speechModel.isEmpty
-            ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
-            : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
+        if !state.speechModel.isEmpty {
+            return "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
+        }
+        if state.voiceLocal {
+            return "Push to talk is set to use the separate Whisper server on this Mac. To use Cloud, turn off “Voice stays on this Mac” above. A model selected below takes priority over the server."
+        }
+        return "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
     }
 }

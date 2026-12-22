@@ -7,8 +7,7 @@ import SwiftUI
 /// installed state, the recommended default, download progress and Cancel.
 /// Nothing downloads until the user picks a model, and nothing is bundled in
 /// the DMG; every file is checked against its SHA-256 by the brain before it
-/// counts. Continuing with no model is fine: speech then goes to the cloud,
-/// or the user types instead.
+/// counts. Without a downloaded model, the local Whisper server setting still applies.
 extension OnboardingView {
     @ViewBuilder var voiceStep: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -62,10 +61,10 @@ extension OnboardingView {
             Text("Speech to text").font(.system(.headline)).foregroundStyle(OB.ink)
                 .obLabel("Speech to text").accessibilityAddTraits(.isHeader)
             if !speech.available {
-                Text("On-device speech needs Python 3.12 or 3.13 in this brain. You can still use the cloud, or set it up later in Settings > Voice.")
+                Text("On-device speech needs Python 3.12 or 3.13 in this brain. You can choose a speech service in Settings > Voice.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             } else if speech.needsRuntime {
-                Text("On-device speech is not part of this brain. Freefall.dmg includes it. You can still use the cloud.")
+                Text("On-device speech is not part of this brain. Freefall.dmg includes it.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
             VStack(spacing: 0) {
@@ -74,7 +73,7 @@ extension OnboardingView {
                     speechRow(m)
                 }
                 Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 14)
-                cloudRow
+                fallbackRow
             }
             .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(OB.line, lineWidth: 1))
@@ -148,25 +147,26 @@ extension OnboardingView {
         speech.install(m.id) { [state] in state.speechModel = m.id }
     }
 
-    var cloudRow: some View {
+    var fallbackRow: some View {
+        let fallback = SpeechFallback(local: state.voiceLocal)
         let on = state.speechModel.isEmpty
         return HStack(spacing: 12) {
-            Image(systemName: on ? "checkmark.circle.fill" : "cloud")
+            Image(systemName: on ? "checkmark.circle.fill" : (fallback.local ? "desktopcomputer" : "cloud"))
                 .font(.system(size: 15, weight: .semibold)).foregroundStyle(on ? OB.accentText : OB.ink2)
                 .frame(width: 22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                Text("No download. Your voice goes with your request, to the companies you agreed to.")
+                Text(fallback.name).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                Text(fallback.detail)
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             if on {
-                OBStatusTag(on: true, onText: "In use").obLabel("Cloud speech to text: in use")
+                OBStatusTag(on: true, onText: "In use").obLabel(fallback.local ? "Local Whisper server: in use" : "Cloud speech to text: in use")
             } else {
                 Button("Use") { state.speechModel = "" }
                     .buttonStyle(OBSecondaryButton())
-                    .obControl("Use cloud speech to text", hint: "Sends your voice with your request instead of keeping it on this Mac")
+                    .obControl(fallback.local ? "Use local Whisper server" : "Use cloud speech to text", hint: fallback.detail)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)

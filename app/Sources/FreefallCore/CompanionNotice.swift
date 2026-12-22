@@ -141,7 +141,7 @@ public struct CompanionNotice: Equatable, Sendable {
             return CompanionNotice(
                 short: "\(model.name) is picked: Live is off",
                 full: (whisperServer
-                    ? "To use Live, in Settings > Voice choose Cloud for Speech recognition and turn off Voice stays on this Mac."
+                    ? "To use Live, in Settings > Voice turn off Voice stays on this Mac, then choose Cloud under Speech recognition."
                     : "To use Live, choose Cloud instead of \(model.name) in Settings > Voice > Speech recognition.") + why)
         }
         if whisperServer {

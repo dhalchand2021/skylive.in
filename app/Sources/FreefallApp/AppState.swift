@@ -337,7 +337,7 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
-    /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
+    /// The model that transcribes on this Mac (LocalSpeechModel id); "" uses the local Whisper server if enabled, otherwise Cloud.
     @Published var speechModel: String {
         didSet {
             guard speechModel != oldValue else { return }
