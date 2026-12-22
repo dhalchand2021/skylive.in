@@ -79,6 +79,9 @@ formats") stops capture at once instead of after the 5 seconds.
 
 `--private NAME` matches /proc comm, the executable name, X11 WM_CLASS or the
 AT-SPI application name; two running instances are refused (use `pid:N`).
+On Wayland, `pid:N` also binds a running process from /proc alone, even with
+no AT-SPI tree (Private mode still needs the AT-SPI bus); the window stream
+is still the portal pick, so the user's pick remains the ownership proof.
 The client sends `platform: "linux"` in session.create (the core derives it
 from the client name).
 

@@ -299,7 +299,9 @@ mod linux {
             DisplayServer::Wayland => {
                 let target = match (private, atspi.as_mut()) {
                     (Some(name), Some(a)) => Some(target::resolve_waiting(name, REGISTER_WAIT, REGISTER_POLL, || {
-                        atspi_candidates(a, &probe)
+                        let mut candidates = atspi_candidates(a, &probe);
+                        candidates.extend(target::pid_candidate(name, &probe));
+                        candidates
                     })?),
                     _ => None,
                 };
