@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import threading
 import time
@@ -117,8 +118,17 @@ class MSSBackend:
         import mss
 
         # mss objects are thread-affine on Windows (capture runs on the
-        # Capturer thread), so create one per grab instead of sharing it.
+        # Capturer thread), so keep one instance per thread and reuse it
+        # across grabs instead of constructing one for every frame.
         self._mss = mss.MSS
+        self._local = threading.local()
+
+    def _capture(self):
+        sct = getattr(self._local, "sct", None)
+        if sct is None:
+            sct = self._mss()
+            self._local.sct = sct
+        return sct
 
     def grab(self, display: DisplayGeometry, max_edge: int) -> Image.Image:
         region = {
@@ -127,8 +137,16 @@ class MSSBackend:
             "width": int(display.width_pt),
             "height": int(display.height_pt),
         }
-        with self._mss() as sct:
+        sct = self._capture()
+        try:
             shot = sct.grab(region)
+        except Exception:
+            # A failed grab can leave the instance unusable (its DC or X
+            # connection gone after a display change): the next grab builds a
+            # fresh one, as when every grab had its own.
+            with contextlib.suppress(Exception):
+                self.close()
+            raise
         # ScreenShot.bgra copies the whole buffer. Pillow can read raw directly
         # and still give us an independent RGB image.
         pixels = getattr(shot, "raw", None)
@@ -136,6 +154,16 @@ class MSSBackend:
             pixels = shot.bgra
         img = Image.frombytes("RGB", shot.size, pixels, "raw", "BGRX")
         return downscale(img, max_edge)
+
+    def close(self) -> None:
+        """Release this thread's mss instance (called when capture stops)."""
+        sct = getattr(self._local, "sct", None)
+        if sct is None:
+            return
+        self._local.sct = None
+        close = getattr(sct, "close", None)
+        if close is not None:
+            close()
 
 
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):

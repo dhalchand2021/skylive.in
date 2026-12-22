@@ -82,19 +82,29 @@ class Capturer:
 
     def _run(self) -> None:
         period = 1.0 / max(self.fps, 0.1)
-        while not self._stop.is_set():
-            start = time.monotonic()
-            try:
-                self.capture_once()
-            except Exception as exc:
-                self.stats["errors"] += 1
-                self.last_error = str(exc)
-                # Before the first frame there is no stale observation to act on.
-                if self.on_capture_lost is not None and not self._stop.is_set() and self.ring.newest() is not None:
-                    self.on_capture_lost()
-                    break
-            elapsed = time.monotonic() - start
-            self._stop.wait(max(0.0, period - elapsed))
+        try:
+            while not self._stop.is_set():
+                start = time.monotonic()
+                try:
+                    self.capture_once()
+                except Exception as exc:
+                    self.stats["errors"] += 1
+                    self.last_error = str(exc)
+                    # Before the first frame there is no stale observation to act on.
+                    if self.on_capture_lost is not None and not self._stop.is_set() and self.ring.newest() is not None:
+                        self.on_capture_lost()
+                        break
+                elapsed = time.monotonic() - start
+                self._stop.wait(max(0.0, period - elapsed))
+        finally:
+            # A backend may hold per-thread capture resources (MSS keeps one
+            # object per thread); release them on the capture thread.
+            close = getattr(self.backend, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
 
     def start(self) -> "Capturer":
         if self._thread is None:

@@ -328,8 +328,6 @@ def test_windows_capture_never_silently_ignores_exclusions():
 
 
 def test_cli_dry_run_on_secondary_monitor(monkeypatch, tmp_path, capsys):
-    from contextlib import nullcontext
-
     import mss
     from freefall import cli
     from freefall.act import backend
@@ -346,7 +344,7 @@ def test_cli_dry_run_on_secondary_monitor(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(displays, "list_displays", lambda: [display])
     monkeypatch.setattr(displays, "cursor_position", lambda: (-100, 100))
-    monkeypatch.setattr(mss, "MSS", lambda: nullcontext(SimpleNamespace(grab=grab)))
+    monkeypatch.setattr(mss, "MSS", lambda: SimpleNamespace(grab=grab, close=lambda: None))
     monkeypatch.setattr(backend, "live_backend", lambda: pytest.fail("unexpected live input"))
     monkeypatch.setattr(
         cli,
