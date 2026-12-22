@@ -560,6 +560,7 @@ class CodexClient:
         self.t = transport
         self._next = 0
         self._pending: dict[Any, asyncio.Future] = {}
+        self._starts: dict[int, float] = {}  # when each thread/start and turn/start was sent
         self._threads: dict[str, asyncio.Queue] = {}
         self._reader: asyncio.Task | None = None
         self.closed = False
@@ -599,7 +600,10 @@ class CodexClient:
         finally:
             self.closed = True
             gone = ProviderError(
-                "the Codex CLI stopped" + (f": {self.t.stderr_tail()}" if self.t.stderr_tail() else "")
+                "the Codex CLI stopped" + (f": {self.t.stderr_tail()}" if self.t.stderr_tail() else ""),
+                # Ended while it was starting (no account read yet): a setup
+                # problem, which a second try would only repeat.
+                status=GONE if self.account else None,
             )
             for fut in self._pending.values():
                 if not fut.done():
@@ -611,14 +615,27 @@ class CodexClient:
     async def _refuse(self, msg: dict) -> None:
         await self.reply(msg, error={"code": -32601, "message": "not supported by Freefall"})
 
-    async def request(self, method: str, params: dict, timeout: float = 60) -> Any:
+    async def request(self, method: str, params: dict, timeout: float | None = None) -> Any:
         if self.closed:
-            raise ProviderError("the Codex CLI is not running")
+            raise ProviderError("the Codex CLI is not running", status=GONE if self.account else None)
+        timeout = REQUEST_TIMEOUT_S if timeout is None else timeout
         self._next += 1
         rid = self._next
         fut = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
-        await self.t.send({"method": method, "id": rid, "params": params})
+        # Codex answers these two before the model starts, so no answer means
+        # it is stuck: the next request gets a new one.
+        starts = method in ("thread/start", "turn/start")
+        if starts:
+            self._starts[rid] = self.loop.time()
+        try:
+            await self.t.send({"method": method, "id": rid, "params": params})
+        except ProviderError as exc:
+            self._pending.pop(rid, None)
+            if self.account:  # it ended, and the reader has not seen that yet
+                retire(self)
+                exc.status = GONE
+            raise
         try:
             # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops a
             # cancel that lands as the reply arrives (see stream()).
@@ -626,11 +643,21 @@ class CodexClient:
                 msg = await fut
         except TimeoutError as exc:
             self._pending.pop(rid, None)
-            raise ProviderError(f"the Codex CLI did not answer {method} in {timeout:.0f} s") from exc
+            if starts:
+                retire(self)
+            raise ProviderError(
+                f"the Codex CLI did not answer {method} in {timeout:.0f} s", status=SILENT if starts else None
+            ) from exc
         if "error" in msg:
             err = msg["error"] if isinstance(msg["error"], dict) else {}
             raise ProviderError(codex_error(f"Codex {method} failed", err, None))
         return msg.get("result")
+
+    def silent(self) -> bool:
+        """A start request has been open for too long. It may be one that a
+        stop cancelled: few people wait until REQUEST_TIMEOUT_S is over."""
+        self._starts = {rid: t for rid, t in self._starts.items() if rid in self._pending}
+        return any(self.loop.time() - t > SILENT_AFTER_S for t in self._starts.values())
 
     async def reply(self, request: dict, result: Any = None, error: dict | None = None) -> None:
         body: dict[str, Any] = {"id": request["id"]}
@@ -660,6 +687,17 @@ class CodexClient:
 # One app-server per command line, on the event loop that started it.
 _CLIENTS: dict[tuple[str, ...], CodexClient] = {}
 _LOCKS: dict[tuple[str, ...], tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
+# Clients handed out no more, and the task that ends each once nobody uses it.
+_RETIRED: dict[CodexClient, asyncio.Task] = {}
+# `codexErrorInfo` of a turn that failed because of the account: at its usage
+# limit, signed out, or signed in elsewhere. Other errors carry other names,
+# some as an object.
+ACCOUNT_ERRORS = ("usageLimitExceeded", "unauthorized")
+# Codex ended, or runs and answers nothing. As HTTP statuses, so the brain
+# plans the step once more when nothing of it ran (base.blip_delay).
+GONE, SILENT = 502, 504
+REQUEST_TIMEOUT_S = 60
+SILENT_AFTER_S = 10  # the next request then gets a new Codex; the one that waits may still get its answer
 
 
 async def shared_client(
@@ -667,6 +705,8 @@ async def shared_client(
 ) -> CodexClient:
     loop = asyncio.get_running_loop()
     key = tuple(argv)
+    if (kept := _CLIENTS.get(key)) is not None and kept.loop is loop and kept.silent():
+        retire(kept)
     if key not in _LOCKS or _LOCKS[key][0] is not loop:
         _LOCKS[key] = (loop, asyncio.Lock())
     async with _LOCKS[key][1]:
@@ -696,8 +736,36 @@ async def shared_client(
         return client
 
 
+def retire(client: CodexClient) -> None:
+    """Hand this app-server out no more. Codex reads the login only when it
+    starts, so after `codex login` (another account, or the same one again) the
+    next request needs a new one. Steps that still run on this one finish."""
+    for key in [k for k, kept in _CLIENTS.items() if kept is client]:
+        del _CLIENTS[key]
+        _RETIRED[client] = asyncio.create_task(_close_when_idle(client))
+
+
+async def _close_when_idle(client: CodexClient) -> None:
+    loop = asyncio.get_running_loop()
+    # No request waits longer than this. One that was cancelled (a stop) keeps
+    # its place until Codex answers it, and a stuck Codex never does.
+    until = loop.time() + REQUEST_TIMEOUT_S
+    idle = 0
+    while idle < 2 and not client.closed:  # twice: a step may be between its thread/start and its thread
+        await asyncio.sleep(0.1)
+        waiting = client._pending and loop.time() < until
+        idle = 0 if client._threads or waiting else idle + 1
+    await client.close()
+    _RETIRED.pop(client, None)
+
+
 async def close_all() -> None:
     """Stop every app-server this process started (tests, shutdown)."""
+    for client, task in list(_RETIRED.items()):
+        _RETIRED.pop(client, None)
+        if not task.done():
+            task.cancel()
+        await client.close()
     for key, client in list(_CLIENTS.items()):
         _CLIENTS.pop(key, None)
         await client.close()
@@ -788,6 +856,11 @@ class ChatGPTProvider:
         failure here changes nothing: the first request reports it as before."""
         await self._client()
 
+    def _failed(self, client: CodexClient, prefix: str, err: Any) -> ProviderError:
+        if isinstance(err, dict) and err.get("codexErrorInfo") in ACCOUNT_ERRORS:
+            retire(client)
+        return ProviderError(codex_error(prefix, err, self.model))
+
     def _thread_params(self, instructions: str) -> dict:
         p: dict[str, Any] = {
             "baseInstructions": instructions,
@@ -853,7 +926,8 @@ class ChatGPTProvider:
                 if msg is None:
                     raise ProviderError(
                         "the Codex CLI stopped mid-turn"
-                        + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else "")
+                        + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else ""),
+                        status=GONE,
                     )
                 method = msg.get("method")
                 params = msg.get("params") or {}
@@ -903,7 +977,7 @@ class ChatGPTProvider:
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
-                    raise ProviderError(codex_error("Codex error", err, self.model))
+                    raise self._failed(client, "Codex error", err)
                 elif method == "error":
                     # Codex retries the request but continues the reply: a
                     # tool call it finished was saved before it ran, so the
@@ -918,7 +992,7 @@ class ChatGPTProvider:
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
                         err = t.get("error") or {}
-                        raise ProviderError(codex_error("Codex turn failed", err, self.model))
+                        raise self._failed(client, "Codex turn failed", err)
                     break
             if not sent_lines and "".join(text).strip():
                 # The model wrote its lines as chat text: the parser and the
