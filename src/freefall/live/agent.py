@@ -135,6 +135,7 @@ class LiveMetrics:
     frames_skipped: int = 0
     crops_sent: int = 0
     audio_s: float = 0.0
+    dropped_audio_chunks: int = 0
     tool_calls: list[dict] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
     decisions: int = 0
@@ -297,6 +298,8 @@ class LiveAgent:
         self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
+        self.audio_overrun = False
+        self.audio_warning = asyncio.Event()
         self.act_lock = asyncio.Lock()
         # Bumped when an act or draw line is denied. A call queued behind the
         # denied one (waiting on act_lock) sees it change and does not run.
@@ -322,6 +325,7 @@ class LiveAgent:
             asyncio.create_task(self._events()),
             asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
+            asyncio.create_task(self._audio_warnings()),
         ]
 
     async def close(self) -> None:
@@ -347,12 +351,25 @@ class LiveAgent:
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
+        if not pcm:
+            return
         try:
             self.audio_q.put_nowait(pcm)
         except asyncio.QueueFull:
-            pass
+            self.metrics.dropped_audio_chunks += 1
+            if not self.audio_overrun:
+                self.audio_overrun = True
+                self.audio_warning.set()
 
     # ------------------------------------------------------------------- pumps
+    async def _audio_warnings(self) -> None:
+        # A slow client must still be able to send live.stop. Coalesce pending
+        # warnings and cancel the writer with the other pumps on shutdown.
+        while True:
+            await self.audio_warning.wait()
+            self.audio_warning.clear()
+            await self.s.emit("error", code="audio", message="Live lost audio. Check before retrying.")
+
     async def _audio(self) -> None:
         while True:
             pcm = await self.audio_q.get()
@@ -362,6 +379,9 @@ class LiveAgent:
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
             await self.backend.send_audio(pcm, 24000)
+            # Warn again only after the sender has cleared the backlog.
+            if self.audio_overrun and self.audio_q.empty():
+                self.audio_overrun = False
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""
@@ -802,6 +822,10 @@ class LiveAgent:
     def summary(self) -> dict[str, Any]:
         m = self.metrics
         mins = max(1e-6, (self.s.clock.now() - m.started_t) / 60)
+        errors = m.errors[-5:]
+        if dropped := m.dropped_audio_chunks:
+            unit = "chunk" if dropped == 1 else "chunks"
+            errors.append(f"Live audio queue full. Dropped {dropped} {unit}.")
         return {
             "provider": self.backend.name,
             "frames_sent": m.frames_sent,
@@ -814,5 +838,5 @@ class LiveAgent:
             "resolver": dict(self.resolver.stats),
             "decisions": m.decisions,
             "interrupts": m.interrupts,
-            "errors": m.errors[-5:],
+            "errors": errors[-5:],
         }
