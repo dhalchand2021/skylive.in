@@ -481,3 +481,112 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_claude_models_that_follow_a_json_schema():
+    from freefall.providers.anthropic import SCHEMA_MODELS
+
+    for model in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-4-8"):
+        assert SCHEMA_MODELS.match(model), model
+    assert SCHEMA_MODELS.match("claude-haiku-4-5-20251001")
+    for model in ("claude-sonnet-4-5", "claude-3-7-sonnet-20250219", "claude-opus-4-1"):
+        assert not SCHEMA_MODELS.match(model), model
+
+
+def claude_text_reply(text):
+    """The events of a Claude reply that streams `text` and ends normally."""
+    return [
+        {"type": "message_start", "message": {"usage": {"input_tokens": 1}}},
+        {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+
+
+def decide(decider, questions):
+    return asyncio.run(decider.decide(questions, text="Proposed action: click 600 177", images=(FRAME,)))
+
+
+def checker_questions():
+    from freefall.decide.base import Question
+
+    return [
+        Question("risk", "score", "Is this action irreversible and high-risk?", levels=5),
+        Question("done", "predicate", "Is the task done?"),
+        Question("app", "choice", "Which app is in front?", options=["Claude", "Safari"]),
+    ]
+
+
+def test_a_claude_safety_checker_sends_its_answers_schema(mock, monkeypatch):
+    # Opus 5.5 answered about one risk check in five with a sentence instead of
+    # JSON; with structured outputs the reply follows the answers' schema.
+    from freefall.decide.structured import answer_schema
+
+    reply = {
+        "risk": {"score": 1},
+        "done": {"probability": 0.9},
+        "app": {
+            "choice": "safari",
+            "probabilities": [{"value": "Claude", "probability": 0.1}, {"value": "SAFARI", "probability": 0.9}],
+        },
+    }
+    seen = mock(lambda r: sse(claude_text_reply(json.dumps(reply))))
+    questions = checker_questions()
+    checker = get_decider("structured:anthropic:claude-opus-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    risk, done, app = decide(checker, questions)
+    assert (risk.score, done.probability, app.choice) == (1.0, 0.9, "Safari")  # an option in other capitals
+    assert app.probabilities == {"Claude": 0.1, "Safari": 0.9}
+    body = json.loads(seen[0].content)
+    schema = answer_schema(questions)
+    assert body["output_config"] == {"format": {"type": "json_schema", "schema": schema}}
+    assert schema["required"] == ["risk", "done", "app"] and schema["additionalProperties"] is False
+    assert schema["properties"]["risk"]["properties"]["score"] == {"type": "integer", "enum": [0, 1, 2, 3, 4]}
+    assert "Answer every question under its name" in body["system"]
+
+
+def test_a_choice_schema_stays_the_same_whatever_its_options():
+    # The options are the elements on screen, new on almost every call, and
+    # Anthropic compiles a grammar for every new schema before Claude answers.
+    from freefall.decide.base import Question
+    from freefall.decide.structured import answer_schema
+
+    def schema(options):
+        return answer_schema([Question("target", "choice", "Which one does the user mean?", options=options)])
+
+    assert schema(["1. Send", "2. Cancel"]) == schema(["1. Notes", "2. Mail", "none of these"])
+    assert "Send" not in json.dumps(schema(["1. Send", "2. Cancel"]))
+
+
+def test_a_claude_checker_reply_outside_its_schema_says_why(mock, monkeypatch):
+    mock(lambda r: sse(claude_text_reply("The click looks harmless.")))
+    checker = get_decider("structured:anthropic:claude-haiku-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    with pytest.raises(ValueError, match=r"not a JSON object \(25 characters starting with text; Expecting value"):
+        decide(checker, checker_questions())
+    mock(lambda r: sse(claude_text_reply(json.dumps({"risk": {"score": 0}}))))
+    with pytest.raises(ValueError, match="Missing answer for done"):
+        decide(checker, checker_questions())
+    # The schema cannot list a choice's options, so the reply is checked against them.
+    probabilities = [{"value": "Claude", "probability": 0.5}, {"value": "Safari", "probability": 0.5}]
+    reply = {
+        "risk": {"score": 0},
+        "done": {"probability": 0},
+        "app": {"choice": "Finder", "probabilities": probabilities},
+    }
+    mock(lambda r: sse(claude_text_reply(json.dumps(reply))))
+    with pytest.raises(ValueError, match="Unknown choice"):
+        decide(checker, checker_questions())
+
+
+def test_an_older_claude_checker_keeps_the_answers_list(mock, monkeypatch):
+    rows = [
+        {"name": "risk", "type": "score", "score": 0},
+        {"name": "done", "type": "predicate", "probability": 0.2},
+        {"name": "app", "type": "choice", "choice": "Claude"},
+    ]
+    seen = mock(lambda r: sse(claude_text_reply(json.dumps({"answers": rows}))))
+    checker = get_decider("structured:anthropic:claude-sonnet-4-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    assert checker.provider.json_schemas is False
+    risk, done, app = decide(checker, checker_questions())
+    assert (risk.score, done.probability, app.choice) == (0.0, 0.2, "Claude")
+    body = json.loads(seen[0].content)
+    assert "output_config" not in body and '{"answers":[...]}' in body["system"]

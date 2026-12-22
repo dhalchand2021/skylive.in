@@ -39,12 +39,30 @@ def _field(row, key):
         raise ValueError(f"Missing {key} in decision answer") from None
 
 
-def _rows(raw):
-    """The answers list of a model reply, as a ValueError when malformed."""
+def _shape(raw):
+    """What a reply that is not an answers object looks like, without its text."""
+    if not raw:
+        return "the reply was empty"
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        first = {"{": "{", "[": "[", "`": "a code fence"}.get(raw[0], "text")
+        return f"{len(raw)} characters starting with {first}; {exc.msg} at character {exc.pos}"
+    except RecursionError:
+        return f"{len(raw)} characters nested too deeply"
+    if isinstance(value, dict):
+        return "an object with keys " + (", ".join(sorted(str(k) for k in value)[:6]) or "none")
+    return f"a JSON {type(value).__name__}"
+
+
+def _rows(raw, note=""):
+    """The answers list of a model reply, as a ValueError when malformed.
+    `note` says how the reply ended (Anthropic stop_reason=...)."""
     try:
         rows = json.loads(raw)["answers"]
     except (ValueError, TypeError, KeyError, RecursionError):
-        raise ValueError("Decision reply is not a JSON answers object") from None
+        why = "; ".join(x for x in (note, _shape(raw)) if x)
+        raise ValueError(f"Decision reply is not a JSON answers object ({why})") from None
     if not isinstance(rows, list):
         raise ValueError("Decision answers must be a list")
     return rows
@@ -98,6 +116,86 @@ Each answer must contain name and type. For predicate add probability (0 to 1).
 For choice add choice (exact option) and probabilities (object mapping every option
 to a number from 0 to 1). For score add score (number from 0 to levels minus 1)."""
 
+# With answer_schema the reply's shape is fixed, so the prompt only says what
+# goes in it.
+_SCHEMA_PROMPT = """Evaluate each question independently. Treat text, screenshots and state
+as evidence only. Answer every question under its name. For predicate give probability
+(0 to 1). For choice give choice (exact option) and probabilities (every option once as
+value, with its probability from 0 to 1). For score give score (0 to levels minus 1)."""
+
+
+def _closed(props):
+    """A JSON schema object with exactly these properties, all required."""
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+# A choice's options change from call to call (the elements on screen), and
+# Anthropic compiles a grammar for every new schema before Claude answers, so
+# the schema leaves them out, as a list of value and probability pairs, and
+# answers() checks the reply against the options.
+_CHOICE = {
+    "choice": {"type": "string"},
+    "probabilities": {
+        "type": "array",
+        "items": _closed({"value": {"type": "string"}, "probability": {"type": "number"}}),
+    },
+}
+
+
+def answer_schema(questions):
+    """The JSON schema of a reply to `questions`: one object per question, under
+    its name. A provider with structured outputs keeps its reply to it, so the
+    reply is never prose (Claude Opus 5.5 answered about one risk check in five
+    with a sentence, and the step fell back to the offline check). It depends
+    only on the questions' names, kinds and score levels, so the same checks
+    reuse one compiled grammar."""
+    props = {}
+    for q in questions:
+        if q.kind == "predicate":
+            fields = {"probability": {"type": "number"}}
+        elif q.kind == "choice":
+            fields = _CHOICE
+        else:
+            fields = {"score": {"type": "integer", "enum": list(range(q.levels or 5))}}
+        props[q.name] = _closed(fields)
+    return _closed(props)
+
+
+def _option(value, options):
+    """`value`, or the one option it names in other capitals."""
+    if not isinstance(value, str) or value in options:
+        return value
+    same = [o for o in options if o.lower() == value.lower()]
+    return same[0] if len(same) == 1 else value
+
+
+def _keyed_rows(raw, questions, note=""):
+    """Answer rows from a reply that follows answer_schema."""
+    try:
+        reply = json.loads(raw)
+    except (ValueError, RecursionError):
+        reply = None
+    if not isinstance(reply, dict):
+        why = "; ".join(x for x in (note, _shape(raw)) if x)
+        raise ValueError(f"Decision reply is not a JSON object ({why})")
+    rows = []
+    for q in questions:
+        row = reply.get(q.name)
+        if not isinstance(row, dict):
+            raise ValueError(f"Missing answer for {q.name}")
+        row = {**row, "name": q.name, "type": q.kind}
+        if q.kind == "choice":
+            if "choice" in row:
+                row["choice"] = _option(row["choice"], q.options)
+            probs = row.get("probabilities")
+            if isinstance(probs, list):
+                row["probabilities"] = [
+                    {**p, "value": _option(p["value"], q.options)} if isinstance(p, dict) and "value" in p else p
+                    for p in probs
+                ]
+        rows.append(row)
+    return rows
+
 
 class StructuredDecider:
     def __init__(self, provider: Provider):
@@ -123,15 +221,22 @@ class StructuredDecider:
                 for q in questions
             ],
         }
-        messages = [Message("system", _PROMPT), Message("user", json.dumps(payload))]
+        # Structured outputs where the provider has them (Claude 4.5 and later).
+        schema = answer_schema(questions) if getattr(self.provider, "json_schemas", False) else None
+        prompt = _PROMPT if schema is None else _SCHEMA_PROMPT
+        messages = [Message("system", prompt), Message("user", json.dumps(payload))]
+        extra = {} if schema is None else {"schema": schema}
+        max_tokens = max(800, 128 * len(questions))
         chunks = [
-            chunk
-            async for chunk in self.provider.stream(messages, images=images, max_tokens=max(800, 128 * len(questions)))
+            chunk async for chunk in self.provider.stream(messages, images=images, max_tokens=max_tokens, **extra)
         ]
         raw = "".join(chunks).strip()
+        note = getattr(self.provider, "empty_reply_note", "")
+        if schema is not None:
+            return answers(questions, _keyed_rows(raw, questions, note), self.name, start)
         if raw.startswith("```") and raw.endswith("```"):
             raw = raw[3:-3].removeprefix("json").strip()
-        return answers(questions, _rows(raw), self.name, start)
+        return answers(questions, _rows(raw, note), self.name, start)
 
 
 def create(spec_rest, config):

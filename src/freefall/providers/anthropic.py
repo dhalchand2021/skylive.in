@@ -2,15 +2,28 @@
 
 from __future__ import annotations
 
+import re
 from typing import AsyncIterator, Sequence
 
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 API_VERSION = "2023-06-01"
+# Models whose reply can follow a JSON schema (structured outputs,
+# output_config.format): Claude 4.5 and later, without the retired Sonnet 4.5.
+SCHEMA_MODELS = re.compile(
+    r"claude-(?:fable|mythos)-|claude-(?:opus|sonnet|haiku)-5|claude-opus-4-[5-8]|claude-sonnet-4-6|claude-haiku-4-5"
+)
 
 
-def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+def build_payload(
+    model: str,
+    messages: list[Message],
+    images: Sequence[Frame],
+    max_tokens: int,
+    *,
+    schema: dict | None = None,
+) -> dict:
     system = "\n\n".join(m.content for m in messages if m.role == "system")
     convo: list[dict] = []
     for m in messages:
@@ -28,6 +41,10 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
     payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
     if system:
         payload["system"] = system
+    # Structured outputs: the reply's text follows this JSON schema (thinking
+    # stays free of it).
+    if schema is not None:
+        payload["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
     return payload
 
 
@@ -40,6 +57,9 @@ class AnthropicProvider:
         self.name = f"anthropic:{model}"
         self._key = api_key
         self.base_url = base_url
+        # stream(schema=...) works: the structured decider sends its answers'
+        # JSON schema, so a reply is never prose it cannot read.
+        self.json_schemas = SCHEMA_MODELS.match(model) is not None
         self.timing = StreamTiming()
 
     async def stream(
@@ -49,12 +69,13 @@ class AnthropicProvider:
         images: Sequence[Frame] = (),
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
+        schema: dict | None = None,
     ) -> AsyncIterator[str]:
         if not self._key:
             raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
         self.timing = StreamTiming()
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
-        payload = build_payload(self.model, messages, images, max_tokens)
+        payload = build_payload(self.model, messages, images, max_tokens, schema=schema)
         async for ev in sse_json(
             f"{self.base_url}/messages",
             headers=headers,
