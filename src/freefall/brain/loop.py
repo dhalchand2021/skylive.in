@@ -1500,7 +1500,7 @@ class Brain:
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
-            self.tasks.note_for(note_task_id, cmd.args["text"])
+            self.tasks.note_for(note_task_id, cmd.args["text"], author="model")
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
@@ -1757,6 +1757,9 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        # A note the planner wrote itself (or a client published) is data for the
+        # next turn, never the user's instruction (prompt.build_context).
+        stored = self.tasks.notes_with_authors(a.id) if a and a.status != "done" else []
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1766,7 +1769,8 @@ class Brain:
             confirmed=self.confirmed,
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
+            notes=[text for text, author in stored if author == "user"],
+            run_notes=[text for text, author in stored if author != "user"],
             transcript=self.transcript,
             cursor_px=cursor_px,
             hints=self.hints,

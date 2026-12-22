@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id INTEGER,
   text TEXT NOT NULL,
-  created REAL NOT NULL
+  created REAL NOT NULL,
+  author TEXT
 );
 CREATE TABLE IF NOT EXISTS history (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,6 +55,7 @@ class TaskStore:
             Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path))
         self.db.executescript(SCHEMA)
+        self._migrate_notes_author()
         self.session = session
         self.next_id = next_id
         if in_memory:
@@ -131,16 +133,45 @@ class TaskStore:
         """Notes are append-only. Return new note ids and their targets without loading the text."""
         return self.db.execute("SELECT id, task_id FROM notes WHERE id > ? ORDER BY id", (note_id,)).fetchall()
 
-    def note(self, text: str, task_id: int | None = None) -> None:
+    def _migrate_notes_author(self) -> None:
+        """A notes table from before the author column keeps its rows.
+
+        The column is added in place; every existing note stays and reads back
+        with author "unknown", never guessed to be the user's (an older note may
+        have been written by the model, and the planner must not read it as the
+        user's instruction)."""
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(notes)")}
+        if "author" not in columns:
+            self.db.execute("ALTER TABLE notes ADD COLUMN author TEXT")
+
+    def note(self, text: str, task_id: int | None = None, author: str = "user") -> None:
         if task_id is None:
             a = self.active()
             task_id = a.id if a else None
-        self.note_for(task_id, text)
+        self.note_for(task_id, text, author=author)
 
-    def note_for(self, task_id: int | None, text: str) -> None:
-        """Save to the chosen task. An unassigned note stays unassigned."""
-        self.db.execute("INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, text, time.time()))
+    def note_for(self, task_id: int | None, text: str, author: str = "user") -> None:
+        """Save to the chosen task. An unassigned note stays unassigned.
+
+        `author` says who wrote it: "user" for something the user typed or said,
+        "model" for a note the planner wrote itself (`note "..."`), "client" for
+        one a session client published. The planner reads model and client notes
+        as data, never as the user's instruction."""
+        self.db.execute(
+            "INSERT INTO notes (task_id, text, created, author) VALUES (?,?,?,?)",
+            (task_id, text, time.time(), author),
+        )
         self.db.commit()
+
+    def notes_with_authors(self, task_id: int | None = None, limit: int = 10) -> list[tuple[str, str]]:
+        """(text, author) oldest first. A note stored without an author reads "unknown"."""
+        if task_id is None:
+            rows = self.db.execute("SELECT text, author FROM notes ORDER BY id DESC LIMIT ?", (limit,))
+        else:
+            rows = self.db.execute(
+                "SELECT text, author FROM notes WHERE task_id=? ORDER BY id DESC LIMIT ?", (task_id, limit)
+            )
+        return [(r[0], r[1] or "unknown") for r in rows][::-1]
 
     def notes(self, task_id: int | None = None, limit: int = 10) -> list[str]:
         if task_id is None:
