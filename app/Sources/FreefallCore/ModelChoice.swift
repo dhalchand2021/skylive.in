@@ -25,11 +25,14 @@ public enum ModelChoice {
     }
 
     /// True when the selected provider cannot do real work as it stands:
-    /// the Demo model, or a provider whose key is not saved.
-    public static func needsRealModel(provider name: String, keySaved: (String) -> Bool) -> Bool {
+    /// the Demo model, or a provider whose key is not saved (a custom
+    /// endpoint may need no key of its own: the gateway answers 401 if it
+    /// wants one, so a missing key alone does not block it then).
+    public static func needsRealModel(provider name: String, keySaved: (String) -> Bool,
+                                      customEndpoint: Bool = false) -> Bool {
         let p = BrainLaunch.provider(named: name)
         if p.scripted { return true }
-        if let account = p.keyAccount { return !keySaved(account) }
+        if let account = p.keyAccount { return !keySaved(account) && !customEndpoint }
         return false
     }
 
@@ -37,8 +40,8 @@ public enum ModelChoice {
     /// A Codex CLI signed in with ChatGPT comes first (no key to paste), then
     /// a provider whose key is already saved, then Settings.
     public static func offer(provider name: String, chatgpt: ChatGPTPlan.SignIn,
-                             keySaved: (String) -> Bool) -> Offer? {
-        guard needsRealModel(provider: name, keySaved: keySaved) else { return nil }
+                             keySaved: (String) -> Bool, customEndpoint: Bool = false) -> Offer? {
+        guard needsRealModel(provider: name, keySaved: keySaved, customEndpoint: customEndpoint) else { return nil }
         let p = BrainLaunch.provider(named: name)
         let why = p.scripted ? demoNotice : "\(p.name) needs a key before it can work."
         if chatgpt.usable {
