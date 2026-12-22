@@ -88,6 +88,13 @@ class AnthropicProvider:
             elif kind == "message_stop":
                 self.timing.mark_done()
                 return
+
+            # Check after recording usage. Even a cut-off reply ends with
+            # message_stop, which would let the planner run the unfinished line.
+            if kind == "message_delta":
+                delta = ev.get("delta")
+                if isinstance(delta, dict) and delta.get("stop_reason") == "max_tokens":
+                    raise ProviderError("Anthropic response cut off at the token limit (max_tokens)")
         raise ProviderError("Anthropic stream ended before message_stop")
 
 
