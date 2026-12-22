@@ -59,8 +59,14 @@ public enum BrainLaunch {
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
 
-    /// Every Keychain account the app can store (Settings > Models > API keys).
-    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
+    /// Every Keychain account the app can store (Settings > Models > API keys):
+    /// the planner providers' keys plus the keys of Live providers without a
+    /// planner provider of their own.
+    public static var keyAccounts: [String] {
+        var out: [String] = []
+        for a in providers.compactMap(\.keyAccount) + ["DASHSCOPE_API_KEY"] where !out.contains(a) { out.append(a) }
+        return out
+    }
 
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the
@@ -71,7 +77,9 @@ public enum BrainLaunch {
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY", "gemini-duplex": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
-                       "openai": "OPENAI_API_KEY"][liveVendor]
+                       "openai": "OPENAI_API_KEY",
+                       "qwen": "DASHSCOPE_API_KEY", "qwen-omni": "DASHSCOPE_API_KEY",
+                       "dashscope": "DASHSCOPE_API_KEY"][liveVendor]
         var out: [String] = []
         for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
             out.append(a)
@@ -266,7 +274,7 @@ public enum BrainLaunch {
     /// another provider than the one selected now.
     public static func everyKeyAccount(stored: [String]) -> [String] {
         var out: [String] = []
-        let known = providers.compactMap(\.keyAccount) + ["GEMINI_API_KEY", "OPENAI_API_KEY"]
+        let known = providers.compactMap(\.keyAccount) + ["GEMINI_API_KEY", "OPENAI_API_KEY", "DASHSCOPE_API_KEY"]
         for a in known + stored where !a.isEmpty && !out.contains(a) { out.append(a) }
         return out
     }

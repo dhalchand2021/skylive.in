@@ -241,11 +241,11 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
-- **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
+- **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default), `openai-realtime:<model>`, or `qwen:<model>` (Qwen Omni Realtime on Alibaba Cloud Model Studio, default `qwen3.8-omni-flash-realtime`; set `DASHSCOPE_API_KEY`, and optionally `base_urls.dashscope` for an international or workspace endpoint). `qwen-omni:` and `dashscope:` are aliases. `fake:fixture` runs offline for tests.
 
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. The headless client sends no microphone audio: Live sees the screen but does not hear you, so it is for tests and benchmarks, and its optional overlay never shows Listening. To talk to Live, use the app. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`. It reports the runs, success rate, and median and p95 latencies. For the first action it also splits the time into capture to model response, model response to input posted, and posted to result back. Add `--clients headless,overlay` to run the same requests with the companion overlay the app shows. Every run, failures included, goes to `results.json`.
 
-Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
+Live mode is a preview. Results with real models are still being measured.
 
 ## The macOS app
 
@@ -387,6 +387,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 |---|---|
 | `openai:<model>` | OpenAI Responses API, streamed |
 | `openai-realtime:<model>` | OpenAI Realtime over WebSocket |
+| `qwen:<model>` (also `qwen-omni:`, `dashscope:`) | Qwen Omni Realtime over DashScope WebSocket (Live mode only; default `qwen3.8-omni-flash-realtime`, `DASHSCOPE_API_KEY`) |
 | `anthropic:<model>` | Anthropic Messages API, streamed |
 | `gemini:<model>` | Google Gemini, streamed |
 | `gemini-live:<model>` | Gemini Live API (audio and frames in) |
@@ -508,7 +509,7 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 | Who gets it | What | How often |
 |---|---|---|
 | Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
-| Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
+| Live model (Google by default; OpenAI or Alibaba Cloud if selected) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
 

@@ -591,7 +591,28 @@ class LiveAgent:
         self.trace.append(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
+        if getattr(self.backend, "fresh_frame_on_reply", False):
+            await self._stage_fresh_frame()
         await self._reply(ev, result)
+
+    async def _stage_fresh_frame(self) -> None:
+        """Give backends that commit a screen frame with tool replies a frame
+        captured after the last action, so the reply describes the new screen."""
+        try:
+            if self.last_act_t is not None:
+                await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.0)
+            frame = self.s.ring.newest()
+            if frame is None:
+                return
+            stage = getattr(self.backend, "stage_frame", None)
+            if stage is not None:
+                await stage(frame)
+            else:
+                await self.backend.send_frame(frame)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
         if ev.call_id:

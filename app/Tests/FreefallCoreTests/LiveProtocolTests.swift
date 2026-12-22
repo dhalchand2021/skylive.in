@@ -33,13 +33,18 @@ import Testing
         #expect(try !env.encoded().contains("\"title\""))  // nil fields are omitted
     }
 
-    @Test func appNeverStartsTheQwenStubOrTheFake() {
-        #expect(LiveProviders.forApp("qwen:qwen3.8-omni-flash-realtime") == LiveProviders.appDefault)
-        #expect(LiveProviders.forApp("dashscope:x") == LiveProviders.appDefault)
+    @Test func appStartsQwenButNeverTheFake() {
+        #expect(LiveProviders.forApp("qwen:qwen3.8-omni-flash-realtime") == "qwen:qwen3.8-omni-flash-realtime")
+        #expect(LiveProviders.forApp("dashscope:x") == "dashscope:x")
         #expect(LiveProviders.forApp("fake:fixture") == LiveProviders.appDefault)
         #expect(LiveProviders.forApp(nil) == LiveProviders.appDefault)
         #expect(LiveProviders.forApp("openai-realtime:gpt-realtime-2.1") == "openai-realtime:gpt-realtime-2.1")
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
+        // The Qwen Live model goes to Alibaba Cloud and uses the DashScope key.
+        #expect(Disclosure.recipients(provider: "Demo", liveProvider: "qwen:qwen3.8-omni-flash-realtime", openAIKey: false)
+            == ["Alibaba Cloud"])
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "qwen:qwen3.8-omni-flash-realtime")
+            == ["DASHSCOPE_API_KEY", "OPENAI_API_KEY"])
     }
 
     @Test func defaultIsGeminiLive1AndDuplexIsAChoice() {
