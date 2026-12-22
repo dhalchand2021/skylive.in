@@ -29,6 +29,15 @@ def test_wake_command(text, expected):
     assert wake_command(text) == expected
 
 
+def test_whisper_split_default_wake_word():
+    assert wake_command("Free Fall, say hello and finish.") == "say hello and finish."
+    assert wake_command("free\tfall open notes") == "open notes"
+    assert wake_command("carefree fall open notes") is None
+    assert wake_command("free falling open notes") is None
+    assert wake_command("Orbit, read notes", "Orbit") == "read notes"
+    assert wake_command("Or bit, read notes", "Orbit") is None
+
+
 def test_custom_word_and_config_validation(monkeypatch, tmp_path):
     assert wake_command("Orbit, read notes", "Orbit") == "read notes"
     monkeypatch.setattr("freefall.config.CONFIG_PATHS", [tmp_path / "config.toml"])
