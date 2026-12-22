@@ -32,6 +32,7 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass
+from pathlib import PureWindowsPath
 
 from .act.keys import parse_combo
 from .platforms import resolve_platform
@@ -130,18 +131,34 @@ _BROWSER_NAMES = frozenset(
 )
 # Families with channels and editions: "Google Chrome Canary", "Firefox
 # Developer Edition", "Safari Technology Preview", "Microsoft Edge Beta".
-_BROWSER_FAMILY = re.compile(
-    r"^(?:google\s+chrome|chromium|microsoft\s+edge|mozilla\s+firefox|firefox|safari|brave(?:\s+browser)?|opera)"
-    r"(?:\s.*)?$"
+_BROWSER_FAMILY = (
+    r"(?:google\s+chrome|chromium|microsoft\s+edge|mozilla\s+firefox|firefox|safari|brave(?:\s+browser)?|opera)"
 )
+_BROWSER_DISPLAY_NAME = re.compile(_BROWSER_FAMILY + r"(?:\s.*)?")
 
 
-def is_browser(app: str | None) -> bool:
+def is_browser(app: str | None, *, platform: str | None = None, private_target: bool = False) -> bool:
     """True when `app` (a reported or target app name) is a known web browser."""
     if not isinstance(app, str):
         return False
-    name = re.sub(r"\.exe$", "", app.strip().lower()).strip()
-    return name in _BROWSER_NAMES or bool(_BROWSER_FAMILY.match(name))
+    windows = resolve_platform(platform) == "windows"
+    name = app.lower() if windows and private_target else app.strip().lower()
+    if "\\" in name or "/" in name:
+        path = PureWindowsPath(name)
+        if not windows or not path.is_absolute() or path.suffix != ".exe":
+            return False
+        name = path.name
+    if windows and (private_target or name.endswith(".exe")):
+        # Windows --private takes an executable name even when .exe is
+        # omitted. "Firefox Installer" and "Firefox Installer.exe" bind
+        # the same program. Only display names may include edition suffixes.
+        stem = name.removesuffix(".exe")
+        # The process resolver preserves spaces in the executable name.
+        if " ".join(stem.split()) != stem:
+            return False
+        return stem in _BROWSER_NAMES or bool(re.fullmatch(_BROWSER_FAMILY, stem))
+    name = name.removesuffix(".exe").strip()
+    return name in _BROWSER_NAMES or bool(_BROWSER_DISPLAY_NAME.fullmatch(name))
 
 
 def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
@@ -194,6 +211,7 @@ def match(
     now: float | None = None,
     platform: str | None = None,
     app: str | None = None,
+    private_target: bool = False,
 ) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
@@ -203,6 +221,7 @@ def match(
     `app` is the app input goes to (the target app, else the frontmost app
     the client reports; None: unknown). Find, back, forward, reload and new
     tab match only when it is a known browser (BROWSER_ONLY).
+    `private_target` distinguishes a bound executable from a frontmost app label on Windows.
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
@@ -255,7 +274,7 @@ def match(
         # only this copy: the text that gets typed must stay as it was sent.
         m = _SHORTCUT.match(unicodedata.normalize("NFC", low).lstrip("¡¿").strip())
         if m and m.lastgroup:
-            if m.lastgroup in BROWSER_ONLY and not is_browser(app):
+            if m.lastgroup in BROWSER_ONLY and not is_browser(app, platform=platform, private_target=private_target):
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None

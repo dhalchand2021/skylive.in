@@ -74,6 +74,76 @@ def test_browser_shortcuts_run_locally_in_a_browser(app):
     assert instant.match("go back", platform="windows", app=app).keys == ("alt", "left")
 
 
+@pytest.mark.parametrize("app", [r"C:\Program Files\Google\Chrome\Application\chrome.exe", "D:/Apps/Firefox.EXE"])
+def test_windows_browser_executable_paths_use_local_shortcuts(app):
+    assert instant.match("reload", platform="windows", app=app).keys == ("control", "r")
+    assert instant.match("go back", platform="windows", app=app).keys == ("alt", "left")
+    for platform in ("macos", "linux"):
+        assert instant.match("reload", platform=platform, app=app) is None
+
+
+@pytest.mark.parametrize(
+    "app",
+    [
+        r"C:\Chrome\Code.exe",
+        r"C:\Apps\chrome.exe.bak",
+        r"C:\Apps\Firefox Helper.exe",
+        r".\chrome.exe",
+        r"C:\Apps\chrome",
+    ],
+)
+def test_windows_paths_need_a_recognized_browser_executable(app):
+    assert instant.match("reload", platform="windows", app=app) is None
+
+
+@pytest.mark.parametrize(
+    "exe", ["Firefox Helper.exe", "Google Chrome Installer.exe", "Brave Update.EXE", "Microsoft Edge WebView2.exe"]
+)
+def test_windows_browser_helpers_do_not_get_shortcuts_by_name_or_path(exe):
+    for app in (exe, "C:\\Apps\\" + exe):
+        for text in BROWSER_PHRASES:
+            assert instant.match(text, platform="windows", app=app) is None, (app, text)
+
+
+@pytest.mark.parametrize(
+    "app", ["Firefox Installer", "Google Chrome Update", "Brave Helper", "Microsoft Edge WebView2"]
+)
+def test_windows_private_executable_stems_are_not_display_names(app):
+    for text in BROWSER_PHRASES:
+        assert instant.match(text, platform="windows", app=app, private_target=True) is None
+    assert instant.match("undo", platform="windows", app=app, private_target=True).keys == ("control", "z")
+
+
+@pytest.mark.parametrize("stem", [" Chrome", "Firefox ", "Google  Chrome"])
+def test_windows_private_names_keep_significant_spaces(stem):
+    for app in (stem, stem + ".exe", "C:\\Apps\\" + stem + ".exe"):
+        assert instant.match("reload", platform="windows", app=app, private_target=True) is None
+    assert instant.match("reload", platform="windows", app=stem).keys == ("control", "r")
+
+
+def test_windows_reload_with_a_full_target_path_needs_no_model(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    net = NoNetwork(monkeypatch)
+    target = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+
+    async def run():
+        async with client("dry-run") as (ws, s):
+            s.target_app = target
+            s.capture_mode = "app"
+            await send(ws, "client.state", held=[], frontmost_app="Code")
+            await send(ws, "input.text.append", text="reload")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press control+r"
+            await ack(ws, c)
+            await until(ws, "task.updated", state="done")
+            await asyncio.wait_for(s.job, 1)
+            assert s.target_app == target
+
+    asyncio.run(run())
+    assert net.calls == []
+
+
 @pytest.mark.parametrize("app", ["Xcode", "Mail", "Visual Studio Code", None])
 def test_undo_stays_global(app):
     assert instant.match("undo", platform="macos", app=app).keys == ("cmd", "z")
@@ -135,12 +205,22 @@ def test_reload_with_a_browser_in_front_runs_locally(monkeypatch):
     assert net.calls == []
 
 
-@pytest.mark.parametrize("target, front, instant_reload", [("Xcode", "Safari", False), ("Google Chrome", None, True)])
-def test_the_target_app_decides_over_the_frontmost_report(monkeypatch, target, front, instant_reload):
+@pytest.mark.parametrize(
+    "platform, target, front, instant_reload",
+    [
+        ("macos", "Xcode", "Safari", False),
+        ("macos", "Google Chrome", None, True),
+        ("macos", "Firefox Developer Edition", "Mail", True),
+        ("windows", "Firefox Installer", "Firefox", False),
+        ("windows", "Firefox", "Code", True),
+        ("windows", None, "Firefox Developer Edition", True),
+    ],
+)
+def test_the_target_app_decides_over_the_frontmost_report(monkeypatch, platform, target, front, instant_reload):
     """With a target app, input goes there: a Safari report in front does
     not make reload instant when the target is Xcode, and a browser target
     needs no report."""
-    as_brain_host(monkeypatch, "macos")
+    as_brain_host(monkeypatch, platform)
     seen, models = [], []
     real = instant.match
 
@@ -157,6 +237,7 @@ def test_the_target_app_decides_over_the_frontmost_report(monkeypatch, target, f
     async def run():
         async with client("dry-run") as (ws, s):
             s.target_app = target
+            s.capture_mode = "app" if target else "screen"
             await send(ws, "client.state", held=[], frontmost_app=front)
             await send(ws, "input.text.append", text="reload")
             if instant_reload:
@@ -165,5 +246,5 @@ def test_the_target_app_decides_over_the_frontmost_report(monkeypatch, target, f
                 await until(ws, "error")
 
     asyncio.run(run())
-    assert seen == [target]
+    assert seen == [target or front]
     assert bool(models) is not instant_reload
