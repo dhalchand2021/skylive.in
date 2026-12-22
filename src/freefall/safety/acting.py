@@ -20,6 +20,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
+from ..private_dirs import make_private_dirs
 
 try:
     import fcntl
@@ -84,7 +85,7 @@ def acting() -> Iterator[None]:
     holds it, LockUnavailable if the lock file cannot be opened."""
     path = lock_path()
     try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        make_private_dirs(path.parent)
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     except OSError as exc:
         raise LockUnavailable(exc) from None

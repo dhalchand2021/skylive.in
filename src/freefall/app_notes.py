@@ -16,6 +16,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from .private_dirs import make_private_dirs
 
 try:
     import fcntl
@@ -184,7 +185,7 @@ class AppNotes:
         Windows. Writes go through a unique temp file and an atomic replace,
         so a reader never sees half a file."""
         # Private like the rest of the data folder (tasks, control endpoint).
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        make_private_dirs(self.path.parent)
         fd = os.open(self.path.with_name(self.path.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
         try:
             if fcntl is not None:
