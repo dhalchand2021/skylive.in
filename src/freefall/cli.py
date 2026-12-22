@@ -12,7 +12,7 @@ import socket
 import sys
 import textwrap
 import time
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from pathlib import Path
 from typing import TextIO
 
@@ -287,7 +287,10 @@ def _ping_specs(cfg: Config) -> list[str]:
 
 
 async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
+    import httpx
+
     from .providers import get_provider
+    from .providers._http import aclose_all
     from .providers.base import Message
 
     try:
@@ -305,6 +308,11 @@ async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
         return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
     except Exception as exc:
         return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+    finally:
+        # Doctor and bench give each ping its own asyncio.run(). Close the
+        # pool before that loop ends, without masking the result on disconnect.
+        with suppress(httpx.CloseError, OSError):
+            await aclose_all()
 
 
 def _is_loopback(url: str) -> bool:
