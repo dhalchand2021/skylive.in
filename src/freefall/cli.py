@@ -1364,6 +1364,12 @@ def cmd_bench(args) -> int:
             return asyncio.run(bench_live(args, cfg))
         except KeyboardInterrupt:
             return 130
+    if args.n < 1:
+        print("-n must be at least 1", file=sys.stderr)
+        return 2
+    if args.provider and args.provider_n < 1:
+        print("--provider-n must be at least 1", file=sys.stderr)
+        return 2
     from .capture.backends import make_backend
     from .capture.displays import pick_display
     from .capture.gate import encode_jpeg
