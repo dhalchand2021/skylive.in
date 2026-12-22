@@ -1042,3 +1042,33 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+#[test]
+fn a_command_finds_the_frame_it_names_however_long_the_turn_ran() {
+    // The brain names the frame its model looked at, and a planner turn runs
+    // while this client keeps capturing (one frame a second). The client kept
+    // only sixteen mappings, so a turn longer than that was refused with
+    // "no_frame_mapping" and the task stopped, though the frame was this
+    // client's own.
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    for _ in 0..40 {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect(ev::FRAME_META);
+    }
+    // The model looked at frame 1, forty captures ago.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+    assert_eq!(r[0]["observed"]["planned"][0], "mouse_move 640.5 360.5");
+    // A frame the session never sent is still refused.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c2", "line": "click 640 360", "frame_seq": 99, "mode": "dry-run"}]),
+    );
+    assert_eq!(r[0]["error"], json!("no_frame_mapping"));
+}

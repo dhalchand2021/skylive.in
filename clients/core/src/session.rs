@@ -5,7 +5,7 @@
 //! capture unless the user picks Private mode, confirmations denied by a
 //! client without UI, Esc twice stops everything.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -85,7 +85,6 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
-const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
 const POINTER_REFUSAL_HINT: &str =
@@ -127,7 +126,12 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
-    frames: VecDeque<(u32, Mapping)>,
+    /// Every frame this session sent, by seq: a command names the frame its
+    /// model looked at, and a planner turn can outlast any small window of
+    /// them (see `capture_once`). A mapping is 40 bytes.
+    frames: HashMap<u32, Mapping>,
+    /// The newest frame's mapping (ax.query and element re-reads use it).
+    latest: Option<Mapping>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
@@ -164,7 +168,8 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
-            frames: VecDeque::new(),
+            frames: HashMap::new(),
+            latest: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -335,16 +340,16 @@ impl<T: Transport> Client<T> {
             captured: Some(captured),
         };
         self.send(ev::FRAME_META, &meta)?;
-        self.frames.push_back((
-            seq,
-            Mapping {
-                region: plan.region,
-                frame: size,
-            },
-        ));
-        while self.frames.len() > KEEP_FRAMES {
-            self.frames.pop_front();
-        }
+        let mapping = Mapping {
+            region: plan.region,
+            frame: size,
+        };
+        // Kept for the whole session: the brain names the frame its model
+        // looked at, and a slow planner turn (one frame a second, every
+        // second) used to outrun a window of sixteen and stop the task with
+        // "no_frame_mapping" even though the frame was this client's own.
+        self.frames.insert(seq, mapping);
+        self.latest = Some(mapping);
         if let Some(target) = self.binding() {
             self.send_table(target, seq, plan.region, size)?;
         }
@@ -439,7 +444,7 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
+                let (elements, frame) = match (self.binding(), self.latest) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
@@ -545,12 +550,7 @@ impl<T: Transport> Client<T> {
             return self.open(target);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
+        let mapping = *self.frames.get(&seq).ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
@@ -658,7 +658,7 @@ impl<T: Transport> Client<T> {
         let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
-        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let m = self.latest.ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
