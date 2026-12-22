@@ -66,8 +66,19 @@ struct CommandPanelTests {
     @Test func floatingCommandPanelSurvivesDisplayChangeAndLongTaskCycles() async throws {
         let (state, store, suite) = try makeCommandPanelState()
         defer { store.removePersistentDomain(forName: suite) }
-        let wide = CGRect(x: 0, y: 40, width: 1920, height: 1018)
-        let short = CGRect(x: 0, y: 40, width: 1512, height: 650)
+        // A panel ordered into the window server is pinned to the host screen's
+        // visible frame, which can be much shorter than a design display (CI is
+        // 1024x768), so both test frames must fit inside the real screen.
+        let screenVisible = NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame
+        let hostVisible = screenVisible.flatMap { $0.isEmpty ? nil : $0 }
+            ?? CGRect(x: 0, y: 40, width: 1024, height: 720)
+        let wideHeight = min(hostVisible.height, 760)
+        let wide = CGRect(
+            x: hostVisible.minX,
+            y: hostVisible.maxY - wideHeight,
+            width: min(hostVisible.width, 1280),
+            height: wideHeight
+        )
         let visible = VisibleFrameBox(wide)
         let floating = FloatingCommandPanel(
             state: state,
@@ -77,6 +88,7 @@ struct CommandPanelTests {
         // Order the panel invisibly into the window server so AppKit's real
         // NSDisplayCycle layout pass runs (without flashing or stealing focus).
         floating.panel.alphaValue = 0
+        floating.panel.ignoresMouseEvents = true
         floating.panel.orderBack(nil)
         defer {
             floating.panel.orderOut(nil)
@@ -84,8 +96,6 @@ struct CommandPanelTests {
         }
 
         let wideMax = CommandBox.maxHeight(visibleFrame: wide)
-        let shortMax = CommandBox.maxHeight(visibleFrame: short)
-        #expect(shortMax < wideMax)
         // Wait for SwiftUI's initial `onGeometryChange` pass AND AppKit's
         // display cycle to resize the fullSizeContentView panel to its settled
         // idle preferred height.
@@ -99,8 +109,35 @@ struct CommandPanelTests {
             }
             return abs(floating.panel.frame.height - host.preferredContentSize.height) <= 1
         }
-        #expect(settledIdle)
+        try #require(settledIdle)
         let wideIdleHeight = floating.panel.frame.height
+        let titlebarHeight = max(0, floating.panel.frame.height - floating.panel.contentLayoutRect.height)
+
+        // Derive the shorter display after the idle height is known: font and
+        // chrome heights differ across macOS 15, 26, and 27, and the shorter
+        // display must still fit the idle panel while letting long content grow.
+        let preferredShortHeight = max(ceil(wideIdleHeight + CommandBox.reserve), 580)
+        let cappedShortHeight = wide.height - 80
+        let minUsefulShortHeight = wideIdleHeight + max(titlebarHeight, 24)
+        let shortHeight: CGFloat
+        if preferredShortHeight <= cappedShortHeight {
+            shortHeight = preferredShortHeight
+        } else if cappedShortHeight >= minUsefulShortHeight {
+            shortHeight = cappedShortHeight
+        } else if wide.height > minUsefulShortHeight {
+            shortHeight = minUsefulShortHeight
+        } else {
+            shortHeight = max(wide.height - 1, 1)
+        }
+        let short = CGRect(
+            x: wide.minX,
+            y: wide.maxY - shortHeight,
+            width: min(wide.width, 1024),
+            height: shortHeight
+        )
+        let shortMax = CommandBox.maxHeight(visibleFrame: short)
+        #expect(shortMax < wideMax)
+        let shortCanGrowPastIdle = shortMax + titlebarHeight > wideIdleHeight + 2
 
         // Grow on the tall display with a long task and multi-line answer.
         state.answer = longAnswer
@@ -122,6 +159,7 @@ struct CommandPanelTests {
             return floating.limit.maximumHeight == shortMax &&
                 CommandBox.fits(floating.panel.frame, in: short) &&
                 floating.panel.frame.height <= short.height &&
+                (!shortCanGrowPastIdle || floating.panel.frame.height > wideIdleHeight) &&
                 (scroll?.documentView?.frame.height ?? 0) > (scroll?.contentSize.height ?? .greatestFiniteMagnitude)
         }
         #expect(followed, "panel follows the shorter display without crashing")
@@ -150,7 +188,7 @@ struct CommandPanelTests {
                 return floating.limit.maximumHeight == shortMax &&
                     CommandBox.fits(floating.panel.frame, in: short) &&
                     floating.panel.frame.height <= short.height &&
-                    floating.panel.frame.height > idleHeight &&
+                    (!shortCanGrowPastIdle || floating.panel.frame.height > idleHeight) &&
                     (scroll?.documentView?.frame.height ?? 0) > (scroll?.contentSize.height ?? .greatestFiniteMagnitude)
             }
             #expect(returned, "cycle \(cycle): long task stays inside the shorter display")
@@ -163,6 +201,30 @@ struct CommandPanelTests {
             #expect(compact, "cycle \(cycle): panel shrinks back inside the shorter display")
         }
         #expect(CommandBox.fits(floating.panel.frame, in: short))
+
+        // Return to the taller display from a panel already capped on `short`:
+        // the limit lifts and NSDisplayCycle grows it back past `short.height`.
+        let canGrowBackPastShort = wideMax + titlebarHeight > short.height
+        state.answer = longAnswer
+        state.tasks = [longTask()]
+        let cappedOnShort = await waitUntil {
+            let scroll = scrollView(in: floating.panel.contentView)
+            return floating.limit.maximumHeight == shortMax &&
+                CommandBox.fits(floating.panel.frame, in: short) &&
+                floating.panel.frame.height <= short.height &&
+                (scroll?.documentView?.frame.height ?? 0) > (scroll?.contentSize.height ?? .greatestFiniteMagnitude)
+        }
+        #expect(cappedOnShort, "panel settles capped on the shorter display before moving back")
+        visible.frame = wide
+        NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: floating.panel)
+        let returnedToWide = await waitUntil {
+            let scroll = scrollView(in: floating.panel.contentView)
+            return floating.limit.maximumHeight == wideMax &&
+                CommandBox.fits(floating.panel.frame, in: wide) &&
+                (!canGrowBackPastShort || floating.panel.frame.height > short.height) &&
+                (scroll?.documentView?.frame.height ?? 0) > (scroll?.contentSize.height ?? .greatestFiniteMagnitude)
+        }
+        #expect(returnedToWide, "panel grows back inside the taller display")
     }
 
     @Test func emptyOrMissingVisibleFrameDoesNotCollapseOrTeleportPanel() async throws {
