@@ -212,6 +212,8 @@ def test_recoverable_table_and_prompts():
     assert "Spotlight (cmd+space)" in app and "cmd+tab switches apps" not in app
     for platform in ("windows", "linux"):
         assert system_prompt(platform=platform, app_client=True) == system_prompt(platform=platform)
+    assert 'open "Name"' in system_prompt(platform="windows", open_app=True)
+    assert 'open "Name"' not in system_prompt(platform="windows")
     assert system_prompt(platform="macos", app_client=True, guide=True) == system_prompt(platform="macos", guide=True)
 
 

@@ -442,6 +442,7 @@ def _duplex_agent(model="gemini-live-duplex-1"):
         yield True
 
     s = SimpleNamespace(
+        cfg=Config(),
         ring=FrameRing(),
         clock=SessionClock(),
         live=None,
@@ -518,7 +519,13 @@ def test_duplex_talking_over_a_running_tool_call_stops_it():
         await agent.start()
         try:
             act = {"lines": ['click @"Safari"', 'click @"Address bar"']}
-            _push(sock, {"event_type": "function_call", "call_id": "c1", "name": "act", "arguments": act})
+            _push(
+                sock,
+                {"event_type": "output.transcript.start", "transcript_id": "u1", "source": "user"},
+                {"event_type": "output.transcript.delta", "transcript_id": "u1", "text": "Freefall click Safari"},
+                {"event_type": "output.transcript.stop", "transcript_id": "u1"},
+                {"event_type": "function_call", "call_id": "c1", "name": "act", "arguments": act},
+            )
             await asyncio.wait_for(started.wait(), 1)
             _push(sock, USER_TALKS)
             await _settle()
@@ -565,6 +572,8 @@ def test_duplex_spoken_stop_stops_the_work_and_refuses_late_tool_calls():
             _push(
                 sock,
                 {"event_type": "output.transcript.start", "transcript_id": "u3", "source": "user"},
+                {"event_type": "output.transcript.delta", "transcript_id": "u3", "text": "Freefall press tab"},
+                {"event_type": "output.transcript.stop", "transcript_id": "u3"},
                 {"event_type": "function_call", "call_id": "c2", "name": "act", "arguments": {"lines": ["press tab"]}},
             )
             await asyncio.wait_for(started.wait(), 1)

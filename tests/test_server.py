@@ -55,7 +55,7 @@ async def client(mode="dry-run", **create):
     owner token), which serves every local client."""
     token = create.pop("owner_token", APP_OWNER_TOKEN)
     hub = Hub(
-        Config(provider="fake", decider="fake", stt="fake:search"),
+        Config(provider="fake", decider="fake", stt="fake:Freefall search"),
         owner_token=None if token is None else APP_OWNER_TOKEN,
     )
     if token is not None:
@@ -101,7 +101,7 @@ def test_streaming_and_audio(monkeypatch):
     async def run():
         async with client() as (ws, s):
             # Not silence: the brain skips transcribing a silent recording.
-            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 40)
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 12000)
             await send(ws, "input.audio.end")
             await until(ws, "task.updated", title="search")
             await until(ws, "computer.safety.started")

@@ -84,7 +84,7 @@ Steps for you, in the Freefall window that opens:
 1. Pick a model and paste its key, or pick **Demo** (no key) or **Local** (Ollama on this Mac).
 2. Read what is sent and to whom, and accept.
 3. Turn on **Freefall** under System Settings > Privacy & Security > Screen & System Audio Recording, then Accessibility (on macOS 27.3 and later this page is called System & App Protection Override), then Microphone. After Screen Recording, choose **Quit & Reopen**.
-4. Hold the talk shortcut (⌃Space by default) and speak, or click the menu bar icon and type.
+4. Hold the talk shortcut (⌃Space by default), say **“Freefall”** followed by your request, or click the menu bar icon and type.
 
 Then the agent checks what Freefall.app itself is missing:
 
@@ -402,7 +402,7 @@ With `run --voice`, Freefall keeps listening if speech-to-text fails or the deci
 
 With `run --voice-file`, the decision model checks whether you were addressing Freefall. If the model gives no answer, Freefall skips that utterance and keeps listening. When the file ends without an accepted request, the command exits with code 3 if transcription or a decision failed, or code 1 for silence or background speech alone.
 
-Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, or on this computer, with no key (table below). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.
+Voice requests must begin with the configured wake word (default: `Freefall`; set `wake_word` in `config.toml` or `FREEFALL_WAKE_WORD`). In the app's active session, standalone stop/cancel words still interrupt without the wake word. Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, or on this computer, with no key (table below). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.
 
 | Model | Download | Notes |
 |---|---|---|

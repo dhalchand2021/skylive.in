@@ -135,21 +135,21 @@ SCENARIOS = {
     for s in (
         Scenario(
             "search",
-            "Type Jev into the search field, then press the Search button.",
+            "Freefall, type Jev into the search field, then press the Search button.",
             'type #1 "Jev"\npress #2\n---\ndone "searched for Jev"\n',
             "search",
         ),
         Scenario(
             "answer",
-            "What does the result label say?",
+            "Freefall, what does the result label say?",
             'say "It says No search yet."\ndone "answered"\n',
             "answer",
         ),
-        Scenario("scroll", "Scroll down.", 'done "nothing to do"\n', "scroll"),
-        Scenario("find", "Open the find bar.", 'press cmd+f\n---\ndone "find bar open"\n', "find"),
+        Scenario("scroll", "Freefall, scroll down.", 'done "nothing to do"\n', "scroll"),
+        Scenario("find", "Freefall, open the find bar.", 'press cmd+f\n---\ndone "find bar open"\n', "find"),
         Scenario(
             "click",
-            "Click the Search button.",
+            "Freefall, click the Search button.",
             f'click {(BUTTON[0] + BUTTON[2]) // 2} {(BUTTON[1] + BUTTON[3]) // 2}\n---\ndone "clicked Search"\n',
             "click",
         ),
@@ -412,6 +412,7 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
     acted: list[str] = []
     final: dict = {}
     done = asyncio.Event()
+    task_title = sc.transcript.removeprefix("Freefall, ")
 
     def mark(key: str) -> None:
         marks.setdefault(key, time.monotonic())
@@ -559,7 +560,7 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                     if kind == "confirm.request":
                         await event("confirm.reply", confirm_id=data["confirm_id"], approved=True)
                     elif kind == "task.updated" and data.get("state") in ("done", "stopped"):
-                        if data.get("title") == sc.transcript:
+                        if data.get("title") == task_title:
                             final.update(data)
                             mark("done")
                             done.set()

@@ -308,6 +308,16 @@ def test_executor_dry_run_records_and_honours_killswitch():
     asyncio.run(go())
 
 
+def test_executor_open_uses_backend_app_launcher():
+    class OpenBackend(DryRunBackend):
+        def open_app(self, name):
+            return name if name == "Notepad" else None
+
+    result = asyncio.run(Executor(OpenBackend(), SessionClock(), live=True).execute(parse_line('open "Notepad"'), None))
+
+    assert result.error is None and result.opened_app == "Notepad"
+
+
 def test_input_monitor_logic():
     ks = KillSwitch()
     seen = []

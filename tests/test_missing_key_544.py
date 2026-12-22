@@ -51,9 +51,9 @@ def test_spoken_request_without_key_says_no_key_not_speech_failure(monkeypatch):
     _clear_keys(monkeypatch)
 
     async def run():
-        cfg = Config(provider="anthropic:claude-haiku-5-5", decider="local", stt="fake:open the Downloads folder")
+        cfg = Config(provider="anthropic:claude-haiku-5-5", decider="local", stt="fake:Freefall open the Downloads folder in Finder")
         async with _session(cfg, "dry-run") as (ws, s):
-            await s.listen(SPEECH)
+            await s.listen(b"\x00\x10\x00\xf0" * 36000)
             err = await _next_error(ws)
             assert err == {
                 "code": "missing_key",

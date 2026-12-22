@@ -11,8 +11,8 @@ from freefall.decide.base import Answer
 RATE = 16_000
 SPEECH = b"\x40\x1f" * 1440
 SILENCE = bytes(RATE)
-PARTIAL = "open my notes app"
-FINAL = "open my notes app is what she said"
+PARTIAL = "Freefall open my notes app"
+FINAL = "Freefall open my notes app is what she said"
 
 
 @pytest.mark.parametrize("stage", ["transcription", "decision"])
@@ -80,13 +80,13 @@ def test_each_new_utterance_can_still_start_early():
         async def chunks():
             for _ in range(2):
                 early.clear()
-                yield SPEECH, RATE
+                yield SPEECH * 8, RATE
                 yield SPEECH, RATE
                 await early.wait()
                 yield SILENCE, RATE
 
         pipe = VoicePipeline(
-            FakeSTT("scroll"),
+            FakeSTT("Freefall scroll"),
             None,
             partial_every_s=0,
             min_words_for_intent=1,

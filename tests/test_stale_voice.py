@@ -21,11 +21,11 @@ class DelayedPartial:
     async def transcribe(self, pcm, rate):
         self.calls += 1
         if self.calls != 1:
-            return "the final verified transcript"
+            return "Freefall the final verified transcript"
         self.started.set()
         try:
             await self.resume.wait()
-            return "an outdated partial transcript"
+            return "Freefall an outdated partial transcript"
         except asyncio.CancelledError:
             self.cancelled.set()
             raise

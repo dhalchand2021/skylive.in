@@ -39,7 +39,7 @@ def test_transcription_failure_and_retry(session, monkeypatch, failure, reason):
         reply = next(replies)
         if isinstance(reply, Exception):
             raise reply
-        return httpx.Response(reply, json={"text": "try again"} if reply == 200 else {"error": "private response"})
+        return httpx.Response(reply, json={"text": "Freefall try again"} if reply == 200 else {"error": "private response"})
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
@@ -89,13 +89,13 @@ def test_local_whisper_connection_error_does_not_show_the_address(session, monke
 @pytest.mark.parametrize(
     ("text", "action", "message"),
     [
-        ("private", "start", "Speech recognized. Task did not start."),
+        ("Freefall private", "start", "Speech recognized. Task did not start."),
         ("stop", "stop", "Heard stop. Could not stop the task."),
     ],
 )
 def test_error_after_transcription_does_not_blame_speech(session, text, action, message):
     session.cfg.stt = f"fake:{text}"
     with patch.object(session, action, side_effect=RuntimeError("HTTP 503 private planner error")) as attempt:
-        asyncio.run(session.listen(SPEECH))
+        asyncio.run(session.listen(b"\x00\x10\x00\xf0" * 12000))
         attempt.assert_awaited_once()
     session.emit.assert_awaited_once_with("error", code="audio", message=message)

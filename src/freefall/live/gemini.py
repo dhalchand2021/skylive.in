@@ -124,6 +124,7 @@ class GeminiLiveBackend:
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         s = self.session
+        input_buf = ""
         while True:
             try:
                 msg = await s.recv_message()
@@ -148,12 +149,23 @@ class GeminiLiveBackend:
                     yield LiveEvent("tool_cancel", args={"ids": ids})
             va = msg.get("voiceActivity")
             if isinstance(va, dict):
-                yield LiveEvent("activity", active=va.get("type") == "ACTIVITY_START")
+                active = va.get("type") == "ACTIVITY_START"
+                if active:
+                    input_buf = ""
+                yield LiveEvent("activity", active=active)
             sc = msg.get("serverContent")
             if isinstance(sc, dict):
                 tx = sc.get("inputTranscription")
-                if isinstance(tx, dict) and tx.get("text"):
-                    yield LiveEvent("transcript_in", text=tx["text"], final=bool(tx.get("finished")))
+                if isinstance(tx, dict):
+                    chunk = tx.get("text") or ""
+                    if chunk:
+                        input_buf += chunk
+                    if tx.get("finished"):
+                        if input_buf:
+                            yield LiveEvent("transcript_in", text=input_buf, final=True)
+                        input_buf = ""
+                    elif chunk:
+                        yield LiveEvent("transcript_in", text=chunk, final=False)
                 # Text riding on the interrupted message is the tail of the
                 # reply just cut off. LiveAgent clears its reply on
                 # "interrupted", so yielding that tail after it would open the
@@ -175,6 +187,7 @@ class GeminiLiveBackend:
                 if isinstance(out, dict) and out.get("text") and not interrupted:
                     yield LiveEvent("transcript_out", text=out["text"])
                 if sc.get("turnComplete") and sc.get("interactionStatus") != "IN_PROGRESS":
+                    input_buf = ""
                     yield LiveEvent("turn_complete")
             meta = msg.get("usageMetadata")
             if isinstance(meta, dict):

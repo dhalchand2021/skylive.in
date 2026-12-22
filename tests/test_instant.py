@@ -530,8 +530,8 @@ def test_spoken_click_lands_at_the_pointer_from_push_to_talk(monkeypatch):
     NoNetwork(monkeypatch)
 
     async def run():
-        async with client("dry-run", stt="fake:click") as (ws, s):
-            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 1200)  # a square wave, not silence
+        async with client("dry-run", stt="fake:Freefall click") as (ws, s):
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 12000)  # a square wave, not silence
             await send(ws, "input.audio.end", pointer=dict(x=132, y=74))
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "click 64 48" and c["mode"] == "dry-run"

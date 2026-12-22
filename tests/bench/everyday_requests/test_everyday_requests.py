@@ -145,7 +145,7 @@ async def run_case(case: Case, monkeypatch, timeout: float = 20.0) -> tuple[Fake
                             await asyncio.sleep(0.01)
                             await show(ws)
 
-            await _send(ws, "input.text.append", text=case.text, spoken=True)
+            await _send(ws, "input.text.append", text=f"Freefall, {case.text}", spoken=True)
             try:
                 await asyncio.wait_for(loop(), timeout)
             except TimeoutError:

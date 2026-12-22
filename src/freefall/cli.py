@@ -1166,6 +1166,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         stt,
         decider,
         partial_every_s=cfg.partial_every_s,
+        wake_word=cfg.wake_word,
         on_intent=on_intent,
         on_final=on_final,
         early=early_enabled(cfg),

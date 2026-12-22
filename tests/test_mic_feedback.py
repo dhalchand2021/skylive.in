@@ -10,7 +10,7 @@ from freefall import audio, cli
 from freefall.config import Config
 from freefall.decide import Answer
 
-SPEECH = "private speech"
+SPEECH = "Freefall private speech"
 
 
 def judged(p):
@@ -48,7 +48,7 @@ def test_mic_reports_failure_before_retry_and_keeps_listening(monkeypatch, trans
             finally:
                 closed.set()
 
-        transcribe = AsyncMock(side_effect=[*transcripts, "open notes"])
+        transcribe = AsyncMock(side_effect=[*transcripts, "Freefall open notes"])
         decide = AsyncMock(side_effect=[*decisions, judged(1)])
         monkeypatch.setattr(audio, "mic_chunks", mic)
         monkeypatch.setattr(audio, "make_stt", lambda *_: SimpleNamespace(name="fake", transcribe=transcribe))

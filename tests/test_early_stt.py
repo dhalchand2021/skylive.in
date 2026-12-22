@@ -198,7 +198,7 @@ def test_an_unknown_setting_is_a_config_error_naming_the_choices(monkeypatch):
 
 
 def test_push_to_talk_is_transcribed_once_when_the_release_comes_after_a_pause(monkeypatch):
-    stt = CountingSTT(delay=0.05)
+    stt = CountingSTT(text="Freefall search for jev", delay=0.05)
     monkeypatch.setattr("freefall.server.session.make_stt", lambda *a, **kw: stt)
 
     async def run():
@@ -218,7 +218,7 @@ def test_push_to_talk_is_transcribed_once_when_the_release_comes_after_a_pause(m
 
 
 def test_push_to_talk_that_continues_after_a_pause_is_transcribed_in_full(monkeypatch):
-    stt = CountingSTT()
+    stt = CountingSTT(text="Freefall search for jev")
     monkeypatch.setattr("freefall.server.session.make_stt", lambda *a, **kw: stt)
 
     async def run():
@@ -241,7 +241,7 @@ def test_push_to_talk_that_continues_after_a_pause_is_transcribed_in_full(monkey
 
 
 def test_early_transcription_is_off_for_cloud_speech_by_default(monkeypatch):
-    stt = CountingSTT()
+    stt = CountingSTT(text="Freefall search for jev")
     monkeypatch.setattr("freefall.server.session.make_stt", lambda *a, **kw: stt)
 
     async def run():
@@ -261,7 +261,7 @@ def test_early_transcription_is_off_for_cloud_speech_by_default(monkeypatch):
 
 def test_voice_pipeline_transcribes_the_final_during_the_hangover():
     async def run():
-        stt = CountingSTT(delay=0.0)
+        stt = CountingSTT(text="Freefall search for jev", delay=0.0)
         finals = []
         pipe = VoicePipeline(stt, None, partial_every_s=60, on_final=finals.append, early=True)
 
@@ -285,7 +285,7 @@ def test_nothing_is_planned_or_run_before_push_to_talk_is_released(monkeypatch):
     """The early transcript is ready while the talk keys are still held, but
     it only waits: no task, no plan, no command and no confirmation reaches
     the client until input.audio.end, and none if the recording is dropped."""
-    stt = CountingSTT(text="click the send button")
+    stt = CountingSTT(text="Freefall click the send button")
     monkeypatch.setattr("freefall.server.session.make_stt", lambda *a, **kw: stt)
 
     async def run():

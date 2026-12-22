@@ -41,7 +41,10 @@ def catalog(data: dict) -> dict[str, Routine]:
 
 
 def match(routines: dict[str, Routine], text: str, *, exact: bool = False) -> Routine | None:
-    verb, _, name = _key(text).partition(" ")
+    key = _key(text)
+    if key in routines:
+        return routines[key]
+    verb, _, name = key.partition(" ")
     if verb != "run":
         return None
     # Speech transcription often adds a final period. Prefer the exact name.

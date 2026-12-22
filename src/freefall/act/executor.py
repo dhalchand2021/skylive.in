@@ -62,9 +62,19 @@ class Executor:
             # Only a client that sent the element table can act on its ids.
             res.error = "element commands need a client with an element table"
             return res
-        if cmd.verb == "open" and self.live:
-            # Opening apps and folders is done by the Freefall app client.
-            res.error = "open needs the Freefall app client"
+        if cmd.verb == "open":
+            opener = getattr(self.backend, "open_app", None)
+            if opener is None:
+                if self.live:
+                    # Opening apps and folders is done by the Freefall app client.
+                    res.error = "open needs the Freefall app client"
+                return res
+            try:
+                res.opened_app = opener(cmd.args["text"])
+            except OSError:
+                res.opened_app = None
+            if res.opened_app is None:
+                res.error = "open_not_found"
             return res
         if cmd.verb == "copy" and self.live:
             res.error = "copy needs the Freefall app client"

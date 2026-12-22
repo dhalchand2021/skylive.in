@@ -32,7 +32,7 @@ class App:
                 app_response_timeout_s=0.1,
                 log_sessions=True,
                 runs_dir=str(tmp_path / "logs"),
-                stt="fake:Run weekly report.",
+                stt="fake:Freefall weekly report",
             ),
             self,
         )

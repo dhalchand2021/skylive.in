@@ -152,7 +152,7 @@ def test_task_start_and_stop_failures_fit(monkeypatch):
         raise RuntimeError("start failed")
 
     cfg = Config(stt="openai:x", provider="fake:scripted", decider="local")
-    err, _ = _listen(cfg, monkeypatch, stt=_Says("open the downloads folder"), start=boom)
+    err, _ = _listen(cfg, monkeypatch, stt=_Says("Freefall open the downloads folder"), start=boom)
     assert err["message"] == "Speech recognized. Task did not start." and len(err["message"]) <= LIMIT
 
     async def run_stop():

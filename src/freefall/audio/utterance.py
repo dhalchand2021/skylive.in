@@ -43,6 +43,19 @@ def clean_transcript(text: str) -> str:
     return " ".join(words.split())
 
 
+def wake_command(text: str, word: str = "Freefall") -> str | None:
+    """Return the command after a standalone wake word, or None if absent."""
+    if not word or len(word) > 64 or not word.isalnum():
+        raise ValueError("wake_word must contain 1–64 letters or digits")
+    # Whisper can render the default name as two words ("Free Fall").
+    # Keep custom wake words exact and retain word boundaries in both cases.
+    pattern = r"Free[ \t]*fall" if word.casefold() == "freefall" else re.escape(word)
+    match = re.search(rf"(?<!\w){pattern}(?!\w)", text, re.IGNORECASE)
+    if match is None:
+        return None
+    return text[match.end():].lstrip(" \t\r\n,.:;!?—–-").strip()
+
+
 def _norm(text: str) -> str:
     """Lower case, no punctuation except ' and -, no combining marks (Arabic
     short vowels, decomposed accents), single spaces."""

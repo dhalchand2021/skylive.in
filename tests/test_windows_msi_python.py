@@ -69,7 +69,7 @@ def test_every_python_org_binary_needs_its_exact_signer():
     # Windows runner reported for vcruntime140_1.dll (public msi job, 49a36d7).
     assert ms == {
         "2650247AC56048BC7928663C02733D25898A1D6E": "Microsoft Windows Software Compatibility Publisher",
-        "AD714D3C4B2B794A95441375C954130E9109EF4C": "Microsoft Windows",
+        "667BBA1E1F478221AA65DE4F75187A751B03A453": "Microsoft Windows",
     }
     for ext in (".exe", ".dll", ".pyd"):
         assert f'"{ext}"' in SCRIPT
@@ -134,7 +134,8 @@ def test_the_windows_lock_matches_the_pins_with_pywin32_and_without_mac_packages
     pins = dmg.check_target_lock("windows")  # raises on any difference
     lock = dmg.parse_lock(dmg.WINDOWS_LOCK.read_text())
     assert set(lock) == set(pins) and lock["pywin32"][0] == "312" and "setuptools" in lock
-    assert not any(n.startswith("pyobjc") for n in lock) and "onnxruntime" not in lock
+    assert not any(n.startswith("pyobjc") for n in lock)
+    assert {"onnx-asr", "onnxruntime", "numpy", "pyreadline3"} <= set(lock)
     # The macOS lock is unchanged: pywin32 only applies on win32.
     assert "pywin32" not in dmg.parse_lock(dmg.LOCK.read_text())
     dmg.check_target_lock("macos")

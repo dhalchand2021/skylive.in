@@ -39,7 +39,7 @@ def test_pipeline_requests_snapshots_only_when_a_partial_can_start(monkeypatch, 
         requests.append(pcm)
         if blocked and len(requests) == 1:
             await asyncio.Future()
-        return "speech"
+        return "Freefall speech"
 
     async def chunks():
         nonlocal tick

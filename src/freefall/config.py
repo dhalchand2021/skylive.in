@@ -252,6 +252,7 @@ class Config:
     dexter_allow_cleartext: bool = False
 
     # voice
+    wake_word: str = "Freefall"  # spoken before each voice request
     stt: str = "openai:gpt-4o-mini-transcribe"  # "whisper-local" keeps the audio on this Mac
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
@@ -382,7 +383,12 @@ def _checked(key: str, current: Any, value: Any) -> Any:
     elif isinstance(current, float):
         expected, ok = "a number", isinstance(value, (int, float)) and not isinstance(value, bool)
         if ok:
-            value = float(value)
+            try:
+                value = float(value)
+            except OverflowError:
+                raise ConfigError(f"config {key!r} must be a finite number") from None
+            if not math.isfinite(value):
+                raise ConfigError(f"config {key!r} must be a finite number, got {value!r}")
     elif isinstance(current, str):
         expected, ok = "a string", isinstance(value, str)
     elif isinstance(current, list):
@@ -415,7 +421,7 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
 INTERNAL_FIELDS = frozenset({"named", "kept_local", "provider_note"})
 
 
-def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
+def _apply(cfg: Config, data: dict[str, Any], *, source: Path | None = None) -> set[str]:
     """Set what `data` names; returns the settings it set."""
     names = {f.name for f in fields(cfg)} - INTERNAL_FIELDS
     applied = set()
@@ -435,12 +441,19 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
             cfg.ollama.update(_checked_ollama(value))
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
+        elif source is not None:
+            print(f"warning: unknown config key {key!r} in {source} (top level)", file=sys.stderr)
     return applied
 
 
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        normalized = raw.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off"}:
+            return False
+        raise ConfigError(f"{env or 'value'} must be a boolean (1/0, true/false, yes/no, on/off), got {raw!r}")
     if isinstance(current, int):
         try:
             return int(raw)
@@ -566,7 +579,7 @@ def load_config(
             data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
             if path is None and p == CWD_CONFIG:
                 data = _only_adds_exclusions(cfg, _untrusted(data))
-            named |= _apply(cfg, data)
+            named |= _apply(cfg, data, source=p)
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
@@ -588,6 +601,8 @@ def load_config(
         _app_provider(cfg, app_provider, "provider" in named)
         named.add("provider")
     cfg.named = frozenset(named)
+    if not cfg.wake_word or len(cfg.wake_word) > 64 or not cfg.wake_word.isalnum():
+        raise ConfigError("wake_word must contain 1–64 letters or digits")
     # Path("") is the current directory. Only store notes, tasks or logs
     # there if the user chose it explicitly (e.g. ".").
     if not cfg.data_dir.strip():

@@ -723,6 +723,7 @@ def test_live_discarded_reply_never_runs_or_reaches_the_gate(monkeypatch, comple
             assert acted == [] and assessed == [] and agent.metrics.tool_calls == []
 
             # Next turn: a real tool call and a fresh reply.
+            await agent._on_event(LiveEvent("transcript_in", text="Freefall press tab", final=True))
             await agent._on_event(LiveEvent("tool_call", name="act", args={"lines": ["press tab"]}, call_id="c1"))
             await asyncio.gather(*list(agent.tasks))
             await agent._on_event(LiveEvent("transcript_out", text="Done."))
@@ -737,7 +738,7 @@ def test_live_discarded_reply_never_runs_or_reaches_the_gate(monkeypatch, comple
     assert assessed == ["press tab"]
     assert [c["name"] for c in agent.metrics.tool_calls] == ["act"]
     finals = [e["data"]["text"] for e in events if e["type"] == "live.transcript" and e["data"].get("final")]
-    assert finals == ["Done."]
+    assert finals == ["Freefall press tab", "Done."]
     assert [entry["agent"] for entry in agent.trace if "agent" in entry] == ["Done."]
     assert not any("rm -rf" in json.dumps(entry) for entry in agent.trace)
     assert not any("rm -rf" in json.dumps(e) for e in events if e["type"] != "live.transcript")
@@ -1011,6 +1012,7 @@ def test_a_pending_live_confirmation_blocks_every_other_action_and_stop_clears_i
         try:
             async with asyncio.timeout(5):
                 # Through Live's own tool dispatch, as the model calls it.
+                await s.live._on_event(LiveEvent("transcript_in", text="Freefall pay now", final=True))
                 call = LiveEvent(
                     "tool_call", call_id="a1", name="act", args={"lines": ['type "pay now"', "press return"]}
                 )
@@ -1076,6 +1078,7 @@ def test_live_stop_tool_cancels_delegated_job_and_allows_followup():
                 drawn = await s.live.tool_draw(["box 1 1 20 20"])
                 assert not drawn["ok"] and drawn["done"][0].startswith("busy"), drawn
                 # Dispatch through Live so the stop call itself is in the set of active tools.
+                await s.live._on_event(LiveEvent("transcript_in", text="Freefall stop", final=True))
                 await s.live._on_event(LiveEvent("tool_call", call_id="stop", name="task", args={"op": "stop"}))
                 await asyncio.gather(*s.live.tasks, return_exceptions=True)
                 assert s.live.backend.results == [("task", {"ok": True})], s.live.backend.results
@@ -1104,6 +1107,7 @@ def test_a_denied_live_act_drops_the_acts_and_draws_queued_behind_it(monkeypatch
         await s.live_start()
         try:
             async with asyncio.timeout(5):
+                await s.live._on_event(LiveEvent("transcript_in", text="Freefall pay now", final=True))
                 calls = [
                     ("a1", "act", ['type "pay now"']),
                     ("a2", "act", ["press return"]),
@@ -1158,6 +1162,7 @@ def test_stop_does_not_wait_long_for_a_stalled_live_tool_reply(monkeypatch):
         s.live.backend.send_tool_result = send_tool_result
         try:
             async with asyncio.timeout(5):
+                await s.live._on_event(LiveEvent("transcript_in", text="Freefall pay now", final=True))
                 await s.live._on_event(
                     LiveEvent("tool_call", call_id="a1", name="act", args={"lines": ['type "pay now"']})
                 )
@@ -1318,6 +1323,7 @@ def test_live_agent_cancels_inflight_tool_on_tool_cancel():
         agent: LiveAgent = s.live
         agent.tool_act = slow_act  # type: ignore[method-assign]
         agent.backend.send_tool_result = AsyncMock()  # type: ignore[method-assign]
+        await agent._on_event(LiveEvent("transcript_in", text="Freefall wait", final=True))
         await agent._on_event(LiveEvent("tool_call", call_id="c1", name="act", args={"lines": ["wait 100"]}))
         await asyncio.wait_for(started.wait(), 1)
         await agent._on_event(LiveEvent("tool_cancel", args={"ids": ["c1"]}))

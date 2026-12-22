@@ -43,6 +43,7 @@ class FakeLiveBackend:
         self.reconnects = 0
         self.results: list[tuple[str, dict]] = []
         self.system = ""
+        self.wake_word = "Freefall"
         self.tools: list[str] = []
         self._speaking = False
         self._quiet_s = 0.0
@@ -51,6 +52,8 @@ class FakeLiveBackend:
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         self.system = system
+        if "\nOnly act on the words following the wake word " in system:
+            self.wake_word = system.rsplit("wake word ", 1)[1].rstrip(".")
         self.tools = [t.name for t in tools]
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
@@ -67,7 +70,9 @@ class FakeLiveBackend:
         if self._quiet_s >= self.silence_s:
             self._speaking = False
             await self.q.put(LiveEvent("activity", active=False))
-            await self.q.put(LiveEvent("transcript_in", text=f"(utterance {self._utterance + 1})", final=True))
+            await self.q.put(
+                LiveEvent("transcript_in", text=f"{self.wake_word} fixture request {self._utterance + 1}", final=True)
+            )
             if self._utterance < len(self.script):
                 asyncio.get_running_loop().create_task(self._respond(self.script[self._utterance]))
             self._utterance += 1

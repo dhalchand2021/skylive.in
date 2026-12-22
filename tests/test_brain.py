@@ -472,6 +472,16 @@ def test_the_same_click_stops_once_the_screen_stops_changing():
     assert not any("exactly the same actions" in c["messages"][1].content for c in provider.calls[:3])
 
 
+def test_repeated_open_stops_even_when_the_screen_changes():
+    brain, provider, _, _ = make(['open "Notepad"\n'], max_turns=8)
+    _screen_moves_after_each_action(brain)
+
+    result = asyncio.run(brain.run("open Notepad"))
+
+    assert result.status == "stuck" and result.turns == 3
+    assert "exactly the same actions as last turn: open \"Notepad\"" in provider.calls[2]["messages"][1].content
+
+
 def test_scrolling_that_changes_nothing_is_stuck():
     brain, provider, backend, _ = _live("scroll 640 400 0 500\n")
     result = asyncio.run(brain.run("find the pricing table"))
@@ -507,6 +517,16 @@ def test_no_change_feedback_sends_no_extra_frames():
     assert "No visible screen change after click 100 200" in provider.calls[2]["messages"][1].content
     assert [c["images"] for c in provider.calls] == [1, 1, 1]
     assert brain.ring.newest().seq == seq0  # nothing captured or synthesized beyond the one frame
+
+
+def test_text_only_provider_does_not_send_screen_frames():
+    brain, provider, _, _ = make(["say \"hello\"\n"], dry_run=True)
+    provider.supports_images = False
+
+    result = asyncio.run(brain.run("say hello"))
+
+    assert result.status == "asked"
+    assert provider.calls[0]["images"] == 0
 
 
 def test_an_action_that_changes_nothing_does_not_finish_the_run():

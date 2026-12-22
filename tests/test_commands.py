@@ -90,3 +90,79 @@ def test_code_fences_and_flush():
     out = parse_all(text)
     assert [c.verb for c in out] == ["click", "press", "done"]
     assert [c.index for c in out] == [0, 1, 2]
+
+def test_incremental_parser_supports_multiline_say():
+    p = LineParser()
+    assert p.feed('say "The three visible things are:\n') == []
+    out = p.feed('1. PowerShell\n2. ChatGPT\n3. Browser"\n')
+    assert len(out) == 1
+    assert out[0].verb == "say"
+    assert out[0].args["text"] == "The three visible things are:\n1. PowerShell\n2. ChatGPT\n3. Browser"
+
+def test_multiline_say_supports_escaped_quotes():
+    p = LineParser()
+    out = p.feed('say "He said \\"hello\\" \nand left"\n')
+
+    assert len(out) == 1
+    assert out[0].args["text"] == 'He said "hello" \nand left'
+
+
+def test_multiple_multiline_say_commands():
+    p = LineParser()
+    out = p.feed('say "First\nmessage"\nsay "Second\nmessage"\n')
+
+    assert len(out) == 2
+    assert out[0].args["text"] == "First\nmessage"
+    assert out[1].args["text"] == "Second\nmessage"
+    assert [command.index for command in out] == [0, 1]
+
+
+def test_multiline_say_supports_character_by_character_input():
+    p = LineParser()
+    out = []
+
+    for char in 'say "Hello\nWorld"\n':
+        out.extend(p.feed(char))
+
+    assert len(out) == 1
+    assert out[0].args["text"] == "Hello\nWorld"
+
+
+def test_incomplete_multiline_say_is_rejected_on_flush():
+    p = LineParser()
+    assert p.feed('say "unfinished\nmessage') == []
+
+    out = p.flush()
+
+    assert len(out) == 1
+    assert isinstance(out[0], Rejected)
+    assert out[0].reason == "unterminated quoted string"
+
+
+def test_normal_command_after_multiline_say():
+    p = LineParser()
+    out = p.feed('say "Hello\nWorld"\nclick 10 20\n')
+
+    assert len(out) == 2
+    assert out[0].verb == "say"
+    assert out[0].args["text"] == "Hello\nWorld"
+    assert out[1].verb == "click"
+    assert out[1].args["x"] == 10
+    assert out[1].args["y"] == 20
+
+
+def test_streamed_multiline_say_accepts_parser_prefixes_and_smart_quotes():
+    for opening, closing in [('1. say: “', '”'), ('- say "', '"'), ('`say “', '”`')]:
+        p = LineParser()
+        assert p.feed(opening + "First\n") == []
+        out = p.feed("Second" + closing + "\nclick 10 20\n")
+        assert [item.verb for item in out] == ["say", "click"]
+        assert out[0].args["text"] == "First\nSecond"
+
+
+def test_streamed_multiline_say_preserves_escaped_quotes_with_prefix():
+    p = LineParser()
+    assert p.feed('2. say "He said \\"hello\\"\n') == []
+    out = p.feed('again"\n')
+    assert out[0].args["text"] == 'He said "hello"\nagain'
+
