@@ -1,6 +1,7 @@
 """The offline decider the safety gate falls back to when the remote one is slow or down."""
 
 import asyncio
+import unicodedata
 
 import pytest
 
@@ -68,6 +69,28 @@ def test_addressed_to_agent_follows_imperative_words():
     assert decide(q, text="please open the browser")[0].probability == 0.85
     assert decide(q, text="freefall, what is this")[0].probability == 0.85
     assert decide(q, text="nice weather today")[0].probability == 0.3
+
+
+def test_addressed_to_agent_follows_decomposed_imperative_words():
+    # A speech pipeline can hand over NFD text; the word lists hold composed
+    # words, so the imperative check also reads the normalized form — the
+    # same read the risk check gives its lists.
+    q = Question("addressed_to_agent", "predicate", "Is this for the agent?")
+    for word in ("Öffne Safari", "écris un fichier"):
+        for form in ("NFC", "NFD"):
+            text = unicodedata.normalize(form, word)
+            assert decide(q, text=text)[0].probability == 0.85, (form, word)
+
+
+def test_imperative_retains_the_original_spelling_alongside_the_normalized_read():
+    # The raw text stays in the match set: normalize casefolds ß to "ss",
+    # which would drop "schließe" from its list.
+    q = Question("addressed_to_agent", "predicate", "Is this for the agent?")
+    for text in ("Schließe das Fenster", unicodedata.normalize("NFD", "Schließe das Fenster")):
+        assert decide(q, text=text)[0].probability == 0.85, text
+    # But the normalized read is only additive: a decomposed spelling of a
+    # word that only normalizes into a list word still matches.
+    assert decide(q, text=unicodedata.normalize("NFD", "Öffne Safari"))[0].probability == 0.85
 
 
 def test_other_predicates_have_fixed_answers():
