@@ -256,6 +256,25 @@ def test_short_download_refused(gh, feed_dir, key, tmp_path):
         update.download("0.2.0", tmp_path / "dl", "macos-arm64", feed(gh, keys))
 
 
+def test_cleanup_failure_keeps_the_transfer_refusal(gh, feed_dir, key, tmp_path, monkeypatch):
+    """A leftover the process cannot delete is named, without losing the transfer refusal."""
+    priv, keys = key
+    d = release(feed_dir, "0.3.0", priv)
+    (d / "Freefall-macOS.dmg").write_bytes(DMG[:-10])
+    out_dir = tmp_path / "dl"
+    real_unlink = os.unlink
+
+    def refusing_unlink(path, *a, **kw):
+        if str(path).endswith(".part"):
+            raise PermissionError(13, "Permission denied")
+        return real_unlink(path, *a, **kw)
+
+    monkeypatch.setattr(update.os, "unlink", refusing_unlink)
+    with pytest.raises(UpdateError, match=r"could not be removed.*stopped early"):
+        update.download("0.2.0", out_dir, "macos-arm64", feed(gh, keys))
+    assert [p.name for p in out_dir.iterdir()]  # the .part survives, honestly reported
+
+
 def test_redirect_to_foreign_host_refused(gh, feed_dir, key, tmp_path):
     priv, keys = key
     release(feed_dir, "0.3.0", priv)
@@ -444,3 +463,71 @@ def test_check_makes_no_request_without_being_called(monkeypatch):
     build_parser().parse_args(["doctor"])
     assert calls == []
     assert os.environ.get(update.TEST_FEED_ENV) is None
+
+
+# ---------------------------------------------------------------- disk errors
+def test_unwritable_download_folder_refused(gh, feed_dir, key, tmp_path):
+    """A download folder whose parent is a plain file is a refusal, not a crash."""
+    priv, keys = key
+    release(feed_dir, "0.3.0", priv)
+    out_dir = tmp_path / "profile" / "updates"
+    out_dir.parent.write_bytes(b"not a directory")
+    with pytest.raises(UpdateError, match="cannot be created or written"):
+        update.download("0.2.0", out_dir, "macos-arm64", feed(gh, keys))
+
+
+def test_write_failure_refused_and_part_deleted(gh, feed_dir, key, tmp_path, monkeypatch):
+    """A disk error mid-download still names the refusal and leaves no file."""
+    priv, keys = key
+    release(feed_dir, "0.3.0", priv)
+    out_dir = tmp_path / "dl"
+    real_fdopen = os.fdopen
+
+    def failing_fdopen(fd, mode="r", **kw):
+        fh = real_fdopen(fd, mode, **kw)
+
+        class FullDisk:
+            def __enter__(self):
+                fh.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return fh.__exit__(*exc)
+
+            def write(self, data):
+                raise OSError(28, "No space left on device")
+
+        return FullDisk()
+
+    monkeypatch.setattr(update.os, "fdopen", failing_fdopen)
+    with pytest.raises(UpdateError, match="could not be written"):
+        update.download("0.2.0", out_dir, "macos-arm64", feed(gh, keys))
+    assert list(out_dir.iterdir()) == []
+
+
+def test_cli_download_disk_error_is_json_with_exit_1(gh, feed_dir, key, tmp_path, monkeypatch, capsys):
+    """A disk failure behind --json still answers one JSON error object."""
+    priv, keys = key
+    release(feed_dir, "0.3.0", priv)
+    out_dir = tmp_path / "profile" / "updates"
+    out_dir.parent.write_bytes(b"not a directory")
+    monkeypatch.setenv(update.TEST_FEED_ENV, gh.base)
+    monkeypatch.setenv(update.TEST_KEYS_ENV, str(keys))
+    assert (
+        main(
+            [
+                "update",
+                "download",
+                "--to",
+                str(out_dir),
+                "--json",
+                "--current",
+                "0.2.0",
+                "--platform",
+                "macos-arm64",
+            ]
+        )
+        == 1
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "error" and "cannot be created or written" in out["error"]

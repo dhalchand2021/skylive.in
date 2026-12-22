@@ -481,51 +481,66 @@ def download(
         raise UpdateError(found["message"])
     a = found.asset
     out_dir = Path(to_dir)
-    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     final = out_dir / a.name
-    fd, part = tempfile.mkstemp(prefix=".download-", suffix=".part", dir=out_dir)
-    ok = False
+    cleanup = None
     try:
-        digest = hashlib.sha256()
-        got = 0
-        conn, resp = _open(feed, feed.asset_url(found.manifest.tag, a.name), "application/octet-stream", timeout)
+        out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, part = tempfile.mkstemp(prefix=".download-", suffix=".part", dir=out_dir)
+        ok = False
         try:
-            with os.fdopen(fd, "wb") as fh:
-                fd = -1
-                while True:
-                    try:
-                        chunk = resp.read(1 << 20)
-                    except (OSError, http.client.HTTPException) as exc:
-                        raise UpdateError(_network_words(exc)) from None
-                    if not chunk:
-                        break
-                    got += len(chunk)
-                    if got > a.size:
-                        raise UpdateError(
-                            "The download was larger than the signed manifest says, so it was refused and deleted."
-                        )
-                    digest.update(chunk)
-                    fh.write(chunk)
-                    if progress:
-                        progress(got, a.size)
-        finally:
-            conn.close()
-        if got != a.size:
-            raise UpdateError("The download stopped early. Try again.")
-        if digest.hexdigest() != a.sha256:
-            raise UpdateError(
-                "The download does not match the signed manifest (SHA-256), so it was refused and deleted."
-            )
-        os.replace(part, final)
-        ok = True
-    finally:
-        if fd >= 0:
-            os.close(fd)
-        if not ok:
+            digest = hashlib.sha256()
+            got = 0
+            conn, resp = _open(feed, feed.asset_url(found.manifest.tag, a.name), "application/octet-stream", timeout)
             try:
-                os.unlink(part)
-            except FileNotFoundError:
-                pass
+                with os.fdopen(fd, "wb") as fh:
+                    fd = -1
+                    while True:
+                        try:
+                            chunk = resp.read(1 << 20)
+                        except (OSError, http.client.HTTPException) as exc:
+                            raise UpdateError(_network_words(exc)) from None
+                        if not chunk:
+                            break
+                        got += len(chunk)
+                        if got > a.size:
+                            raise UpdateError(
+                                "The download was larger than the signed manifest says, so it was refused and deleted."
+                            )
+                        digest.update(chunk)
+                        try:
+                            fh.write(chunk)
+                        except OSError as exc:
+                            raise UpdateError(
+                                f"The update could not be written to {out_dir}: {exc.strerror or exc}."
+                            ) from None
+                        if progress:
+                            progress(got, a.size)
+            finally:
+                conn.close()
+            if got != a.size:
+                raise UpdateError("The download stopped early. Try again.")
+            if digest.hexdigest() != a.sha256:
+                raise UpdateError(
+                    "The download does not match the signed manifest (SHA-256), so it was refused and deleted."
+                )
+            os.replace(part, final)
+            ok = True
+        finally:
+            if fd >= 0:
+                os.close(fd)
+            if not ok:
+                try:
+                    os.unlink(part)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    cleanup = f"The incomplete file {part} could not be removed: {exc.strerror or exc}."
+    except OSError as exc:
+        raise UpdateError(f"The update folder {out_dir} cannot be created or written: {exc.strerror or exc}.") from None
+    except UpdateError as exc:
+        if cleanup is None:
+            raise
+        raise UpdateError(f"{cleanup} {exc}") from None
     return {**found.as_json(current_version, feed), "status": "downloaded", "path": str(final)}
 
 
