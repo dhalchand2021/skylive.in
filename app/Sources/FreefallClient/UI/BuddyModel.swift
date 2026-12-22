@@ -109,6 +109,14 @@ public final class BuddyModel: ObservableObject {
     public var onStop: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
 
+    // Non-published flight state also needs to restart a sleeping display link.
+    var wakeAnimation: (() -> Void)?
+    var needsAnimation: Bool {
+        visible || confirm != nil || bubble != nil || !ink.isEmpty ||
+            flight != nil || tracePath != nil || !landing.isEmpty || stateReset != nil ||
+            ripple != nil || burstStart != nil || holdUntil != nil
+    }
+
     var flight: Flight?
     var landing: [(Double, () -> Void)] = []
     var velocity = CGPoint.zero
@@ -284,6 +292,7 @@ public final class BuddyModel: ObservableObject {
 
     /// Fly the tip to a global point; `then` runs 50 ms after landing (the click).
     public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
+        wakeAnimation?()
         let t = Self.now
         holdUntil = nil
         previewing = false

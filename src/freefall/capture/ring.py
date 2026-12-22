@@ -36,6 +36,12 @@ class FrameRing:
         self._wake(waiters)
         return frame
 
+    def discard_frames(self) -> None:
+        """Release pixels between captures without reusing frame numbers."""
+        with self._lock:
+            self._frames.clear()
+            self.last_changed_t = None
+
     def notify(self) -> None:
         """Wake readers after a kept frame changed in place (its metadata arrived
         after the pixels): a predicate may match it now without a new push."""

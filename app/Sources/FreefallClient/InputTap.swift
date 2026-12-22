@@ -72,10 +72,16 @@ public final class UserInputTap {
 
     public func resetKillSwitch() { arbiter.killSwitch.reset() }
 
+    /// Background and Guide keep working while the user moves the pointer.
+    /// Only Escape key-down is needed for clearing drawings and emergency stop.
+    static func eventMask(escapeOnly: Bool) -> CGEventMask {
+        escapeOnly ? CGEventMask(1) << CGEventType.keyDown.rawValue : mask
+    }
+
     /// Install on the main run loop. Needs Accessibility or Input Monitoring;
     /// returns false (and sets `error`) when the system refuses.
     @discardableResult
-    public func start() -> Bool {
+    public func start(escapeOnly: Bool = false) -> Bool {
         let ref = Unmanaged.passUnretained(self).toOpaque()
         let cb: CGEventTapCallBack = { _, type, event, refcon in
             guard let refcon else { return Unmanaged.passUnretained(event) }
@@ -88,7 +94,7 @@ public final class UserInputTap {
             return Unmanaged.passUnretained(event)
         }
         guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
-                                        eventsOfInterest: Self.mask, callback: cb, userInfo: ref)
+                                        eventsOfInterest: Self.eventMask(escapeOnly: escapeOnly), callback: cb, userInfo: ref)
         else {
             error = "cannot create the input tap (grant Accessibility or Input Monitoring)"
             return false

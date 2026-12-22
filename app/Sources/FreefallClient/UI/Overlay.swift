@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Transparent panel covering one screen at screen-saver level. Click-through
@@ -224,6 +225,25 @@ public final class OverlayController {
     public let drawing = DrawOverlayController()
     var panels: [OverlayPanel] = []
     var timer: Timer?
+    private var changes = Set<AnyCancellable>()
+    private var shown = false
+
+    // No idle polling. Published changes wake the clock before the next frame.
+    func wakeAnimation() {
+        guard shown, timer == nil else { return }
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func watchAnimations() {
+        guard !shown else { return }
+        shown = true
+        model.wakeAnimation = { [weak self] in self?.wakeAnimation() }
+        model.objectWillChange.merge(with: drawing.store.objectWillChange)
+            .sink { [weak self] in self?.wakeAnimation() }.store(in: &changes)
+        wakeAnimation()
+    }
     var observer: NSObjectProtocol?
 
     public init(model: BuddyModel = BuddyModel()) {
@@ -233,10 +253,7 @@ public final class OverlayController {
     public func show() {
         drawing.show()
         rebuild()
-        timer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        watchAnimations()
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -248,6 +265,9 @@ public final class OverlayController {
     }
 
     public func hide() {
+        shown = false
+        changes.removeAll()
+        model.wakeAnimation = nil
         timer?.invalidate()
         timer = nil
         panels.forEach { $0.orderOut(nil) }
@@ -297,6 +317,10 @@ public final class OverlayController {
         let overPill = pill?.contains(pointer) ?? false
         for p in panels where p.ignoresMouseEvents == overPill {
             p.ignoresMouseEvents = !overPill
+        }
+        if !model.needsAnimation && drawing.store.items.isEmpty && pill == nil {
+            timer?.invalidate()
+            timer = nil
         }
     }
 }

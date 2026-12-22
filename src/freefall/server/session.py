@@ -9,7 +9,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from contextlib import AsyncExitStack, contextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, replace
 from io import BytesIO
 
@@ -266,6 +266,9 @@ class Session:
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
+        self.frame_users = 0
+        self.capture_id = 0
+        self.capture_ready = False
         self._validated_jpeg: tuple[bytes, int, int] | None = None
         # task_ids: the brain's counter, shared by every session (Hub), so an
         # id is never reused after a reconnect (public #1039).
@@ -502,6 +505,7 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            **({"capture_on_demand": True} if self.on_demand else {}),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
@@ -547,7 +551,9 @@ class Session:
             self.audio.extend(payload)
             self.feed_early(payload)
             return
-        if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
+        if kind == 1 and self.on_demand and self.live is None and not self.capture_ready:
+            return  # Before the matching client.state, pixels can belong to a previous request.
+        if kind != 1 or ((self.ring.newest() or self.ring.seq) and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
         # An exact heartbeat can share the last accepted JPEG and its decoded
         # dimensions. The privacy mask and observation time can still change.
@@ -822,6 +828,9 @@ class Session:
                 # Checked first: a malformed hold rejects the whole report,
                 # never half of it.
                 self.note_frames_held(d.get("frames_held"))
+                capture_id = d.pop("capture_id", None)
+                if self.on_demand and self.frame_users and type(capture_id) is int and capture_id == self.capture_id:
+                    self.capture_ready = True
                 self.state.pop("ax_focus", None)
                 # The same for the front app's bundle id: a report without
                 # it (another app in front in Private mode) is unknown.
@@ -876,7 +885,8 @@ class Session:
                 # that app's elements and nothing else (PROTOCOL.md).
                 if not self.target_app or self.local:
                     raise ValueError("element tables need a client with a target app")
-                self.elements.receive(d)
+                if not self.on_demand or self.live is not None or self.capture_ready:
+                    self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
                 if not self.tasks.get(key):
@@ -1182,6 +1192,41 @@ class Session:
             return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
         return "held: waiting for a fresh frame after the app resumed sending the screen"
 
+    @property
+    def on_demand(self):
+        return not self.local and "capture.on-demand" in self.capabilities
+
+    def discard_capture(self):
+        self.ring.discard_frames()
+        self._validated_jpeg = None
+        self.elements.clear()
+        for key in ("ax_focus", "frontmost_app", "frontmost_bundle", "pointer"):
+            self.state.pop(key, None)
+
+    @asynccontextmanager
+    async def frames_needed(self):
+        """Concurrent consumers share one stream until the last one leaves."""
+        if not self.on_demand:
+            yield
+            return
+        self.frame_users += 1
+        try:
+            if self.frame_users == 1:
+                self.capture_id += 1
+                if self.live is None:
+                    self.discard_capture()
+                await self.emit("capture.demand", active=True, capture_id=self.capture_id)
+            if not await self.ring.wait_first(timeout=7):
+                raise ValueError("No fresh frame. Check Screen Recording and the shared window.")
+            yield
+        finally:
+            self.frame_users -= 1
+            if self.frame_users == 0:
+                self.capture_ready = False
+                if self.live is None:
+                    self.discard_capture()
+                await self.emit("capture.demand", active=False, capture_id=self.capture_id)
+
     async def fresh(self, *, allow_held=False):
         while True:
             if self.frames_held is not None:
@@ -1230,7 +1275,7 @@ class Session:
         try:
             await self.publish_tasks()
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
+            async with asyncio.timeout(self.cfg.max_seconds), self.frames_needed():
                 await self.fresh(allow_held=True)
                 self.planning = b
                 try:
@@ -1353,7 +1398,7 @@ class Session:
         b = None
         status = "stopped"
         try:
-            async with asyncio.timeout(self.cfg.max_seconds):
+            async with asyncio.timeout(self.cfg.max_seconds), self.frames_needed():
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
                 # Frames held by the app: the newest is from before the hold.
@@ -1535,6 +1580,8 @@ class Session:
             return
         starts = self.live_starts
         try:
+            if self.on_demand and not self.frame_users:
+                self.discard_capture()
             await agent.close()
         finally:
             # A replacement may have started while the old backend was closing,
@@ -1630,11 +1677,15 @@ class Session:
             raise ValueError("invalid answer")
         self.idle()
         self.validate_mode(self.mode)
+
         # Private mode: Insert types only into the shared app. Background
         # types into its process alone; Drive types into the frontmost app,
         # so the client's last state must say the shared app is frontmost
         # (the client checks again right before typing).
-        if self.target_app and self.mode == "drive" and self.state.get("frontmost_app") != self.target_app:
+        def off_target():
+            return self.target_app and self.mode == "drive" and self.state.get("frontmost_app") != self.target_app
+
+        if not self.on_demand and off_target():
             await self.emit(
                 "error", code="insert", message="Private mode inserts only into the shared app; switch to it first"
             )
@@ -1643,9 +1694,12 @@ class Session:
         async def run():
             result = []
             try:
-                await self.fresh()
-                result = await self.brain().raw(["type " + quote(text)])
-                return result
+                async with self.frames_needed():
+                    await self.fresh()
+                    if off_target():
+                        return None
+                    result = await self.brain().raw(["type " + quote(text)])
+                    return result
             except AgentActing as exc:
                 # Say why first; the insert error below still closes the app's note.
                 await self.emit("error", code=acting_code(exc), message=str(exc))
@@ -1733,22 +1787,27 @@ class Session:
             ).start()
         if self.local and op in ("act", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")
-        if op in ("act", "observe", "decide") and self.frames_held is not None:
+        if (
+            op in ("act", "observe", "decide")
+            and self.frames_held is not None
+            and (not self.on_demand or self.live is not None or self.frame_users)
+        ):
             # MCP: the newest frame may be stale, so nothing is shown, judged or acted on.
             raise ValueError(self.held_message())
         match op:
             case "observe":
-                if not await self.ring.wait_first():
-                    raise ValueError("no screen frame")
-                await self.fresh()
-                f = self.ring.newest()
-                return dict(
-                    jpeg=f.b64(),
-                    seq=f.seq,
-                    label=self.status,
-                    mode=self.mode,
-                    tasks=await self.call("tasks"),
-                )
+                async with self.frames_needed():
+                    if not await self.ring.wait_first():
+                        raise ValueError("no screen frame")
+                    await self.fresh()
+                    f = self.ring.newest()
+                    return dict(
+                        jpeg=f.b64(),
+                        seq=f.seq,
+                        label=self.status,
+                        mode=self.mode,
+                        tasks=await self.call("tasks"),
+                    )
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
             case "task_status":
@@ -1785,8 +1844,9 @@ class Session:
                 self.validate_mode(self.mode)
 
                 async def act():
-                    await self.fresh()
-                    return await self.brain().raw(args["lines"])
+                    async with self.frames_needed():
+                        await self.fresh()
+                        return await self.brain().raw(args["lines"])
 
                 self.job = asyncio.create_task(act())
                 try:
@@ -1806,11 +1866,12 @@ class Session:
                 if thinking:
                     await self.label("Thinking")
                 try:
-                    await self.fresh()
-                    answers = await get_decider(self.cfg.decider, self.cfg).decide(
-                        [Question(**q) for q in args["questions"]],
-                        images=self.ring.latest(),
-                    )
+                    async with self.frames_needed():
+                        await self.fresh()
+                        answers = await get_decider(self.cfg.decider, self.cfg).decide(
+                            [Question(**q) for q in args["questions"]],
+                            images=self.ring.latest(),
+                        )
                 finally:
                     if thinking and self.status == "Thinking":
                         await self.label(before)

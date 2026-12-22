@@ -41,6 +41,7 @@ pub mod ev {
     pub const DRAW_EVENT: &str = "draw.event";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
+    pub const CAPTURE_DEMAND: &str = "capture.demand";
     pub const LABEL_UPDATED: &str = "computer.label.updated";
     pub const COMMANDS: &str = "computer.commands";
     pub const SAFETY_STARTED: &str = "computer.safety.started";
@@ -78,7 +79,8 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 16] = [
+    ev::CAPTURE_DEMAND,
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,

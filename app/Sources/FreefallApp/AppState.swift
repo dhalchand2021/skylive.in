@@ -897,6 +897,7 @@ final class AppState: ObservableObject {
             // Only the brain this app started, at the address it bound.
             cfg.brainURL = own.url
             cfg.ownerToken = own.token
+            cfg.captureOnDemand = true
         } else if autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil {
             // Auto-start on and a local address, but no brain of ours to prove
             // itself (it exited, or never started): never fall back to a
@@ -973,6 +974,7 @@ final class AppState: ObservableObject {
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
             let queued = self.pendingText
             self.pendingText.removeAll()
+            if self.listening { s.beginTalkCapture() }
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
@@ -1359,6 +1361,7 @@ final class AppState: ObservableObject {
         do {
             try mic.start()
             listening = true
+            if status == .connected { session?.beginTalkCapture() }
             overlay.model.set(state: .listening)
         } catch {
             endAudioCapture()

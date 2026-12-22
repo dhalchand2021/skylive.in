@@ -22,6 +22,22 @@ validates against the schema; binary frames carry media with a 13-byte header
 Unknown fields are rejected (`additionalProperties: false`), so a field added
 on one side and not here fails the tests.
 
+## On-demand capture
+
+Clients that offer `capture.on-demand` wait for `capture_on_demand: true` in
+`session.created`. If the brain omits it, clients stream as usual. The macOS
+app offers this capability only to the brain it launches, with capture enabled.
+The owner proof still comes before any screen or state data.
+
+The brain sends `capture.demand` with `active: true` and a new `capture_id`
+when the first request needs frames. The client echoes that ID in
+`client.state` before its next JPEG. Outside Live, the brain discards pixels
+until this acknowledgement so queued frames cannot satisfy a later request.
+Concurrent consumers share the stream. The last one sends `active: false`
+even on cancellation. Push-to-talk can warm up capture while the user speaks.
+Live keeps streaming for its duration. Frame sequence numbers increase across
+restarts on the same connection.
+
 ## Who checks it
 
 | Implementation | Test |

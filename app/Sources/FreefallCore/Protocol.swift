@@ -31,6 +31,7 @@ public enum EventType {
     public static let liveActivity = "live.activity"
     public static let axQuery = "ax.query"
     public static let sessionCreated = "session.created"
+    public static let captureDemand = "capture.demand"
     public static let labelUpdated = "computer.label.updated"
     public static let commands = "computer.commands"
     public static let safetyStarted = "computer.safety.started"
@@ -430,6 +431,8 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var frontmost_bundle: String? = nil
     public var pointer: Point
     public var ax_focus: Focus?
+    /// Echo the current capture demand before its first frame.
+    public var capture_id: Int? = nil
     /// While the app holds every frame (a password field it cannot hide,
     /// or no Accessibility access): the reason, and since when (session clock).
     public var frames_held: String? = nil
@@ -478,6 +481,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 // MARK: - Typed payloads (brain -> client)
 
 public struct SessionCreated: Codable, Equatable, Sendable {
+    public var capture_on_demand: Bool? = nil
     public var routines: Bool? = nil
     public var session: String
     public var brain: String?
@@ -499,6 +503,11 @@ public enum AgentLabel: String, Codable, CaseIterable, Sendable {
     case paused = "Paused"
     case waiting = "Waiting for you"
     case idle = "Idle"
+}
+
+public struct CaptureDemand: Codable, Equatable, Sendable {
+    public var capture_id: Int
+    public var active: Bool
 }
 
 public struct LabelUpdated: Codable, Equatable, Sendable {

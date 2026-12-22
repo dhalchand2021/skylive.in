@@ -644,3 +644,106 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+@asynccontextmanager
+async def sleeping_client():
+    hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
+    with socket_dir() as tmp:
+        async with ws_connection(hub.websocket, tmp + "/ws") as ws:
+            await send(ws, "session.create", mode="dry-run", capabilities=["capture.on-demand"])
+            await until(ws, "session.created", capture_on_demand=True)
+            await until(ws, "computer.label.updated", label="Listening")
+            yield ws, next(iter(hub.sessions))
+
+
+def test_capture_wakes_for_each_request_and_releases_old_pixels(monkeypatch):
+    class Planner(FakeProvider):
+        async def stream(self, *args, **kwargs):
+            yield 'done "ok"'
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+
+    async def run():
+        async with sleeping_client() as (ws, s):
+            for n in range(1, 4):
+                if n == 2:
+                    await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 40)
+                    await send(ws, "input.audio.end")
+                else:
+                    await send(ws, "input.text.append", text="search")
+                await until(ws, "capture.demand", active=True, capture_id=n)
+                if n > 1:
+                    await send(ws, "client.state", capture_id=n - 1, held=[], pointer={"x": 1, "y": 1})
+                await ws.send(frame(101))  # Queued before the app saw this request.
+                await send(ws, "client.state", capture_id=n, held=[], pointer={"x": 1, "y": 1})
+                assert s.ring.newest() is None
+                await ws.send(frame(n))
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["seq"] == n
+                await ack(ws, c)
+                await until(ws, "capture.demand", active=False)
+                await until(ws, "computer.label.updated", label="Listening")
+                assert s.ring.newest() is None and s._validated_jpeg is None and s.frame_users == 0
+                await ws.send(frame(n))  # a late callback cannot seed the next task
+
+    asyncio.run(run())
+
+
+def test_stop_while_waiting_for_first_frame_and_retry():
+    async def run():
+        async with sleeping_client() as (ws, s):
+            await send(ws, "input.text.append", text="search")
+            await until(ws, "capture.demand", active=True)
+            await send(ws, "computer.input.nack", scope="escape", cmd_ids=[])
+            await until(ws, "capture.demand", active=False)
+            await until(ws, "computer.label.updated", label="Paused")
+            assert s.frame_users == 0
+            first = asyncio.create_task(s.call("observe"))
+            await until(ws, "capture.demand", active=True)
+            second = asyncio.create_task(s.call("observe"))
+            await asyncio.sleep(0)
+            assert s.frame_users == 2
+            await send(ws, "client.state", capture_id=2, held=[], pointer={"x": 1, "y": 1})
+            await ws.send(frame(22))
+            assert (await first)["seq"] == (await second)["seq"] == 22
+            await until(ws, "capture.demand", active=False)
+            assert s.frame_users == 0 and not s.ring.latest()
+
+    asyncio.run(run())
+
+
+def test_cancelling_one_observer_keeps_capture_for_the_other():
+    async def run():
+        async with sleeping_client() as (ws, s):
+            first = asyncio.create_task(s.call("observe"))
+            await until(ws, "capture.demand", active=True, capture_id=1)
+            second = asyncio.create_task(s.call("observe"))
+            await asyncio.sleep(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            assert s.frame_users == 1
+            await send(ws, "client.state", capture_id=1, held=[], pointer={"x": 1, "y": 1})
+            await ws.send(frame(32))
+            assert (await second)["seq"] == 32
+            await until(ws, "capture.demand", active=False, capture_id=1)
+            assert not s.capture_ready and s.ring.newest() is None
+
+    asyncio.run(run())
+
+
+def test_bad_state_cannot_acknowledge_capture():
+    async def run():
+        async with sleeping_client() as (ws, s):
+            pending = asyncio.create_task(s.call("observe"))
+            await until(ws, "capture.demand", active=True, capture_id=1)
+            with pytest.raises(ValueError):
+                await s.receive(json.dumps({"type": "client.state", "data": {"capture_id": 1, "frames_held": 12}}))
+            assert not s.capture_ready
+            await send(ws, "client.state", capture_id=1, held=[], pointer={"x": 1, "y": 1})
+            await ws.send(frame(17))
+            assert (await pending)["seq"] == 17
+            await until(ws, "capture.demand", active=False, capture_id=1)
+
+    asyncio.run(run())

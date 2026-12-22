@@ -190,6 +190,7 @@ fn brain_payloads_round_trip_with_every_field() {
     check::<SafetyEvent>(&s, "SafetyEvent");
     check::<ClockReport>(&s, "ClockReport");
     check::<InkDraw>(&s, "InkDraw");
+    check::<CaptureDemand>(&s, "CaptureDemand");
     check::<LiveState>(&s, "LiveState");
     check::<LiveTranscript>(&s, "LiveTranscript");
     check::<LiveActivity>(&s, "LiveActivity");

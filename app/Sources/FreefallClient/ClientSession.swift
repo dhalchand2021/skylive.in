@@ -28,6 +28,8 @@ public struct SessionConfig {
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
     public var captureEnabled = true
+    /// The bundled app can pause ScreenCaptureKit between tasks. Other clients keep streaming.
+    public var captureOnDemand = false
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
@@ -138,6 +140,17 @@ public final class ClientSession {
             (planning || busy || !executor.held.isEmpty)
     }
     var capturer: ScreenCapturer?
+    private var captureEpoch = UUID()
+    private var usedCapture = false
+    private var captureID: Int?
+    private var talkCapture = false
+    private var releaseTalk: DispatchWorkItem?
+    private var offersDemand: Bool { config.captureEnabled && config.captureOnDemand }
+    private var usesDemand = false
+    private var needsFrames: Bool { captureID != nil || talkCapture || live != nil }
+    // Replaced by offline tests. No capture, system permission prompts or state polling there.
+    var startStream: ((ScreenCapturer) -> Void)?
+
     var tap: UserInputTap?
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
@@ -262,6 +275,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
+        if offersDemand { c.append("capture.on-demand") }
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -294,7 +308,8 @@ public final class ClientSession {
             t.onEscape = { [weak self] in
                 DispatchQueue.main.async { self?.escapePressed() }
             }
-            if !t.start() {
+            let escapeOnly = offersDemand && !config.interruptsOnInput && config.mode != .drive
+            if !t.start(escapeOnly: escapeOnly) {
                 if config.mode == .drive {
                     events.disconnected("Drive requires Input Monitoring")
                     return
@@ -324,15 +339,15 @@ public final class ClientSession {
         connection.onOpen = nil
         connection.onClose = nil
         halt(nack: nil)
-        appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
-        appObservers.removeAll()
+        releaseTalk?.cancel()
+        releaseTalk = nil
+        usesDemand = false
+        stopCapture()
         capturing = true  // no more retries
-        capturer?.stop()
         // Electron apps and browsers asked for their accessibility tree go
         // back as they were: here, not on a capture restart inside the session.
-        if capturer != nil { SecureFieldMask.restoreManualAccessibility() }
+        if usedCapture { SecureFieldMask.restoreManualAccessibility() }
         tap?.stop()
-        stateTimer?.invalidate()
         blankTimer?.invalidate()
         connection.close()
     }
@@ -383,16 +398,84 @@ public final class ClientSession {
             }
         }
         brainVerified = true
+        // An older brain ignores the capability. Keep streaming in that case.
+        usesDemand = offersDemand && c.capture_on_demand == true
+        if usesDemand { return true }
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
             startBlankFrames()
         }
-        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+        startStateTimer()
         return true
     }
 
     public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it."
+
+    private func startStateTimer() {
+        guard stateTimer == nil else { return }
+        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+    }
+
+    /// Warm up while the talk key is held. The brain may take a moment to
+    /// transcribe, or may return without a task (silence, cancel, error).
+    public func beginTalkCapture() {
+        guard usesDemand else { return }
+        releaseTalk?.cancel()
+        releaseTalk = nil
+        talkCapture = true
+        reconcileCapture()
+    }
+
+    private func finishTalkCapture() {
+        guard talkCapture else { return }
+        releaseTalk?.cancel()
+        let release = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.talkCapture = false
+            self.releaseTalk = nil
+            self.reconcileCapture()
+        }
+        releaseTalk = release
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: release)
+    }
+
+    private func reconcileCapture() {
+        guard usesDemand else { return }
+        if needsFrames {
+            if !capturing {
+                if capturer != nil { stopCapture() }
+                startCapture()
+            }
+            if startStream == nil {
+                publishState(force: true)
+                startStateTimer()
+            }
+        } else if capturer != nil {
+            stopCapture()
+        }
+    }
+
+    private func stopCapture() {
+        captureEpoch = UUID()
+        stateTimer?.invalidate()
+        stateTimer = nil
+        appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        appObservers.removeAll()
+        capturer?.stop()
+        capturer = nil
+        capturing = false
+        framesHeld = nil
+        lastState = nil
+        lastFocus = nil
+        lastFocusAfter = nil
+        pendingElements = nil
+        lastTable = nil
+        tables.removeAll()
+        frames.removeAll()
+        latest = nil
+        history = FrameHistory(staleMs: config.staleMs)
+    }
 
     /// A capturer for this session. A restart (Private mode retry) continues
     /// the numbering: the brain refuses a frame whose seq is not above the
@@ -410,12 +493,18 @@ public final class ClientSession {
 
     func startCapture() {
         let c = newCapturer()
+        captureEpoch = c.streamID
+        let epoch = captureEpoch
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
-            DispatchQueue.main.async { self?.heldFrames(why, since: since) }
+            DispatchQueue.main.async {
+                guard let self, self.captureEpoch == epoch else { return }
+                self.heldFrames(why, since: since)
+            }
         }
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
+                guard self?.captureEpoch == epoch else { return }
                 self?.events.log(e)
                 if e.contains("target app exited") { self?.capturing = false }
                 if e == ScreenCapturer.needsAccessibility {
@@ -426,6 +515,8 @@ public final class ClientSession {
         }
         capturer = c
         capturing = true
+        if let startStream { startStream(c); return }
+        usedCapture = true
         Task {
             do { try await c.start() } catch {
                 await MainActor.run {
@@ -473,7 +564,8 @@ public final class ClientSession {
         let ws = NSWorkspace.shared.notificationCenter
         let retry: (Notification) -> Void = { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                guard let self, self.connection.isOpen, !self.capturing else { return }
+                guard let self, self.connection.isOpen, !self.capturing,
+                      !self.usesDemand || self.needsFrames else { return }
                 self.capturer?.stop()
                 self.events.log("capture: retrying target app")
                 self.startCapture()
@@ -510,6 +602,8 @@ public final class ClientSession {
     /// model task: the title may be model text, so it is never remembered.
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
+        // Instant browser shortcuts need the current front app before matching.
+        if usesDemand { publishState() }
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
@@ -589,6 +683,7 @@ public final class ClientSession {
     public func endAudio() {
         talk.end()
         let p = Displays.pointer
+        finishTalkCapture()
         send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
     }
 
@@ -699,6 +794,8 @@ public final class ClientSession {
     }
 
     func sendFrame(_ f: CapturedFrame) {
+        // A callback dispatched to the main queue can outlive its stream.
+        if let streamID = f.streamID, streamID != captureEpoch { return }
         guard connection.isOpen, mayTalk else { return }
         lastCaptureFailure = nil
         lastFrameSeq = max(lastFrameSeq, f.seq)
@@ -739,6 +836,7 @@ public final class ClientSession {
         }
         readingElements = true
         let target = config.targetApp
+        let epoch = captureEpoch
         axWork.async { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
@@ -747,6 +845,13 @@ public final class ClientSession {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.readingElements = false
+                guard self.captureEpoch == epoch else {
+                    if let next = self.pendingElements {
+                        self.pendingElements = nil
+                        self.refreshElements(seq: next.seq, mapping: next.mapping)
+                    }
+                    return
+                }
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
                 self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
@@ -852,12 +957,15 @@ public final class ClientSession {
             readingFocus = true
             let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
             let after = lastRanCmd
+            let epoch = captureEpoch
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let f = AXSearch.focus(of: app)
                 DispatchQueue.main.async {
-                    self?.lastFocus = f
-                    self?.lastFocusAfter = after
-                    self?.readingFocus = false
+                    guard let self else { return }
+                    self.readingFocus = false
+                    guard self.captureEpoch == epoch else { return }
+                    self.lastFocus = f
+                    self.lastFocusAfter = after
                 }
             }
         }
@@ -872,6 +980,7 @@ public final class ClientSession {
             Self.reportedFrontmost(name: front?.bundleIdentifier, pid: front?.processIdentifier,
                                    hasTarget: config.isPrivate, targetPID: targetPID),
             frontPID: front?.processIdentifier, keysPID: executor.targetPID(at: nil))
+        s.capture_id = captureID
         s.frames_held = framesHeld?.why.rawValue
         s.frames_held_since = framesHeld?.since
         // Only on change, and the pointer only coarsely, to keep traffic low.
@@ -901,6 +1010,17 @@ public final class ClientSession {
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
             }
+        case EventType.captureDemand:
+            guard usesDemand, let d = try? env.payload(CaptureDemand.self) else { return }
+            guard d.active || captureID == d.capture_id else { return }
+            captureID = d.active ? d.capture_id : nil
+            // A request takes over the short post-release warmup.
+            if releaseTalk != nil {
+                releaseTalk?.cancel()
+                releaseTalk = nil
+                talkCapture = false
+            }
+            reconcileCapture()
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
                 // The first response can take seconds. A confirmation
@@ -952,6 +1072,7 @@ public final class ClientSession {
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
+                reconcileCapture()
                 if !l.on { voice.flush() }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
@@ -1370,6 +1491,13 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            if usesDemand {
+                releaseTalk?.cancel()
+                releaseTalk = nil
+                talkCapture = false
+                captureID = nil
+                stopCapture()
+            }
             voice.flush()
             escapePressed()
         }

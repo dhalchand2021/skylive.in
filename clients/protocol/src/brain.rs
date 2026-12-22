@@ -175,6 +175,9 @@ pub struct ClientState {
     pub drive_consent: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ax_focus: Option<AxFocus>,
+    /// Acknowledge the current demand before sending its first frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_id: Option<u64>,
     /// While the client holds frames (a password field it cannot hide, or
     /// no Accessibility access): the reason, and since when.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -554,6 +557,13 @@ pub struct InkDraw {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_ms: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureDemand {
+    pub active: bool,
+    pub capture_id: u64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
