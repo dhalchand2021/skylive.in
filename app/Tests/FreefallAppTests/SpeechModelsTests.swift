@@ -51,6 +51,62 @@ import Testing
         #expect(m.working == nil)
     }
 
+    @Test func coreMLCannotBeInstalledOrRemovedByTheApp() {
+        let m = SpeechModels()
+        m.tool = { _ in
+            Issue.record("Core ML files are managed outside the app")
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        m.install("parakeet:coreml") { Issue.record("Unexpected selection") }
+        m.remove("parakeet:coreml")
+        #expect(m.working == nil)
+    }
+
+    @Test func coreMLIsSelectableWithoutTheDownloadableModelsRuntime() async throws {
+        let m = try models("""
+        echo needs-runtime
+        echo "parakeet:v3 missing"
+        echo "parakeet:coreml ready"
+        """)
+        m.refresh()
+        await wait(m) { m.state("parakeet:coreml") == .ready }
+        #expect(m.needsRuntime)
+        #expect(m.flow.choices(selected: "") == [.coreML])
+        #expect(m.flow.installed.isEmpty)
+    }
+
+    @Test func aStatusRefreshDropsCoreMLWhenTheBrainOmitsIt() async throws {
+        var ready = SpeechInstall()
+        ready.status(line: "parakeet:coreml ready")
+        let m = SpeechModels(preview: ready)
+        m.tool = try models(#"echo "parakeet:v3 ready""#).tool
+        m.refresh()
+        await wait(m) { m.state("parakeet:v3") == .ready }
+        #expect(m.state("parakeet:v3") == .ready)
+        #expect(!m.flow.choices(selected: "").contains(.coreML))
+        #expect(m.flow.choices(selected: "parakeet:coreml").contains(.coreML))
+    }
+
+    @Test func checkingCoreMLKeepsModelActionsBusyUntilStatusFinishes() async throws {
+        let m = try models("""
+        case "$2" in
+          status) echo "parakeet:v3 ready"; sleep 0.1; echo "parakeet:coreml ready";;
+          remove) echo missing;;
+        esac
+        """)
+        m.refresh()
+        #expect(m.busy)
+        var removed = false
+        m.remove("parakeet:v3") { removed = true }
+        await wait(m) { !m.busy }
+        #expect(!removed)
+        #expect(m.state("parakeet:v3") == .ready)
+        m.remove("parakeet:v3") { removed = true }
+        await wait(m) { !m.busy }
+        #expect(removed)
+        #expect(m.state("parakeet:v3") == .missing)
+    }
+
     @Test func aRejectedHashIsShownAndNothingIsSelected() async throws {
         let m = try models(#"echo "progress 0.9"; echo "error The downloaded file vocab.txt is not the expected one. Try again."; exit 1"#)
         var picked = false

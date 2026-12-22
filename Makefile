@@ -9,6 +9,7 @@ help:
 	@echo "                 stable identity so rebuilds keep macOS permissions (the build says which)"
 	@echo "make app-debug   same, with a faster debug build of the app"
 	@echo "make app-adhoc   same as make app, ad-hoc signed (permissions drop on each rebuild)"
+	@echo "make parakeet-coreml  install the Apple silicon speech helper in an existing venv (VENV=.venv)"
 	@echo "make forget-signing  delete the local signing identity make app created (its own keychain)"
 	@echo "make open        open app/build/Freefall.app"
 	@echo "make doctor      check permissions, keys and models, with fixes in plain words"
@@ -47,6 +48,15 @@ forget-signing:
 
 brain-only:
 	scripts/install.sh --brain
+
+# Build just the optional worker for a source checkout. No model downloads.
+VENV ?= .venv
+.PHONY: parakeet-coreml
+parakeet-coreml:
+	@test "$$(uname -sm)" = "Darwin arm64" || { echo "Requires an Apple silicon Mac"; exit 1; }
+	@test -f "$(VENV)/pyvenv.cfg" && test -x "$(VENV)/bin/python" || { echo "Create $(VENV) first"; exit 1; }
+	swift build --package-path app -c release --product freefall-parakeet
+	install -m 755 "$$(swift build --package-path app -c release --show-bin-path)/freefall-parakeet" "$(VENV)/bin/"
 
 open:
 	open app/build/Freefall.app

@@ -98,10 +98,21 @@ sign() {
   if [ -n "$SIGN_KC" ]; then codesign --keychain "$SIGN_KC" "$@"; else codesign "$@"; fi
 }
 
+sign_tool() {
+  if [ -n "$SIGN_ID" ]; then
+    sign --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$1"
+  else
+    codesign --force --options runtime --sign - "$1"
+  fi
+}
+
 echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client)"
 swift build -c "$CONFIG" --product FreefallApp
 swift build -c "$CONFIG" --product FixtureApp
 swift build -c "$CONFIG" --product freefall-client
+if [ "$(uname -m)" = arm64 ]; then
+  swift build -c "$CONFIG" --product freefall-parakeet
+fi
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 
 make_app() {
@@ -118,6 +129,13 @@ make_app() {
     # The benchmark's model picks (best overall, best value, best local per
     # provider), read by the app for its defaults and the Models page.
     cp ../src/freefall/model_picks.json "$app/Contents/Resources/model_picks.json"
+    if [ "$(uname -m)" = arm64 ]; then
+      # Strip build paths before signing nested code. The DMG keeps this signature.
+      helper="$app/Contents/MacOS/freefall-parakeet"
+      cp "$BIN/freefall-parakeet" "$helper"
+      if [ "$CONFIG" = release ]; then strip -S "$helper"; fi
+      sign_tool "$helper"
+    fi
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then
@@ -134,11 +152,7 @@ make_app "Freefall" FreefallApp Resources/Freefall-Info.plist Resources/Freefall
 make_app "FixtureApp" FixtureApp Resources/FixtureApp-Info.plist Resources/FixtureApp.entitlements
 # Headless client next to the apps, same signature.
 cp "$BIN/freefall-client" "$OUT/freefall-client"
-if [ -n "$SIGN_ID" ]; then
-  sign --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$OUT/freefall-client"
-else
-  codesign --force --options runtime --sign - "$OUT/freefall-client"
-fi
+sign_tool "$OUT/freefall-client"
 
 plutil -lint "$OUT/Freefall.app/Contents/Info.plist" "$OUT/FixtureApp.app/Contents/Info.plist" >/dev/null
 echo "==> done: $OUT/Freefall.app $OUT/FixtureApp.app $OUT/freefall-client"

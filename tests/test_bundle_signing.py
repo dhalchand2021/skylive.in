@@ -119,3 +119,48 @@ def test_the_build_output_says_what_it_did_and_how_to_undo_it():
     assert "Undo: make app-adhoc" in text
     assert "Remove the local identity: make forget-signing" in text
     assert "signing: ad hoc. Each rebuild drops macOS permissions" in text
+
+
+@pytest.mark.parametrize("arch,identity", [("x86_64", ""), ("arm64", ""), ("arm64", "Developer ID")])
+def test_coreml_helper_is_signed_inside_the_apple_silicon_app(tmp_path, arch, identity):
+    # Real bundle layout, stub compilers and signing tools. Include a stale
+    # helper to catch an Intel build accidentally picking it up.
+    app = tmp_path / "app"
+    (app / "scripts").mkdir(parents=True)
+    (app / "Resources").mkdir()
+    for name in ("Freefall-Info.plist", "FixtureApp-Info.plist", "AppIcon.icns"):
+        (app / "Resources" / name).touch()
+    (tmp_path / "src/freefall").mkdir(parents=True)
+    (tmp_path / "src/freefall/model_picks.json").touch()
+    for product in ("FreefallApp", "FixtureApp", "freefall-client", "freefall-parakeet"):
+        (app / product).touch()
+
+    stubs = """
+uname() { echo "$ARCH"; }
+swift() { echo "swift $*" >> commands; echo .; }
+strip() { echo "strip $*" >> commands; }
+codesign() { echo "codesign $*" >> commands; }
+plutil() { :; }
+"""
+    script = app / "scripts/bundle.sh"
+    script.write_text(stubs + BUNDLE.read_text(encoding="utf-8"), encoding="utf-8")
+    subprocess.run(
+        ["sh", "app/scripts/bundle.sh"],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "HOME": ".", "ARCH": arch, "FREEFALL_SIGN_ID": identity},
+        check=True,
+    )
+    commands = (app / "commands").read_text(encoding="utf-8")
+    helper = "build/Freefall.app/Contents/MacOS/freefall-parakeet"
+    assert (app / helper).is_file() == (arch == "arm64")
+    assert not (app / "build/FixtureApp.app/Contents/MacOS/freefall-parakeet").exists()
+    if arch == "x86_64":
+        assert "freefall-parakeet" not in commands
+    else:
+        sign = f"--sign {identity or '-'}"
+        assert commands.index("--product freefall-parakeet") < commands.index(f"strip -S {helper}")
+        assert (
+            commands.index(f"strip -S {helper}")
+            < commands.index(f"{sign} {helper}")
+            < commands.index(f"{sign} build/Freefall.app\n")
+        )

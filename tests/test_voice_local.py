@@ -274,7 +274,7 @@ def test_whisper_local_is_the_default_loopback_spec():
     assert stt.base_url == "http://127.0.0.1:8178/v1" and stt.language == "es"
     assert make_stt("whisper-local:Systran/faster-whisper-small", cfg).model == "Systran/faster-whisper-small"
     assert voice_stays_local(cfg) and not voice_stays_local(Config())
-    for spec in ("parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"):
+    for spec in ("parakeet:v3", "parakeet:coreml", "canary:180m-flash", "whisper:small", "whisper:turbo"):
         assert voice_stays_local(Config(stt=spec)), spec
 
 
@@ -758,6 +758,7 @@ def test_session_created_reports_whether_voice_stays_local():
     cases = (
         ("whisper-local", True),
         ("parakeet:v3", True),
+        ("parakeet:coreml", True),
         ("openai:gpt-4o-mini-transcribe", False),
         ("fake:x", False),
     )
@@ -765,6 +766,47 @@ def test_session_created_reports_whether_voice_stays_local():
         ev = asyncio.run(created(stt))
         assert ev["data"]["voice_local"] is want, stt
         assert not list(validator.iter_errors(ev)), ev
+
+
+def test_coreml_is_explicitly_local_even_with_a_hosted_planner(monkeypatch):
+    from freefall.audio import local_speech
+    from freefall.safety.egress import stt_is_local
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
+    cfg = Config(stt=local_speech.COREML, provider="deepseek:deepseek-chat", decider="local")
+    assert stt_is_local(cfg.stt, cfg)
+    assert isinstance(make_stt(cfg.stt, cfg), local_speech.LocalTranscription)
+    serve_notes(cfg)
+    assert cfg.stt == "parakeet:coreml"
+
+
+def test_coreml_status_requires_a_verified_native_install_even_with_local_fallback(monkeypatch, capsys):
+    from freefall.audio import local_speech
+
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+    monkeypatch.setattr(local_speech, "installed", lambda spec: spec == local_speech.DEFAULT)
+    monkeypatch.setattr(local_speech, "problem", lambda spec: None)
+    cfg = Config(stt=local_speech.COREML)
+    issue = "Check the cache."
+    monkeypatch.setattr(local_speech, "coreml_problem", lambda *, verify: issue if verify else None)
+    assert main(["speech-model", "status"]) == 0
+    assert cfg.stt not in capsys.readouterr().out
+    line, fix = voice_check(cfg)
+    assert "using local parakeet:v3" in line and fix == issue
+
+    issue = None
+    assert main(["speech-model", "status"]) == 0
+    assert "parakeet:coreml ready" in capsys.readouterr().out
+    line, fix = voice_check(cfg)
+    assert "helper and model files ready" in line and fix is None
+
+    # The native helper does not depend on the Python ONNX wheels.
+    monkeypatch.setattr(local_speech, "python_supported", lambda: False)
+    assert main(["speech-model", "status"]) == 0
+    output = capsys.readouterr()
+    assert output.out.splitlines() == ["unavailable", "parakeet:coreml ready"]
+    assert "ONNX fallback" in output.err and "delete" not in output.err
 
 
 def test_cli_flags_exist():
