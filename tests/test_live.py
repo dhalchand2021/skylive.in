@@ -789,6 +789,60 @@ def test_grounder_follows_the_provider_coordinate_space():
     assert "1000x800" in px.prompt
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "scroll 80 50 0 30",
+        "inspect 10 15 30 20",
+        "move 80 50",
+        "double 80 50",
+        "click 80 50 right",
+        "click 80 50 left x3",
+        "scroll 80 50 0 30\nclick 35 20",
+        "click 35 20\nclick 80 50",
+        'say "not found"\nclick 35 20',
+    ],
+)
+def test_grounder_rejects_replies_other_than_one_primary_click(reply):
+    from freefall.live import ProviderGrounder
+    from freefall.providers.fake import FakeProvider
+
+    grounder = ProviderGrounder("fake", Config())
+    grounder.provider = FakeProvider(script=reply)
+    frame = Frame(jpeg(160, 100), 160, 100, 0.0)
+    assert asyncio.run(grounder.locate("Search button", frame)) is None
+
+
+def test_live_scroll_anchor_cannot_become_a_click_target():
+    from freefall.providers.fake import FakeProvider
+    from freefall.providers.gemini_computer_use import action_to_lines
+
+    async def run():
+        s, _ = local_session()
+        s.capabilities.clear()  # No accessibility lookup, so both tools use the grounder.
+        s.cfg.grounder = "fake"
+        await s.live_start()
+        try:
+            frame = s.ring.newest()
+            (scroll,) = action_to_lines(
+                "scroll_document", {"direction": "down"}, width=frame.width, height=frame.height
+            )
+            s.live.resolver.grounder.provider = FakeProvider(script=[scroll, scroll, "click 35 20\n"])
+            found = await s.live.tool_find("Search button")
+            assert not found["found"] and "ref" not in found
+            result = await s.live.tool_act(['click @"Search button"'])
+            assert not result["ok"] and "could not find" in result["error"]
+            assert not s.live.refs and not s.acted
+
+            # A requested scroll still works once the grounder identifies its target.
+            result = await s.live.tool_act(['scroll @"Search results" 0 5'])
+            assert result["ok"] and result["done"][0].startswith("scroll 35 20 0 5 ")
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
 def test_act_failed_ignores_words_inside_the_command():
     assert not act_failed('type "busy" (ok)')
     assert not act_failed('type "error log" (ok, simulated)')
