@@ -111,7 +111,9 @@ def parse(vendor: str, body: Any) -> list[Model]:
         raise CatalogError(f"{vendor} catalog: no model list in the answer")
     out = []
     for entry in data:
-        if not isinstance(entry, dict) or not entry.get("id"):
+        # A blank id ("  ") would pass truthiness, land in the cache, then fail the
+        # stricter strip() check on read and invalidate the whole cached catalog.
+        if not isinstance(entry, dict) or not str(entry.get("id") or "").strip():
             continue
         try:
             model = PARSERS[vendor](entry)
@@ -239,6 +241,12 @@ def load(
     else:
         try:
             models = parse(vendor, fetch(url, transport))
+            if cached and not models:
+                # An answer whose every entry is malformed parses to an empty
+                # list. Keep serving the last good cache instead of replacing
+                # it with nothing (an empty cache file would fail _read_cache's
+                # all-rows check and leave no catalog at all).
+                raise CatalogError(f"{vendor} catalog: every model entry was malformed")
         except (CatalogError, httpx.HTTPError) as exc:
             reason = str(exc) if isinstance(exc, CatalogError) else type(exc).__name__
             if not cached:
