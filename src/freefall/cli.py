@@ -1078,7 +1078,13 @@ async def _run_async(args, cfg: Config) -> int:
         request = tasks.add(task_text, activate=True)
         brain.note_task_id = request.id
         out(f"task: {task_text}")
-        result = await brain.run(task_text)
+        if getattr(args, "early_scroll", False):
+            from .audio.voice import voice_scroll
+
+            scroll = voice_scroll(task_text)
+        else:
+            scroll = None
+        result = await brain.run_scroll(task_text, scroll) if scroll else await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
@@ -1129,7 +1135,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     (possibly a partial, before the user finished speaking)."""
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
     from .audio.stt import missing_key
-    from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
+    from .audio.voice import TranscriptionFailed, VoiceDecisionFailed, voice_scroll
     from .audio.early import early_enabled
 
     if split_spec(cfg.stt)[0] == "off":
@@ -1152,6 +1158,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         )
     first: asyncio.Future = asyncio.get_running_loop().create_future()
 
+    early_scroll = getattr(args, "early_scroll", False)
+
     def on_intent(text: str) -> None:
         out(f"voice intent: {text!r}")
         brain.task_from_partial = True
@@ -1160,12 +1168,18 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
     def on_final(text: str) -> None:
         out(f"voice final: {text!r}")
+        if early_scroll and first.done() and not first.cancelled() and first.exception() is None:
+            original = voice_scroll(first.result())
+            if original and original != voice_scroll(text):
+                # Stop an outstanding gate check. Already posted input cannot be recalled.
+                brain.interrupt("voice scroll revised")
         brain.add_utterance(text)
 
     pipe = VoicePipeline(
         stt,
         decider,
-        partial_every_s=cfg.partial_every_s,
+        partial_every_s=min(cfg.partial_every_s, 0.25) if early_scroll else cfg.partial_every_s,
+        early_scroll=early_scroll,
         on_intent=on_intent,
         on_final=on_final,
         early=early_enabled(cfg),
@@ -1235,6 +1249,12 @@ def cmd_run(args) -> int:
     if args.voice_file is not None and not args.voice_file.strip():
         print("error: --voice-file requires a nonblank WAV path", file=sys.stderr)
         return 2
+    if getattr(args, "early_scroll", False):
+        from .audio.stt import voice_stays_local
+
+        if not (args.voice or args.voice_file) or not voice_stays_local(cfg):
+            print("--early-scroll requires --voice or --voice-file and local speech recognition", file=sys.stderr)
+            return 2
     if args.voice or args.voice_file:
         from .audio import local_speech
 
@@ -1475,6 +1495,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
+    r.add_argument(
+        "--early-scroll",
+        action="store_true",
+        help="allow one early scroll on two matching local speech snapshots; other tasks wait for the final transcript",
+    )
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument(
         "--stt",
