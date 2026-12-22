@@ -140,6 +140,26 @@ def test_push_to_talk_with_voice_off_says_where_to_pick_a_model(monkeypatch):
     assert "Nothing was sent" in detail
 
 
+def test_voice_off_names_the_real_reason(env):
+    """Only a planner on this computer turns voice off for that reason: an
+    "off" the user chose, or one with a hosted planner, says so instead."""
+    from freefall.cli import voice_check
+
+    local = load_config(overrides={"provider": "ollama:m"})
+    assert local.stt == "off"
+    assert "runs on this computer" in voice_check(local)[0]
+
+    env.setenv("FREEFALL_STT", "off")
+    chosen = load_config(overrides={"provider": "openrouter:x/y"})
+    line = voice_check(chosen)[0]
+    assert "you turned push to talk off" in line and "runs on this computer" not in line
+
+    env.delenv("FREEFALL_STT")
+    hosted = load_config(overrides={"provider": "openrouter:x/y"})
+    hosted.stt = "off"  # as `serve` sets it when the speech model has no key
+    assert "runs on this computer" not in voice_check(hosted)[0]
+
+
 def test_the_logged_config_is_json(env):
     import json
 

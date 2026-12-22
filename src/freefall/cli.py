@@ -665,6 +665,20 @@ LOCAL_STT_START = (
 )
 
 
+def stt_off_reason(cfg: Config) -> str:
+    """Why push to talk is off (stt = "off"), in the user's terms. Only a
+    planner on this computer turns it off for that reason (keep_local); the
+    user can also choose "off", and `serve` turns it off when the speech
+    model has no key or was not named for a hosted-only brain."""
+    from .safety.egress import is_local
+
+    if "stt" in cfg.named:
+        return "you turned push to talk off (stt = off)"
+    if is_local("provider", cfg.provider, cfg):
+        return f"your model {cfg.provider} runs on this computer, so voice is not sent to a hosted service"
+    return "no speech model is set up for this brain"
+
+
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for speech-to-text. Sends no audio."""
     from .audio import local_speech
@@ -677,7 +691,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     if vendor == "off":
         # Not a problem to fix: typing works, and no audio goes anywhere.
         return (
-            "off (your model runs on this computer; pick a speech model here with --stt parakeet:v3 "
+            f"off ({stt_off_reason(cfg)}; pick a speech model here with --stt parakeet:v3 "
             "or Settings > Voice, or set stt to choose a hosted one)",
             None,
         )
@@ -1135,8 +1149,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     if split_spec(cfg.stt)[0] == "off":
         # public #1220: refuse before recording anything.
         raise SystemExit(
-            f"speech-to-text: your model {cfg.provider} runs on this computer, so voice is not sent to a hosted "
-            "service. Pass --stt with a speech model on this computer (parakeet:v3) or the hosted one you want."
+            f"speech-to-text: {stt_off_reason(cfg)}. "
+            "Pass --stt with a speech model on this computer (parakeet:v3) or the hosted one you want."
         )
     try:
         stt = make_stt(cfg.stt, cfg)
